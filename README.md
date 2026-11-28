@@ -176,3 +176,7 @@ cases, traceability, and the filesystem shift pipeline.
 Scanned PDFs can use an optional CPU-only Tesseract fallback, selected per page.
 Setup, configuration, and retry instructions are in
 [the local OCR guide](docs/ingestion.md#local-ocr-for-scanned-pages).
+
+Document extraction uses a persistent local task graph with disk snapshots and
+adaptive page ranges for long PDFs. See [task execution](docs/task_execution.md)
+for worker settings, checkpoint recovery and compatibility limits.

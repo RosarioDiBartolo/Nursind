@@ -158,22 +158,13 @@ def test_extract_and_write_returns_drive_link_and_source_ref(tmp_path: Path, mon
             "tried_vertical": False,
             "normal_quality": 0.95,
             "vertical_quality": 0.2,
-        },
-    )
-    monkeypatch.setattr(
-        workers,
-        "extract_layout",
-        lambda *_args, **_kwargs: {
-            "page_count": 1,
-            "pages": [
-                {
-                    "page_no": 1,
-                    "width": 595.0,
-                    "height": 842.0,
-                    "words": [],
-                    "lines": [],
-                }
-            ],
+            "layout": {
+                "page_count": 1,
+                "pages": [
+                    {"page_no": 1, "width": 595.0, "height": 842.0,
+                     "words": [], "lines": []}
+                ],
+            },
         },
     )
 

@@ -1,5 +1,6 @@
 import json
 from typing import Any
+from core.drive.fs_utils import atomic_output
 
 
 def load_json(path: str) -> Any:
@@ -17,5 +18,5 @@ def load_json(path: str) -> Any:
 
 
 def write_json(path: str, payload: Any) -> None:
-    with open(path, "w", encoding="utf-8") as f:
+    with atomic_output(path, encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)

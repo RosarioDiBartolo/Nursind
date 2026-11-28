@@ -418,7 +418,7 @@ def parse_document_pages(
                 emitted_for_row = 0
                 row_day = (
                     _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
-                    if has_page_year_month else None
+                    if page_year is not None and page_month is not None else None
                 )
                 valid_weekday = not (
                     (parser.parser_id == "situazione_mensile" or classic_columns)
@@ -555,6 +555,17 @@ def parse_document_pages(
             }
         )
 
+    extraction_errors = {
+        int(item["page_no"]): str(item["error"])
+        for item in document.get("extraction", {}).get("page_errors", [])
+    }
+    for page in page_rows:
+        if page["page_no"] in extraction_errors:
+            pages_error_total += int(not str(page["decision"]).startswith("error_"))
+            page.update(decision="error_extraction",
+                        decision_reason=extraction_errors[page["page_no"]],
+                        parse_error=extraction_errors[page["page_no"]])
+    result["extraction_completeness"] = "partial" if extraction_errors else "complete"
     result["status"] = "ok"
     result["error"] = None
     result["error_code"] = None

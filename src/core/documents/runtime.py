@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from typing import Any
 
@@ -13,10 +14,12 @@ from core.errors import CredentialsError
 
 from core.documents.ocr import check_tesseract
 from core.documents.progress import completed_with_progress
+from core.documents.scheduling import document_results
+from core.documents.task_runtime import task_document_results
+from core.pipeline.task_store import run_lease
 
 from .options import ExtractDocumentsFromIndexOptions
 from .service import apply_extraction_result, finalize_extraction_run, prepare_extraction_run
-from .workers import download_pdf_bytes, extract_and_write
 
 
 def _flush_progress(
@@ -148,7 +151,7 @@ def _drain_extract_futures(
     return processed, cancelled
 
 
-def run_extraction(
+def _run_extraction(
     options: ExtractDocumentsFromIndexOptions,
     *,
     creds=None,
@@ -200,54 +203,40 @@ def run_extraction(
             logger.info("No remote documents queued; skipping credential load")
             creds = None
 
-        extract_futures: dict = {}
-        with (
-            ThreadPoolExecutor(max_workers=state["download_workers"]) as download_pool,
-            ProcessPoolExecutor(
-                max_workers=state["extract_workers"],
-                initializer=setup_logging,
-                initargs=(options.verbose,),
-            ) as extract_pool,
-        ):
-            download_futures = [
-                download_pool.submit(download_pdf_bytes, creds, doc, stop_event) for doc in docs
-            ]
-            try:
-                for future in completed_with_progress(download_futures, stage="downloads"):
-                    try:
-                        download_result = future.result()
-                    except Exception as exc:
-                        download_result = {
-                            "status": "failed",
-                            "stage": "download",
-                            "reason": f"{type(exc).__name__}: {exc}",
-                            "doc": {},
-                        }
-
-                    if download_result["status"] != "success":
-                        processed = _record_result(
-                            result=download_result,
-                            processed=processed,
-                            stats=stats,
-                            items=items,
-                            state=state,
-                            start_ts=t0,
-                            logger=logger,
-                        )
-                        continue
-
-                    while len(extract_futures) >= state["max_in_flight"]:
-                        done = next(completed_with_progress(extract_futures, stage="extraction"))
-                        doc_info = extract_futures.pop(done, {})
-                        try:
-                            result = done.result()
-                        except Exception as exc:
-                            result = {
-                                "status": "failed",
-                                "stage": "extract",
-                                "reason": f"{type(exc).__name__}: {exc}",
-                                "doc": doc_info,
-                            }
+        if options.task_engine:
+            for result in task_document_results(
+                docs, options=options, state=state, creds=creds, stop_event=stop_event,
+            ):
+                processed = _record_result(
+                    result=result, processed=processed, stats=stats, items=items,
+                    state=state, start_ts=t0, logger=logger,
+                )
+            if stats["interrupted"]:
+                stats["not_processed_due_to_interrupt"] = stats["queued"] - processed
+        else:
+            extract_futures: dict = {}
+            with (
+                ThreadPoolExecutor(max_workers=state["download_workers"]) as download_pool,
+                ProcessPoolExecutor(
+                    max_workers=state["extract_workers"],
+                    initializer=setup_logging,
+                    initargs=(options.verbose,),
+                ) as extract_pool,
+            ):
+                download_futures: dict = {}
+                try:
+                    for result in document_results(
+                        docs,
+                        download_pool=download_pool,
+                        extract_pool=extract_pool,
+                        download_futures=download_futures,
+                        extract_futures=extract_futures,
+                        download_workers=state["download_workers"],
+                        max_in_flight=state["max_in_flight"],
+                        creds=creds,
+                        stop_event=stop_event,
+                        options=options,
+                    ):
                         processed = _record_result(
                             result=result,
                             processed=processed,
@@ -257,64 +246,37 @@ def run_extraction(
                             start_ts=t0,
                             logger=logger,
                         )
-
-                    doc_info = download_result["doc"]
-                    logger.info(
-                        "Queued for extraction: %s",
-                        doc_info.get("file_name") or doc_info.get("file_id"),
+                except KeyboardInterrupt:
+                    stop_event.set()
+                    stats["interrupted"] = 1
+                    stats["cancelled_downloads"] += _cancel_pending_futures(download_futures)
+                    processed, cancelled_extracts = _drain_extract_futures(
+                        extract_futures=extract_futures,
+                        processed=processed,
+                        stats=stats,
+                        items=items,
+                        state=state,
+                        start_ts=t0,
+                        logger=logger,
+                        cancel_pending=True,
                     )
-                    extract_future = extract_pool.submit(
-                        extract_and_write,
-                        download_result["data"],
-                        doc_info,
-                        options.out,
-                        options.min_normal_score,
-                        options.min_score_delta,
-                        options.ocr,
+                    stats["cancelled_extracts"] += cancelled_extracts
+                    stats["not_processed_due_to_interrupt"] = max(
+                        0,
+                        int(stats.get("queued") or 0) - int(stats.get("processed") or 0),
                     )
-                    extract_futures[extract_future] = doc_info
-
-                processed, _ = _drain_extract_futures(
-                    extract_futures=extract_futures,
-                    processed=processed,
-                    stats=stats,
-                    items=items,
-                    state=state,
-                    start_ts=t0,
-                    logger=logger,
-                )
-            except KeyboardInterrupt:
-                stop_event.set()
-                stats["interrupted"] = 1
-                stats["cancelled_downloads"] += _cancel_pending_futures(download_futures)
-                processed, cancelled_extracts = _drain_extract_futures(
-                    extract_futures=extract_futures,
-                    processed=processed,
-                    stats=stats,
-                    items=items,
-                    state=state,
-                    start_ts=t0,
-                    logger=logger,
-                    cancel_pending=True,
-                )
-                stats["cancelled_extracts"] += cancelled_extracts
-                stats["not_processed_due_to_interrupt"] = max(
-                    0,
-                    int(stats.get("queued") or 0) - int(stats.get("processed") or 0),
-                )
-                state["runtime_issues"].append(
-                    {
-                        "code": "interrupt",
-                        "message": (
-                            "Interrupted by user; drained submitted extraction tasks "
-                            "and cancelled pending work before finalization."
-                        ),
-                    }
-                )
-                logger.warning(
-                    "Interrupted by user, drained in-flight extraction tasks and flushing indexes..."
-                )
-
+                    state["runtime_issues"].append(
+                        {
+                            "code": "interrupt",
+                            "message": (
+                                "Interrupted by user; drained submitted extraction tasks "
+                                "and cancelled pending work before finalization."
+                            ),
+                        }
+                    )
+                    logger.warning(
+                        "Interrupted by user, drained in-flight extraction tasks and flushing indexes..."
+                    )
     logger.info("Saving extraction indexes, manifests and report...")
     report = finalize_extraction_run(
         options=options,
@@ -327,6 +289,19 @@ def run_extraction(
     if return_report:
         return report
     return 0
+
+
+def run_extraction(
+    options: ExtractDocumentsFromIndexOptions, *, creds=None, auto_load_creds: bool = True,
+    configure_logging: bool = True, return_report: bool = False,
+) -> int | dict:
+    kwargs = {"creds": creds, "auto_load_creds": auto_load_creds,
+              "configure_logging": configure_logging, "return_report": return_report}
+    if options.task_engine:
+        # Hold the lease across planning AND publication, including zero-task runs.
+        with run_lease(Path(options.out) / ".tasks/coordinator.lock"):
+            return _run_extraction(options, **kwargs)
+    return _run_extraction(options, **kwargs)
 
 
 __all__ = [

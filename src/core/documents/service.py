@@ -24,6 +24,7 @@ from core.documents.ocr_options import OcrOptions
 from .options import ExtractDocumentsFromIndexOptions
 from .planning import build_initial_stats, collect_docs
 from .workers import download_pdf_bytes, extract_and_write
+from core.documents.versioning import extraction_signature, reusable_local_rows
 
 
 def _normalize_failure(doc_info: dict[str, Any], exc: Exception, *, stage: str) -> dict[str, Any]:
@@ -182,7 +183,7 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     }
 
     skip_included = options.skip_included and not options.reprocess_included
-    skip_excluded = not options.reprocess_excluded
+    skip_excluded = not options.reprocess_excluded and not options.task_engine
     download_workers = max(
         1,
         options.download_workers if options.download_workers is not None else options.workers,
@@ -193,21 +194,32 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     log_every = max(1, options.log_every)
 
     stats = build_initial_stats(len(source.files))
+    signature = extraction_signature(options) if options.task_engine else None
+    reusable_rows = text_rows_by_file_id
+    if options.task_engine:
+        reusable_rows = reusable_local_rows(
+            text_rows_by_file_id, source.files, options.out, signature,
+        )
     docs = collect_docs(
         source.files,
         included_map,
         excluded_map,
-        existing_text_rows=text_rows_by_file_id,
+        existing_text_rows=reusable_rows,
         skip_included=skip_included,
         skip_excluded=skip_excluded,
         limit=options.limit,
         stats=stats,
     )
     included_index = MapIndex.generate_index(source.root_id, source.employee_count, included_map)
+    for doc in docs:
+        previous = text_rows_by_file_id.get(doc["file_id"])
+        if previous:
+            doc["existing_doc_json"] = previous.get("doc_json")
     excluded_index = MapIndex.generate_index(source.root_id, source.employee_count, excluded_map)
 
     return {
         "index_path": index_path,
+        "signature": signature,
         "included_path": included_path,
         "excluded_path": excluded_path,
         "report_path": report_path,
@@ -375,7 +387,7 @@ def finalize_extraction_run(
             issues=issues,
             status="interrupted"
             if int(state["stats"].get("interrupted") or 0)
-            else ("warning" if partial_documents else "ok"),
+            else ("warning" if partial_documents or state["stats"]["failed"] else "ok"),
         ),
         "duration_s": round(time.time() - start_ts, 3),
     }

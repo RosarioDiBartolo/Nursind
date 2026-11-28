@@ -12,6 +12,39 @@ employee manifests plus `documents/docs/*.json`.
 Implementation: `core.drive.scan`, `core.documents`, and shared `core.drive`
 helpers.
 
+## Bounded extraction scheduling
+
+The default executor now uses persistent document/page tasks, disk snapshots and
+a shared CPU pool. See [task execution](task_execution.md) for configuration,
+recovery, compatibility and resource limits. The byte-buffer executor described
+below is retained when `task_engine` is false.
+
+Downloads use threads; PDF parsing and local OCR use separate extraction processes.
+`download_workers` overrides `workers` (default 8). The ordinary pipeline defaults
+to one extraction process; set `extract_workers` explicitly to use more CPU cores.
+For a throughput comparison, try 1, 2 and 4 extraction workers on representative
+documents, with `max_in_flight` around twice the extraction worker count.
+
+The coordinator keeps at most `download_workers` download futures/results and
+`max_in_flight` extraction futures. A completed download is released after its
+bytes are handed to the extraction pool; extraction completions are collected
+even while other downloads are slow. These are document-count limits, not a hard
+RAM budget: individual PDFs, process transfers, rendered images and output layouts
+still consume memory. Raising `max_in_flight` does not raise CPU parallelism.
+
+ZIP downloads share a run-scoped, thread-safe LRU cache with a 256 MiB byte budget.
+Concurrent members of the same archive share its download. Archives larger than
+the budget are usable but not retained, so a later request may download them again.
+The cache budget does not include active downloads or member decompression buffers.
+Drive chunks retry transient failures up to three times using the Google client's
+randomized exponential backoff. Permanent failures still become document issues.
+
+Native extraction reuses one PDF opening for text-layer checks, normal/vertical
+text selection and layout. Document-wide selection rules are preserved. Mixed
+native/OCR extraction also reuses the vertical result for quality reporting.
+Pages within each document remain sequential; increasing extraction workers helps
+multiple documents, but does not split one large PDF among processes.
+
 ## Local OCR for scanned pages
 
 For dense low-confidence OCR with fewer than three recognized attendance days,

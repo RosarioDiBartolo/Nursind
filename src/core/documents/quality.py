@@ -3,7 +3,9 @@ from __future__ import annotations
 from io import BytesIO
 from collections.abc import Callable
 
-from core.pdf import extract_text, extract_text_vertical, has_text_layer
+import pdfplumber
+
+from core.pdf import extract_page_layout, extract_page_text
 
 
 def score_text_quality(text: str) -> dict:
@@ -51,17 +53,32 @@ def score_text_quality(text: str) -> dict:
     }
 
 
-def extract_best_text(pdf_bytes: bytes, min_normal_score: float, min_score_delta: float) -> dict:
-    stream = BytesIO(pdf_bytes)
-    if not has_text_layer(stream):
-        raise ValueError("PDF_HAS_NO_TEXT_LAYER")
-    normal_text = extract_text(stream)
-    return select_best_text(
-        normal_text,
-        lambda: extract_text_vertical(stream),
-        min_normal_score,
-        min_score_delta,
-    )
+def extract_best_text(
+    pdf_bytes: bytes,
+    min_normal_score: float,
+    min_score_delta: float,
+    *,
+    include_layout: bool = False,
+) -> dict:
+    """Preserve document-wide selection while reusing one PDF parse for all modes."""
+    with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+        if not any(bool(page.chars) for page in pdf.pages):
+            raise ValueError("PDF_HAS_NO_TEXT_LAYER")
+        result = select_best_text(
+            "\n".join(extract_page_text(page) for page in pdf.pages),
+            lambda: "\n".join(extract_page_text(page, vertical=True) for page in pdf.pages),
+            min_normal_score,
+            min_score_delta,
+        )
+        if include_layout:
+            result["layout"] = {
+                "page_count": len(pdf.pages),
+                "pages": [
+                    extract_page_layout(page, page_index=index)
+                    for index, page in enumerate(pdf.pages, 1)
+                ],
+            }
+        return result
 
 
 def select_best_text(

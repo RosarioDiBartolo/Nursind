@@ -8,6 +8,8 @@
 | Drive scan | `src/core/drive/scan/` | `tests/test_scan_service.py`, `tests/test_scan_runtime.py` |
 | Indexes, ZIPs, downloads | `src/core/drive/` | `tests/test_extract_documents_zip_support.py` |
 | Document extraction | `src/core/documents/` | `tests/test_extract_documents_zip_support.py` |
+| Persistent task journal and DAG | `src/core/pipeline/task_store.py`, `task_graph.py` | `tests/test_task_graph.py` |
+| Disk acquisition and adaptive page tasks | `src/core/documents/acquisition.py`, `task_runtime.py`, `task_workers.py` | `tests/test_document_tasks.py`, `tests/test_document_acquisition.py` |
 | Local OCR and mixed PDF extraction | `src/core/documents/ocr.py`, `src/core/documents/page_extraction.py` | `tests/test_document_ocr.py` |
 | Event parsing | `src/core/events/extraction/` | parser and traceability tests |
 | Midnight cleanup | `src/core/events/filtering/` | `tests/test_shift_pipeline.py` |

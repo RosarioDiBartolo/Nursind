@@ -189,6 +189,20 @@
                 }
               },
               "additionalProperties": false
+            },
+            "task_engine": {
+              "type": "boolean",
+              "default": true
+            },
+            "page_batch_size": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 16
+            },
+            "page_parallel_threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 32
             }
           },
           "additionalProperties": false

@@ -4,9 +4,9 @@ import os
 import logging
 import time
 import threading
-from io import BytesIO
 
 from core.drive.drive_client import get_drive_service
+from core.drive.archive_cache import ArchiveCache
 from core.drive.index_downloads import download_pdf_bytes_for_index_item
 from core.drive.names import safe_name
 from core.drive.text_extraction_csv import (
@@ -16,7 +16,6 @@ from core.drive.text_extraction_csv import (
     build_source_text_ref,
     write_text_extraction_doc,
 )
-from core.pdf import extract_layout
 
 from core.documents.ocr_options import OcrOptions
 from core.documents.page_extraction import extract_document_pages
@@ -24,7 +23,6 @@ from .quality import extract_best_text
 
 logger = logging.getLogger(__name__)
 _thread_local = threading.local()
-_ZIP_CACHE_MAX_ITEMS = 16
 
 
 def _get_drive(creds):
@@ -35,15 +33,12 @@ def _get_drive(creds):
     return drive
 
 
-def _get_zip_cache() -> tuple[dict[str, bytes], list[str]]:
+def _get_zip_cache() -> ArchiveCache:
     cache = getattr(_thread_local, "zip_cache", None)
-    order = getattr(_thread_local, "zip_cache_order", None)
-    if cache is None or order is None:
-        cache = {}
-        order = []
+    if cache is None:
+        cache = ArchiveCache()
         _thread_local.zip_cache = cache
-        _thread_local.zip_cache_order = order
-    return cache, order
+    return cache
 
 
 def _reset_thread_local_state(*, clear_drive: bool = True) -> None:
@@ -68,6 +63,7 @@ def download_pdf_bytes(
     creds,
     doc_info: dict,
     stop_event: threading.Event,
+    archive_cache: ArchiveCache | None = None,
 ):
     if stop_event.is_set():
         return {"status": "failed", "stage": "cancel", "reason": "cancelled", "doc": doc_info}
@@ -88,11 +84,8 @@ def download_pdf_bytes(
 
     try:
         drive = None if is_local else _get_drive(creds)
-        if is_local:
-            zip_cache: dict[str, bytes] = {}
-            zip_cache_order: list[str] = []
-        else:
-            zip_cache, zip_cache_order = _get_zip_cache()
+        if not is_local and archive_cache is None:
+            archive_cache = _get_zip_cache()
         result = download_pdf_bytes_for_index_item(
             drive,
             file_id=file_id,
@@ -102,9 +95,7 @@ def download_pdf_bytes(
             archive_file_id=doc_info.get("archive_file_id"),
             archive_member_path=doc_info.get("archive_member_path"),
             logger=logger,
-            zip_cache=zip_cache,
-            zip_cache_order=zip_cache_order,
-            zip_cache_max_items=_ZIP_CACHE_MAX_ITEMS,
+            archive_cache=archive_cache,
         )
     except Exception as exc:
         logger.warning(
@@ -146,6 +137,9 @@ def extract_and_write(
     min_normal_score: float,
     min_score_delta: float,
     ocr: OcrOptions | None = None,
+    *,
+    extracted: dict | None = None,
+    provenance: dict | None = None,
 ):
     file_id = doc_info.get("file_id")
     file_name = doc_info.get("file_name") or file_id or "unknown.pdf"
@@ -175,7 +169,9 @@ def extract_and_write(
         "Extraction started: %s [%s] | OCR=%s", file_name, file_id, bool(ocr and ocr.enabled)
     )
     try:
-        if ocr is not None and ocr.enabled:
+        if extracted is not None:
+            layout = extracted["layout"]
+        elif ocr is not None and ocr.enabled:
             extracted = extract_document_pages(
                 pdf_bytes,
                 min_normal_score=min_normal_score,
@@ -190,8 +186,9 @@ def extract_and_write(
                     pdf_bytes,
                     min_normal_score=min_normal_score,
                     min_score_delta=min_score_delta,
+                    include_layout=True,
                 )
-                layout = extract_layout(BytesIO(pdf_bytes))
+                layout = extracted["layout"]
             except Exception as exc:
                 if str(exc) == "PDF_HAS_NO_TEXT_LAYER":
                     raise
@@ -226,6 +223,8 @@ def extract_and_write(
                     "source_text_ref": source_text_ref,
                 },
                 "extraction": {
+                    **(provenance or {}),
+                    "completeness": "partial" if extracted.get("page_errors") else "complete",
                     "has_text_layer": extracted.get("has_text_layer", True),
                     "selected_mode": extracted["mode"],
                     "tried_vertical": extracted["tried_vertical"],
@@ -286,6 +285,7 @@ def extract_and_write(
         "selected_mode": extracted["mode"],
         "ocr_pages": extracted.get("ocr_pages", 0),
         "page_errors": extracted.get("page_errors", []),
+        "completeness": "partial" if extracted.get("page_errors") else "complete",
         "tried_vertical": extracted["tried_vertical"],
         "normal_quality": extracted["normal_quality"],
         "vertical_quality": extracted["vertical_quality"],

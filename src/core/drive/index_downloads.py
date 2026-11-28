@@ -8,6 +8,7 @@ from core.drive.archive_utils import (
     parse_archive_member_id,
 )
 from core.drive.downloads import download_file_bytes
+from core.drive.archive_cache import ArchiveCache
 
 
 def resolve_index_pdf_source(
@@ -40,7 +41,13 @@ def _get_archive_bytes(
     zip_cache: dict[str, bytes] | None = None,
     zip_cache_order: list[str] | None = None,
     zip_cache_max_items: int = 0,
+    archive_cache: ArchiveCache | None = None,
 ) -> bytes:
+    if archive_cache is not None:
+        return archive_cache.get(
+            archive_file_id,
+            lambda: download_file_bytes(drive, archive_file_id, logger=logger),
+        )
     if zip_cache is None or zip_cache_order is None or zip_cache_max_items <= 0:
         return download_file_bytes(drive, archive_file_id, logger=logger)
 
@@ -73,6 +80,7 @@ def download_pdf_bytes_for_index_item(
     zip_cache: dict[str, bytes] | None = None,
     zip_cache_order: list[str] | None = None,
     zip_cache_max_items: int = 0,
+    archive_cache: ArchiveCache | None = None,
 ) -> dict:
     resolved_local = bool(local) or str(file_id).startswith("local::")
     if resolved_local:
@@ -116,6 +124,7 @@ def download_pdf_bytes_for_index_item(
                 zip_cache=zip_cache,
                 zip_cache_order=zip_cache_order,
                 zip_cache_max_items=zip_cache_max_items,
+                archive_cache=archive_cache,
             )
         except Exception as exc:
             return {

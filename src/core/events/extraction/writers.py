@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 from typing import Any
 
-from core.drive.fs_utils import ensure_parent_dir
+from core.drive.fs_utils import ensure_parent_dir, atomic_output
 
 EVENT_COLUMNS = [
     "event_id",
@@ -63,7 +63,7 @@ def write_rows_csv(
     columns: list[str],
 ) -> None:
     ensure_parent_dir(str(out_csv))
-    with open(out_csv, "w", encoding="utf-8", newline="") as handle:
+    with atomic_output(out_csv, encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
         for row in rows:

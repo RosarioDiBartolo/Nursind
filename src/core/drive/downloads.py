@@ -3,7 +3,7 @@ import io
 from core.errors import OptionalDependencyError
 
 
-def download_file_stream(drive, file_id: str, logger=None) -> io.BytesIO:
+def download_into(drive, file_id: str, stream, logger=None, stop_event=None) -> None:
     try:
         from googleapiclient.http import MediaIoBaseDownload
     except ModuleNotFoundError as exc:
@@ -15,20 +15,30 @@ def download_file_stream(drive, file_id: str, logger=None) -> io.BytesIO:
     if logger:
         logger.debug("Starting download for %s", file_id)
     request = drive.files().get_media(fileId=file_id, supportsAllDrives=True)
-    stream = io.BytesIO()
     downloader = MediaIoBaseDownload(stream, request, chunksize=4 * 1024 * 1024)
     done = False
     try:
         while not done:
-            _, done = downloader.next_chunk()
+            if stop_event is not None and stop_event.is_set():
+                raise InterruptedError("Download cancelled")
+            _, done = downloader.next_chunk(num_retries=3)
     except Exception as exc:
         if logger:
             logger.exception("Download failed for %s: %s", file_id, exc)
         raise
-    stream.seek(0)
     if logger:
         logger.debug("Finished download for %s", file_id)
-    return stream
+
+
+def download_file_stream(drive, file_id: str, logger=None) -> io.BytesIO:
+    stream = io.BytesIO()
+    try:
+        download_into(drive, file_id, stream, logger=logger)
+        stream.seek(0)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
 
 
 def download_file_bytes(drive, file_id: str, logger=None) -> bytes:

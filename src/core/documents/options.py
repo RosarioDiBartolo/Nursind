@@ -27,3 +27,13 @@ class ExtractDocumentsFromIndexOptions:
     report: str = "extract_documents_from_index.report.json"
     verbose: bool = False
     ocr: OcrOptions = field(default_factory=OcrOptions)
+    task_engine: bool = True
+    page_batch_size: int = 16
+    page_parallel_threshold: int = 32
+
+    def __post_init__(self):
+        if type(self.task_engine) is not bool:
+            raise ValueError("task_engine must be a boolean")
+        for name in ("page_batch_size", "page_parallel_threshold"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                raise ValueError(f"{name} must be a positive integer")

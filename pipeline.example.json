@@ -34,7 +34,10 @@
         "min_native_lines": 5,
         "min_image_area_ratio": 0.25,
         "max_pixels": 25000000
-      }
+      },
+      "task_engine": true,
+      "page_batch_size": 16,
+      "page_parallel_threshold": 32
     },
     "extract_events": {
       "max_pattern_examples": 12,

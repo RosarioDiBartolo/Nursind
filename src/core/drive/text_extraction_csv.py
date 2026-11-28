@@ -8,7 +8,7 @@ from typing import Iterable
 
 from core.csv_validation import require_columns_in_header
 
-from .fs_utils import ensure_parent_dir
+from .fs_utils import ensure_parent_dir, atomic_output
 from .io_json import load_json, write_json
 from .names import safe_name
 
@@ -211,7 +211,7 @@ def write_text_extraction_rows(
         rel_path = build_employee_csv_rel_path(employee)
         csv_path = (base_path / rel_path).resolve()
         ensure_parent_dir(str(csv_path))
-        with open(csv_path, "w", encoding="utf-8", newline="") as handle:
+        with atomic_output(csv_path, encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=TEXT_EXTRACTION_COLUMNS)
             writer.writeheader()
             for row in sorted(

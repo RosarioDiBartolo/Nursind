@@ -21,6 +21,11 @@ Lo schema elenca tipi, limiti e default di tutti i parametri letti dal runner.
 `extract_documents.ocr.enabled` è `false` per default: impostarlo a `true` per usare Tesseract sui documenti che lo richiedono.
 `extract_documents.limit` uguale a `0` non limita il numero di documenti.
 `download_workers: null` lascia la scelta al comportamento predefinito del motore di estrazione.
+`task_engine: true` abilita il registro persistente e il parallelismo per intervalli
+dei PDF lunghi. `page_parallel_threshold` (32) è la soglia in pagine;
+`page_batch_size` (16) è la dimensione degli intervalli. Tutti condividono
+`extract_workers`; servono almeno due worker per elaborare intervalli contemporanei.
+Vedi [esecuzione dei task](task_execution.md) per ripresa e invalidazione.
 `summarize_shifts.format` accetta `csv` o `json`; gli anni e `min_hours` possono essere `null` quando non si vuole applicare un filtro esplicito.
 
 `clean_shifts_export` e `turni_custom_counts` configurano strumenti opzionali, eseguiti separatamente dai sette passaggi canonici. Aggiungerli a `steps` non li avvia automaticamente.

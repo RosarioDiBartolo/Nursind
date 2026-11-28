@@ -56,6 +56,25 @@ with periodic wait logging, reused for download waits, extraction queue limits,
 and final worker draining. Worker initialization reuses
 `core.drive.logging_utils.setup_logging` to enable INFO logs on Windows.
 
+Extraction scheduling discovery searched existing download, bounded-future,
+cache and native-text helpers before implementation. The pipeline reuses
+`core.documents.progress.completed_with_progress`, existing workers and per-page
+PDF utilities. `core.documents.scheduling.document_results` owns bounded download
+and extraction hand-off. `core.drive.archive_cache.ArchiveCache` provides a
+thread-safe, byte-bounded archive cache, shared across download threads in a run
+and reused by `core.drive.index_downloads` and standalone document workers.
+
+Persistent task discovery searched existing SQLite/DAG, fingerprints, recovery,
+atomic writers and page extraction implementations. `core.pipeline.task_graph`
+and `task_store` own dependency scheduling and the SQLite journal;
+`core.pipeline.fingerprints` shares content identities. The document DAG reuses
+the existing page extractor, quality selection, canonical artifact writer and
+logging setup. `core.documents.page_results` reconstructs canonical documents;
+`task_workers` owns page checkpoints, not parser logic. `core.drive.fs_utils.atomic_output`
+is shared by JSON, manifests, event CSVs and streamed source acquisition.
+Completion waits now live in `core.pipeline.completion`, with the document import
+retained for compatibility. See [task execution](task_execution.md) for limits and recovery.
+
 | Module | Responsibility |
 |---|---|
 | `core.drive.names.is_macos_metadata` | Shared AppleDouble / __MACOSX exclusion for Drive scans, ZIP members and local indexes |
