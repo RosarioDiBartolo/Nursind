@@ -30,6 +30,8 @@ class ExtractDocumentsFromIndexOptions:
     task_engine: bool = True
     page_batch_size: int = 16
     page_parallel_threshold: int = 32
+    file_ids: tuple[str, ...] = ()
+    preserve_existing_on_failure: bool = False
 
     def __post_init__(self):
         if type(self.task_engine) is not bool:

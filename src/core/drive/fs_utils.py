@@ -1,4 +1,5 @@
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -26,7 +27,14 @@ def atomic_output(path, mode="w", **kwargs):
             yield handle
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, destination)
+        for attempt in range(6):
+            try:
+                os.replace(temporary, destination)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * 2 ** attempt)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

@@ -44,7 +44,7 @@ def parse_time(token: str) -> tuple[str, int] | None:
 
 def column_events(
     *, parser_id: str, day: int, dow: str, line: DocumentLine, columns: tuple[float, ...],
-    centered: bool = False, roll_overnight: bool = True,
+    centered: bool = False, roll_overnight: bool = True, annotated_times: bool = False,
 ) -> tuple[ParsedEvent, ...]:
     tolerance = min(right - left for left, right in zip(columns, columns[1:])) / 4
     events = []
@@ -52,7 +52,11 @@ def column_events(
     entry_times: dict[int, int] = {}
     for index, word in enumerate(line.words):
         token = str(word["text"])
-        parsed = parse_time(token)
+        clock = token
+        if annotated_times:
+            clock = clock.replace("_", "").rstrip("!")
+            clock = clock.removesuffix("A").removesuffix("M")
+        parsed = parse_time(clock)
         if parsed is None:
             continue
         hhmm, minutes = parsed

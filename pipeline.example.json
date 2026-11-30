@@ -2,7 +2,7 @@
   "$schema": "./pipeline.schema.json",
   "pipeline": {
     "name": "mia-pipeline",
-    "base_output_dir": "output"
+    "base_output_dir": "artifacts"
   },
   "drive": {
     "root_id": "INSERISCI_ID_CARTELLA_DRIVE"
@@ -20,7 +20,6 @@
       "limit": 0,
       "log_every": 50,
       "reprocess_included": false,
-      "reprocess_excluded": false,
       "min_normal_score": 0.72,
       "min_score_delta": 0.08,
       "ocr": {

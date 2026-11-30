@@ -75,22 +75,31 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
 
 
 def assemble_document(doc, options, ranges, source_sha256, signature, source_revision,
-                      context_signature, *, dependencies):
+                      context_signature, page_directory=None, *, dependencies):
     records = []
     for key, first, last in ranges:
         result = dependencies[key]
         page_files = {}
         if result.get("artifact"):
-            page_files = {page["number"]: page
-                          for page in load_json(result["artifact"])["pages"]}
+            try:
+                page_files = {page["number"]: page
+                              for page in load_json(result["artifact"])["pages"]}
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         for number in range(first, last + 1):
             page = page_files.get(number)
-            if page and file_digest(page["artifact"]) == page["sha256"]:
-                record = read_page_checkpoint(page["artifact"])
-                records.append(record if record is not None else failed_page(
-                    number, "invalid_page_checkpoint"))
-            else:
-                records.append(failed_page(number, result.get("error") or "missing_page_checkpoint"))
+            record = None
+            try:
+                if page and file_digest(page["artifact"]) == page["sha256"]:
+                    record = read_page_checkpoint(page["artifact"])
+            except OSError:
+                pass
+            # The directory is bound to this source hash and extraction signature.
+            # A failed range publication must not discard independent checkpoints.
+            if record is None and page_directory is not None:
+                record = read_page_checkpoint(Path(page_directory) / f"page-{number}.json")
+            records.append(record if record is not None else failed_page(
+                number, result.get("error") or "missing_page_checkpoint"))
     extracted = combine_page_records(
         records, min_normal_score=options.min_normal_score,
         min_score_delta=options.min_score_delta, native_candidates=not options.ocr.enabled,

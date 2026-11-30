@@ -40,10 +40,12 @@ def run_scan_step(config: PipelineConfig, _verbose: bool) -> None:
     )
 
 
-def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
+def build_extract_documents_options(
+    config: PipelineConfig, verbose: bool,
+) -> ExtractDocumentsFromIndexOptions:
     paths = config.paths
     settings = config.step("extract_documents")
-    options = ExtractDocumentsFromIndexOptions(
+    return ExtractDocumentsFromIndexOptions(
         out=str(paths.documents_dir),
         index=str(paths.scan_included_index),
         included=str(paths.documents_included_index),
@@ -66,6 +68,10 @@ def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
         min_score_delta=float(settings.get("min_score_delta", 0.08)),
         verbose=verbose,
     )
+
+
+def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
+    options = build_extract_documents_options(config, verbose)
     run_extraction(options, configure_logging=False)
 
 

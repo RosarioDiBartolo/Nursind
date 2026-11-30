@@ -32,12 +32,15 @@ Copy [`pipeline.example.json`](pipeline.example.json) to `pipeline.json` for a
 complete starting point. See [`docs/pipeline_configuration.md`](docs/pipeline_configuration.md)
 for requirements and path behavior.
 
-All scripts load the root [`pipeline.json`](pipeline.json). Relative output
-paths are resolved from the repository root, regardless of the current working
-directory.
+Without `--config`, scripts load the root [`pipeline.json`](pipeline.json).
+An explicit relative config path is resolved from the current working directory.
+Relative output paths are resolved from the selected config file's directory.
 
 ```json
 {
+  "pipeline": {
+    "base_output_dir": "artifacts"
+  },
   "drive": {
     "root_id": "..."
   },
@@ -52,10 +55,10 @@ directory.
 }
 ```
 
-`pipeline` is optional. When `pipeline.name` is omitted, the pipeline name is
-resolved from the Google Drive folder identified by `drive.root_id`. Set
-`pipeline.name` only when you want to override the Drive folder name used for
-local outputs.
+`pipeline` is optional. `pipeline.name` is only a display label for logs/reports;
+it never changes output paths. Without a label, a configured Drive folder name
+or the configuration directory's name is used. Loading configuration requires
+no Drive access.
 
 ## Pipeline
 
@@ -80,25 +83,28 @@ Or run a selected subset in canonical order:
 
 Each script accepts `--config <path>` and `--verbose`.
 
-The canonical output layout is `output/<pipeline-name>/`, using the resolved
-pipeline name (with filesystem-unsafe characters replaced). Everything under
-`output/` is ignored by Git. Set `pipeline.base_output_dir` to replace the
-`output` base folder; results then go to `<base_output_dir>/<pipeline-name>/`.
-Relative base paths resolve from the repository root; absolute paths are also
-supported. Custom base folders inside the repository need their own Git ignore
-rule:
+`pipeline.base_output_dir` is the exact output directory; no name is appended.
+With `"base_output_dir": "artifacts"`, a run is self-contained:
 
 ```text
-output/<pipeline-name>/
-  scan/
-  documents/
-  events/
-  shifts/
-  enrichment/
-  aggregation/
-    turni_employee_summary.csv
-    turni_employee_summary.xlsx
+my-run/
+  pipeline.json
+  artifacts/
+    scan/
+    documents/
+    events/
+    shifts/
+    enrichment/
+    aggregation/
+      turni_employee_summary.csv
+      turni_employee_summary.xlsx
 ```
+
+The default when omitted remains `output`, next to the config file. Absolute
+directories are used directly; `"."` writes stage directories next to the config.
+For existing runs, point `base_output_dir` directly at their existing artifact
+root. Root `output/` and `artifacts/` folders are ignored by Git; other custom
+output folders inside the repository need their own Git ignore rule.
 
 Existing artifact names and CSV/JSON schemas are documented in
 [`docs/schemas.md`](docs/schemas.md).

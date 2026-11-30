@@ -1,0 +1,42 @@
+from copy import deepcopy
+
+from pdfminer.high_level import extract_text
+
+from core.tools.consegna.lacune import export_lacune, regenerate
+from core.tools.recupero_lacune.inventory import read_rows
+
+
+def test_only_extraction_gaps_are_exported(tmp_path):
+    base = dict(dipendente="Persona", nome="cartellino.pdf", eventi="2",
+                pagine_errori="", pagine_errori_estrazione="",
+                senza_coppia="1", pagine_senza_coppia="3", mezzanotte_filtrate="1",
+                esito="Timbrature di mezzanotte filtrate / Timbrature senza coppia")
+    rows = [dict(base, id="unpaired"),
+            dict(base, id="zero", eventi="0", esito="Senza eventi estratti"),
+            dict(base, id="parse", pagine_errori="2",
+                 esito="Errore di parsing pagina / Timbrature senza coppia"),
+            dict(base, id="partial", pagine_errori_estrazione="4",
+                 esito="Estrazione parziale / Timbrature di mezzanotte filtrate"),
+            dict(base, id="valid", senza_coppia="0", mezzanotte_filtrate="0")]
+    before = deepcopy(rows)
+    assert export_lacune("Gruppo", tmp_path, rows) == 3
+    result = list(read_rows(tmp_path / "lacune_file.csv"))
+    assert [r["id"] for r in result] == ["zero", "parse", "partial"]
+    assert rows == before
+    assert all("Timbrature" not in r["esito"] for r in result)
+    text = extract_text(tmp_path / "lacune_file.pdf")
+    assert "senza coppia" not in text
+    assert "Estrazione parziale" in text
+
+
+def test_regenerate_only_changes_gap_files(tmp_path, write_csv):
+    folder = tmp_path / "Gruppo"
+    write_csv(folder / "copertura_file.csv", [dict(
+        dipendente="Persona", nome="ok.pdf", eventi="1", pagine_errori="",
+        pagine_errori_estrazione="", esito="Timbrature senza coppia")])
+    (folder / "conteggi.csv").write_bytes(b"preserve counts")
+    before = {p: p.read_bytes() for p in folder.iterdir()}
+    regenerate(tmp_path)
+    assert all(p.read_bytes() == content for p, content in before.items())
+    assert list(read_rows(folder / "lacune_file.csv")) == []
+    assert "Nessuna lacuna" in extract_text(folder / "lacune_file.pdf")

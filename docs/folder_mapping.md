@@ -6,7 +6,9 @@ nell'inventario con il percorso originale. I metadati macOS vengono ignorati;
 gli ZIP vengono inventariati, ma non aperti. Gli shortcut non vengono seguiti.
 
 Usa la stessa configurazione della pipeline principale, eventualmente in un
-file separato con `drive.root_id` e `pipeline.name` dedicati:
+file separato con `drive.root_id` e `pipeline.base_output_dir` dedicati.
+Il nome è solo un'etichetta; per isolare due conteggi usare directory di config
+distinte oppure directory di output distinte:
 
 ```powershell
 .\.venv\Scripts\python.exe src\scripts\map_drive.py --config pipeline.json

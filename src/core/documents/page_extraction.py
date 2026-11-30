@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
+import re
 
 import pdfplumber
 
@@ -22,6 +23,11 @@ def ocr_reason(
         if page.images or page.curves or page.lines or page.rects or page.chars:
             return "no_usable_text"
         return None  # An actually empty PDF page.
+    # In these unmapped fonts even the padding spaces are rendered as glyph zero.
+    if "(cid:0)(cid:0)" in native_text:
+        cid_tokens = re.findall(r"\(cid:\d+\)", native_text)
+        if sum(map(len, cid_tokens)) > len(native_text) / 2:
+            return "unmapped_pdf_glyphs"
     page_area = float(page.width * page.height)
     for image in page.images:
         x0, y0 = max(page.bbox[0], image["x0"]), max(page.bbox[1], image["top"])
@@ -82,11 +88,12 @@ def extract_page_record(
         if reason:
             recognized = recognize_page(page, ocr)
             text = "\n".join(line["text"] for line in recognized["lines"])
-            if not text.strip():
+            if not text.strip() and not recognized.get("raster_blank"):
                 raise OcrError(f"ocr_empty_page: page {index}")
-            confidence = round(sum(w["confidence"] for w in recognized["words"])
-                               / len(recognized["words"]), 3)
-            layout, selected_text, mode = recognized, text, "ocr"
+            if recognized["words"]:
+                confidence = round(sum(w["confidence"] for w in recognized["words"])
+                                   / len(recognized["words"]), 3)
+            layout, selected_text, mode = recognized, text, "ocr" if text.strip() else "blank"
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         logger.warning("Page %s: %s", index, error)

@@ -2,6 +2,8 @@ from core.drive.names import normalize_term
 
 
 EXCLUDE_TERMS = [
+    "modulistic",
+    "document",
     "cedolino",
     "cedolini",
     "busta",

@@ -200,8 +200,16 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
         reusable_rows = reusable_local_rows(
             text_rows_by_file_id, source.files, options.out, signature,
         )
+    selected_files = source.files
+    if options.file_ids:
+        requested = set(options.file_ids)
+        unknown = requested - source.files.keys()
+        if unknown:
+            raise ValueError(f"Unknown source file IDs: {', '.join(sorted(unknown))}")
+        selected_files = {key: value for key, value in source.files.items()
+                          if key in requested}
     docs = collect_docs(
-        source.files,
+        selected_files,
         included_map,
         excluded_map,
         existing_text_rows=reusable_rows,
@@ -220,6 +228,7 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     return {
         "index_path": index_path,
         "signature": signature,
+        "preserve_existing_on_failure": options.preserve_existing_on_failure,
         "included_path": included_path,
         "excluded_path": excluded_path,
         "report_path": report_path,
@@ -250,6 +259,7 @@ def apply_extraction_result(
     included_map: dict[str, IndexFile],
     excluded_map: dict[str, IndexFile],
     text_rows_by_file_id: dict[str, dict[str, object]],
+    preserve_existing_on_failure: bool = False,
 ) -> None:
     items.append(dict(result))
     if result["status"] == "success":
@@ -305,6 +315,11 @@ def apply_extraction_result(
     doc_info = result.get("doc") or {}
     file_id = doc_info.get("file_id")
     if file_id:
+        if (preserve_existing_on_failure and file_id in included_map
+                and file_id in text_rows_by_file_id):
+            result["retained_existing"] = True
+            items[-1]["retained_existing"] = True
+            return
         text_rows_by_file_id.pop(file_id, None)
         included_map.pop(file_id, None)
         excluded_map[file_id] = IndexFile(
@@ -369,6 +384,7 @@ def finalize_extraction_run(
             stage="extract_documents_from_index",
             inputs={
                 "source_index": state["index_path"],
+                "source_file_ids": list(options.file_ids),
                 "output_dir": options.out,
                 "ocr_enabled": options.ocr.enabled,
                 "ocr_language": options.ocr.language,

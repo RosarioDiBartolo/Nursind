@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .drive.names import safe_name
 from .errors import ConfigurationError
 from .paths import PipelinePaths, build_pipeline_paths
 
@@ -21,7 +20,7 @@ class PipelineConfig:
 
     @property
     def base_output_dir(self) -> Path:
-        return self.output_dir_stem.parent
+        return self.output_dir_stem
 
     @property
     def paths(self) -> PipelinePaths:
@@ -51,20 +50,11 @@ def _optional_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _fetch_drive_folder_name(root_id: str) -> str | None:
-    from .drive.auth_service import load_creds
-    from .drive.drive_client import get_drive_service
-    from .drive.metadata import get_root_name
-
-    creds = load_creds()
-    return get_root_name(get_drive_service(creds), root_id)
-
-
 def _resolve_pipeline_name(
     pipeline: dict[str, Any],
     drive: dict[str, Any],
     *,
-    root_id: str,
+    fallback: str,
 ) -> str:
     configured_name = _optional_text(pipeline.get("name"))
     if configured_name:
@@ -78,21 +68,12 @@ def _resolve_pipeline_name(
     if drive_folder_name:
         return drive_folder_name
 
-    resolved_name = _fetch_drive_folder_name(root_id)
-    if resolved_name:
-        return resolved_name
-
-    raise ConfigurationError(
-        "Unable to resolve the Drive folder name from drive.root_id; "
-        "set pipeline.name to override the output folder name."
-    )
+    return fallback
 
 
 def load_pipeline_config(path: str | Path | None = None) -> PipelineConfig:
-    repository_root = find_repository_root(path or __file__)
+    repository_root = find_repository_root()
     config_path = Path(path).expanduser() if path is not None else repository_root / "pipeline.json"
-    if not config_path.is_absolute():
-        config_path = repository_root / config_path
     config_path = config_path.resolve()
 
     try:
@@ -117,14 +98,14 @@ def load_pipeline_config(path: str | Path | None = None) -> PipelineConfig:
     root_id = _optional_text(drive.get("root_id"))
     if not root_id:
         raise ConfigurationError("drive.root_id is required")
-    name = _resolve_pipeline_name(pipeline, drive, root_id=root_id)
+    name = _resolve_pipeline_name(pipeline, drive, fallback=config_path.parent.name)
 
     base_output_dir = Path(
         _optional_text(pipeline.get("base_output_dir")) or "output"
     ).expanduser()
-    output_dir_stem = base_output_dir / safe_name(name)
+    output_dir_stem = base_output_dir
     if not output_dir_stem.is_absolute():
-        output_dir_stem = repository_root / output_dir_stem
+        output_dir_stem = config_path.parent / output_dir_stem
 
     return PipelineConfig(
         config_path=config_path,

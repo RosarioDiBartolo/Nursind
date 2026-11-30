@@ -9,11 +9,13 @@
       "properties": {
         "name": {
           "type": "string",
+          "description": "Optional display label; does not affect output paths or require a Drive lookup.",
           "minLength": 1,
           "pattern": "\\S"
         },
         "base_output_dir": {
           "type": "string",
+          "description": "Exact output directory. Relative paths resolve from the configuration file's directory; the pipeline name is never appended.",
           "minLength": 1,
           "pattern": "\\S",
           "default": "output"

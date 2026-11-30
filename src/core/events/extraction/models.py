@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 
@@ -45,6 +46,8 @@ class ParsedRow:
     dow: str
     line: DocumentLine
     events: tuple[ParsedEvent, ...]
+    printed_date: date | None = None
+    unresolved_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

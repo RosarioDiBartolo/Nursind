@@ -3,6 +3,7 @@
 import json
 from collections import Counter, defaultdict
 
+from core.pipeline.completion import track_progress
 from core.events.extraction.writers import write_rows_csv
 from core.tools.recupero_lacune.inventory import read_rows
 from .scopes import employee
@@ -24,7 +25,7 @@ def extraction_errors(path):
 
 def inventory(group, roots, folder):
     files, folders, links = [], {}, []
-    for root in roots:
+    for index, root in enumerate(roots, 1):
         scan = json.loads((root / "scan/included.index.json").read_bytes())
         root_id = scan["root_id"]
         lot = root.parent.name if root.name == "artifacts" and root.parent.name != group else group
@@ -74,7 +75,8 @@ def inventory(group, roots, folder):
             for issue in json.loads(report_file.read_bytes()).get("issues", []):
                 if issue.get("code") == "page_extraction_error":
                     partial[issue["source_file_id"]].append(str(issue["page_no"]))
-        for fid, meta in scan["files"].items():
+        items = scan["files"].items()
+        for fid, meta in track_progress(items, total=len(items), stage=f"{group} | Inventario file lotto {index}/{len(roots)} ({lot})"):
             record = register(meta)
             if fid in inc and (doc := inc[fid]["outputs"].get("doc_json")):
                 partial[fid] = extraction_errors(root / "documents" / doc)

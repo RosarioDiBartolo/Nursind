@@ -118,65 +118,35 @@ def events_to_partial_pairs(events_df: pd.DataFrame) -> pd.DataFrame:
             ]
         )
 
-    events = events_df.sort_values(
-        by=["event_ts", "source_events_csv", "source_row_index", "event_index"],
-        kind="stable",
-    ).copy()
-
-    entry = events.loc[events["event_kind"] == "E"].copy()
-    entry["entry_ts"] = entry["event_ts"]
-    entry["exit_ts"] = pd.NaT
-    entry["entry_raw"] = entry.get("event_raw")
-    entry["exit_raw"] = None
-    entry.loc[:, "source_csv"] = entry["source_events_csv"]
-
-    exit_ = events.loc[events["event_kind"] == "U"].copy()
-    exit_["entry_ts"] = pd.NaT
-    exit_["exit_ts"] = exit_["event_ts"]
-    exit_["entry_raw"] = None
-    exit_["exit_raw"] = exit_.get("event_raw")
-    exit_.loc[:, "source_csv"] = exit_["source_events_csv"]
-
-    for prefix, frame in (("entry", entry), ("exit", exit_)):
-        frame[f"{prefix}_event_ref"] = frame.get("source_event_ref", "")
-    out = pd.concat([entry, exit_], ignore_index=True)
-    out.loc[:, "_sort_ts"] = out["entry_ts"].combine_first(out["exit_ts"])
-    out = out.sort_values(
-        by=["_sort_ts", "source_csv", "source_row_index", "event_index"],
+    events = events_df.loc[events_df["event_kind"].isin(["E", "U"])].sort_values(
+        by=["event_ts", "source_events_csv", "source_row_index", "event_index", "event_kind"],
         kind="stable",
     )
-
-    out.loc[:, "year"] = out["_sort_ts"].dt.year
-    out.loc[:, "month"] = out["_sort_ts"].dt.month
-    out.loc[:, "day"] = out["_sort_ts"].dt.day
-    out.loc[:, "dow"] = out["_sort_ts"].dt.dayofweek.map(
-        {index: dow for index, dow in enumerate(DOW_BY_WEEKDAY)}
-    )
-    out.loc[:, "duration_hhmm"] = None
-    out.loc[:, "turno"] = None
-    trace_columns = [
-        column for column in (
-            "entry_event_ref", "exit_event_ref", "parser_id", "source_doc_json",
-            "source_page_no", "source_line_id",
-        ) if column in out.columns
-    ]
-    return out[
-        [
-            "year",
-            "month",
-            "day",
-            "dow",
-            "entry_ts",
-            "exit_ts",
-            "duration_hhmm",
-            "turno",
-            "entry_raw",
-            "exit_raw",
-            "file_id",
-            "file_name",
-            "source_csv",
-        ] + trace_columns
-    ].reset_index(drop=True)
+    ts = events["event_ts"]
+    entry = events["event_kind"].eq("E")
+    raw = events.get("event_raw", pd.Series(None, index=events.index, dtype=object))
+    refs = events.get("source_event_ref", pd.Series("", index=events.index, dtype=object))
+    columns = {
+        "year": ts.dt.year,
+        "month": ts.dt.month,
+        "day": ts.dt.day,
+        "dow": ts.dt.dayofweek.map(dict(enumerate(DOW_BY_WEEKDAY))),
+        "entry_ts": ts.where(entry),
+        "exit_ts": ts.where(~entry),
+        "duration_hhmm": None,
+        "turno": None,
+        "entry_raw": raw.where(entry, None),
+        "exit_raw": raw.where(~entry, None),
+        "file_id": events["file_id"],
+        "file_name": events["file_name"],
+        "source_csv": events["source_events_csv"],
+        "entry_event_ref": refs.where(entry),
+        "exit_event_ref": refs.where(~entry),
+    }
+    for column in ("parser_id", "source_doc_json", "source_page_no", "source_line_id"):
+        if column in events:
+            columns[column] = events[column]
+    return pd.DataFrame(columns, index=events.index).reset_index(drop=True)
 
 
 def dedupe_events(events_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:

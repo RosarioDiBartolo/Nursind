@@ -7,13 +7,44 @@ Il file personale `pipeline.json` resta escluso da Git.
 ## Struttura
 
 - `$schema`: `./pipeline.schema.json`, per suggerimenti e validazione negli editor compatibili.
-- `pipeline.name`: nome della pipeline e della sottocartella dei risultati. Facoltativo: se manca si usa il nome della cartella Drive.
-- `pipeline.base_output_dir`: cartella base dei risultati, predefinita `output`. Supporta percorsi assoluti e relativi alla radice del progetto, anche quando il file di configurazione è altrove.
+- `pipeline.name`: etichetta facoltativa per log e report; non influisce sui percorsi di output.
+- `pipeline.base_output_dir`: directory esatta dei risultati, predefinita `output`. I percorsi relativi sono risolti dalla cartella del file di configurazione; i percorsi assoluti sono usati direttamente. Il nome della pipeline non viene aggiunto.
 - `drive.root_id`: unico campo obbligatorio; ID non vuoto della cartella Google Drive.
-- `drive.folder_name`: nome Drive disponibile localmente, usato se manca `pipeline.name`. Sono supportati anche gli alias `drive.name` e `drive.root_name`, in questo ordine.
+- `drive.folder_name`: etichetta locale usata se manca `pipeline.name`. Sono supportati anche gli alias `drive.name` e `drive.root_name`, in questo ordine. In assenza di queste etichette si usa il nome della cartella della configurazione; il caricamento non accede a Drive.
 - `steps`: opzioni facoltative dei singoli passaggi. I valori omessi usano i default descritti nello schema.
 
-I risultati vengono scritti in `<base_output_dir>/<nome-pipeline>/`, con caratteri non adatti al filesystem sostituiti nel nome. `output/` è esclusa da Git; basi personalizzate richiedono una propria regola se si trovano nel repository.
+Esempio per tenere configurazione e risultati nella stessa cartella:
+
+```json
+{
+  "pipeline": {"base_output_dir": "artifacts"},
+  "drive": {"root_id": "ID_CARTELLA_DRIVE"}
+}
+```
+
+```text
+conteggio/
+  pipeline.json
+  artifacts/
+    scan/
+    documents/
+    events/
+    shifts/
+    enrichment/
+    aggregation/
+```
+
+`"."` scrive le directory degli step accanto al config; `"../artifacts"` usa una
+cartella sorella. Un percorso relativo passato a `--config` parte dalla directory
+corrente. Una volta individuato il config, gli output relativi dipendono soltanto
+dalla sua posizione. Senza `--config` si usa ancora il `pipeline.json` alla radice
+della repository.
+
+Per riprendere un conteggio esistente, `base_output_dir` deve puntare direttamente
+alla directory che contiene già `scan/`, `documents/` e gli altri step. I file
+esistenti non vengono trasferiti automaticamente. `output/` e `artifacts/` alla
+radice sono escluse da Git; altre basi personalizzate richiedono una propria
+regola se si trovano nel repository.
 
 ## Opzioni dei passaggi
 

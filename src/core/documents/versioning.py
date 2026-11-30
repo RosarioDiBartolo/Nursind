@@ -13,7 +13,7 @@ def extraction_signature(options):
     root = Path(__file__).resolve().parents[1]
     modules = [root / "documents" / name for name in (
         "ocr.py", "ocr_options.py", "page_extraction.py", "page_results.py",
-        "quality.py", "task_workers.py", "workers.py",
+        "quality.py", "task_workers.py", "workers.py", "ocr_regions.py", "movement_cells.py",
     )] + [root / "pdf.py", root / "parsing.py"]
     packages = {}
     for name in ("pdfplumber", "pdfminer.six", "pypdfium2", "Pillow"):

@@ -70,6 +70,7 @@ def _record_result(
         included_map=state["included_map"],
         excluded_map=state["excluded_map"],
         text_rows_by_file_id=state["text_rows_by_file_id"],
+        preserve_existing_on_failure=state.get("preserve_existing_on_failure", False),
     )
     doc = result.get("doc") or result
     log = logger.info if result.get("status") == "success" else logger.warning

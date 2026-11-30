@@ -111,16 +111,20 @@ def _event_ref(
 
 def dedupe_rows(rows: tuple[ParsedRow, ...]) -> tuple[ParsedRow, ...]:
     deduped: list[ParsedRow] = []
-    seen: set[tuple[int, int, str, str]] = set()
+    seen: set[tuple] = set()
     for row in rows:
         page_no = normalize_page_no(row.line.page_no)
         key = (page_no, row.day, row.dow, row.line.text)
+        if row.printed_date or row.unresolved_reason:
+            key += (row.printed_date, row.line.line_no)
         if key in seen:
             continue
         seen.add(key)
         deduped.append(row)
     deduped.sort(
-        key=lambda item: (normalize_page_no(item.line.page_no), item.day, item.line.line_no)
+        key=lambda item: (normalize_page_no(item.line.page_no),
+                          0 if item.printed_date or item.unresolved_reason else item.day,
+                          item.line.line_no)
     )
     return tuple(deduped)
 
@@ -389,6 +393,11 @@ def parse_document_pages(
                     page_year, page_month, year_month_source = None, None, "none"
 
         rows_with_events = 0
+        dated_periods = {(row.printed_date.year, row.printed_date.month)
+                         for row in page_rows_input if row.printed_date}
+        if dated_periods:
+            page_year, page_month = next(iter(dated_periods)) if len(dated_periods) == 1 else (None, None)
+            year_month_source = "movement_dates"
         rows_without_events = 0
         events_extracted = 0
         candidate_events = 0
@@ -427,10 +436,10 @@ def parse_document_pages(
                 )
                 if not valid_weekday:
                     date_mismatches += len(row_events)
-                if has_page_year_month and valid_weekday:
+                if (parsed_row.printed_date or has_page_year_month) and valid_weekday:
                     for event_index, event in enumerate(row_events):
-                        resolved_year = page_year
-                        resolved_month = page_month
+                        resolved_year = parsed_row.printed_date.year if parsed_row.printed_date else page_year
+                        resolved_month = parsed_row.printed_date.month if parsed_row.printed_date else page_month
                         if resolved_year is None or resolved_month is None:
                             continue
                         event_row = build_event_row(
@@ -453,7 +462,7 @@ def parse_document_pages(
                 else:
                     rows_without_events += 1
 
-            if candidate_events > 0 and (page_year is None or page_month is None):
+            if candidate_events > 0 and not dated_periods and (page_year is None or page_month is None):
                 decision = "error_missing_year_month"
                 decision_reason = "missing_page_year_month"
                 relevant_for_coverage = True
@@ -497,6 +506,11 @@ def parse_document_pages(
             decision = "error_day_weekday_mismatch"
             decision_reason = f"{date_mismatches} events rejected: day/weekday mismatch"
             pages_error_total += 1
+
+        unresolved = [f"{row.line.line_id}: {row.unresolved_reason}" for row in page_rows_input
+                      if row.unresolved_reason]
+        if unresolved:
+            decision_reason = "unresolved_movements"
 
         if decision == "skipped_non_event":
             pages_skipped_non_event_total += 1
@@ -551,7 +565,7 @@ def parse_document_pages(
                 "events_dropped_missing_year_month": events_dropped_missing_year_month,
                 "coverage_ratio_page": coverage_ratio_page,
                 "header_preview": header_preview(page_text) if page_text else None,
-                "parse_error": None,
+                "parse_error": " | ".join(unresolved) or None,
             }
         )
 

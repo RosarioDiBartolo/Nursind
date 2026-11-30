@@ -13,6 +13,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from core.documents.ocr_options import OcrOptions
+from core.documents.ocr_regions import raster_is_blank, recover_period_cell
+from core.documents.movement_cells import mark_blank_date_cells, recover_movement_columns
 from core.pdf import group_words_into_lines
 from core.parsing import parse_day_header
 
@@ -130,6 +132,38 @@ def recognize_page(page, options: OcrOptions) -> dict:
                 )
 
             original = recognize(image.size, page.width, page.height)
+            def recognize_strip(strip, sx, sy, alphabet):
+                strip.save(image_path)
+                args = [*arguments[:-1]]
+                if alphabet:
+                    args.extend(["-c", f"tessedit_char_whitelist={alphabet}"])
+                args.append("tsv")
+                return layout_from_tsv(_run_tesseract(args, options), page_no=page.page_number,
+                                       width=strip.width / sx, height=strip.height / sy,
+                                       image_size=strip.size)["words"]
+
+            recover_movement_columns(image, original, recognize_strip)
+            mark_blank_date_cells(image, original)
+            if not original["words"] and raster_is_blank(image):
+                return {**original, "raster_blank": True}
+            explicit_punches = re.findall(
+                r"\b[EU]\d{2}[:.]\d{2}\b",
+                " ".join(word["text"] for word in original["words"]), re.I)
+            if _attendance_rows(original) >= 3 or len(explicit_punches) >= 6:
+                def recognize_cell(crop, box, border):
+                    crop.save(image_path)
+                    arguments_cell = [executable, str(image_path), "stdout", "-l", options.language,
+                                      "--dpi", str(dpi), "--psm", "7", "tsv"]
+                    sx, sy = page.width / image.width, page.height / image.height
+                    return layout_from_tsv(
+                        _run_tesseract(arguments_cell, options), page_no=page.page_number,
+                        width=crop.width * sx, height=crop.height * sy, image_size=crop.size,
+                        origin=(page.bbox[0] + (box[0] - border) * sx,
+                                page.bbox[1] + (box[1] - border) * sy))
+                try:
+                    original = recover_period_cell(image, original, recognize_cell)
+                except OcrError as exc:
+                    logger.warning("Page %s: period header fallback failed: %s", page.page_number, exc)
             if len(original["words"]) < 30 or _attendance_rows(original) >= 3:
                 return original
             # Only dense, low-confidence output warrants the extra renderings.

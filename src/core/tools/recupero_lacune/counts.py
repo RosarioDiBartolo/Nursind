@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.pipeline.completion import completed_with_progress, track_progress
 from core.events.extraction.writers import EVENT_COLUMNS
 from core.shifts.pairing.service import process_one_employee_events
 from core.shifts.enrichment.service import process_one_pairs_file
@@ -27,6 +28,10 @@ def employee_counts(name, csv_path, folder, columns):
     if enriched["status"] != "ok":
         raise RuntimeError(enriched["error"])
     df = pd.read_csv(enriched["output_enriched_csv"])
+    if df.empty:
+        return []
+    if "festivi" in columns:
+        df = df.loc[df.duration_hours > 6]
     rows = []
     for year, part in df.loc[df.duration_hours > 0].groupby("year"):
         night = part.is_night
@@ -36,6 +41,8 @@ def employee_counts(name, csv_path, folder, columns):
         row = {"dipendente": name, "anno": int(year)}
         row.update({k: int(v.sum()) for k, v in masks.items() if k in columns})
         row["totale"] = sum(row[k] for k in masks if k in row)
+        if "festivi" in columns:
+            row["festivi"] = int(part.is_holiday.sum())
         if "di_cui_oltre_6_ore" in columns:
             row["di_cui_oltre_6_ore"] = int((part.duration_hours > 6).sum())
         if row["totale"]:
@@ -120,7 +127,7 @@ def recount(group, delivery, roots, output, extra, workers, *, from_sources=Fals
     ):
         return 0
     groups = defaultdict(list)
-    for path in paths:
+    for path in track_progress(paths, total=len(paths), stage=f"{group.name} | Lettura lotti eventi"):
         for frame in pd.read_csv(
             path, dtype=str, keep_default_na=False, chunksize=20000, usecols=EVENT_COLUMNS
         ):
@@ -157,7 +164,7 @@ def recount(group, delivery, roots, output, extra, workers, *, from_sources=Fals
         old_rows[row["dipendente"]].append(
             {k: int(v) if k != "dipendente" else v for k, v in row.items()}
         )
-    for name, parts in groups.items():
+    for name, parts in track_progress(groups.items(), total=len(groups), stage=f"{group.name} | Preparazione dipendenti"):
         frame = pd.concat(parts, ignore_index=True)
         fingerprint = hashlib.sha256(
             pd.util.hash_pandas_object(frame, index=False).values.tobytes()
@@ -184,7 +191,12 @@ def recount(group, delivery, roots, output, extra, workers, *, from_sources=Fals
     groups.clear()
     if jobs:
         with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
-            employees.update(pool.map(count_job, jobs))
+            stage = f"{group.name} | Conteggio dipendenti ({min(workers, len(jobs))} processi)"
+            futures = [pool.submit(count_job, job) for job in jobs]
+            completed = completed_with_progress(futures, stage=stage)
+            for future in track_progress(completed, total=len(jobs), stage=stage):
+                name, entry = future.result()
+                employees[name] = entry
     results = [row for name in sorted(employees) for row in employees[name]["rows"]]
     write_csv_and_excel(results, output / "conteggi.csv", columns=columns)
     save(

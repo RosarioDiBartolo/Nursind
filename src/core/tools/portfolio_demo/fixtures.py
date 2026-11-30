@@ -51,7 +51,7 @@ def prepare_demo(repository: Path, name: str) -> Path:
     write_json(
         str(config_path),
         {
-            "pipeline": {"name": name},
+            "pipeline": {"name": name, "base_output_dir": "."},
             "drive": {"root_id": "synthetic-local-only"},
             "steps": {
                 "extract_documents": {

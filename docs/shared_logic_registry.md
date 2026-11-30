@@ -11,7 +11,7 @@ Read this file before adding helpers. Logic used by multiple steps belongs in
 
 | Module | Responsibility |
 |---|---|
-| `core.config` | Validate `pipeline.json` and resolve repository-relative settings |
+| `core.config` | Load config files and resolve output paths relative to their directory; names are display-only |
 | `core.config_values` | Shared parsing helpers for optional scalar configuration values |
 | `core.pipeline` | Canonical pipeline step ordering, selection, and shared stage orchestration |
 | `core.csv_validation` | Shared required-column validation for CSV/DataFrame inputs |
@@ -35,6 +35,19 @@ Read this file before adding helpers. Logic used by multiple steps belongs in
 
 Do not add path defaults to individual steps. Do not duplicate JSON, ZIP,
 filename, report, parser, or shift-classification helpers.
+
+Selective block resume reuses the original `consegna.scopes.GROUPS`, canonical
+paths, extraction-option builder and `STEP_ACTIONS`. Discovery searched resume,
+fingerprint, checkpoint, file-selection and audit implementations before adding
+`consegna.resume_plan` (audit/freshness), `resume_outputs` (derived generations)
+and `resume` (orchestration). Document extraction accepts an explicit file-ID
+subset while preserving all other included/excluded entries and manifests.
+
+Output-path discovery searched existing base-output/config/path implementations
+before updating `core.config`. The existing `PipelinePaths` builder remains the
+shared layout owner. `base_output_dir` now selects the exact artifact root,
+relative to the configuration directory when not absolute; no pipeline name is
+appended and configuration loading does not query Drive.
 
 `notebooks.interface` contains display-only helpers for bounded CSV previews,
 artifact tables, and report summaries. It must not contain pipeline behavior;
@@ -97,3 +110,13 @@ the production pipeline runner; it adds no alternative processing pipeline.
 | `core.tools.portfolio_demo.fixtures` | Generate synthetic PDF and isolated local index/configuration |
 | `core.tools.portfolio_demo.verification` | Compare real artifacts against fixed independent expectations and record hashes |
 | `core.tools.portfolio_demo.visuals` | Render evidence cards from verified artifacts and the generated PDF |
+
+## OCR recovery and checkpoint publication
+
+Discovery searched blank/empty-page detection, OCR regions, atomic writes and
+retry implementations before extending the existing extraction path.
+`core.documents.ocr_regions` owns conservative raster blank checks and upper-right
+printed period recovery; it reuses month vocabulary and canonical line grouping.
+`core.drive.fs_utils.atomic_output` owns bounded access-denied publication retries.
+`core.documents.task_workers` reuses validated individual page checkpoints when a
+range manifest fails, without introducing a second extraction implementation.

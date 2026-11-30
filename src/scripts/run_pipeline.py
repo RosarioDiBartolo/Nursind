@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import sys
 
 from _bootstrap import bootstrap
 
@@ -23,11 +24,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip", action="append", default=[], help="Step name or comma list to skip")
     parser.add_argument("--config", default="pipeline.json", help="Pipeline JSON configuration")
     parser.add_argument("--verbose", "-v", action="store_true")
-    parser.epilog = "Canonical order: " + ", ".join(STEP_ORDER)
+    parser.epilog = "Canonical order: " + ", ".join(STEP_ORDER) + ". Block step: crea_consegna --blocco PATH"
     return parser.parse_args()
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["crea_consegna"]:
+        from crea_consegna import main as deliver_block
+
+        deliver_block(sys.argv[2:])
+        return 0
     args = parse_args()
     setup_logging(args.verbose)
     selected = list(args.steps)

@@ -42,3 +42,48 @@ Verification:
 & $python -m compileall -q src
 & $python -m ruff check src tests
 ```
+
+## Consegna di un blocco
+
+Lo step si esegue una volta per blocco. Ogni lotto deve avere gli indici di
+scansione e di estrazione, le pagine e gli eventi della pipeline ordinaria
+aggiornati fino a `filter_midnight`. Gli output separati di `map_drive.py`
+hanno identità per pagina e uno schema differente.
+
+```powershell
+& $python src/scripts/run_pipeline.py crea_consegna --blocco "runs/Blocco 2" --verifica
+& $python src/scripts/run_pipeline.py crea_consegna --blocco "runs/Blocco 2"
+```
+
+`--verifica` mostra gruppi, criteri e input mancanti. Il codice di uscita è 1
+quando occorre completare un lotto. Per preparare i lotti del Blocco 2:
+
+```powershell
+$base = "runs/Blocco 2"
+$indice = Get-Content "$base/indice.json" -Raw -Encoding utf8 | ConvertFrom-Json
+foreach ($lotto in $indice.runs) {
+    & $python src/scripts/run_pipeline.py --config (Join-Path $base $lotto.config) --through filter_midnight
+    if ($LASTEXITCODE) { throw "Pipeline interrotta per $($lotto.folder)" }
+}
+```
+
+Lo step legge le voci `runs` di `indice.json`, verifica il percorso degli
+artefatti contro il config e unisce le timbrature per dipendente prima
+dell'abbinamento. La prima cartella del percorso identifica il gruppo. Il campo facoltativo `gruppo` permette di
+separare aziende o quesiti diversi nella stessa città.
+Per un nuovo blocco semplice può anche scoprire i `pipeline.json` direttamente.
+Se esistono configurazioni sovrapposte, elencare i soli lotti operativi
+nell'indice. Il Blocco 1 conserva i perimetri e i criteri storici.
+
+Il campo facoltativo `criterio` di un lotto accetta `M P N`, `P N MF`, `N MF`,
+`oltre_6_ore_con_festivi` o `in_attesa`. Nel Blocco 2 viene riconosciuta
+la formula documentata nella scheda conteggi. La soglia è strettamente
+superiore a sei ore. I festivi sono un sottoinsieme dei turni già inclusi
+nel totale M+P+N. Per i quesiti aperti si pubblicano quesito, copertura e lacune.
+
+L'unica nuova cartella permanente è `Consegna`, con una sottocartella per
+gruppo. Durante il calcolo una cartella temporanea contiene gli abbinamenti
+e i report in preparazione. Viene rimossa a fine esecuzione o in caso di errore.
+Una consegna esistente è protetta. Per conservarne due usare
+`--destinazione NomeCartella`. Per aggiornare solo i PDF e CSV delle lacune
+dalla copertura già pubblicata usare `--solo-lacune`.

@@ -15,6 +15,7 @@ from core.documents import ocr as engine
 from core.documents.ocr import OcrError
 from core.documents.ocr_options import OcrOptions
 from core.documents.page_extraction import extract_document_pages
+from core.documents.page_extraction import ocr_reason
 from core.documents.workers import extract_and_write
 from core.pdf import extract_layout
 
@@ -25,6 +26,11 @@ TSV = (
     "5\t1\t1\t1\t1\t2\t400\t201\t70\t30\t85.5\t07:58\n"
     "5\t1\t1\t1\t1\t3\t800\t200\t70\t30\t60.0\t14:12\n"
 )
+
+
+def test_unmapped_font_requests_ocr_even_with_a_dense_native_layer():
+    text = "(cid:0)(cid:0)(cid:7)" * 100
+    assert ocr_reason(None, text, {}, OcrOptions(enabled=True), 0.72) == "unmapped_pdf_glyphs"
 
 
 def make_pdf(*kinds: str) -> bytes:
@@ -163,9 +169,30 @@ def test_disabled_ocr_retains_missing_text_layer_behavior(tmp_path):
 
 
 def test_empty_ocr_output_is_not_a_success(monkeypatch, fake_tesseract):
+    monkeypatch.setattr(engine, "raster_is_blank", lambda _: False)
     monkeypatch.setattr(engine, "_run_tesseract", lambda *_: TSV.splitlines()[0] + "\n")
     with pytest.raises(OcrError, match="ocr_empty_page"):
         extract(make_pdf("scan"))
+
+
+def test_empty_ocr_on_white_scan_is_blank_without_losing_native_page(monkeypatch, fake_tesseract):
+    monkeypatch.setattr(engine, "_run_tesseract", lambda *_: TSV.splitlines()[0] + "\n")
+    result = extract(make_pdf("native", "scan"))
+    assert result["pages"][1]["method"] == "blank"
+    assert result["pages"][1]["error"] is None
+    assert "08:00" in result["text"]
+
+
+def test_optional_header_timeout_preserves_recognized_body(monkeypatch, fake_tesseract):
+    monkeypatch.setattr(engine, "_attendance_rows", lambda _: 3)
+
+    def timeout(*_):
+        raise OcrError("ocr_timeout")
+
+    monkeypatch.setattr(engine, "recover_period_cell", timeout)
+    result = extract(make_pdf("scan"))
+    assert "07:58" in result["text"]
+    assert result["pages"][0]["error"] is None
 
 
 def test_tsv_keeps_literal_quotes_and_rejects_invalid_output():

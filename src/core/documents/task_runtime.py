@@ -51,7 +51,7 @@ def _expand(graph, job, options, root, signature, force):
     tasks.append(Task(
         key, "assemble", assemble_document,
         (doc, options, ranges, source_hash, signature, acquired.get("source_revision"),
-         document_signature(doc)),
+         document_signature(doc), str(root / "pages" / fingerprint(base))),
         dependencies=tuple(item[0] for item in ranges),
         identity=[base, document_signature(doc), acquired.get("source_revision")],
         allow_failed_dependencies=True, with_dependencies=True,

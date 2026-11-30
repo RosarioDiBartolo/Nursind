@@ -112,8 +112,24 @@ segmentation if needed. Rotated scans are not automatically deskewed/oriented.
 OCR TSV words are converted from image pixels to PDF points and grouped into the
 same canonical line structure used by the parsers. Native pages retain their
 original layout. Entirely empty PDF pages retain their page positions. Scanned
-pages producing no recognized words fail explicitly rather than being silently
-omitted (including image-only blank pages).
+pages producing no recognized words fail explicitly unless a conservative raster
+check also finds an empty interior (scanner edge shadows are ignored). Such blank
+scans retain their page number and `blank` method without an extraction error.
+
+For OCR attendance pages with at least three recognized day rows (or six explicit
+E/U punches when weekday labels are damaged) and no textual
+month/year in the upper header, the extractor also reads isolated text bands in
+the upper-right period cell. Only an unambiguous printed month and four-digit
+year are merged into the canonical layout, using the original PDF coordinates.
+Unresolved cell lines are retried inside the table borders to avoid recognizing
+vertical rules as characters attached to the year.
+Daily punches are preserved; no date is inferred from neighboring pages or print
+timestamps. This is a fallback for the default PSM 6 table segmentation.
+
+Atomic publication retries access-denied errors six times with bounded backoff.
+If an entire range still fails, assembly validates and retains independently
+saved pages from the directory bound to the source hash and extraction signature.
+Missing or corrupt checkpoints remain explicit page errors.
 
 Artifacts retain schema `text_layout_v1`, with additive extraction metadata:
 
@@ -168,6 +184,20 @@ In `mapping/events/`, `files.csv` riporta lo stato di ogni file, `file_employees
 Un codice fiscale o una matricola con azienda riconosciuta permette di unire file distinti. Con il solo nome il gruppo ha ambito documento. Per confermare un collegamento tra file passare `--identities abbinamenti.csv` con colonne `file_id,employee,employee_id` allo step `group_by_employee`.
 
 ### Ripresa selettiva dei conteggi del Blocco 1
+
+Per aggiornare esclusivamente `lacune_file.csv` e `lacune_file.pdf` nelle
+consegne esistenti, senza estrazione, OCR, filtro o conteggi:
+
+```powershell
+.\.venv\Scripts\python.exe src\scripts\crea_consegna.py --solo-lacune
+```
+
+La modalità legge `Consegna/<gruppo>/copertura_file.csv`, mantenendo gli altri
+output invariati. Le lacune comprendono file senza eventi ed errori di parsing
+o estrazione, anche parziali. Timbrature senza coppia e filtri di mezzanotte
+restano diagnostici nella copertura e non costituiscono da soli una lacuna.
+La copertura salvata rappresenta la consegna: questa modalità non aggiorna
+la copertura da eventuali elaborazioni successive dei lotti.
 
 `src/scripts/ricalcola_lacune.py` legge i rami da `Consegna/<gruppo>/copertura_cartelle.csv`.
 La modalita ordinaria riusa gli eventi filtrati. Se manca il CSV degli eventi, lo

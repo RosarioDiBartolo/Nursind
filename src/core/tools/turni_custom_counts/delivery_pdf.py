@@ -12,21 +12,19 @@ from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, 
 
 LABELS = {
     "dipendente": "Dipendente", "lotto": "Lotto", "anno": "Anno",
-    "M": "M", "P": "P", "N": "N", "MF": "MF", "totale": "Totale",
+    "M": "M", "P": "P", "N": "N", "MF": "MF", "festivi": "Festivi", "totale": "Totale",
     "coppie_durata_positiva": "Turni", "di_cui_oltre_6_ore": "Di cui oltre 6 ore",
 }
 
 
-def export_counts_pdf(folder: Path, status: str) -> Path:
+def export_counts_pdf(folder: Path, status: str, *, question: str | None = None) -> Path:
     with (folder / "conteggi.csv").open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         fields = reader.fieldnames or []
         if not {"dipendente", "anno"}.issubset(fields) or set(fields) - LABELS.keys():
             raise ValueError(f"Colonne conteggi non riconosciute: {fields}")
         rows = list(reader)
-    if not rows:
-        raise ValueError("Il CSV dei conteggi è vuoto.")
-    question = next(line for line in (folder / "QUESITO.md").read_text(
+    question = question or next(line for line in (folder / "QUESITO.md").read_text(
         encoding="utf-8-sig", errors="replace").splitlines() if line.strip().endswith("?"))
     styles = getSampleStyleSheet()
     cell = ParagraphStyle("Nome", fontName="Helvetica", fontSize=8, leading=10)
@@ -50,7 +48,7 @@ def export_counts_pdf(folder: Path, status: str) -> Path:
     story = [Paragraph(escape(folder.name), styles["Title"]),
              Paragraph(escape(question), styles["Heading3"]),
              Paragraph(escape(status), styles["BodyText"])]
-    legend = {"M": "M = mattina", "P": "P = pomeriggio", "N": "N = notte",
+    legend = {"festivi": "Festivi = turni domenicali o festivi gia inclusi nel totale", "M": "M = mattina", "P": "P = pomeriggio", "N": "N = notte",
               "MF": "MF = mattine di domenica o festivo infrasettimanale"}
     if any(key in fields for key in legend):
         story.append(Paragraph(" · ".join(value for key, value in legend.items() if key in fields),

@@ -19,6 +19,7 @@ pipeline.json
 data/*
 runs/*
 /output/
+/artifacts/
 old_output
 # Distribution / packaging
 .Python
