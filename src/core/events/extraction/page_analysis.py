@@ -510,7 +510,11 @@ def parse_document_pages(
         unresolved = [f"{row.line.line_id}: {row.unresolved_reason}" for row in page_rows_input
                       if row.unresolved_reason]
         if unresolved:
-            decision_reason = "unresolved_movements"
+            # Keep usable events, but never advertise a partial movement page as complete.
+            pages_error_total += int(not str(decision).startswith("error_"))
+            if not str(decision).startswith("error_"):
+                decision = "error_unresolved_movements"
+                decision_reason = "unresolved_movements"
 
         if decision == "skipped_non_event":
             pages_skipped_non_event_total += 1

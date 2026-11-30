@@ -21,21 +21,56 @@ def _page_rows(lines):
     words = [(line, i, w) for line in lines for i, w in enumerate(line.words)]
     dates = [w for _, _, w in words if "/" in w["text"] and any(c.isdigit() for c in w["text"])]
     clocks = [(line, i, w) for line, i, w in words if parse_time(w["text"])]
-    directions = [(line, w) for line, _, w in words if _kind(w["text"])]
+    directions = []
+    for line, _, word in words:
+        kind = _kind(word["text"])
+        if not kind:
+            continue
+        duplicate = next(
+            (
+                i
+                for i, (_, prior) in enumerate(directions)
+                if _kind(prior["text"]) == kind
+                and all(abs(prior[key] - word[key]) <= 1 for key in ("x0", "y0", "x1", "y1"))
+            ),
+            None,
+        )
+        if duplicate is None:
+            directions.append((line, word))
+        elif word.get("movement_recovery"):
+            directions[duplicate] = (line, word)
     used = set()
     previous_date = previous_y = None
     for line, index, clock in sorted(clocks, key=lambda item: item[2]["y0"]):
         x, y = clock["x0"], clock["y0"]
         height = max(1, clock["y1"] - y)
-        near_dates = [d for d in dates if x - 18 * height < d["x0"] and d["x1"] < x
-                      and -1.8 * height < d["y0"] - y < height]
-        candidates = [w for _, w in directions if -height < w["x0"] - x < 4 * height
-                      and .35 * height < w["y0"] - y < 2.7 * height]
-        if len(candidates) == 1:
+        near_dates = [
+            d
+            for d in dates
+            if x - 18 * height < d["x0"] and d["x1"] < x and -1.8 * height < d["y0"] - y < height
+        ]
+        inline = [
+            w
+            for _, w in directions
+            if 0 <= w["x0"] - clock["x1"] < 10 * height
+            and abs((w["y0"] + w["y1"] - y - clock["y1"]) / 2) < 0.65 * height
+        ]
+        stacked = [
+            w
+            for _, w in directions
+            if -4 * height < w["x0"] - x < 4 * height
+            and 0.35 * height < w["y0"] - y < 2.7 * height
+        ]
+        candidates = inline or stacked
+        if len(candidates) == 1 and not inline:
             direction = candidates[0]
-            competing = [w for _, _, w in clocks if w is not clock and
-                         abs(w["x0"] - x) < 3 * height and
-                         .35 * height < direction["y0"] - w["y0"] < 2.7 * height]
+            competing = [
+                w
+                for _, _, w in clocks
+                if w is not clock
+                and abs(w["x0"] - x) < 3 * height
+                and 0.35 * height < direction["y0"] - w["y0"] < 2.7 * height
+            ]
             if competing:
                 candidates = []
         day = None
@@ -64,11 +99,22 @@ def _page_rows(lines):
             continue
         direction = candidates[0]
         dow = calendar_dow(day)
-        event = ParsedEvent(line, day.day, dow, _kind(direction["text"]), parse_time(clock["text"])[0],
-                            f'{day:%d/%m/%Y} {clock["text"]} {direction["text"]}', "orologio:ora_verso",
-                            source_origin="layout_column", source_word_start=index, source_word_end=index,
-                            source_bbox_x0=x, source_bbox_y0=y, source_bbox_x1=clock["x1"],
-                            source_bbox_y1=clock["y1"])
+        event = ParsedEvent(
+            line,
+            day.day,
+            dow,
+            _kind(direction["text"]),
+            parse_time(clock["text"])[0],
+            f"{day:%d/%m/%Y} {clock['text']} {direction['text']}",
+            "orologio:ora_verso",
+            source_origin="layout_column",
+            source_word_start=index,
+            source_word_end=index,
+            source_bbox_x0=x,
+            source_bbox_y0=y,
+            source_bbox_x1=clock["x1"],
+            source_bbox_y1=clock["y1"],
+        )
         yield ParsedRow(day.day, dow, line, (event,), day)
     for line, word in directions:
         if word["word_index"] not in used:

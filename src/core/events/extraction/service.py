@@ -154,7 +154,9 @@ def process_many_text_rows(
                     "code": page["decision"],
                     "source_doc_json": page["source_doc_json"],
                     "page_no": page["page_no"],
-                    "message": page["decision_reason"],
+                    "message": page.get("parse_error") or page["decision_reason"],
+                    "source_file_id": page.get("source_file_id"),
+                    "source_file_name": page.get("source_file_name"),
                     **({"undated_events": undated[page["page_no"]]} if page["page_no"] in undated else {}),
                 })
 

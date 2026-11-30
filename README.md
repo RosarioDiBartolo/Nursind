@@ -125,44 +125,14 @@ src/
     events/      Event parsing and midnight cleanup
     shifts/      Pairing, enrichment, and aggregation
     tools/       Optional audits and exports
-  notebooks/     Interactive wrappers over the same core services
 ```
 
-Business logic belongs in `src/core`. Scripts and notebooks must remain thin.
+Business logic belongs in `src/core`. Scripts must remain thin.
 
 Optional utilities live under `src/scripts/tools/`.
 
 For monthly PDF reports comparing complete post-filter shifts with explicit
 theoretical schedules, see [shift deviation export](docs/deviation_export.md).
-
-## Notebooks
-
-The notebooks in `src/notebooks/` are interactive interfaces over the same
-configuration, paths, and core services used by the scripts:
-
-```text
-scan.ipynb
-extract_documents.ipynb
-extract_events.ipynb
-filter_midnight.ipynb
-pair_events.ipynb
-enrich_shifts.ipynb
-summarize_shifts.ipynb
-run_pipeline.ipynb
-```
-
-Each stage notebook has the same layout:
-
-1. Load `pipeline.json` and show the resolved pipeline context.
-2. Expose a small set of temporary run controls.
-3. Preview required inputs.
-4. Build and display the core options.
-5. Run the production core service.
-6. Preview reports and generated artifacts.
-
-`run_pipeline.ipynb` keeps every stage in a separate cell and provides
-`RUN_*` switches, so an interrupted pipeline can resume from existing
-artifacts.
 
 ## Parser guide
 

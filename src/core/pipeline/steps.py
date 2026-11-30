@@ -66,6 +66,8 @@ def build_extract_documents_options(
         reprocess_excluded=bool(settings.get("reprocess_excluded", False)),
         min_normal_score=float(settings.get("min_normal_score", 0.72)),
         min_score_delta=float(settings.get("min_score_delta", 0.08)),
+        file_ids=tuple(settings.get("file_ids", ())),
+        preserve_existing_on_failure=bool(settings.get("preserve_existing_on_failure", False)),
         verbose=verbose,
     )
 

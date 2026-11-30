@@ -49,10 +49,6 @@ shared layout owner. `base_output_dir` now selects the exact artifact root,
 relative to the configuration directory when not absolute; no pipeline name is
 appended and configuration loading does not query Drive.
 
-`notebooks.interface` contains display-only helpers for bounded CSV previews,
-artifact tables, and report summaries. It must not contain pipeline behavior;
-reusable processing logic still belongs in `core`.
-
 Document OCR shares the following implementation (discovery searches completed;
 existing native quality scoring and PDF line grouping reused):
 
@@ -120,3 +116,13 @@ printed period recovery; it reuses month vocabulary and canonical line grouping.
 `core.drive.fs_utils.atomic_output` owns bounded access-denied publication retries.
 `core.documents.task_workers` reuses validated individual page checkpoints when a
 range manifest fails, without introducing a second extraction implementation.
+
+## Supervisione dei lotti
+
+Discovery eseguita su checkpoint, resume, audit, runner e parser esistenti.
+`core.pipeline.supervisor` riusa il runner ordinario, `consegna.resume_plan` per
+audit/firme degli artefatti, il lock del task store e la selezione file_ids del
+motore documenti. `supervisor_checks` contiene i controlli di qualità; il CLI
+resta sottile. Vedere [supervisione](pipeline_supervision.md).
+I movimenti non risolti sono segnalati da page_analysis come errori pagina,
+riusando la diagnostica e gli issue del servizio di estrazione eventi.

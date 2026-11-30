@@ -72,3 +72,11 @@ After a parser correction, reuse canonical JSON documents:
 ```powershell
 .\.venv\Scripts\python.exe src\scripts\run_pipeline.py --from extract_events --through summarize_shifts
 ```
+
+
+## Clock movement alignment
+
+For `orologio_presenza`, a direction printed below the time field may align
+with the `ora:` label to the left of the numeric time. The same bounded
+horizontal tolerance applies on either side. Multiple matching directions or
+competing clocks remain unresolved; the parser does not infer a direction.

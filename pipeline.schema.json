@@ -156,7 +156,9 @@
                   "type": "integer",
                   "default": 6,
                   "minimum": 1,
-                  "not": {"const": 2},
+                  "not": {
+                    "const": 2
+                  },
                   "maximum": 13
                 },
                 "timeout_seconds": {
@@ -205,6 +207,20 @@
               "type": "integer",
               "minimum": 1,
               "default": 32
+            },
+            "file_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "description": "Explicit source IDs to retry, preserving unselected documents."
+            },
+            "preserve_existing_on_failure": {
+              "type": "boolean",
+              "default": false,
+              "description": "Retain a previous canonical document if a selected retry fails."
             }
           },
           "additionalProperties": false
