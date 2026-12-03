@@ -10,7 +10,7 @@ from core.tools.parser_catalog.cases import ROOT
 
 EXTRACTION = "core.events.extraction"
 PARSERS = {"cartellino_classic", "cartellino_ocr", "cartellino_unico", "situazione_mensile",
-           "timbrature_web", "workflow_monthly", "common", "router"}
+           "timbrature_web", "workflow_monthly", "orologio_presenza", "generic_attendance", "common", "router"}
 
 
 class Sources:
