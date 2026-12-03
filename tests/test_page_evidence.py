@@ -41,3 +41,11 @@ def test_administrative_document_and_unreadable_page():
     assert validate_page(evidence, [], [], "skipped_non_event", True)["quality_state"] == "EXTRACTION_ERROR"
     evidence = analyze_page({}, "")
     assert validate_page(evidence, [], [], "skipped_non_event")["review_required"]
+
+
+def test_daily_row_with_weekday_joined_to_shift_code():
+    raw = "17 Lu!B15! 8,00 15,12 ! 7,12! 7,12! 7,12! ! !"
+    line = dict(line_id="p1_l27", text=raw, x0=11.6, y0=301.395, x1=437.552, y1=312.195)
+    evidence = analyze_page(dict(lines=[line]), raw)
+    assert [row["line_id"] for row in evidence["rows"]] == ["p1_l27"]
+    assert evidence["punches"] == []

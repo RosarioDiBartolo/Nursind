@@ -281,6 +281,10 @@ def parse_day_header(line: str) -> tuple[int, str] | None:
         dow = to_dow(match.group("dow"))
         if dow in VALID_DOW:
             return day, dow
+    # Printed cell dividers can join a weekday to the next alphanumeric code.
+    divided = re.match(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)[!|]", norm)
+    if divided:
+        return int(divided[1]), divided[2].upper()
     return _parse_alt_day_header(line)
 
 
