@@ -348,6 +348,8 @@ def parse_document_pages(
 
     page_texts = resolve_page_texts(document)
     layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
+    extraction_metadata = {normalize_page_no(p.get("page_no")): p
+                           for p in document.get("extraction", {}).get("pages", [])}
     extraction_errors = {
         int(item["page_no"]): str(item["error"])
         for item in document.get("extraction", {}).get("page_errors", [])
@@ -379,7 +381,8 @@ def parse_document_pages(
         if not page_text and page_no == 1:
             page_text = document_text(document)
 
-        evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors)
+        evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors,
+                                extraction_metadata.get(page_no))
         if not page_rows_input and page_no not in extraction_errors:
             parser, recovered_rows = recover_unparsed_page(
                 document, layouts.get(page_no, {}), page_text, evidence, primary_parser)
