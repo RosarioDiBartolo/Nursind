@@ -7,7 +7,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   tables:['Tabelle','#9333ea'], cells:['Celle','#0891b2'],
   events:['Eventi CSV','#16a34a'], trace:['Trace parser','#0284c7'],
-  labels:['Label e righe candidate','#db2777'], candidates:['Evidenze irrisolte','#dc2626']};
+  labels:['Label e righe candidate','#db2777'], columns:['Intestazioni colonne','#ea580c'], candidates:['Evidenze irrisolte','#dc2626']};
 const url = (endpoint, params={}) => '/api/'+endpoint+'?'+new URLSearchParams(params);
 async function get(endpoint, params) {
   const response = await fetch(url(endpoint, params));
@@ -104,7 +104,7 @@ function App() {
       </div>}</div>
     </section><aside className="right">
       <label>Livelli</label>{Object.entries(layers).map(([k,[name,color]])=>{
-        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['trace','labels','candidates'].includes(k)?!data.trace_available:false);
+        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
         return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
