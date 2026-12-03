@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from core.drive.text_extraction_csv import (
     find_text_extraction_csvs,
     read_text_extraction_rows,
 )
+from core.drive.fs_utils import atomic_output
 from core.reporting import build_stage_report, compact_stage_report, write_json_report
 
 from .options import (
@@ -197,6 +199,26 @@ def process_many_text_rows(
     out_pages_csv = Path(output_dir) / (pages_name.strip() or DEFAULT_PAGES_NAME)
     write_rows_csv(rows=all_event_rows, out_csv=out_events_csv, columns=EVENT_COLUMNS)
     write_rows_csv(rows=all_page_rows, out_csv=out_pages_csv, columns=PAGE_COLUMNS)
+    evidence_path = out_pages_csv.parent / "page_evidence.jsonl"
+    review_path = out_pages_csv.parent / "review_queue.csv"
+    unresolved_path = out_pages_csv.parent / "unresolved_evidence.csv"
+    unresolved = []
+    review = [page for page in all_page_rows if page.get("review_required")]
+    with atomic_output(evidence_path, encoding="utf-8", newline="") as stream:
+        for page in all_page_rows:
+            evidence = page.get("_evidence", {})
+            stream.write(json.dumps({"page_ref": page["page_ref"], **evidence}, ensure_ascii=False) + "\n")
+            for candidate in evidence.get("punches", []) + evidence.get("uncertain", []):
+                if candidate.get("status") != "matched":
+                    unresolved.append({"page_ref": page["page_ref"], "source_file_id": page.get("source_file_id"),
+                                       "page_no": page["page_no"], **candidate,
+                                       "bbox": json.dumps(candidate.get("bbox"))})
+    write_rows_csv(rows=review, out_csv=review_path, columns=PAGE_COLUMNS)
+    write_rows_csv(rows=unresolved, out_csv=unresolved_path, columns=[
+        "page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
+        "text", "time", "direction", "bbox", "status"])
+    stats["review_pages"] = len(review)
+    stats["non_attendance_pages"] = sum(p.get("quality_state") == "NON_ATTENDANCE" for p in all_page_rows)
 
     return build_stage_report(
         stage="extract_events_from_documents",
@@ -212,6 +234,9 @@ def process_many_text_rows(
         outputs={
             "events_csv": str(out_events_csv.resolve()),
             "pages_csv": str(out_pages_csv.resolve()),
+            "page_evidence": str(evidence_path.resolve()),
+            "review_queue": str(review_path.resolve()),
+            "unresolved_evidence": str(unresolved_path.resolve()),
         },
         stats=stats,
         row_totals={
