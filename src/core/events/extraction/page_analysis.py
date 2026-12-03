@@ -444,6 +444,8 @@ def parse_document_pages(
         rows_without_events = 0
         events_extracted = 0
         candidate_events = 0
+        invalid_events = 0
+        undated_events = []
         date_mismatches = 0
         events_dropped_missing_year_month = 0
 
@@ -468,6 +470,12 @@ def parse_document_pages(
                     continue
 
                 emitted_for_row = 0
+                if not parsed_row.printed_date and not has_page_year_month:
+                    undated_events.extend(
+                        {"line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no,
+                         "day": parsed_row.day, "kind": event.event_kind, "time": event.event_time_hhmm}
+                        for event in row_events
+                    )
                 row_day = (
                     _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
                     if page_year is not None and page_month is not None else None
@@ -495,6 +503,7 @@ def parse_document_pages(
                             event=event,
                         )
                         if event_row is None:
+                            invalid_events += 1
                             continue
                         emitted_for_row += 1
                         event_rows.append(event_row)
@@ -505,13 +514,13 @@ def parse_document_pages(
                 else:
                     rows_without_events += 1
 
-            if candidate_events > 0 and not dated_periods and (page_year is None or page_month is None):
+            if undated_events:
                 decision = "error_missing_year_month"
                 decision_reason = "missing_page_year_month"
                 relevant_for_coverage = True
                 pages_relevant_total += 1
                 pages_error_total += 1
-                events_dropped_missing_year_month = candidate_events
+                events_dropped_missing_year_month = len(undated_events)
                 events_dropped_missing_year_month_total += events_dropped_missing_year_month
                 pages_missing_year_month.append(
                     {
@@ -522,22 +531,11 @@ def parse_document_pages(
                         "source_file_link": source_context.get("source_file_link"),
                         "page_no": page_no,
                         "rows_considered": rows_considered,
-                        "candidate_events": candidate_events,
-                        "undated_events": [
-                            {"line_id": row.line.line_id, "line_no": row.line.line_no,
-                             "day": row.day, "kind": event.event_kind, "time": event.event_time_hhmm}
-                            for row in page_rows_input for event in row.events
-                        ],
+                        "candidate_events": len(undated_events),
+                        "undated_events": undated_events,
                         "header_preview": header_preview(page_text) if page_text else None,
                     }
                 )
-                if events_extracted > 0:
-                    event_rows = [
-                        row for row in event_rows if int(row.get("source_page_no") or -1) != page_no
-                    ]
-                    events_extracted = 0
-                rows_with_events = 0
-                rows_without_events = rows_considered
             else:
                 decision = "parsed"
                 decision_reason = "parsed"
@@ -545,10 +543,15 @@ def parse_document_pages(
                 if relevant_for_coverage:
                     pages_relevant_total += 1
 
+        if invalid_events and not str(decision).startswith("error_"):
+            decision = "error_invalid_event"
+            decision_reason = f"{invalid_events} events rejected: invalid date or time"
+            pages_error_total += 1
+
         if date_mismatches:
             decision = "error_day_weekday_mismatch"
             decision_reason = f"{date_mismatches} events rejected: day/weekday mismatch"
-            pages_error_total += 1
+            pages_error_total += int(not undated_events and not invalid_events)
 
         unresolved = [f"{row.line.line_id}: {row.unresolved_reason}" for row in page_rows_input
                       if row.unresolved_reason]

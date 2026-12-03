@@ -167,12 +167,14 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         state = "NON_ATTENDANCE"
     elif missing or evidence["uncertain"] or matched_rows < len(evidence["rows"]):
         state = "PARTIAL" if events else "UNRECOGNIZED"
-    elif events and candidates and len(used) == len(events):
+    elif events and candidates and len(used) == len(events) and dated == len(events):
         state = "COMPLETE"
     elif not events and evidence["has_absence"] and evidence["rows"] and matched_rows == len(evidence["rows"]):
         state = "EMPTY_VALID"
     else:
         state = "PARTIAL" if events else "UNRECOGNIZED"
+    if dated < len(used):
+        reasons.append("missing_event_timestamp")
     if missing:
         reasons.append("unmatched_punch_candidates")
     if evidence["uncertain"]:

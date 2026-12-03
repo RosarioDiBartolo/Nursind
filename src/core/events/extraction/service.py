@@ -222,7 +222,7 @@ def process_many_text_rows(
 
     return build_stage_report(
         stage="extract_events_from_documents",
-        status="warning" if issues else "ok",
+        status="warning" if issues or review else "ok",
         inputs={
             "input_mode": "employee_manifest_csv",
             "input_dir": os.path.abspath(input_dir) if input_dir else None,

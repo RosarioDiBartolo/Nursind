@@ -174,8 +174,8 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     source = MapIndex.load_index(index_path, strict=True)
     existing_included = MapIndex.load_index(included_path, strict=False)
     existing_excluded = MapIndex.load_index(excluded_path, strict=False)
-    included_map: dict[str, IndexFile] = dict(existing_included.files)
-    excluded_map: dict[str, IndexFile] = dict(existing_excluded.files)
+    included_map: dict[str, IndexFile] = {key: value for key, value in existing_included.files.items() if key in source.files}
+    excluded_map: dict[str, IndexFile] = {key: value for key, value in existing_excluded.files.items() if key in source.files}
     text_rows_by_file_id = {
         file_id: row
         for file_id, row in load_text_extraction_rows(options.out).items()

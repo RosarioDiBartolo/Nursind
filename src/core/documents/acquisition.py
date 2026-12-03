@@ -59,6 +59,12 @@ class DiskAcquisition:
                 with atomic_output(destination, "w+b") as handle:
                     download_into(drive, file_id, handle, stop_event=self.stop_event)
                 digest = file_digest(destination)
+                current = drive.files().get(fileId=file_id, supportsAllDrives=True,
+                    fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=3)
+                if current != revision:
+                    destination.unlink(missing_ok=True)
+                    stamp.unlink(missing_ok=True)
+                    raise RuntimeError("Remote source changed during acquisition; retry the document")
                 write_json(str(stamp), {"sha256": digest})
             self._remote[file_id] = destination
             return destination
