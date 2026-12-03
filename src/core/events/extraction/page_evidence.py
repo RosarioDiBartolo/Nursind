@@ -32,7 +32,7 @@ def analyze_page(layout, text, extraction_error=False):
     columns = ()
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
     admin = bool(ADMIN.search(normalize_text(text)))
-    has_absence = False
+    absence_rows = 0
     for line in lines:
         raw = str(line.get("text") or "")
         lid = line.get("line_id")
@@ -47,7 +47,7 @@ def analyze_page(layout, text, extraction_error=False):
         daily = bool(parse_day_header(raw) or DAY.match(raw) or DATE.match(raw))
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
-            has_absence |= bool(ABSENCE.search(normalize_text(raw)))
+            absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
         for i, word in enumerate(lw):
             token = str(word.get("text") or "")
             parsed = parse_time(token)
@@ -82,7 +82,7 @@ def analyze_page(layout, text, extraction_error=False):
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
-                uncertain=uncertain, labels=labels, has_absence=has_absence)
+                uncertain=uncertain, labels=labels, has_absence=bool(rows) and absence_rows == len(rows))
 
 def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False):
     parsed_ids = {row.line.line_id for row in parsed_rows if row.line.line_id}
@@ -109,6 +109,8 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
                 candidate["event_id"] = event.get("event_id")
                 break
     missing = sum(p["status"] != "matched" for p in candidates)
+    direction_resolved = sum(bool(p.get("direction")) for p in candidates)
+    dated = sum(bool(events[i].get("event_ts")) for i in used)
     reasons = []
     if extraction_error:
         state = "EXTRACTION_ERROR"
@@ -138,6 +140,8 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
                 row_coverage=ratio(matched_rows, len(evidence["rows"])),
                 punch_coverage=ratio(len(used), len(candidates)),
                 event_support=ratio(len(used), len(events)),
+                direction_coverage=ratio(direction_resolved, len(candidates) + len(evidence["uncertain"])),
+                date_coverage=ratio(dated, len(candidates)),
                 candidate_punches=len(candidates), unmatched_punches=missing,
                 uncertain_signals=len(evidence["uncertain"]),
                 quality_reasons=";".join(reasons))
