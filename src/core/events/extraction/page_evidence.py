@@ -6,9 +6,10 @@ automatically a punch: explicit E/U or a detected punch column is required.
 from __future__ import annotations
 
 import re
-from core.parsing import parse_day_header, normalize_text
+from core.parsing import parse_day_header, normalize_text, extract_events
 from .parsers.punch_columns import ocr_columns, parse_time
 from .models import DocumentLine
+from .parsers.common import explicit_events_for_line
 from .table_geometry import infer_punch_grid
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
@@ -56,17 +57,30 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           direction="U" if i % 2 else "E", center=center,
                                           line_id=lid, bbox=bbox(nearest)))
         daily = bool(parse_day_header(raw) or DAY.match(raw) or DATE.match(raw))
+        explicit_by_word = {}
+        # Shared lexical E/U recognition is independent of document routing and
+        # row acceptance. It also handles compact E0650 and attached markers.
+        for event in explicit_events_for_line(view, day=1, dow=""):
+            index = event.source_word_end
+            if index is None or index >= len(lw):
+                uncertain.append(dict(kind="explicit_signal", line_id=lid, text=event.event_raw,
+                                      bbox=bbox(line)))
+                continue
+            explicit_by_word[index] = (event.event_kind, event.event_time_hhmm)
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
             absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
         for i, word in enumerate(lw):
             token = str(word.get("text") or "")
             parsed = parse_time(token)
-            if not parsed:
+            if not parsed and i not in explicit_by_word:
                 continue
             clock_signals += 1
             kind = None
-            if i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
+            if i in explicit_by_word:
+                kind, clock = explicit_by_word[i]
+                parsed = (clock, 0)
+            if kind is None and i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
                 kind = str(lw[i-1]["text"]).upper()
             box = bbox(word)
             if kind is None and columns and daily and box:
@@ -92,7 +106,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     prose = native and prose_lines >= 5 and len(text.split()) >= 80 and not clock_signals
     if extraction_error or not text.strip():
         relevance = "unknown"
-    elif attendance or columns or punches or len(rows) >= 3 or EXPLICIT.search(text):
+    elif attendance or columns or punches or len(rows) >= 3 or EXPLICIT.search(text) or extract_events(text):
         relevance = "attendance"
     elif (admin or prose) and not rows and not uncertain and not layout.get("tables") and not clock_signals and len(text.split()) >= 20:
         relevance = "non_attendance"
