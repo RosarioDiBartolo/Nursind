@@ -20,6 +20,7 @@ from core.events.extraction.workflow_header import workflow_year_month, is_workf
 
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
+from .page_evidence import analyze_page, validate_page
 from .parsers import resolve_parser
 from .parsers.common import document_text, get_layout_pages
 
@@ -345,6 +346,11 @@ def parse_document_pages(
         rows_by_page[normalize_page_no(row.line.page_no)].append(row)
 
     page_texts = resolve_page_texts(document)
+    layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
+    extraction_errors = {
+        int(item["page_no"]): str(item["error"])
+        for item in document.get("extraction", {}).get("page_errors", [])
+    }
     page_numbers = resolve_page_numbers(
         document=document,
         page_texts=page_texts,
@@ -362,6 +368,7 @@ def parse_document_pages(
     pages_error_total = 0
 
     for page_no in page_numbers:
+        event_start = len(event_rows)
         page_rows_input = rows_by_page.get(page_no, [])
         rows_considered = len(page_rows_input)
         page_text = page_texts.get(page_no, "")
@@ -544,6 +551,16 @@ def parse_document_pages(
                     }
                 )
 
+        evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors)
+        quality = validate_page(evidence, page_rows_input, event_rows[event_start:],
+                                decision, page_no in extraction_errors)
+        if decision == "skipped_non_event" and evidence["relevance"] == "attendance":
+            decision = "error_unrecognized_page"
+            decision_reason = "attendance_evidence_without_parsed_rows"
+            relevant_for_coverage = True
+            pages_skipped_non_event_total -= 1
+            pages_relevant_total += 1
+            pages_error_total += 1
         page_rows.append(
             {
                 "page_ref": f"{source_context['source_doc_json']}#p{page_no}",
@@ -570,6 +587,8 @@ def parse_document_pages(
                 "coverage_ratio_page": coverage_ratio_page,
                 "header_preview": header_preview(page_text) if page_text else None,
                 "parse_error": " | ".join(unresolved) or None,
+                **quality,
+                "_evidence": evidence,
             }
         )
 
@@ -584,6 +603,8 @@ def parse_document_pages(
                         decision_reason=extraction_errors[page["page_no"]],
                         parse_error=extraction_errors[page["page_no"]])
     result["extraction_completeness"] = "partial" if extraction_errors else "complete"
+    result["review_pages"] = sum(bool(page["review_required"]) for page in page_rows)
+    result["document_non_attendance"] = bool(page_rows) and all(page["quality_state"] == "NON_ATTENDANCE" for page in page_rows)
     result["status"] = "ok"
     result["error"] = None
     result["error_code"] = None
