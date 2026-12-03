@@ -22,7 +22,7 @@ from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
 from .parsers import resolve_parser
-from .parsers.router import recover_unparsed_page
+from .parsers.router import recover_unparsed_page, page_document
 from .parsers.common import document_text, get_layout_pages
 
 LOW_COVERAGE_RATIO = 0.6
@@ -341,7 +341,13 @@ def parse_document_pages(
 
     document = decode_bologna_layout(document)
     primary_parser = resolve_parser(document)
-    deduped_rows = dedupe_rows(primary_parser.parse_document(document))
+    primary_error = None
+    try:
+        deduped_rows = dedupe_rows(primary_parser.parse_document(document))
+    except Exception as exc:
+        # A document-level parser failure must not discard all valid pages.
+        primary_error = f"{type(exc).__name__}: {exc}"
+        deduped_rows = ()
     rows_by_page: dict[int, list[ParsedRow]] = defaultdict(list)
     for row in deduped_rows:
         rows_by_page[normalize_page_no(row.line.page_no)].append(row)
@@ -381,6 +387,22 @@ def parse_document_pages(
         if not page_text and page_no == 1:
             page_text = document_text(document)
 
+        page_parser_error = None
+        if primary_error and page_no not in extraction_errors:
+            try:
+                layout = layouts.get(page_no)
+                if not layout:
+                    raise ValueError("No page layout available for isolated retry")
+                page_rows_input = list(dedupe_rows(primary_parser.parse_document(
+                    page_document(document, layout, page_text))))
+                if any(row.line.page_no != page_no for row in page_rows_input):
+                    raise ValueError("Isolated retry returned rows outside source page")
+                rows_considered = len(page_rows_input)
+            except Exception as exc:
+                page_parser_error = f"{type(exc).__name__}: {exc}"
+                page_rows_input = []
+                rows_considered = 0
+
         evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors,
                                 extraction_metadata.get(page_no))
         if not page_rows_input and page_no not in extraction_errors:
@@ -389,6 +411,7 @@ def parse_document_pages(
             if recovered_rows:
                 page_rows_input = list(dedupe_rows(recovered_rows))
                 rows_considered = len(page_rows_input)
+                page_parser_error = None
 
         page_year, page_month, year_month_source = resolve_page_year_month(
             page_text=page_text,
@@ -574,6 +597,14 @@ def parse_document_pages(
                                                 event.source_bbox_x1, event.source_bbox_y1)) else None)}
             for row in page_rows_input for event in row.events]
         evidence["parser_id"] = parser.parser_id
+        if page_parser_error:
+            if decision == "skipped_non_event":
+                pages_skipped_non_event_total -= 1
+            if not str(decision).startswith("error_"):
+                pages_error_total += 1
+            decision = "error_parser_exception"
+            decision_reason = page_parser_error
+            unresolved.append(page_parser_error)
         quality = validate_page(evidence, page_rows_input, event_rows[event_start:],
                                 decision, page_no in extraction_errors)
         if decision == "skipped_non_event" and evidence["relevance"] == "attendance":
@@ -625,6 +656,7 @@ def parse_document_pages(
                         decision_reason=extraction_errors[page["page_no"]],
                         parse_error=extraction_errors[page["page_no"]])
     result["extraction_completeness"] = "partial" if extraction_errors else "complete"
+    result["primary_parser_error"] = primary_error
     result["review_pages"] = sum(bool(page["review_required"]) for page in page_rows)
     result["document_non_attendance"] = bool(page_rows) and all(page["quality_state"] == "NON_ATTENDANCE" for page in page_rows)
     result["status"] = "ok"
