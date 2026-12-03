@@ -133,6 +133,10 @@ class Catalog:
             add("tables", "Tabella", box(table), table, "layout")
             for cell in table.get("cells", []):
                 add("cells", cell.get("text", ""), box(cell), cell, "layout")
+        for table in trace.get("inferred_tables", []):
+            add("inferred_tables", "Regione tabellare stimata", table.get("bbox"), table, table["origin"])
+            for cell in table.get("cells", []):
+                add("inferred_cells", f"{cell['direction']} {cell['slot']}", cell.get("bbox"), cell, cell["origin"])
         unlocated = []
         for event in events:
             line = by_line.get(event.get("source_line_id"), {})
@@ -159,7 +163,7 @@ class Catalog:
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
                     overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
-                    tables_available=bool(page.get("tables")))
+                    tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
 def serve(catalog, port):
     class Handler(BaseHTTPRequestHandler):
