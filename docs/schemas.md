@@ -196,3 +196,9 @@ OCR extraction extensions retain `text_layout_v1`. `selected_mode` also supports
 reason, quality scores and optional OCR confidence; `extraction.ocr_pages` counts
 OCR pages. OCR words add `confidence` while keeping existing PDF-point coordinates
 and line identifiers. See [ingestion.md](ingestion.md) for configuration and limits.
+
+## Independent page evidence (experimental)
+
+See [page inspector](../tools/page-inspector/README.md) for additional pages.csv
+columns, page_evidence.jsonl, review_queue.csv and unresolved_evidence.csv.
+These are evidence estimates, not ground-truth accuracy measurements.
