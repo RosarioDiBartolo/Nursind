@@ -22,6 +22,7 @@ from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
 from .parsers import resolve_parser
+from .parsers.router import recover_unparsed_page
 from .parsers.common import document_text, get_layout_pages
 
 LOW_COVERAGE_RATIO = 0.6
@@ -339,8 +340,8 @@ def parse_document_pages(
     low_coverage_pages: list[dict[str, Any]] = []
 
     document = decode_bologna_layout(document)
-    parser = resolve_parser(document)
-    deduped_rows = dedupe_rows(parser.parse_document(document))
+    primary_parser = resolve_parser(document)
+    deduped_rows = dedupe_rows(primary_parser.parse_document(document))
     rows_by_page: dict[int, list[ParsedRow]] = defaultdict(list)
     for row in deduped_rows:
         rows_by_page[normalize_page_no(row.line.page_no)].append(row)
@@ -368,6 +369,7 @@ def parse_document_pages(
     pages_error_total = 0
 
     for page_no in page_numbers:
+        parser = primary_parser
         event_start = len(event_rows)
         page_rows_input = rows_by_page.get(page_no, [])
         rows_considered = len(page_rows_input)
@@ -376,6 +378,14 @@ def parse_document_pages(
             page_text = "\n".join(row.line.text for row in page_rows_input if row.line.text)
         if not page_text and page_no == 1:
             page_text = document_text(document)
+
+        evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors)
+        if not page_rows_input and page_no not in extraction_errors:
+            parser, recovered_rows = recover_unparsed_page(
+                document, layouts.get(page_no, {}), page_text, evidence, primary_parser)
+            if recovered_rows:
+                page_rows_input = list(dedupe_rows(recovered_rows))
+                rows_considered = len(page_rows_input)
 
         page_year, page_month, year_month_source = resolve_page_year_month(
             page_text=page_text,
@@ -551,7 +561,16 @@ def parse_document_pages(
                     }
                 )
 
-        evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors)
+        evidence["parser_trace"] = [
+            {"kind": "parsed_event", "line_id": event.line.line_id, "text": event.event_raw,
+             "time": event.event_time_hhmm, "direction": event.event_kind,
+             "day": event.day, "strategy": event.event_pattern, "source_origin": event.source_origin,
+             "slot": event.source_slot, "bbox": (
+                 [event.source_bbox_x0, event.source_bbox_y0, event.source_bbox_x1, event.source_bbox_y1]
+                 if all(v is not None for v in (event.source_bbox_x0, event.source_bbox_y0,
+                                                event.source_bbox_x1, event.source_bbox_y1)) else None)}
+            for row in page_rows_input for event in row.events]
+        evidence["parser_id"] = parser.parser_id
         quality = validate_page(evidence, page_rows_input, event_rows[event_start:],
                                 decision, page_no in extraction_errors)
         if decision == "skipped_non_event" and evidence["relevance"] == "attendance":
@@ -608,8 +627,8 @@ def parse_document_pages(
     result["status"] = "ok"
     result["error"] = None
     result["error_code"] = None
-    result["doc_format"] = parser.legacy_doc_format
-    result["parser_id"] = parser.parser_id
+    result["doc_format"] = primary_parser.legacy_doc_format
+    result["parser_id"] = primary_parser.parser_id
     result["rows_considered"] = rows_considered_total
     result["rows_with_events"] = rows_with_events_total
     result["rows_without_events"] = rows_without_events_total
