@@ -4,6 +4,7 @@ Only accept days with a corroborating printed attendance period and either
 explicit directions or a complete sequence of numbered punch columns.
 """
 from datetime import date
+from dataclasses import replace
 from collections import defaultdict
 from core.parsing import calendar_dow, infer_year_month_from_text, parse_day_header
 from .base import BaseFormatParser
@@ -61,7 +62,7 @@ class GenericAttendanceParser(BaseFormatParser):
                     if a != b:
                         continue
                 events = explicit or positional
-                rows.append(to_row_result(day, dow, line, events))
+                rows.append(replace(to_row_result(day, dow, line, events), printed_date=date(year, month, day)))
             if sum(bool(row.events) for row in rows) >= 3:
                 result.extend(rows)
         return tuple(result)
