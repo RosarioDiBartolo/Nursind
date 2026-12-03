@@ -77,6 +77,11 @@ def inspect_stage(config, step):
             and int(r.get("events_extracted") or 0) == 0
             and int(r.get("rows_considered") or 0) > 0
         ]
+        zero = [r for r in zero if r.get("quality_state") not in {"EMPTY_VALID", "NON_ATTENDANCE"}]
+        review = [r for r in pages if str(r.get("review_required", "")).lower() == "true"]
+        if review:
+            warnings.append(f"independent page review required={len(review)}/{len(pages)}")
+            issues.extend(r for r in review if r not in bad and r not in zero)
         if zero:
             warnings.append(f"pages without events={len(zero)} (also possible absences)")
             issues.extend(r for r in zero if r not in bad)
@@ -88,7 +93,9 @@ def inspect_stage(config, step):
                 if dropped / max(len(events) + dropped, 1) > MAX_MISSING_FRACTION
                 else warnings
             ).append(message)
-        if not events and stats.get("rows_considered", 0) > 0:
+        if not events and stats.get("rows_considered", 0) > 0 and not (
+            pages and all(r.get("quality_state") in {"EMPTY_VALID", "NON_ATTENDANCE"} for r in pages)
+        ):
             problems.append("no events extracted from relevant rows")
         if len(events) != stats.get("events_extracted") or len(pages) != stats.get("pages_total"):
             problems.append("CSV/report row count mismatch")
