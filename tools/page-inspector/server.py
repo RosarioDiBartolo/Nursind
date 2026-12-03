@@ -149,6 +149,8 @@ class Catalog:
                 coords, event, "reconstructed from source word anchor")
         for item in trace.get("parser_trace", []):
             add("trace", f"{item.get('direction')} {item.get('time')}", item.get("bbox"), item, "parser trace")
+        for item in trace.get("columns", []):
+            add("columns", item.get("text"), item.get("bbox"), item, "printed column header")
         for item in trace.get("rows", []) + trace.get("labels", []):
             add("labels", item.get("kind"), item.get("bbox"), item, "independent evidence")
         for item in trace.get("punches", []) + trace.get("uncertain", []):
