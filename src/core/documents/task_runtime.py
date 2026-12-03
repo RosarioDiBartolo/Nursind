@@ -68,6 +68,12 @@ def task_document_results(docs, *, options, state, creds, stop_event):
     active = {}
     remaining = iter(docs)
     exhausted = False
+    # Keep a bounded buffer of documents beyond the download slots so completed
+    # acquisitions do not starve the independent CPU pool.
+    cpu_limit = min(state["extract_workers"], state["max_in_flight"])
+    active_limit = state["download_workers"] + cpu_limit
+    logger.info("Document scheduling: active=%s, download=%s, CPU=%s",
+                active_limit, state["download_workers"], cpu_limit)
     store = TaskStore(root / "tasks.sqlite")
     try:
         with (ThreadPoolExecutor(max_workers=state["download_workers"]) as io_pool,
@@ -76,13 +82,13 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                                   initargs=(options.verbose,)) as cpu_pool):
             graph = TaskGraph(store, {"io": io_pool, "cpu": cpu_pool},
                               {"io": state["download_workers"],
-                               "cpu": min(state["extract_workers"], state["max_in_flight"])})
+                               "cpu": cpu_limit})
             acquisition = DiskAcquisition(root / "sources", creds, stop_event,
                                           out=options.out, signature=state["signature"],
                                           force=bool(force))
             try:
                 while True:
-                    while not exhausted and len(active) < state["download_workers"]:
+                    while not exhausted and len(active) < active_limit:
                         doc = next(remaining, None)
                         if doc is None:
                             exhausted = True
