@@ -3,6 +3,9 @@ on:
   push:
     branches: [feature/parser-evidence-inspector]
   workflow_dispatch:
+concurrency:
+  group: parser-evidence-inspector-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
