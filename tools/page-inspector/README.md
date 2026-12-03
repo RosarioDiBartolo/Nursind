@@ -36,9 +36,13 @@ The output includes:
 - review_queue.csv: pages selected for review.
 
 Use review_queue.csv as the work list; a whole document is excluded only if
-all its pages are NON_ATTENDANCE. The review queue is not an automated selective
-reprocessing/merge engine. Existing lot-level resume still works. Re-run
-extract_events and all dependent stages after modifying parser code.
+all its pages are NON_ATTENDANCE. For isolated replay of only documents referenced in the review queue, run:
+
+    python src/scripts/tools/replay_review.py --lot <artifact-root> --out <proposal-dir>
+
+Replay retains the full document context but exports only selected pages as
+proposals. It never automatically merges into operational events. Existing
+lot-level resume still works; after accepting changes, rerun affected stages.
 
 ## Local inspector
 
@@ -59,7 +63,8 @@ local: it is not an authenticated multi-user server.
 The API discovers canonical documents across the runs directory, including
 lots not yet parsed. Search by document/employee and filter by page quality.
 Select an individual page; toggle words, lines, available tables and cells,
-events, parser trace, headers, candidate rows, and unresolved evidence.
+events, parser trace, headers, candidate rows, and unresolved evidence. Estimated table/cell bands
+are drawn in separate layers, only when supported by printed headers and rows.
 The right pane shows source metadata and individual events. When original
 PDF is unavailable, the viewer reconstructs text from layout. Select the
 exact PDF manually, or follow the source link. Original local paths may
@@ -77,5 +82,5 @@ PDFs and unusual rotations require manual verification.
 
 The thresholds and structural heuristics are initial conservative rules, not
 calibrated probabilities. Native table detection, full strategy composition
-for all legacy formats, candidate-level retry/merge, OCR recovery, and
+for all legacy formats, automatic candidate-level retry/merge, OCR recovery, and
 a representative annotated validation set remain follow-up work.
