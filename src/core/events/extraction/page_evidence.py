@@ -1,0 +1,143 @@
+"""Conservative page-level evidence independent of the selected parser.
+
+Coordinates are PDF points, top-left origin. An unrecognized clock is not
+automatically a punch: explicit E/U or a detected punch column is required.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from core.parsing import parse_day_header, normalize_text
+from .parsers.punch_columns import ocr_columns, parse_time
+
+CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
+EXPLICIT = re.compile(r"(?<!\w)([EU])\s*[:=-]?\s*(\d{1,2}[:.,][0-5]\d)(?!\d)", re.I)
+DAY = re.compile(r"^\s*(?:0?[1-9]|[12]\d|3[01])\s+[LMGVSD](?:\s|$)", re.I)
+DATE = re.compile(r"^\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b")
+ATTENDANCE = re.compile(r"\b(timbratur\w*|cartellino|rilevazione presenze|situazione mensile presenze|orologio presenza)\b")
+ADMIN = re.compile(r"\b(messa in mora|delega sindacale|carta di identit[aà]|contratto di lavoro|diffida|cedolino)\b")
+ABSENCE = re.compile(r"\b(ferie|riposo|malattia|assenza|congedo|festivo|permesso)\b")
+
+def bbox(item):
+    try:
+        box = [float(item[k]) for k in ("x0", "y0", "x1", "y1")]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return box if box[2] > box[0] and box[3] > box[1] else None
+
+def analyze_page(layout, text, extraction_error=False):
+    lines = layout.get("lines") or []
+    words = {w.get("word_index"): w for w in layout.get("words", [])}
+    rows, punches, uncertain, labels = [], [], [], []
+    columns = ()
+    attendance = bool(ATTENDANCE.search(normalize_text(text)))
+    admin = bool(ADMIN.search(normalize_text(text)))
+    has_absence = False
+    for line in lines:
+        raw = str(line.get("text") or "")
+        lid = line.get("line_id")
+        lw = [words[i] for i in line.get("word_indices", []) if i in words]
+        # Reuse the shared column recognizer with a lightweight line view.
+        from .models import DocumentLine
+        view = DocumentLine(0, raw, 0, len(raw), line_id=lid, words=tuple(lw))
+        detected = ocr_columns(view)
+        if detected:
+            columns = detected
+            labels.append(dict(kind="punch_header", text=raw, line_id=lid, bbox=bbox(line)))
+        daily = bool(parse_day_header(raw) or DAY.match(raw) or DATE.match(raw))
+        if daily:
+            rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
+            has_absence |= bool(ABSENCE.search(normalize_text(raw)))
+        for i, word in enumerate(lw):
+            token = str(word.get("text") or "")
+            parsed = parse_time(token)
+            if not parsed:
+                continue
+            kind = None
+            if i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
+                kind = str(lw[i-1]["text"]).upper()
+            box = bbox(word)
+            if kind is None and columns and daily and box:
+                center = (box[0] + box[2]) / 2
+                slot = min(range(len(columns)), key=lambda j: abs(columns[j] - center))
+                gap = min(abs(columns[slot] - other) for j, other in enumerate(columns) if j != slot)
+                if abs(columns[slot] - center) <= gap * .45:
+                    kind = "E" if slot % 2 == 0 else "U"
+            evidence = dict(kind="punch_candidate", line_id=lid, word_index=i,
+                            text=token, time=parsed[0], direction=kind, bbox=box)
+            if kind:
+                punches.append(evidence)
+            elif daily:
+                uncertain.append(evidence)
+        # Explicit markers can be embedded in a single OCR word. Keep unmatched
+        # textual signals as uncertain rather than inventing their geometry.
+        if EXPLICIT.search(raw) and not any(p["line_id"] == lid for p in punches):
+            uncertain.append(dict(kind="explicit_signal", line_id=lid, text=raw, bbox=bbox(line)))
+    if extraction_error or not text.strip():
+        relevance = "unknown"
+    elif attendance or columns or punches or len(rows) >= 3 or EXPLICIT.search(text):
+        relevance = "attendance"
+    elif admin and not rows and not uncertain and len(text.split()) >= 20:
+        relevance = "non_attendance"
+    else:
+        relevance = "unknown"
+    return dict(relevance=relevance, rows=rows, punches=punches,
+                uncertain=uncertain, labels=labels, has_absence=has_absence)
+
+def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False):
+    parsed_ids = {row.line.line_id for row in parsed_rows if row.line.line_id}
+    matched_rows = sum(r["line_id"] in parsed_ids for r in evidence["rows"])
+    # Match each physical source anchor only once; equal times alone are not proof.
+    candidates = evidence["punches"]
+    used = set()
+    for candidate in candidates:
+        candidate["status"] = "unresolved"
+        for i, event in enumerate(events):
+            if i in used:
+                continue
+            ref = str(event.get("source_event_ref") or "")
+            anchor = re.search(r":w(\d+)(?:-(\d+))?$", ref)
+            if not anchor:
+                continue
+            start, end = int(anchor[1]), int(anchor[2] or anchor[1])
+            if (candidate["line_id"] and candidate["line_id"] == event.get("source_line_id")
+                    and start <= candidate["word_index"] <= end
+                    and candidate["time"] == event.get("event_time_hhmm")
+                    and candidate["direction"] == event.get("event_kind")):
+                used.add(i)
+                candidate["status"] = "matched"
+                candidate["event_id"] = event.get("event_id")
+                break
+    missing = sum(p["status"] != "matched" for p in candidates)
+    reasons = []
+    if extraction_error:
+        state = "EXTRACTION_ERROR"
+    elif legacy_decision.startswith("error"):
+        state = "PARTIAL" if events else "UNRECOGNIZED"
+        reasons.append(legacy_decision)
+    elif evidence["relevance"] == "non_attendance" and not events:
+        state = "NON_ATTENDANCE"
+    elif missing or evidence["uncertain"] or matched_rows < len(evidence["rows"]):
+        state = "PARTIAL" if events else "UNRECOGNIZED"
+    elif events and candidates and len(used) == len(events):
+        state = "COMPLETE"
+    elif not events and evidence["has_absence"] and evidence["rows"] and matched_rows == len(evidence["rows"]):
+        state = "EMPTY_VALID"
+    else:
+        state = "PARTIAL" if events else "UNRECOGNIZED"
+    if missing:
+        reasons.append("unmatched_punch_candidates")
+    if evidence["uncertain"]:
+        reasons.append("uncertain_clock_signals")
+    if matched_rows < len(evidence["rows"]):
+        reasons.append("unmatched_daily_rows")
+    def ratio(a, b):
+        return round(a / b, 6) if b else None
+    return dict(quality_state=state, attendance_relevance=evidence["relevance"],
+                review_required=state not in {"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"},
+                row_coverage=ratio(matched_rows, len(evidence["rows"])),
+                punch_coverage=ratio(len(used), len(candidates)),
+                event_support=ratio(len(used), len(events)),
+                candidate_punches=len(candidates), unmatched_punches=missing,
+                uncertain_signals=len(evidence["uncertain"]),
+                quality_reasons=";".join(reasons))
