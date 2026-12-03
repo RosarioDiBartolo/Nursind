@@ -6,9 +6,9 @@ automatically a punch: explicit E/U or a detected punch column is required.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from core.parsing import parse_day_header, normalize_text
 from .parsers.punch_columns import ocr_columns, parse_time
+from .models import DocumentLine
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
 EXPLICIT = re.compile(r"(?<!\w)([EU])\s*[:=-]?\s*(\d{1,2}[:.,][0-5]\d)(?!\d)", re.I)
@@ -25,7 +25,7 @@ def bbox(item):
         return None
     return box if box[2] > box[0] and box[3] > box[1] else None
 
-def analyze_page(layout, text, extraction_error=False):
+def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     lines = layout.get("lines") or []
     words = {w.get("word_index"): w for w in layout.get("words", [])}
     rows, punches, uncertain, labels = [], [], [], []
@@ -33,17 +33,27 @@ def analyze_page(layout, text, extraction_error=False):
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
     admin = bool(ADMIN.search(normalize_text(text)))
     absence_rows = 0
+    prose_lines = 0
+    clock_signals = 0
+    headers = []
+    column_labels = []
     for line in lines:
         raw = str(line.get("text") or "")
         lid = line.get("line_id")
         lw = [words[i] for i in line.get("word_indices", []) if i in words]
         # Reuse the shared column recognizer with a lightweight line view.
-        from .models import DocumentLine
         view = DocumentLine(0, raw, 0, len(raw), line_id=lid, words=tuple(lw))
+        prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
         detected = ocr_columns(view, variable_count=True)
         if detected:
             columns = detected
             labels.append(dict(kind="punch_header", text=raw, line_id=lid, bbox=bbox(line)))
+            headers.append(dict(line_id=lid, centers=list(detected), bbox=bbox(line)))
+            for i, center in enumerate(detected):
+                nearest = min(lw, key=lambda w: abs((float(w["x0"])+float(w["x1"]))/2-center))
+                column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
+                                          direction="U" if i % 2 else "E", center=center,
+                                          line_id=lid, bbox=bbox(nearest)))
         daily = bool(parse_day_header(raw) or DAY.match(raw) or DATE.match(raw))
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
@@ -53,6 +63,7 @@ def analyze_page(layout, text, extraction_error=False):
             parsed = parse_time(token)
             if not parsed:
                 continue
+            clock_signals += 1
             kind = None
             if i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
                 kind = str(lw[i-1]["text"]).upper()
@@ -73,16 +84,25 @@ def analyze_page(layout, text, extraction_error=False):
         # textual signals as uncertain rather than inventing their geometry.
         if EXPLICIT.search(raw) and not any(p["line_id"] == lid for p in punches):
             uncertain.append(dict(kind="explicit_signal", line_id=lid, text=raw, bbox=bbox(line)))
+    meta = extraction_meta or {}
+    native = meta.get("method") == "native" or meta.get("has_text_layer") is True
+    # Prose is a strong exclusion signal only with native text and no clock,
+    # day, attendance or table evidence. OCR-only exclusions stay conservative.
+    prose = native and prose_lines >= 5 and len(text.split()) >= 80 and not clock_signals
     if extraction_error or not text.strip():
         relevance = "unknown"
     elif attendance or columns or punches or len(rows) >= 3 or EXPLICIT.search(text):
         relevance = "attendance"
-    elif admin and not rows and not uncertain and len(text.split()) >= 20:
+    elif (admin or prose) and not rows and not uncertain and not layout.get("tables") and not clock_signals and len(text.split()) >= 20:
         relevance = "non_attendance"
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
-                uncertain=uncertain, labels=labels, has_absence=bool(rows) and absence_rows == len(rows))
+                uncertain=uncertain, labels=labels, columns=column_labels, headers=headers,
+                signals={"administrative_terms": admin, "attendance_terms": attendance,
+                         "prose_lines": prose_lines, "clock_signals": clock_signals,
+                         "table_present": bool(layout.get("tables")), "native_text": native},
+                has_absence=bool(rows) and absence_rows == len(rows))
 
 def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False):
     parsed_ids = {row.line.line_id for row in parsed_rows if row.line.line_id}
