@@ -5,7 +5,8 @@ import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './style.css';
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
-  tables:['Tabelle','#9333ea'], cells:['Celle','#0891b2'],
+  tables:['Tabelle acquisite','#9333ea'], cells:['Celle acquisite','#0891b2'],
+  inferred_tables:['Tabelle stimate','#7c3aed'], inferred_cells:['Celle stimate','#0d9488'],
   events:['Eventi CSV','#16a34a'], trace:['Trace parser','#0284c7'],
   labels:['Label e righe candidate','#db2777'], columns:['Intestazioni colonne','#ea580c'], candidates:['Evidenze irrisolte','#dc2626']};
 const url = (endpoint, params={}) => '/api/'+endpoint+'?'+new URLSearchParams(params);
@@ -81,7 +82,7 @@ function App() {
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>setSearch(e.target.value)}/>
       <select value={filter} onChange={e=>setFilter(e.target.value)}>
         <option value="all">Tutti</option><option value="review">Da revisionare</option>
-        {['COMPLETE','PARTIAL','UNRECOGNIZED','NON_ATTENDANCE','EMPTY_VALID','EXTRACTION_ERROR','NOT_PROCESSED'].map(v=><option key={v}>{v}</option>)}
+        {['COMPLETE','PARTIAL','UNRECOGNIZED','NON_ATTENDANCE','EMPTY_VALID','AMBIGUOUS','EXTRACTION_ERROR','PARSER_ERROR','NOT_PROCESSED'].map(v=><option key={v}>{v}</option>)}
       </select>
       <div className="documents">{shown.map(d=><button key={d.id} className={d.id===doc?'active':''} onClick={()=>selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.</small></button>)}</div>
       <label>Pagina</label><select value={page} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
@@ -104,7 +105,7 @@ function App() {
       </div>}</div>
     </section><aside className="right">
       <label>Livelli</label>{Object.entries(layers).map(([k,[name,color]])=>{
-        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
+        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
         return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
