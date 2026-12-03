@@ -40,7 +40,7 @@ def analyze_page(layout, text, extraction_error=False):
         # Reuse the shared column recognizer with a lightweight line view.
         from .models import DocumentLine
         view = DocumentLine(0, raw, 0, len(raw), line_id=lid, words=tuple(lw))
-        detected = ocr_columns(view)
+        detected = ocr_columns(view, variable_count=True)
         if detected:
             columns = detected
             labels.append(dict(kind="punch_header", text=raw, line_id=lid, bbox=bbox(line)))
