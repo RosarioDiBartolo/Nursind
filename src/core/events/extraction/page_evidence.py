@@ -9,6 +9,7 @@ import re
 from core.parsing import parse_day_header, normalize_text
 from .parsers.punch_columns import ocr_columns, parse_time
 from .models import DocumentLine
+from .table_geometry import infer_punch_grid
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
 EXPLICIT = re.compile(r"(?<!\w)([EU])\s*[:=-]?\s*(\d{1,2}[:.,][0-5]\d)(?!\d)", re.I)
@@ -99,6 +100,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
                 uncertain=uncertain, labels=labels, columns=column_labels, headers=headers,
+                inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
                 signals={"administrative_terms": admin, "attendance_terms": attendance,
                          "prose_lines": prose_lines, "clock_signals": clock_signals,
                          "table_present": bool(layout.get("tables")), "native_text": native},
