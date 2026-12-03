@@ -8,14 +8,18 @@ import time
 
 from core.config import load_pipeline_config
 from core.drive.io_json import load_json, write_json
+from core.drive.text_extraction_csv import load_text_extraction_rows
 from core.pipeline.fingerprints import code_digest, fingerprint
 from core.pipeline.runner import STEP_ORDER
 from core.pipeline.task_store import run_lease
+from core.pipeline.supervisor_census import census_scopes, scan_differences
+from core.tools.consegna.resume_outputs import replace_stage
 from core.pipeline.supervisor_checks import inspect_stage
+from core.pipeline.supervisor_review import export_review
 from core.tools.consegna.resume_plan import document_audit, file_stamps, stage_status
 
 log = logging.getLogger(__name__)
-STAGES = STEP_ORDER[:4]
+STAGES = STEP_ORDER
 
 
 def stage_plan(config, step, saved):
@@ -37,13 +41,13 @@ def stage_plan(config, step, saved):
     reason = "missing_documents" if audit["file_ids"] else None
     if any(not f.is_file() for f in outputs):
         reason = "missing_output"
-    if saved and not audit["file_ids"]:
+    if saved:
         if saved.get("invalidated"):
             reason = "upstream_updated"
         elif saved.get("signature") and saved["signature"] != signature:
             reason = "code_or_settings_changed"
         elif saved.get("running"):
-            reason = reason or "interrupted"
+            reason = "interrupted"
         elif saved.get("outputs") != file_stamps(outputs):
             reason = reason or "outputs_changed"
     return {
@@ -54,9 +58,12 @@ def stage_plan(config, step, saved):
     }
 
 
-def supervise(block, *, only=(), start_from=None, dry_run=False):
+def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts'):
     block = Path(block).resolve()
-    runs = load_json(str(block / "indice.json"))["runs"]
+    index = load_json(str(block / "indice.json"))
+    scopes = census_scopes(block, index)
+    runs = index["runs"]
+    stages = STAGES[:STAGES.index(through) + 1]
     if only:
         for name in only:
             if not any(r["folder"].upper().startswith(name.upper()) for r in runs):
@@ -76,6 +83,8 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
     with run_lease(work / "coordinator.lock"):
         for run in runs:
             config = load_pipeline_config(block / run["config"])
+            if scopes and run["drive_root_id"] != config.drive_root_id:
+                raise ValueError("Config root differs from census")
             if config.paths.pipeline_root != (block / run["artifacts"]).resolve():
                 raise ValueError("Config output differs from indexed lot")
             state_path = config.paths.pipeline_root / ".supervisor/state.json"
@@ -87,15 +96,41 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
             }
             result["lots"].append(item)
             dirty = False
+            step = "preparazione"
             try:
                 hold_path = state_path.parent / "hold.json"
                 if hold_path.exists() and not dry_run:
                     hold = load_json(str(hold_path))
-                    raise RuntimeError(
-                        f"Unresolved diagnostic hold: {hold_path}: {hold.get('reason')}"
-                    )
-                for step in STAGES:
+                    if defer_gaps:
+                        item["deferred_hold"] = hold
+                    else:
+                        raise RuntimeError(
+                            f"Unresolved diagnostic hold: {hold_path}: {hold.get('reason')}"
+                        )
+                for step in stages:
                     current = stage_plan(config, step, saved.get(step))
+                    if scopes and step == "scan" and not current["run"]:
+                        paths = config.paths
+                        if not paths.scan_filtered_index.is_file() or not paths.scan_report.is_file():
+                            current.update(run=True, reason="missing_scan_output")
+                        else:
+                            differences = scan_differences(paths, scopes[config.drive_root_id])
+                            if any(issue["requires_rescan"] for issue in differences):
+                                current.update(run=True, reason="scan_differs_from_census")
+                    if defer_gaps and step == "extract_documents" and current["reason"] == "missing_documents" and not dirty:
+                        paths = config.paths
+                        if paths.documents_report.is_file() and paths.documents_included_index.is_file():
+                            source = load_json(str(paths.scan_included_index))
+                            indexed = load_json(str(paths.documents_included_index))
+                            expected = {k for k, v in source["files"].items() if v.get("type") != "folder"}
+                            excluded = load_json(str(paths.documents_excluded_index)) if paths.documents_excluded_index.is_file() else {}
+                            supplied = set(indexed["files"])
+                            rejected = set(excluded.get("files", {}))
+                            if (indexed["root_id"] == source["root_id"] == excluded.get("root_id")
+                                    and expected and supplied and not (supplied & rejected)
+                                    and expected == supplied | rejected
+                                    and supplied == set(load_text_extraction_rows(paths.documents_dir))):
+                                current.update(run=False, reason="reuse_existing_documents_for_first_pass")
                     execute = dirty or current["run"]
                     log.info(
                         "%s | %s | %s (%s)",
@@ -154,7 +189,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
                                 write_json(str(execution_config), payload)
                                 record["selected_file_ids"] = selected
                         write_json(str(work / "report.json"), result)
-                        with log_path.open("w", encoding="utf-8") as stream:
+                        with replace_stage(config, step), log_path.open("w", encoding="utf-8") as stream:
                             proc = subprocess.run(
                                 [
                                     sys.executable,
@@ -168,9 +203,16 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
                                 stdout=stream,
                                 stderr=subprocess.STDOUT,
                             )
-                        if proc.returncode:
-                            raise RuntimeError(f"{step}: exit={proc.returncode}; log={log_path}")
-                    check = inspect_stage(config, step)
+                            if proc.returncode:
+                                raise RuntimeError(f"{step}: exit={proc.returncode}; log={log_path}")
+                    check = inspect_stage(config, step, defer_gaps=True) if defer_gaps else inspect_stage(config, step)
+                    if scopes and step == "scan":
+                        differences = scan_differences(config.paths, scopes[config.drive_root_id])
+                        check["issues"].extend(differences)
+                        if differences:
+                            check["warnings"].append(f"File da verificare nel censimento: {len(differences)}")
+                        if any(issue["requires_rescan"] for issue in differences):
+                            check["problems"].append("Scansione diversa dal censimento dopo il controllo")
                     record["check"] = check
                     for warning in check.get("warnings", []):
                         log.warning("%s | %s | %s", run["folder"], step, warning)
@@ -184,17 +226,23 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
                     "planned"
                     if dry_run
                     else "completed_with_warnings"
-                    if any(r.get("check", {}).get("warnings") for r in item["stages"])
+                    if item.get("deferred_hold") or any(r.get("check", {}).get("warnings") for r in item["stages"])
                     else "completed"
                 )
-            except (Exception, KeyboardInterrupt) as exc:
+            except KeyboardInterrupt:
+                item.update(status="interrupted", interrupted_step=step)
+                result["status"] = "interrupted"
+                log.warning("%s | %s | Interruzione da tastiera. Per riprendere, rilancia lo stesso comando.", run["folder"], step)
+                break
+            except Exception as exc:
                 item.update(status="blocked", error=f"{type(exc).__name__}: {exc}")
                 result["status"] = "blocked"
                 log.error("STOP %s: %s", run["folder"], exc)
-                break
+                if not defer_gaps:
+                    break
             finally:
                 write_json(str(work / ("plan.json" if dry_run else "report.json")), result)
-        if result["status"] != "blocked":
+        if result["status"] not in {"blocked", "interrupted"}:
             result["status"] = (
                 "planned"
                 if dry_run
@@ -203,4 +251,6 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
                 else "completed"
             )
         write_json(str(work / ("plan.json" if dry_run else "report.json")), result)
+        if defer_gaps and not dry_run and result["status"] != "interrupted":
+            export_review(block, runs, result, work / "lacune_da_rivedere.csv")
     return result

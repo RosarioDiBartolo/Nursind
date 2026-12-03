@@ -162,7 +162,7 @@ def process_one_events_file(
         result["removed_rows_records"] = []
 
     try:
-        df = pd.read_csv(source_path)
+        df = pd.read_csv(source_path, dtype=str, keep_default_na=False)
         require_columns(
             df,
             ("event_ts", "event_time_hhmm"),

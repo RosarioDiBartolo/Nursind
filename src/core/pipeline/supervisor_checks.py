@@ -4,7 +4,7 @@ import csv
 from collections import Counter
 
 from core.drive.io_json import load_json
-from core.tools.consegna.resume_plan import document_audit
+from core.tools.consegna.resume_plan import document_audit, stage_status
 
 MAX_MISSING_FRACTION = 0.05
 MAX_UNRESOLVED_FRACTION = 0.15
@@ -15,19 +15,23 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
-def inspect_stage(config, step):
+def inspect_stage(config, step, *, defer_gaps=False):
     p = config.paths
     report_path = {
         "scan": p.scan_report,
         "extract_documents": p.documents_report,
         "extract_events": p.events_report,
         "filter_midnight": p.filter_report,
+        "pair_events": p.pairing_report,
+        "enrich_shifts": p.enrichment_report,
+        "summarize_shifts": p.summary_report,
     }[step]
     report = load_json(str(report_path))
     stats = report.get("stats", report)
     issues = list(report.get("issues", []))
     problems = []
     warnings = []
+    gap_errors = warnings if defer_gaps else problems
     if report.get("status", "ok") not in {"ok", "warning"}:
         problems.append(f"report status: {report.get('status')}")
     if step == "scan":
@@ -38,19 +42,23 @@ def inspect_stage(config, step):
             problems.append("scan empty or incomplete")
     elif step == "extract_documents":
         audit = document_audit(config)
+        indexed = load_json(str(p.documents_included_index))["files"]
+        scan = load_json(str(p.scan_included_index))["files"]
+        if indexed.keys() - scan.keys():
+            problems.append("Documenti indicizzati estranei alla scansione attuale")
         total = max(audit["indexed_files"], 1)
         missing = [fid for fid, reason in audit["reasons"].items() if reason != "partial_document"]
         partial = len(audit["reasons"]) - len(missing)
         if missing:
             message = f"missing/invalid documents={len(missing)}/{total}"
-            (problems if len(missing) / total > MAX_MISSING_FRACTION else warnings).append(message)
+            (gap_errors if len(missing) / total > MAX_MISSING_FRACTION else warnings).append(message)
         if partial:
             message = f"partial documents={partial}/{total}"
-            (problems if partial / total > MAX_UNRESOLVED_FRACTION else warnings).append(message)
+            (gap_errors if partial / total > MAX_UNRESOLVED_FRACTION else warnings).append(message)
         issues.extend({"file_id": fid, "code": reason} for fid, reason in audit["reasons"].items())
         if stats.get("failed"):
             message = f"document failures={stats['failed']}/{total}"
-            (problems if stats["failed"] / total > MAX_MISSING_FRACTION else warnings).append(
+            (gap_errors if stats["failed"] / total > MAX_MISSING_FRACTION else warnings).append(
                 message
             )
         if stats.get("interrupted"):
@@ -58,7 +66,7 @@ def inspect_stage(config, step):
     elif step == "extract_events":
         pages, events = rows(p.pages_csv), rows(p.events_csv)
         if stats.get("files_error"):
-            problems.append(f"file processing errors={stats['files_error']}")
+            gap_errors.append(f"file processing errors={stats['files_error']}")
         bad = [
             r for r in pages if r.get("parse_error") or r.get("decision", "").startswith("error")
         ]
@@ -66,7 +74,7 @@ def inspect_stage(config, step):
         considered = max(stats.get("rows_considered", 0), unresolved, 1)
         if bad:
             message = f"pages with gaps={len(bad)}; unresolved rows={unresolved}/{considered}"
-            (problems if unresolved / considered > MAX_UNRESOLVED_FRACTION else warnings).append(
+            (gap_errors if unresolved / considered > MAX_UNRESOLVED_FRACTION else warnings).append(
                 message
             )
             issues.extend(bad)
@@ -84,12 +92,12 @@ def inspect_stage(config, step):
         if dropped:
             message = f"undated candidates={dropped}"
             (
-                problems
+                gap_errors
                 if dropped / max(len(events) + dropped, 1) > MAX_MISSING_FRACTION
                 else warnings
             ).append(message)
         if not events and stats.get("rows_considered", 0) > 0:
-            problems.append("no events extracted from relevant rows")
+            gap_errors.append("no events extracted from relevant rows")
         if len(events) != stats.get("events_extracted") or len(pages) != stats.get("pages_total"):
             problems.append("CSV/report row count mismatch")
         ids = load_json(str(p.documents_included_index))["files"]
@@ -99,7 +107,7 @@ def inspect_stage(config, step):
             problems.append("unknown source file in events")
         if stats.get("pages_relevant", 0) and stats.get("coverage_ratio_relevant_pages", 1) < 0.30:
             warnings.append("row coverage below 30%; this is not an accuracy score")
-    else:
+    elif step == "filter_midnight":
         if stats.get("files_error"):
             problems.append("filter processing errors")
         raw, clean, removed = (
@@ -127,6 +135,14 @@ def inspect_stage(config, step):
             for r in clean
         ):
             problems.append("midnight remains in cleaned output")
+    else:
+        state = stage_status(config, step, {}, None)
+        if state["run"]:
+            problems.append(state["reason"])
+        if stats.get("files_error") or stats.get("event_files_missing") or stats.get("event_files_error"):
+            problems.append("File di input mancanti o in errore")
+        if report.get("status") == "warning":
+            warnings.append("Avvisi nel rapporto dello step")
     return dict(
         report=str(report_path), stats=stats, problems=problems, warnings=warnings, issues=issues
     )

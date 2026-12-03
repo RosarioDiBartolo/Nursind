@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -23,6 +25,7 @@ from .options import (
     default_report_json_path,
 )
 from .page_analysis import base_process_result, parse_document_pages
+from .page_checkpoint import PageCheckpoint
 from .source_context import (
     load_manifest_document,
     resolve_source_context,
@@ -38,6 +41,7 @@ def _process_one_document(
     *,
     input_dir: str | None,
     max_unmatched_examples_per_file: int,
+    checkpoint=None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -65,6 +69,7 @@ def _process_one_document(
     try:
         return parse_document_pages(
             document=payload,
+            checkpoint=checkpoint,
             source_context=source_context,
             source_path=source_path,
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
@@ -115,12 +120,14 @@ def process_many_text_rows(
     pages_missing_year_month = 0
     low_coverage_pages = 0
 
-    for index, row in enumerate(documents, start=1):
-        result, event_rows, page_rows, missing_pages, low_cov_pages = _process_one_document(
-            row,
-            input_dir=input_dir,
-            max_unmatched_examples_per_file=max_unmatched_examples_per_file,
-        )
+    def outcomes():
+        with closing(PageCheckpoint(Path(output_dir) / "page_checkpoints.sqlite")) as checkpoint:
+            for row in documents:
+                yield _process_one_document(row, input_dir=input_dir, checkpoint=checkpoint,
+                    max_unmatched_examples_per_file=max_unmatched_examples_per_file)
+
+    for index, outcome in enumerate(outcomes(), start=1):
+        result, event_rows, page_rows, missing_pages, low_cov_pages = outcome
 
         items.append(
             {
@@ -194,6 +201,7 @@ def process_many_text_rows(
         )
 
     out_events_csv = Path(output_dir) / (out_name.strip() or DEFAULT_OUT_NAME)
+    stats["page_status_counts"] = dict(Counter(page["page_status"] for page in all_page_rows))
     out_pages_csv = Path(output_dir) / (pages_name.strip() or DEFAULT_PAGES_NAME)
     write_rows_csv(rows=all_event_rows, out_csv=out_events_csv, columns=EVENT_COLUMNS)
     write_rows_csv(rows=all_page_rows, out_csv=out_pages_csv, columns=PAGE_COLUMNS)

@@ -6,6 +6,19 @@ from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
+class DocumentPage:
+    number: int
+    text: str
+    layout: dict[str, Any] | None
+
+    def parser_input(self):
+        return {
+            "document": {"full_text": self.text},
+            "layout": {"pages": [self.layout] if self.layout is not None else []},
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class DocumentLine:
     line_no: int
     text: str
@@ -38,6 +51,8 @@ class ParsedEvent:
     normalized_from: str | None = None
     normalization_kind: str | None = None
     day_offset: int = 0
+    direction_word_index: int | None = None
+    date_word_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

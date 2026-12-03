@@ -1,0 +1,18 @@
+{
+  "title": "Titolo riconosciuto senza coordinate",
+  "lines": [
+    "WORKFLOW CARTELLINO MENSILE SETTEMBRE 2020",
+    "Nominativo: ELENA ESEMPIO",
+    "3 G 06:55 14:03"
+  ],
+  "period_lines": [1],
+  "notes": {
+    "3": "Questo formato richiede le colonne del layout. Il testo lineare non produce righe evento."
+  },
+  "expected": {
+    "events": [],
+    "employee": "ELENA ESEMPIO",
+    "decision": "error_unrecognized_layout",
+    "period_source": "workflow_header"
+  }
+}

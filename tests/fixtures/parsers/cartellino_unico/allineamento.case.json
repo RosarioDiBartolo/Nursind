@@ -1,0 +1,33 @@
+{
+  "title": "Allineamento testuale e fallback esplicito",
+  "lines": [
+    "Cartellino Unico - ottobre 2021",
+    "ELENA ESEMPIO, OTTOBRE 2021, Cartellino Unico",
+    "01 ven 08:02 13:10 o 05:08",
+    "02 sab 07:00 08:00",
+    "03 dom U14:10",
+    "04 lun 08:00 15:00 07:00"
+  ],
+  "period_lines": [
+    1
+  ],
+  "notes": {
+    "2": "Questo formato di nome senza etichetta rimane missing nella logica condivisa attuale.",
+    "3": "La posizione in sequenza non identifica il verso.",
+    "4": "Orari privi di verso.",
+    "5": "Il prefisso U identifica il verso.",
+    "6": "I tre orari privi di verso restano da verificare."
+  },
+  "expected": {
+    "events": [
+      "U 2021-10-03 14:10"
+    ],
+    "days": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "decision": "error_unresolved_movements"
+  }
+}

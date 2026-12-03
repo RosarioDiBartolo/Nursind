@@ -1,0 +1,21 @@
+{
+  "title": "Coordinate valide, periodo assente",
+  "lines": [
+    "WORKFLOW CARTELLINO MENSILE",
+    "Data assunzione 01/12/2002",
+    [["3", 31.58, 8], ["G", 44.61, 8], ["06:55", 59.61, 15.4], ["14:03", 81.61, 15.4]]
+  ],
+  "notes": {
+    "2": "La data di assunzione non colma il titolo incompleto.",
+    "3": "I candidati restano visibili ma non vengono emessi."
+  },
+  "expected": {
+    "events": [],
+    "days": [
+      3
+    ],
+    "decision": "error_missing_year_month",
+    "period_source": "workflow_missing_header",
+    "candidates": 2
+  }
+}

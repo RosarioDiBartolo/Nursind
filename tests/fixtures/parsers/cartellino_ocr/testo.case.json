@@ -1,0 +1,34 @@
+{
+  "title": "OCR testuale con separatori e uscita rec",
+  "lines": [
+    "Data T I M B R A T U R E O R E",
+    "R R I I L L E E V V A A Z Z I I O O N N E E",
+    "Ottobre 2023",
+    "Nominativo:",
+    "ELENA ESEMPIO",
+    "02 lu 0650 14.09 ! 07:19 07:12",
+    "03 ma 1405 rec ! 07:00",
+    "04 me FERIE ! 07:00"
+  ],
+  "period_lines": [
+    3
+  ],
+  "notes": {
+    "2": "La scritta duplicata contribuisce al riconoscimento del formato.",
+    "3": "Periodo leggibile nell’intestazione.",
+    "5": "Il nome viene cercato sulla riga seguente quando l’etichetta è isolata.",
+    "6": "La riga contiene due orari privi di verso.",
+    "7": "La sigla rec non identifica un verso stampato.",
+    "8": "Il segmento dopo ! contiene un totale e resta fuori."
+  },
+  "expected": {
+    "events": [],
+    "employee": "ELENA ESEMPIO",
+    "days": [
+      2,
+      3,
+      4
+    ],
+    "decision": "error_unresolved_movements"
+  }
+}

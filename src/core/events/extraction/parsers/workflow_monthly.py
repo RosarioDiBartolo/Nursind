@@ -31,6 +31,8 @@ class WorkflowMonthlyParser(BaseFormatParser):
         return 180 if is_workflow_monthly(document_text(document)) else -200
 
     def parse_document(self, document: dict):
+        if not is_workflow_monthly(document_text(document)):
+            return ()
         widths = {int(p["page_no"]): float(p["width"]) for p in get_layout_pages(document)}
         rows = []
         for line in iter_layout_lines(document):

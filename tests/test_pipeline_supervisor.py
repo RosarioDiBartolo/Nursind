@@ -206,5 +206,45 @@ def test_small_parsing_gaps_warn_but_widespread_loss_stops(tmp_path):
             writer.writerows(records)
         result = inspect_stage(SimpleNamespace(paths=p), "extract_events")
         assert bool(result["problems"]) is critical
+        deferred = inspect_stage(SimpleNamespace(paths=p), "extract_events", defer_gaps=True)
+        assert not deferred["problems"]
+        assert deferred["warnings"] and deferred["issues"]
         if not critical:
             assert result["warnings"]
+
+def test_resume_after_pairing_preserves_pairs_and_finishes_summary(tmp_path, monkeypatch, write_csv):
+    lot = tmp_path / "lot"
+    lot.mkdir()
+    (lot / "pipeline.json").write_text(json.dumps({
+        "pipeline": {"base_output_dir": "artifacts"}, "drive": {"root_id": "root"},
+    }))
+    (tmp_path / "indice.json").write_text(json.dumps({"runs": [
+        {"folder": "lot", "config": "lot/pipeline.json", "artifacts": "lot/artifacts"}
+    ]}))
+    config = supervisor.load_pipeline_config(lot / "pipeline.json")
+    write_csv(config.paths.cleaned_events_csv, [
+        {"event_kind": kind, "event_ts": f"2024-01-02 {hour}:00:00", "event_raw": kind,
+         "source_employee": "Test", "source_file_id": "f", "source_file_name": "sample.pdf"}
+        for kind, hour in [("E", "08"), ("U", "16")]
+    ])
+    # Start with completed ingestion and run the actual three derived stage CLIs.
+    monkeypatch.setattr(supervisor, "STAGES", supervisor.STEP_ORDER[4:])
+    launch = supervisor.subprocess.run
+    attempts = []
+
+    def interrupted_once(command, **kwargs):
+        step = command[3]
+        attempts.append(step)
+        if step == "enrich_shifts" and attempts.count(step) == 1:
+            raise KeyboardInterrupt
+        return launch(command, **kwargs)
+
+    monkeypatch.setattr(supervisor.subprocess, "run", interrupted_once)
+    first = supervisor.supervise(tmp_path)
+    assert first["status"] == "interrupted", first
+    assert first["lots"][0]["interrupted_step"] == "enrich_shifts"
+    assert supervisor.supervise(tmp_path)["status"] == "completed"
+    assert config.paths.summary_csv.is_file()
+    assert attempts == ["pair_events", "enrich_shifts", "enrich_shifts", "summarize_shifts"]
+    assert supervisor.supervise(tmp_path)["status"] == "completed"
+    assert len(attempts) == 4

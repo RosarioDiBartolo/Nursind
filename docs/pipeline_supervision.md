@@ -5,8 +5,32 @@
 .venv/Scripts/python.exe src/scripts/pipeline_supervisore_b2.py
 ```
 
+Per elaborare tutti i lotti e recuperare le lacune a fine blocco:
+
+```powershell
+.venv/Scripts/python.exe src/scripts/pipeline_supervisore_b2.py --defer-gaps
+```
+
+Questa modalità riusa i documenti locali quando indici e manifest coprono
+la scansione, conserva i blocchi diagnostici nel rapporto e prosegue sulle
+lacune di lettura. Un errore tecnico ferma gli step dipendenti del lotto.
+Il ciclo passa al lotto successivo. A fine esecuzione
+`Supervisione/lacune_da_rivedere.csv` elenca lotto, ID Drive, dipendente,
+file, pagina e motivo. Una riga di lotto senza ID segnala un passaggio
+tecnico da completare. Le righe di file senza pagina includono i file
+senza eventi da verificare.
+
 Legge i lotti da indice.json, senza rigenerare il censimento. Esegue soltanto
-run_pipeline, uno step alla volta, da scan a filter_midnight. Nessuna consegna.
+run_pipeline, uno step alla volta, da scan a summarize_shifts. Per fermarsi
+al filtro usare `--through filter_midnight`. Con lo stesso comando dopo
+un'interruzione, il supervisore verifica firme e output, ritenta lo step
+incompleto e riprende quelli dipendenti. La consegna aggregata ha un comando separato.
+
+Nel Blocco 2 il manifest del censimento verifica per ID Drive sia i file sia
+le associazioni ai dipendenti. Un PDF filtrato per nome o cartella conta come
+esclusione esplicita. Una differenza fra scansione locale e censimento sui PDF
+richiede una nuova scansione del lotto. Le immagini censite e assenti dalla
+scansione PDF entrano nel CSV di revisione con il riferimento al file.
 Gli output del mapping non sono considerati completamenti della pipeline ordinaria.
 
 Gli errori minori vengono registrati come warning e non fermano il lotto:

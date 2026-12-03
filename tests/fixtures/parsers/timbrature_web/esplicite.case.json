@@ -1,0 +1,32 @@
+{
+  "title": "Timbrature con E/U e riepilogo",
+  "lines": [
+    "Elenco timbrature - gennaio 2023",
+    "Dipendente: ELENA ESEMPIO",
+    "Data Ent Usc Ent Usc Teorico Valido Differenza",
+    "02 lunedì E 08:00 U 14:00 6,00",
+    "03 martedì FERIE 07:30",
+    "04 mercoledì E 09:10 U 24:00",
+    "Totale 21:30"
+  ],
+  "period_lines": [1],
+  "notes": {
+    "1": "Il titolo identifica il formato e indica il periodo.",
+    "5": "Riga giornaliera senza marcatori E/U. Il valore 07:30 non produce eventi.",
+    "6": "24:00 viene emesso come 00:00 del giorno successivo."
+  },
+  "expected": {
+    "events": [
+      "E 2023-01-02 08:00",
+      "U 2023-01-02 14:00",
+      "E 2023-01-04 09:10",
+      "U 2023-01-05 00:00"
+    ],
+    "employee": "ELENA ESEMPIO",
+    "days": [
+      2,
+      3,
+      4
+    ]
+  }
+}

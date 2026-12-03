@@ -1,0 +1,8 @@
+{
+  "title": "Elenco movimenti orologio presenza",
+  "steps": [
+    ["Titolo", "Il titolo ordina il tentativo del formato conosciuto.", "orologio_presenza:OrologioPresenzaParser.score_document"],
+    ["Movimenti", "Abbina la data a sinistra dell'orario e il verso subito sotto. Una cella data condivisa richiede conferma ottica dello spazio vuoto. A ogni cambio pagina si azzera la data.", "movement_list:_page_rows"],
+    ["Verifica", "Le associazioni ambigue restano nel report di pagina con il riferimento alla riga.", "page_analysis:parse_document_pages"]
+  ]
+}

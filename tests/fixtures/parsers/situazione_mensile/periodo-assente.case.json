@@ -1,0 +1,24 @@
+{
+  "title": "Titolo senza periodo valido",
+  "lines": [
+    "SITUAZIONE MENSILE PRESENZE",
+    "Nominativo: ELENA ESEMPIO",
+    "Mese chiuso",
+    "4 ven E 13:32 U 21:21",
+    "Totale maggio 2022"
+  ],
+  "notes": {
+    "4": "Il parser riconosce due timbri. La pagina li scarta per periodo mancante.",
+    "5": "La data a piè di pagina non sostituisce il titolo."
+  },
+  "expected": {
+    "events": [],
+    "employee": "ELENA ESEMPIO",
+    "days": [
+      4
+    ],
+    "decision": "error_missing_year_month",
+    "period_source": "monthly_missing_title",
+    "candidates": 2
+  }
+}

@@ -13,6 +13,28 @@ spiegano le regole, mentre gli eventi e le decisioni vengono dall'esecuzione del
 pipeline sui campioni. La logica condivisa per il nominativo Ã¨ quella usata dal
 mapping e viene eseguita separatamente dall'estrazione degli eventi.
 
+## Estrazione per pagina
+
+Il router di `extract_events` lavora sui JSON locali di `extract_documents`.
+Su ciascuna pagina estrae il nominativo e risolve il periodo separatamente dalle
+timbrature. Una data esplicita sulla riga permette anche movimenti di mesi
+diversi nella stessa pagina.
+
+I titoli conosciuti ordinano i tentativi. Per un layout simile già verificato,
+il primo tentativo usa la strategia preferita del cluster. Il validatore confronta
+i risultati con marcatori e celle individuati nella pagina, includendo posizione
+e verso quando la colonna è etichettata. Un risultato interamente riscontrato e
+coerente con il calendario può chiudere la ricerca. Altrimenti vengono provate
+le strategie rimanenti e viene conservata una sola interpretazione. Assegnazioni
+incompatibili della stessa cella producono `conflicting_results`.
+
+In `pages.csv`, `strategy_attempts` elenca le strategie effettivamente invocate,
+`strategy_validated` indica se il confronto indipendente ha confermato il
+risultato. `explicit_unmatched` e `clock_cells_unmatched` contano rispettivamente
+marcatori e celle rimasti scoperti. Un orario illeggibile già nell’artefatto OCR
+può sfuggire anche al validatore. I checkpoint e le preferenze validate sono
+conservati nello SQLite dello step eventi.
+
 | Parser | Casi documentali |
 | --- | --- |
 | Cartellino classico | Rilevazione compatta, riepilogo, uscita isolata, riposo, nome strutturato |

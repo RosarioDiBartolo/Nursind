@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from core.parsing import DAY_PREFIX_RE, QTA_RE, extract_events, normalize_text
+from core.parsing import DAY_PREFIX_RE, QTA_RE, extract_events, normalize_text, parse_day_header
 
 from ..models import DocumentLine, ParsedEvent, ParsedRow
 
@@ -306,6 +306,19 @@ def explicit_events_for_line(
     return tuple(events)
 
 
+def explicit_punch_row(line: DocumentLine, day: int, dow: str) -> ParsedRow:
+    """Preserve labelled punches and flag other clock tokens without a direction."""
+    events = explicit_events_for_line(line, day=day, dow=dow)
+    spans = [(event.match_start, event.match_end) for event in events]
+    unknown = any(
+        not any(start <= clock.start() and clock.end() <= end for start, end in spans)
+        for clock in re.finditer(r"(?<!\d)(?:[01]?\d|2[0-4]):[0-5]\d(?!\d)", line.text)
+    )
+    return ParsedRow(day, dow, line, events, unresolved_reason=(
+        "orario senza verso o colonna identificabile" if unknown else None
+    ))
+
+
 def to_row_result(
     day: int,
     dow: str,
@@ -385,3 +398,14 @@ def _union_bbox(words: Any) -> dict[str, float]:
         "source_bbox_y1": max(coords["y1"]),
     }
 
+
+def marked_daily_rows(document, *, repair_ocr=False):
+    """Read explicit punches in day/weekday rows, retaining empty days."""
+    rows = []
+    for line in iter_preferred_lines(document):
+        header = parse_day_header(line.text)
+        if header is not None:
+            day, dow = header
+            events = explicit_events_for_line(line, day=day, dow=dow, repair_ocr=repair_ocr)
+            rows.append(to_row_result(day, dow, line, events))
+    return tuple(rows)

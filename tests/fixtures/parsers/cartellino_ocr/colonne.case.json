@@ -1,0 +1,35 @@
+{
+  "title": "OCR con coordinate e slot mancanti",
+  "lines": [
+    "Data T I M B R A T U R E O R E",
+    "R R I I L L E E V V A A Z Z I I O O N N E E",
+    "Ottobre 2023",
+    "Dipendente: ELENA ESEMPIO",
+    [["E_n_t_-_1", 100, 28], ["U_s_c_-_1", 160, 28], ["Ent2", 220, 28], ["Usc2", 280, 28], ["Totale", 400, 35]],
+    [["02", 20, 12], ["lu", 39, 12], ["06:", 100, 14], ["50", 116, 12], ["14.09", 160, 25], ["07:19", 400, 25]],
+    [["03", 20, 12], ["ma", 39, 12], ["14:05", 160, 25]]
+  ],
+  "period_lines": [3],
+  "notes": {
+    "5": "I quattro titoli normalizzati definiscono le fasce orizzontali.",
+    "6": "06: e 50 vengono riuniti nella stessa fascia. Il totale è esterno.",
+    "7": "La fascia Usc1 conserva l’uscita quando Ent1 è assente."
+  },
+  "expected": {
+    "events": [
+      "E 2023-10-02 06:50",
+      "U 2023-10-02 14:09",
+      "U 2023-10-03 14:05"
+    ],
+    "employee": "ELENA ESEMPIO",
+    "days": [
+      2,
+      3
+    ],
+    "slots": [
+      "ent_1",
+      "usc_1",
+      "usc_1"
+    ]
+  }
+}

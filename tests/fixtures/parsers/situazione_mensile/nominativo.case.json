@@ -1,0 +1,25 @@
+{
+  "title": "Nominativo con matricola",
+  "lines": [
+    "SITUAZIONE MENSILE PRESENZE",
+    "aprile 2024",
+    "umbriadigitale presenze",
+    "ELENA ESEMPIO 12345",
+    "Mese chiuso",
+    "01 lu E 08:00 U 14:00"
+  ],
+  "period_lines": [2],
+  "notes": {
+    "4": "La testata umbriadigitale presenze attiva la struttura nome più matricola. In questa pagina il nome è univoco."
+  },
+  "expected": {
+    "employee": "ELENA ESEMPIO",
+    "days": [
+      1
+    ],
+    "events": [
+      "E 2024-04-01 08:00",
+      "U 2024-04-01 14:00"
+    ]
+  }
+}

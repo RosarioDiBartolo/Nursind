@@ -1,27 +1,19 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.parsing import (
-    calendar_dow,
-    infer_year_month_from_filename,
-    infer_year_month_from_header,
-    infer_year_month_from_header_date,
-    infer_year_month_from_text,
-    normalize_text,
-)
-
-from core.events.extraction.monthly_header import monthly_title_year_month
-from core.events.extraction.attendance_period import recover_attendance_period
-from core.events.extraction.workflow_header import workflow_year_month, is_workflow_monthly
+from core.parsing import calendar_dow, normalize_text
+from core.events.extraction.page_period import period_for_rows, resolve_page_year_month
 
 from .bologna_layout import decode_bologna_layout
-from .models import ParsedEvent, ParsedRow
+from .models import DocumentPage, ParsedEvent, ParsedRow
 from .parsers import resolve_parser
 from .parsers.common import document_text, get_layout_pages
+from .page_router import route_page
+from .identity import employee_identity
+from .table_evidence import unrecognized_table
 
 LOW_COVERAGE_RATIO = 0.6
 
@@ -122,9 +114,11 @@ def dedupe_rows(rows: tuple[ParsedRow, ...]) -> tuple[ParsedRow, ...]:
         seen.add(key)
         deduped.append(row)
     deduped.sort(
-        key=lambda item: (normalize_page_no(item.line.page_no),
-                          0 if item.printed_date or item.unresolved_reason else item.day,
-                          item.line.line_no)
+        key=lambda item: (
+            normalize_page_no(item.line.page_no),
+            0 if item.printed_date or item.unresolved_reason else item.day,
+            item.line.line_no,
+        )
     )
     return tuple(deduped)
 
@@ -174,41 +168,6 @@ def resolve_page_numbers(
     if not page_numbers:
         return [1]
     return sorted(page_numbers)
-
-
-def resolve_page_year_month(
-    *,
-    page_text: str,
-    source_path: Path,
-    parser_id: str | None = None,
-) -> tuple[int | None, int | None, str]:
-    if parser_id == "situazione_mensile" or "situazione mensile presenze" in normalize_text(page_text):
-        year, month = monthly_title_year_month(page_text)
-        return year, month, "monthly_title" if year is not None else "monthly_missing_title"
-
-    year, month = workflow_year_month(page_text)
-    if year is not None and month is not None:
-        return year, month, "workflow_header"
-    if is_workflow_monthly(page_text):
-        return None, None, "workflow_missing_header"
-
-    year, month = infer_year_month_from_text(page_text)
-    if year is not None and month is not None:
-        return year, month, "text"
-
-    year, month = infer_year_month_from_header(page_text)
-    if year is not None and month is not None:
-        return year, month, "header"
-
-    year, month = infer_year_month_from_filename(source_path)
-    if year is not None and month is not None:
-        return year, month, "filename"
-
-    year, month = infer_year_month_from_header_date(page_text)
-    if year is not None and month is not None:
-        return year, month, "header_date"
-
-    return None, None, "none"
 
 
 def classify_page_kind(*, page_text: str, rows_considered: int) -> str:
@@ -271,6 +230,14 @@ def build_event_row(
         "source_line_id": event.line.line_id,
         "source_line_no": line_no,
         "source_slot": normalized_slot,
+        "source_word_start": event.source_word_start,
+        "source_word_end": event.source_word_end,
+        "source_date_word_index": event.date_word_index,
+        "source_direction_word_index": event.direction_word_index,
+        "source_bbox_x0": event.source_bbox_x0,
+        "source_bbox_y0": event.source_bbox_y0,
+        "source_bbox_x1": event.source_bbox_x1,
+        "source_bbox_y1": event.source_bbox_y1,
         "source_event_ref": _event_ref(
             source_doc_json=source_context["source_doc_json"],
             page_no=page_no,
@@ -318,12 +285,297 @@ def base_process_result(
     }
 
 
+def _consistent_day(row, year, month):
+    day = row.printed_date or (
+        _build_day(year=year, month=month, day_value=row.day) if year and month else None
+    )
+    if not day:
+        return False
+    prefix = row.line.text.split(maxsplit=2)
+    if row.dow == "MA" and len(prefix) >= 2 and prefix[1] == "M":
+        return calendar_dow(day) in {"MA", "ME"}
+    return not row.dow or calendar_dow(day) == row.dow
+
+
+def _parse_page(
+    page_no,
+    page_texts,
+    layouts,
+    source_context,
+    source_path,
+    max_unmatched_examples_per_file,
+    preferred,
+):
+    event_rows: list[dict[str, Any]] = []
+    pages_missing_year_month: list[dict[str, Any]] = []
+    low_coverage_pages: list[dict[str, Any]] = []
+
+    rows_without_events_examples = []
+    page_text = page_texts.get(page_no, "")
+    local = DocumentPage(page_no, page_text, layouts.get(page_no)).parser_input()
+    identity = employee_identity(page_text)
+    if identity["employee"] and not source_context.get("source_employee"):
+        source_context = {**source_context, "source_employee": identity["employee"]}
+
+    base_period = resolve_page_year_month(page_text=page_text, source_path=source_path)
+
+    def period_for(rows):
+        return period_for_rows(page_texts, page_no, rows, base_period)
+
+    def inconsistent(rows):
+        year, month, _ = period_for(rows)
+        return sum(
+            len(row.events)
+            for row in rows
+            if row.events and not _consistent_day(row, year, month)
+        )
+
+    routed = route_page(local, page_text, preferred, inconsistent)
+    parser = routed.parser
+    page_rows_input = dedupe_rows(routed.rows)
+    rows_considered = len(page_rows_input)
+
+    page_year, page_month, year_month_source = period_for(page_rows_input)
+    page_kind = classify_page_kind(page_text=page_text, rows_considered=rows_considered)
+
+    rows_with_events = 0
+    dated_periods = {
+        (row.printed_date.year, row.printed_date.month)
+        for row in page_rows_input
+        if row.printed_date
+    }
+    if dated_periods:
+        page_year, page_month = (
+            next(iter(dated_periods)) if len(dated_periods) == 1 else (None, None)
+        )
+        year_month_source = "movement_dates"
+    rows_without_events = 0
+    events_extracted = 0
+    candidate_events = 0
+    date_mismatches = 0
+    events_dropped_missing_year_month = 0
+
+    if rows_considered <= 0:
+        decision = "skipped_non_event"
+        decision_reason = "no_parsed_rows"
+        relevant_for_coverage = False
+    else:
+        has_page_year_month = page_year is not None and page_month is not None
+        for parsed_row in page_rows_input:
+            row_events = list(parsed_row.events)
+            candidate_events += len(row_events)
+
+            if not row_events:
+                rows_without_events += 1
+                line_example = parsed_row.line.text.strip()
+                if (
+                    line_example
+                    and len(rows_without_events_examples) < max_unmatched_examples_per_file
+                ):
+                    rows_without_events_examples.append(line_example)
+                continue
+
+            emitted_for_row = 0
+            valid_weekday = not (parsed_row.printed_date or has_page_year_month) or _consistent_day(
+                parsed_row, page_year, page_month
+            )
+            if not valid_weekday:
+                date_mismatches += len(row_events)
+            if (parsed_row.printed_date or has_page_year_month) and valid_weekday:
+                for event_index, event in enumerate(row_events):
+                    resolved_year = (
+                        parsed_row.printed_date.year if parsed_row.printed_date else page_year
+                    )
+                    resolved_month = (
+                        parsed_row.printed_date.month if parsed_row.printed_date else page_month
+                    )
+                    if resolved_year is None or resolved_month is None:
+                        continue
+                    event_row = build_event_row(
+                        source_context=source_context,
+                        parser_id=parser.parser_id,
+                        page_no=page_no,
+                        page_year=resolved_year,
+                        page_month=resolved_month,
+                        event_index=event_index,
+                        event=event,
+                    )
+                    if event_row is None:
+                        continue
+                    emitted_for_row += 1
+                    event_rows.append(event_row)
+                    events_extracted += 1
+
+            if emitted_for_row > 0:
+                rows_with_events += 1
+            else:
+                rows_without_events += 1
+
+        if candidate_events > 0 and not dated_periods and (page_year is None or page_month is None):
+            decision = "error_missing_year_month"
+            decision_reason = "missing_page_year_month"
+            relevant_for_coverage = True
+            events_dropped_missing_year_month = candidate_events
+            pages_missing_year_month.append(
+                {
+                    "source_doc_json": source_context["source_doc_json"],
+                    "source_file_name": source_context.get("source_file_name"),
+                    "source_file_id": source_context.get("source_file_id"),
+                    "source_drive_path": source_context.get("source_drive_path"),
+                    "source_file_link": source_context.get("source_file_link"),
+                    "page_no": page_no,
+                    "rows_considered": rows_considered,
+                    "candidate_events": candidate_events,
+                    "undated_events": [
+                        {
+                            "line_id": row.line.line_id,
+                            "line_no": row.line.line_no,
+                            "day": row.day,
+                            "kind": event.event_kind,
+                            "time": event.event_time_hhmm,
+                        }
+                        for row in page_rows_input
+                        for event in row.events
+                    ],
+                    "header_preview": header_preview(page_text) if page_text else None,
+                }
+            )
+            if events_extracted > 0:
+                event_rows = [
+                    row for row in event_rows if int(row.get("source_page_no") or -1) != page_no
+                ]
+                events_extracted = 0
+            rows_with_events = 0
+            rows_without_events = rows_considered
+        else:
+            decision = "parsed"
+            decision_reason = "parsed"
+            relevant_for_coverage = bool(page_kind == "events_table")
+
+    if date_mismatches:
+        decision = "error_day_weekday_mismatch"
+        decision_reason = f"{date_mismatches} events rejected: day/weekday mismatch"
+
+    unresolved = [
+        f"{row.line.line_id}: {row.unresolved_reason}"
+        for row in page_rows_input
+        if row.unresolved_reason
+    ]
+    if unresolved or routed.unresolved:
+        relevant_for_coverage = True
+        # Keep usable events, but never advertise a partial movement page as complete.
+        if not str(decision).startswith("error_"):
+            decision = "error_unresolved_movements"
+            decision_reason = "unresolved_movements"
+
+    if not str(decision).startswith("error_") and unrecognized_table(
+        page_text, recognized_lines={row.line.text for row in page_rows_input}
+    ):
+        relevant_for_coverage = True
+        page_kind = "events_table"
+        decision = "error_unrecognized_rows"
+        decision_reason = "dated_attendance_rows_unrecognized"
+
+    if routed.conflict or routed.missing_evidence or routed.cell_missing:
+        if not decision.startswith("error_"):
+            relevant_for_coverage = True
+            decision = "error_conflicting_results" if routed.conflict else "error_unrecognized_rows"
+            decision_reason = (
+                "competing_assignments" if routed.conflict else "unmatched_printed_punches"
+            )
+
+    if decision == "skipped_non_event" and page_kind == "unknown" and page_text.strip():
+        decision = "error_unrecognized_layout"
+        decision_reason = "insufficient_evidence_to_exclude"
+        relevant_for_coverage = True
+
+    coverage_ratio_page = None
+    if relevant_for_coverage and rows_considered > 0:
+        coverage_ratio_page = round(rows_with_events / rows_considered, 6)
+        if coverage_ratio_page < LOW_COVERAGE_RATIO:
+            low_coverage_pages.append(
+                {
+                    "source_doc_json": source_context["source_doc_json"],
+                    "source_file_name": source_context.get("source_file_name"),
+                    "source_file_id": source_context.get("source_file_id"),
+                    "source_drive_path": source_context.get("source_drive_path"),
+                    "source_file_link": source_context.get("source_file_link"),
+                    "page_no": page_no,
+                    "coverage_ratio_page": coverage_ratio_page,
+                    "rows_considered": rows_considered,
+                    "rows_without_events": rows_without_events,
+                    "events_extracted": events_extracted,
+                }
+            )
+
+    if decision == "error_missing_year_month":
+        state = "missing_period"
+    elif routed.conflict:
+        state = "conflicting_results"
+    elif decision.startswith("error_"):
+        state = "parsed_partial" if events_extracted else "unrecognized_layout"
+    elif events_extracted and not (identity["employee"] or source_context.get("source_employee")):
+        state = "missing_identity"
+    elif events_extracted:
+        state = "parsed_complete" if routed.validated else "parsed_partial"
+    else:
+        state = "no_events"
+
+    page = {
+        "page_ref": f"{source_context['source_doc_json']}#p{page_no}",
+        "source_doc_json": source_context["source_doc_json"],
+        "source_file_id": source_context.get("source_file_id"),
+        "source_file_name": source_context.get("source_file_name"),
+        "source_employee": source_context.get("source_employee"),
+        "source_drive_path": source_context.get("source_drive_path"),
+        "source_file_link": source_context.get("source_file_link"),
+        "page_no": page_no,
+        "page_kind": page_kind,
+        "page_status": state,
+        "page_employee": identity["employee"],
+        "page_identity_status": identity["identity_status"],
+        "page_employee_identifier": identity["employee_identifier"],
+        "strategy_validated": routed.validated,
+        "strategy_attempts": ",".join(routed.attempts),
+        "explicit_candidates": routed.candidates,
+        "explicit_unmatched": routed.missing_evidence,
+        "clock_cells": routed.cell_candidates,
+        "clock_cells_unmatched": routed.cell_missing,
+        "decision": decision,
+        "decision_reason": decision_reason,
+        "parser_id": "unsupported"
+        if decision == "error_unrecognized_rows" and not events_extracted
+        else parser.parser_id,
+        "page_year": page_year,
+        "page_month": page_month,
+        "year_month_source": year_month_source,
+        "relevant_for_coverage": relevant_for_coverage,
+        "rows_considered": rows_considered,
+        "rows_with_events": rows_with_events,
+        "rows_without_events": rows_without_events,
+        "events_extracted": events_extracted,
+        "events_dropped_missing_year_month": events_dropped_missing_year_month,
+        "coverage_ratio_page": coverage_ratio_page,
+        "header_preview": header_preview(page_text) if page_text else None,
+        "parse_error": " | ".join(unresolved) or None,
+    }
+
+    return (
+        page,
+        event_rows,
+        pages_missing_year_month,
+        low_coverage_pages,
+        rows_without_events_examples,
+    )
+
+
 def parse_document_pages(
     *,
     document: dict[str, Any],
     source_context: dict[str, Any],
     source_path: Path,
     max_unmatched_examples_per_file: int,
+    checkpoint=None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -331,283 +583,87 @@ def parse_document_pages(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    result = base_process_result(source_context)
-    event_rows: list[dict[str, Any]] = []
-    page_rows: list[dict[str, Any]] = []
-    pages_missing_year_month: list[dict[str, Any]] = []
-    low_coverage_pages: list[dict[str, Any]] = []
-
     document = decode_bologna_layout(document)
-    parser = resolve_parser(document)
-    deduped_rows = dedupe_rows(parser.parse_document(document))
-    rows_by_page: dict[int, list[ParsedRow]] = defaultdict(list)
-    for row in deduped_rows:
-        rows_by_page[normalize_page_no(row.line.page_no)].append(row)
-
-    page_texts = resolve_page_texts(document)
-    page_numbers = resolve_page_numbers(
-        document=document,
-        page_texts=page_texts,
-        rows_by_page=rows_by_page,
-    )
-
-    rows_without_events_examples: list[str] = []
-    rows_considered_total = 0
-    rows_with_events_total = 0
-    rows_without_events_total = 0
-    events_extracted_total = 0
-    events_dropped_missing_year_month_total = 0
-    pages_relevant_total = 0
-    pages_skipped_non_event_total = 0
-    pages_error_total = 0
-
-    for page_no in page_numbers:
-        page_rows_input = rows_by_page.get(page_no, [])
-        rows_considered = len(page_rows_input)
-        page_text = page_texts.get(page_no, "")
-        if not page_text and page_rows_input:
-            page_text = "\n".join(row.line.text for row in page_rows_input if row.line.text)
-        if not page_text and page_no == 1:
-            page_text = document_text(document)
-
-        page_year, page_month, year_month_source = resolve_page_year_month(
-            page_text=page_text,
-            source_path=source_path,
-            parser_id=parser.parser_id,
-        )
-        page_kind = classify_page_kind(page_text=page_text, rows_considered=rows_considered)
-        classic_columns = parser.parser_id == "cartellino_classic" and any(
-            event.source_origin == "layout_column" for row in page_rows_input for event in row.events
-        )
-        if classic_columns:
-            # The elaboration date on these sheets can be years after the punches.
-            titles = [line for line in page_text.splitlines()[:12] if "mese" in line.lower()]
-            page_year, page_month = infer_year_month_from_text("\n".join(titles))
-            year_month_source = "attendance_title" if page_year else "none"
-        if parser.parser_id in {"cartellino_unico", "timbrature_web"} and page_rows_input:
-            if page_year is None or year_month_source == "header_date":
-                recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
-                if recovered:
-                    page_year, page_month, year_month_source = recovered
-                elif "dedalus" in page_text.lower() or parser.parser_id == "cartellino_unico":
-                    page_year, page_month, year_month_source = None, None, "none"
-
-        rows_with_events = 0
-        dated_periods = {(row.printed_date.year, row.printed_date.month)
-                         for row in page_rows_input if row.printed_date}
-        if dated_periods:
-            page_year, page_month = next(iter(dated_periods)) if len(dated_periods) == 1 else (None, None)
-            year_month_source = "movement_dates"
-        rows_without_events = 0
-        events_extracted = 0
-        candidate_events = 0
-        date_mismatches = 0
-        events_dropped_missing_year_month = 0
-
-        if rows_considered <= 0:
-            decision = "skipped_non_event"
-            decision_reason = "no_parsed_rows"
-            relevant_for_coverage = False
-        else:
-            has_page_year_month = page_year is not None and page_month is not None
-            for parsed_row in page_rows_input:
-                row_events = list(parsed_row.events)
-                candidate_events += len(row_events)
-
-                if not row_events:
-                    rows_without_events += 1
-                    line_example = parsed_row.line.text.strip()
-                    if (
-                        line_example
-                        and len(rows_without_events_examples) < max_unmatched_examples_per_file
-                    ):
-                        rows_without_events_examples.append(line_example)
-                    continue
-
-                emitted_for_row = 0
-                row_day = (
-                    _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
-                    if page_year is not None and page_month is not None else None
-                )
-                valid_weekday = not (
-                    (parser.parser_id == "situazione_mensile" or classic_columns)
-                    and row_day is not None
-                    and calendar_dow(row_day) != parsed_row.dow
-                )
-                if not valid_weekday:
-                    date_mismatches += len(row_events)
-                if (parsed_row.printed_date or has_page_year_month) and valid_weekday:
-                    for event_index, event in enumerate(row_events):
-                        resolved_year = parsed_row.printed_date.year if parsed_row.printed_date else page_year
-                        resolved_month = parsed_row.printed_date.month if parsed_row.printed_date else page_month
-                        if resolved_year is None or resolved_month is None:
-                            continue
-                        event_row = build_event_row(
-                            source_context=source_context,
-                            parser_id=parser.parser_id,
-                            page_no=page_no,
-                            page_year=resolved_year,
-                            page_month=resolved_month,
-                            event_index=event_index,
-                            event=event,
-                        )
-                        if event_row is None:
-                            continue
-                        emitted_for_row += 1
-                        event_rows.append(event_row)
-                        events_extracted += 1
-
-                if emitted_for_row > 0:
-                    rows_with_events += 1
-                else:
-                    rows_without_events += 1
-
-            if candidate_events > 0 and not dated_periods and (page_year is None or page_month is None):
-                decision = "error_missing_year_month"
-                decision_reason = "missing_page_year_month"
-                relevant_for_coverage = True
-                pages_relevant_total += 1
-                pages_error_total += 1
-                events_dropped_missing_year_month = candidate_events
-                events_dropped_missing_year_month_total += events_dropped_missing_year_month
-                pages_missing_year_month.append(
-                    {
-                        "source_doc_json": source_context["source_doc_json"],
-                        "source_file_name": source_context.get("source_file_name"),
-                        "source_file_id": source_context.get("source_file_id"),
-                        "source_drive_path": source_context.get("source_drive_path"),
-                        "source_file_link": source_context.get("source_file_link"),
-                        "page_no": page_no,
-                        "rows_considered": rows_considered,
-                        "candidate_events": candidate_events,
-                        "undated_events": [
-                            {"line_id": row.line.line_id, "line_no": row.line.line_no,
-                             "day": row.day, "kind": event.event_kind, "time": event.event_time_hhmm}
-                            for row in page_rows_input for event in row.events
-                        ],
-                        "header_preview": header_preview(page_text) if page_text else None,
-                    }
-                )
-                if events_extracted > 0:
-                    event_rows = [
-                        row for row in event_rows if int(row.get("source_page_no") or -1) != page_no
-                    ]
-                    events_extracted = 0
-                rows_with_events = 0
-                rows_without_events = rows_considered
-            else:
-                decision = "parsed"
-                decision_reason = "parsed"
-                relevant_for_coverage = bool(page_kind == "events_table")
-                if relevant_for_coverage:
-                    pages_relevant_total += 1
-
-        if date_mismatches:
-            decision = "error_day_weekday_mismatch"
-            decision_reason = f"{date_mismatches} events rejected: day/weekday mismatch"
-            pages_error_total += 1
-
-        unresolved = [f"{row.line.line_id}: {row.unresolved_reason}" for row in page_rows_input
-                      if row.unresolved_reason]
-        if unresolved:
-            # Keep usable events, but never advertise a partial movement page as complete.
-            pages_error_total += int(not str(decision).startswith("error_"))
-            if not str(decision).startswith("error_"):
-                decision = "error_unresolved_movements"
-                decision_reason = "unresolved_movements"
-
-        if decision == "skipped_non_event":
-            pages_skipped_non_event_total += 1
-
-        if relevant_for_coverage:
-            rows_considered_total += rows_considered
-            rows_with_events_total += rows_with_events
-            rows_without_events_total += rows_without_events
-
-        events_extracted_total += events_extracted
-        coverage_ratio_page = None
-        if relevant_for_coverage and rows_considered > 0:
-            coverage_ratio_page = round(rows_with_events / rows_considered, 6)
-            if coverage_ratio_page < LOW_COVERAGE_RATIO:
-                low_coverage_pages.append(
-                    {
-                        "source_doc_json": source_context["source_doc_json"],
-                        "source_file_name": source_context.get("source_file_name"),
-                        "source_file_id": source_context.get("source_file_id"),
-                        "source_drive_path": source_context.get("source_drive_path"),
-                        "source_file_link": source_context.get("source_file_link"),
-                        "page_no": page_no,
-                        "coverage_ratio_page": coverage_ratio_page,
-                        "rows_considered": rows_considered,
-                        "rows_without_events": rows_without_events,
-                        "events_extracted": events_extracted,
-                    }
-                )
-
-        page_rows.append(
-            {
-                "page_ref": f"{source_context['source_doc_json']}#p{page_no}",
-                "source_doc_json": source_context["source_doc_json"],
-                "source_file_id": source_context.get("source_file_id"),
-                "source_file_name": source_context.get("source_file_name"),
-                "source_employee": source_context.get("source_employee"),
-                "source_drive_path": source_context.get("source_drive_path"),
-                "source_file_link": source_context.get("source_file_link"),
-                "page_no": page_no,
-                "page_kind": page_kind,
-                "decision": decision,
-                "decision_reason": decision_reason,
-                "parser_id": parser.parser_id,
-                "page_year": page_year,
-                "page_month": page_month,
-                "year_month_source": year_month_source,
-                "relevant_for_coverage": relevant_for_coverage,
-                "rows_considered": rows_considered,
-                "rows_with_events": rows_with_events,
-                "rows_without_events": rows_without_events,
-                "events_extracted": events_extracted,
-                "events_dropped_missing_year_month": events_dropped_missing_year_month,
-                "coverage_ratio_page": coverage_ratio_page,
-                "header_preview": header_preview(page_text) if page_text else None,
-                "parse_error": " | ".join(unresolved) or None,
-            }
-        )
-
-    extraction_errors = {
+    texts = resolve_page_texts(document)
+    layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
+    numbers = resolve_page_numbers(document=document, page_texts=texts, rows_by_page={})
+    errors = {
         int(item["page_no"]): str(item["error"])
         for item in document.get("extraction", {}).get("page_errors", [])
     }
-    for page in page_rows:
-        if page["page_no"] in extraction_errors:
-            pages_error_total += int(not str(page["decision"]).startswith("error_"))
-            page.update(decision="error_extraction",
-                        decision_reason=extraction_errors[page["page_no"]],
-                        parse_error=extraction_errors[page["page_no"]])
-    result["extraction_completeness"] = "partial" if extraction_errors else "complete"
-    result["status"] = "ok"
-    result["error"] = None
-    result["error_code"] = None
-    result["doc_format"] = parser.legacy_doc_format
-    result["parser_id"] = parser.parser_id
-    result["rows_considered"] = rows_considered_total
-    result["rows_with_events"] = rows_with_events_total
-    result["rows_without_events"] = rows_without_events_total
-    result["events_extracted"] = events_extracted_total
-    result["events_dropped_missing_year_month"] = events_dropped_missing_year_month_total
-    result["pages_total"] = len(page_numbers)
-    result["pages_relevant"] = pages_relevant_total
-    result["pages_skipped_non_event"] = pages_skipped_non_event_total
-    result["pages_error"] = pages_error_total
-    result["rows_without_events_examples"] = rows_without_events_examples
-    if rows_considered_total > 0:
-        result["coverage_ratio"] = round(rows_with_events_total / rows_considered_total, 6)
-    else:
-        result["coverage_ratio"] = None
-    result["header_preview"] = header_preview(document_text(document))
-    return result, event_rows, page_rows, pages_missing_year_month, low_coverage_pages
-
-
-__all__ = [
-    "base_process_result",
-    "parse_document_pages",
-]
+    result = base_process_result(source_context)
+    pages, events, missing, low, examples = [], [], [], [], []
+    for number in numbers:
+        context = [
+            source_context,
+            str(source_path),
+            max_unmatched_examples_per_file,
+            errors.get(number),
+            texts.get(number - 1),
+            texts.get(number),
+            texts.get(number + 1),
+        ]
+        key = checkpoint.key(layouts.get(number), context) if checkpoint else None
+        ref = f"{source_context['source_doc_json']}#p{number}"
+        outcome = checkpoint.load(ref, key) if checkpoint else None
+        if outcome is None:
+            preferred = (
+                checkpoint.preferred(layouts.get(number), texts.get(number, ""))
+                if checkpoint
+                else None
+            )
+            outcome = _parse_page(
+                number,
+                texts,
+                layouts,
+                source_context,
+                source_path,
+                max_unmatched_examples_per_file,
+                preferred,
+            )
+            if number in errors:
+                outcome[0].update(
+                    page_status="extraction_error",
+                    decision="error_extraction",
+                    decision_reason=errors[number],
+                    parse_error=errors[number],
+                    relevant_for_coverage=True,
+                )
+            if checkpoint:
+                checkpoint.save(ref, key, outcome, layouts.get(number), texts.get(number, ""))
+        page, page_events, missing_pages, low_pages, unmatched = outcome
+        pages.append(page)
+        events.extend(page_events)
+        missing.extend(missing_pages)
+        low.extend(low_pages)
+        examples.extend(unmatched[: max(0, max_unmatched_examples_per_file - len(examples))])
+    relevant = [page for page in pages if page["relevant_for_coverage"]]
+    for field in (
+        "rows_considered",
+        "rows_with_events",
+        "rows_without_events",
+        "events_extracted",
+        "events_dropped_missing_year_month",
+    ):
+        result[field] = sum(page[field] for page in relevant)
+    parser_ids = {page["parser_id"] for page in relevant}
+    parser = resolve_parser(document)
+    result.update(
+        status="ok",
+        parser_id=next(iter(parser_ids))
+        if len(parser_ids) == 1
+        else "mixed"
+        if parser_ids
+        else parser.parser_id,
+        doc_format=parser.legacy_doc_format,
+        pages_total=len(pages),
+        pages_relevant=len(relevant),
+        pages_skipped_non_event=sum(page["decision"] == "skipped_non_event" for page in pages),
+        pages_error=sum(page["decision"].startswith("error_") for page in pages),
+        extraction_completeness="partial" if errors else "complete",
+        rows_without_events_examples=examples,
+        header_preview=header_preview(document_text(document)),
+    )
+    if result["rows_considered"]:
+        result["coverage_ratio"] = round(result["rows_with_events"] / result["rows_considered"], 6)
+    return result, events, pages, missing, low

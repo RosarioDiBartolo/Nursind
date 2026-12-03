@@ -18,7 +18,7 @@ def test_traceability_columns_include_source_refs(tmp_path: Path) -> None:
         employee_id="emp-1",
         file_id="pdf-201",
         file_name="giugno23.pdf",
-        full_text="Header line\n01 lu E 08:00 U 14:00 6 6 6\n",
+        full_text="Giugno 2023\n01 gi E 08:00 U 14:00 6 6 6\n",
         source_text_ref="Mario Rossi/giugno23.txt",
     )
 
@@ -54,7 +54,7 @@ def test_page_and_event_refs_are_root_relative_when_doc_json_is_absolute(
         employee_id="emp-1",
         file_id="pdf-202",
         file_name="luglio23.pdf",
-        full_text="Riepilogo presenze/assenze - luglio 2023\n01 lu E 08:00 U 14:00 6 6 6\n",
+        full_text="Riepilogo presenze/assenze - luglio 2023\n01 sa E 08:00 U 14:00 6 6 6\n",
         source_text_ref="Mario Rossi/luglio23.txt",
     )
     row["doc_json"] = str((input_dir / row["doc_json"]).resolve())

@@ -10,7 +10,7 @@ from core.tools.parser_catalog.cases import ROOT
 
 EXTRACTION = "core.events.extraction"
 PARSERS = {"cartellino_classic", "cartellino_ocr", "cartellino_unico", "situazione_mensile",
-           "timbrature_web", "workflow_monthly", "common", "router"}
+           "timbrature_web", "workflow_monthly", "punch_columns", "orologio_presenza", "common", "router"}
 
 
 class Sources:
@@ -28,7 +28,7 @@ class Sources:
                 symbol = getattr(symbol, part)
             raw, first_line = inspect.getsourcelines(symbol)
             path = ROOT.joinpath(inspect.getfile(symbol)).relative_to(ROOT).as_posix()
-            snippet = "\n".join(f"{n:>4}  {line}" for n, line in
+            snippet = "\n".join(f"{n:>4}  {line}".rstrip() for n, line in
                                 enumerate(dedent("".join(raw)).splitlines(), start=first_line))
             self.excerpts[anchor] = (
                 f'<details class="source" id="{anchor}"><summary>{escape(qualname)} '

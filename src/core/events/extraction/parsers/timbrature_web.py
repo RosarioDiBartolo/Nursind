@@ -2,15 +2,10 @@ from __future__ import annotations
 
 import re
 
-from core.parsing import normalize_text, parse_day_header
+from core.parsing import normalize_text
 
 from .base import BaseFormatParser
-from .common import (
-    document_text,
-    explicit_events_for_line,
-    iter_preferred_lines,
-    to_row_result,
-)
+from core.events.extraction.parsers.common import document_text, marked_daily_rows
 
 
 class TimbratureWebParser(BaseFormatParser):
@@ -31,21 +26,4 @@ class TimbratureWebParser(BaseFormatParser):
         return score
 
     def parse_document(self, document: dict[str, object]):
-        rows = []
-        for line in iter_preferred_lines(document):
-            if not line.text.strip():
-                continue
-            header = parse_day_header(line.text)
-            if header is None:
-                continue
-            day, dow = header
-            rows.append(
-                to_row_result(
-                    day,
-                    dow,
-                    line,
-                    explicit_events_for_line(line, day=day, dow=dow),
-                )
-            )
-        return tuple(rows)
-
+        return marked_daily_rows(document)

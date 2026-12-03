@@ -1,0 +1,26 @@
+{
+  "title": "Cartellino classico",
+  "steps": [
+    [
+      "Formato",
+      "Il punteggio combina titoli come Riepilogo presenze/assenze e Rilevazione del mese di, timbri compatti e frequenza delle abbreviazioni dei giorni.",
+      "cartellino_classic:CartellinoClassicParser.score_document"
+    ],
+    [
+      "Giorno e timbri",
+      "Legge il prefisso giorno/settimana. Cerca ingressi E e uscite U con orari espliciti, per esempio E0650 → E 06:50. Le durate contigue senza E/U restano fuori.",
+      "cartellino_classic:CartellinoClassicParser.parse_document",
+      "common:explicit_events_for_line"
+    ],
+    [
+      "Nome e matricola",
+      "Oltre alle etichette condivise, nelle prime 12 righe accetta NOME COGNOME - matricola Un. Org. Con un codice ente in intestazione usa ente:matricola come identificativo quando univoco.",
+      "identity:employee_identity"
+    ],
+    [
+      "Periodo e limiti",
+      "I titoli Riepilogo e Rilevazione possono fornire mese e anno. Un giorno valido senza E/U può essere riposo, assenza o testo perso. La sola riga non permette di distinguerli.",
+      "page_analysis:resolve_page_year_month"
+    ]
+  ]
+}
