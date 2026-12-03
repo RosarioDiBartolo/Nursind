@@ -59,6 +59,8 @@ PAGE_COLUMNS = [
     "row_coverage",
     "punch_coverage",
     "event_support",
+    "direction_coverage",
+    "date_coverage",
     "candidate_punches",
     "unmatched_punches",
     "uncertain_signals",
