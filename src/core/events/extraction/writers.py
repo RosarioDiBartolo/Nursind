@@ -53,6 +53,16 @@ PAGE_COLUMNS = [
     "coverage_ratio_page",
     "header_preview",
     "parse_error",
+    "quality_state",
+    "attendance_relevance",
+    "review_required",
+    "row_coverage",
+    "punch_coverage",
+    "event_support",
+    "candidate_punches",
+    "unmatched_punches",
+    "uncertain_signals",
+    "quality_reasons",
 ]
 
 
