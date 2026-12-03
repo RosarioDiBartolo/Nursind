@@ -112,6 +112,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     used = set()
     for candidate in candidates:
         candidate["status"] = "unresolved"
+        candidate["reason"] = "no_matching_source_event"
         for i, event in enumerate(events):
             if i in used:
                 continue
@@ -120,12 +121,16 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
             if not anchor:
                 continue
             start, end = int(anchor[1]), int(anchor[2] or anchor[1])
-            if (candidate["line_id"] and candidate["line_id"] == event.get("source_line_id")
-                    and start <= candidate["word_index"] <= end
-                    and candidate["time"] == event.get("event_time_hhmm")
-                    and candidate["direction"] == event.get("event_kind")):
+            same_anchor = (candidate["line_id"] and candidate["line_id"] == event.get("source_line_id")
+                           and start <= candidate["word_index"] <= end)
+            if same_anchor and (candidate["time"] != event.get("event_time_hhmm")
+                                or candidate["direction"] != event.get("event_kind")):
+                candidate["status"] = "conflict"
+                candidate["reason"] = "time_or_direction_conflict"
+            if same_anchor and candidate["time"] == event.get("event_time_hhmm") and candidate["direction"] == event.get("event_kind"):
                 used.add(i)
                 candidate["status"] = "matched"
+                candidate["reason"] = None
                 candidate["event_id"] = event.get("event_id")
                 break
     missing = sum(p["status"] != "matched" for p in candidates)
@@ -134,6 +139,11 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     reasons = []
     if extraction_error:
         state = "EXTRACTION_ERROR"
+    elif legacy_decision == "error_parser_exception":
+        state = "PARSER_ERROR"
+    elif any(p["status"] == "conflict" for p in candidates):
+        state = "AMBIGUOUS"
+        reasons.append("conflicting_source_event")
     elif legacy_decision.startswith("error"):
         state = "PARTIAL" if events else "UNRECOGNIZED"
         reasons.append(legacy_decision)
