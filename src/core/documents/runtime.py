@@ -10,6 +10,7 @@ from core.drive.auth_service import load_creds
 from core.drive.index_runtime import maybe_flush_indexes
 from core.drive.logging_utils import get_logger, setup_logging
 from core.drive.schema import IndexFile
+from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
 
 from core.documents.ocr import check_tesseract
@@ -73,6 +74,9 @@ def _record_result(
         preserve_existing_on_failure=state.get("preserve_existing_on_failure", False),
         output_dir=state["output_dir"],
     )
+    if result.get("status") != "success":
+        # Publish exclusion before the next checkpoint of the indexes.
+        write_text_extraction_rows(state["output_dir"], state["text_rows_by_file_id"])
     doc = result.get("doc") or result
     log = logger.info if result.get("status") == "success" else logger.warning
     log(

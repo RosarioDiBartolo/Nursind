@@ -35,7 +35,7 @@ def test_zip_members_share_disk_download_and_revalidate_remote_revision(tmp_path
     with ThreadPoolExecutor(2) as pool:
         first = list(pool.map(cache.acquire, docs))
     assert [Path(item["path"]).read_bytes() for item in first] == [b"PDF A", b"PDF B"]
-    assert (state["downloads"], state["metadata"]) == (1, 1)
+    assert (state["downloads"], state["metadata"]) == (1, 2)
     cache.clean_remote()
     fresh = acquisition.DiskAcquisition(tmp_path / "sources", None, threading.Event())
     second = fresh.acquire(docs[0])

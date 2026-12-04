@@ -45,7 +45,14 @@ def choose_page_parser(document, layout, text, page_no, primary, primary_rows, a
     else:
         parser, rows = primary, primary_rows
     accepted = _signature(rows)
-    disagreement = any(_signature(other) != accepted for _, _, _, _, candidate, other in candidates
-                       if candidate.parser_id != parser.parser_id)
-    return parser, rows, {"selected": parser.parser_id, "candidates": diagnostics,
-                          "disagreement": disagreement}
+    differences = []
+    for _, _, _, _, candidate, other in candidates:
+        if candidate.parser_id == parser.parser_id:
+            continue
+        proposed = _signature(other)
+        if proposed != accepted:
+            differences.append({'parser_id': candidate.parser_id,
+                                'only_selected': [list(x) for x in (accepted - proposed).elements()],
+                                'only_alternative': [list(x) for x in (proposed - accepted).elements()]})
+    return parser, rows, {'selected': parser.parser_id, 'candidates': diagnostics,
+                          'disagreement': bool(differences), 'differences': differences}

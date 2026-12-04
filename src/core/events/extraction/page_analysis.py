@@ -12,6 +12,7 @@ from core.parsing import (
     infer_year_month_from_header_date,
     infer_year_month_from_text,
     normalize_text,
+    parse_day_header,
 )
 
 from core.events.extraction.monthly_header import monthly_title_year_month
@@ -451,6 +452,9 @@ def parse_document_pages(
             titles = [line for line in page_text.splitlines()[:12] if "mese" in line.lower()]
             page_year, page_month = infer_year_month_from_text("\n".join(titles))
             year_month_source = "attendance_title" if page_year else "none"
+        if year_month_source == 'header_date' and layouts.get(page_no):
+            # A print date is not evidence of the attendance period.
+            page_year, page_month, year_month_source = None, None, 'none'
         if parser.parser_id in {"cartellino_unico", "timbrature_web"} and page_rows_input:
             if page_year is None or year_month_source == "header_date":
                 recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
@@ -500,15 +504,17 @@ def parse_document_pages(
                          "day": parsed_row.day, "kind": event.event_kind, "time": event.event_time_hhmm}
                         for event in row_events
                     )
-                row_day = (
+                row_day = parsed_row.printed_date or (
                     _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
                     if page_year is not None and page_month is not None else None
                 )
-                valid_weekday = not (
-                    (parser.parser_id == "situazione_mensile" or classic_columns)
-                    and row_day is not None
-                    and calendar_dow(row_day) != parsed_row.dow
-                )
+                printed_header = parse_day_header(parsed_row.line.text)
+                reliable_dow = (printed_header[1] if printed_header and printed_header[0] == parsed_row.day
+                                and parser.parser_id != 'workflow_monthly' and layouts.get(page_no) else None)
+                if parser.parser_id == 'situazione_mensile' or classic_columns:
+                    reliable_dow = parsed_row.dow
+                valid_weekday = not (row_day is not None and reliable_dow
+                                     and calendar_dow(row_day) != reliable_dow)
                 if not valid_weekday:
                     date_mismatches += len(row_events)
                 if (parsed_row.printed_date or has_page_year_month) and valid_weekday:
@@ -516,6 +522,9 @@ def parse_document_pages(
                         resolved_year = parsed_row.printed_date.year if parsed_row.printed_date else page_year
                         resolved_month = parsed_row.printed_date.month if parsed_row.printed_date else page_month
                         if resolved_year is None or resolved_month is None:
+                            continue
+                        if parsed_row.printed_date and event.day != parsed_row.printed_date.day:
+                            invalid_events += 1
                             continue
                         event_row = build_event_row(
                             source_context=source_context,

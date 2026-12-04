@@ -84,3 +84,5 @@ competing clocks remain unresolved; the parser does not infer a direction.
 ## Parser comparison and page checkpoints
 
 All format parsers are evaluated on the complete document. Page routing uses positive format scores (document parser as tie-breaker); alternative events are never merged. Disagreement is retained in page evidence and requires review. Final page results are checkpointed under `.page_checkpoints`, keyed by the complete input, source context, parser code and options. Document-level parsing is repeated to preserve context; completed page validation and event construction are reused.
+
+For positioned attendance rows with an unambiguous printed weekday, reject date conflicts across formats. Do not treat a print timestamp as an attendance period on positioned pages. Explicit printed dates must match the event day. Parser disagreement evidence includes the differing event signatures, not just counts.
