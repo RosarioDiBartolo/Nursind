@@ -7,7 +7,8 @@ from pathlib import Path
 from core.events.extraction.identity import employee_identity
 from core.events.extraction.page_analysis import parse_document_pages
 from core.events.extraction.parsers import resolve_parser
-from core.events.extraction.parsers.common import iter_preferred_lines
+from core.events.extraction.parsers.common import iter_preferred_lines, get_layout_pages
+from core.events.extraction.parser_comparison import choose_page_parser
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURES = ROOT / "tests" / "fixtures" / "parsers"
@@ -64,5 +65,8 @@ def inspect_case(case: Case) -> dict:
         source_path=Path("campione.pdf"),
         max_unmatched_examples_per_file=10,
     )
+    layout = next(iter(get_layout_pages(case.document)), None)
+    parser, rows, _ = choose_page_parser(case.document, layout,
+        case.document["document"]["full_text"], 1, parser, [], None)
     return dict(parser=parser, lines=lines, identity=identity, events=events,
-                page=pages[0], rows=parser.parse_document(case.document))
+                page=pages[0], rows=rows)
