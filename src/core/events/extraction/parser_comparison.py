@@ -4,11 +4,11 @@ from .parsers.loader import load_parsers
 from .parsers.router import page_document
 
 
-def compare_parsers(document, primary, primary_rows):
+def compare_parsers(document, primary, primary_rows, checkpoint=None):
     results = {}
     for parser in load_parsers():
         try:
-            rows = primary_rows if parser.parser_id == primary.parser_id else parser.parse_document(document)
+            rows = primary_rows if parser.parser_id == primary.parser_id else (checkpoint.parser_rows(parser, document) if checkpoint else parser.parse_document(document))
             pages = defaultdict(list)
             for row in rows:
                 pages[row.line.page_no or 1].append(row)
@@ -54,5 +54,21 @@ def choose_page_parser(document, layout, text, page_no, primary, primary_rows, a
             differences.append({'parser_id': candidate.parser_id,
                                 'only_selected': [list(x) for x in (accepted - proposed).elements()],
                                 'only_alternative': [list(x) for x in (proposed - accepted).elements()]})
+    conflicts = []
+    for row in rows:
+        for event in row.events:
+            if getattr(event, 'source_word_start', None) is None or not event.line.line_id:
+                continue
+            for _, _, _, _, candidate, other in candidates:
+                if candidate.parser_id == parser.parser_id:
+                    continue
+                for alternative in (e for r in other for e in r.events):
+                    if (alternative.line.line_id == event.line.line_id and
+                            alternative.source_word_start == event.source_word_start and
+                            (alternative.day, alternative.day_offset, alternative.event_kind, alternative.event_time_hhmm) !=
+                            (event.day, event.day_offset, event.event_kind, event.event_time_hhmm)):
+                        conflicts.append(event)
+                        break
     return parser, rows, {'selected': parser.parser_id, 'candidates': diagnostics,
-                          'disagreement': bool(differences), 'differences': differences}
+                          'disagreement': bool(differences), 'differences': differences,
+                          'conflicts': [(e.line.line_id, e.source_word_start, e.day, e.event_kind, e.event_time_hhmm) for e in conflicts]}

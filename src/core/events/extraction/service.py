@@ -31,6 +31,8 @@ from .source_context import (
     resolve_source_path,
 )
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
+from .stream_outputs import EventOutputWriter
+from core.pipeline.task_store import run_lease
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +82,7 @@ def _process_one_document(
         return result, [], [], [], []
 
 
-def process_many_text_rows(
+def _process_many_text_rows(
     text_rows: Iterable[dict[str, Any]],
     *,
     output_dir: str | None = None,
@@ -114,119 +116,98 @@ def process_many_text_rows(
     }
     issues: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
-    all_event_rows: list[dict[str, Any]] = []
-    all_page_rows: list[dict[str, Any]] = []
+    writer = EventOutputWriter(Path(output_dir), out_name.strip() or DEFAULT_OUT_NAME,
+                               pages_name.strip() or DEFAULT_PAGES_NAME)
     pages_missing_year_month = 0
     low_coverage_pages = 0
 
-    for index, row in enumerate(documents, start=1):
-        result, event_rows, page_rows, missing_pages, low_cov_pages = _process_one_document(
-            row,
-            input_dir=input_dir,
-            max_unmatched_examples_per_file=max_unmatched_examples_per_file,
-            checkpoint_dir=Path(output_dir) / '.page_checkpoints',
-        )
+    with writer:
+        for index, row in enumerate(documents, start=1):
+            result, event_rows, page_rows, missing_pages, low_cov_pages = _process_one_document(
+                row,
+                input_dir=input_dir,
+                max_unmatched_examples_per_file=max_unmatched_examples_per_file,
+                checkpoint_dir=Path(output_dir) / '.page_checkpoints',
+            )
 
-        items.append(
-            {
-                key: value
-                for key, value in result.items()
-                if key not in {"output_events_csv", "output_pages_csv"}
-            }
-        )
-        all_event_rows.extend(event_rows)
-        all_page_rows.extend(page_rows)
-        pages_missing_year_month += len(missing_pages)
-        low_coverage_pages += len(low_cov_pages)
-
-        if result["status"] != "ok":
-            stats["files_error"] += 1
-            issues.append(
+            items.append(
                 {
-                    "code": str(result.get("error_code") or "processing_error"),
-                    "source_doc_json": str(result.get("source_doc_json") or ""),
-                    "source_file_name": str(result.get("source_file_name") or ""),
-                    "message": str(result.get("error") or "processing_error"),
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"output_events_csv", "output_pages_csv"}
                 }
             )
-            logger.error("Error processing %s: %s", result["source_doc_json"], result["error"])
-            continue
+            writer.append(event_rows, page_rows)
+            pages_missing_year_month += len(missing_pages)
+            low_coverage_pages += len(low_cov_pages)
 
-        undated = {page["page_no"]: page["undated_events"] for page in missing_pages}
-        for page in page_rows:
-            if str(page["decision"]).startswith("error_"):
-                issues.append({
-                    "code": page["decision"],
-                    "source_doc_json": page["source_doc_json"],
-                    "page_no": page["page_no"],
-                    "message": page.get("parse_error") or page["decision_reason"],
-                    "source_file_id": page.get("source_file_id"),
-                    "source_file_name": page.get("source_file_name"),
-                    **({"undated_events": undated[page["page_no"]]} if page["page_no"] in undated else {}),
-                })
+            if result["status"] != "ok":
+                stats["files_error"] += 1
+                issues.append(
+                    {
+                        "code": str(result.get("error_code") or "processing_error"),
+                        "source_doc_json": str(result.get("source_doc_json") or ""),
+                        "source_file_name": str(result.get("source_file_name") or ""),
+                        "message": str(result.get("error") or "processing_error"),
+                    }
+                )
+                logger.error("Error processing %s: %s", result["source_doc_json"], result["error"])
+                continue
 
-        stats["files_processed"] += 1
-        if int(result["events_extracted"]) > 0:
-            stats["files_with_events"] += 1
-        else:
-            stats["files_without_events"] += 1
+            undated = {page["page_no"]: page["undated_events"] for page in missing_pages}
+            for page in page_rows:
+                if str(page["decision"]).startswith("error_"):
+                    issues.append({
+                        "code": page["decision"],
+                        "source_doc_json": page["source_doc_json"],
+                        "page_no": page["page_no"],
+                        "message": page.get("parse_error") or page["decision_reason"],
+                        "source_file_id": page.get("source_file_id"),
+                        "source_file_name": page.get("source_file_name"),
+                        **({"undated_events": undated[page["page_no"]]} if page["page_no"] in undated else {}),
+                    })
 
-        for key in (
-            "pages_total",
-            "pages_relevant",
-            "pages_skipped_non_event",
-            "pages_error",
-            "rows_considered",
-            "rows_with_events",
-            "rows_without_events",
-            "events_extracted",
-            "events_dropped_missing_year_month",
-        ):
-            stats[key] += int(result.get(key) or 0)
+            stats["files_processed"] += 1
+            if int(result["events_extracted"]) > 0:
+                stats["files_with_events"] += 1
+            else:
+                stats["files_without_events"] += 1
 
-        if index % 500 == 0:
-            logger.info(
-                "Processed %s/%s documents (events=%s)",
-                index,
-                len(documents),
-                stats["events_extracted"],
+            for key in (
+                "pages_total",
+                "pages_relevant",
+                "pages_skipped_non_event",
+                "pages_error",
+                "rows_considered",
+                "rows_with_events",
+                "rows_without_events",
+                "events_extracted",
+                "events_dropped_missing_year_month",
+            ):
+                stats[key] += int(result.get(key) or 0)
+
+            if index % 500 == 0:
+                logger.info(
+                    "Processed %s/%s documents (events=%s)",
+                    index,
+                    len(documents),
+                    stats["events_extracted"],
+                )
+
+        if stats["rows_considered"] > 0:
+            stats["coverage_ratio_relevant_pages"] = round(
+                stats["rows_with_events"] / stats["rows_considered"],
+                6,
             )
 
-    if stats["rows_considered"] > 0:
-        stats["coverage_ratio_relevant_pages"] = round(
-            stats["rows_with_events"] / stats["rows_considered"],
-            6,
-        )
 
-    out_events_csv = Path(output_dir) / (out_name.strip() or DEFAULT_OUT_NAME)
-    out_pages_csv = Path(output_dir) / (pages_name.strip() or DEFAULT_PAGES_NAME)
-    write_rows_csv(rows=all_event_rows, out_csv=out_events_csv, columns=EVENT_COLUMNS)
-    write_rows_csv(rows=all_page_rows, out_csv=out_pages_csv, columns=PAGE_COLUMNS)
-    evidence_path = out_pages_csv.parent / "page_evidence.jsonl"
-    review_path = out_pages_csv.parent / "review_queue.csv"
-    unresolved_path = out_pages_csv.parent / "unresolved_evidence.csv"
-    unresolved = []
-    review = [page for page in all_page_rows if page.get("review_required")]
-    with atomic_output(evidence_path, encoding="utf-8", newline="") as stream:
-        for page in all_page_rows:
-            evidence = page.get("_evidence", {})
-            stream.write(json.dumps({"page_ref": page["page_ref"], **evidence}, ensure_ascii=False) + "\n")
-            for candidate in evidence.get("punches", []) + evidence.get("uncertain", []):
-                if candidate.get("status") != "matched":
-                    unresolved.append({"page_ref": page["page_ref"], "source_file_id": page.get("source_file_id"),
-                                       "page_no": page["page_no"], **candidate,
-                                       "bbox": json.dumps(candidate.get("bbox"))})
-    write_rows_csv(rows=review, out_csv=review_path, columns=PAGE_COLUMNS)
-    write_rows_csv(rows=unresolved, out_csv=unresolved_path, columns=[
-        "page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
-        "text", "time", "direction", "bbox", "status"])
-    stats["review_pages"] = len(review)
-    stats["pages_checkpoint_reused"] = sum(int(item.get("pages_checkpoint_reused") or 0) for item in items)
-    stats["non_attendance_pages"] = sum(p.get("quality_state") == "NON_ATTENDANCE" for p in all_page_rows)
-
+    stats['review_pages'] = writer.review_count
+    stats['non_attendance_pages'] = writer.non_attendance_count
+    stats['pages_checkpoint_reused'] = sum(int(item.get('pages_checkpoint_reused') or 0) for item in items)
+    stats['parser_checkpoints_reused'] = sum(int(item.get('parser_checkpoints_reused') or 0) for item in items)
     return build_stage_report(
         stage="extract_events_from_documents",
-        status="warning" if issues or review else "ok",
+        status="warning" if issues or writer.review_count else "ok",
         inputs={
             "input_mode": "employee_manifest_csv",
             "input_dir": os.path.abspath(input_dir) if input_dir else None,
@@ -235,25 +216,25 @@ def process_many_text_rows(
             "out_name": out_name,
             "pages_name": pages_name,
         },
-        outputs={
-            "events_csv": str(out_events_csv.resolve()),
-            "pages_csv": str(out_pages_csv.resolve()),
-            "page_evidence": str(evidence_path.resolve()),
-            "review_queue": str(review_path.resolve()),
-            "unresolved_evidence": str(unresolved_path.resolve()),
-        },
+        outputs=writer.outputs,
         stats=stats,
         row_totals={
             "items": len(items),
             "issues": len(issues),
-            "event_rows": len(all_event_rows),
-            "page_rows": len(all_page_rows),
+            "event_rows": writer.event_count,
+            "page_rows": writer.page_count,
             "pages_missing_year_month": pages_missing_year_month,
             "low_coverage_pages": low_coverage_pages,
         },
         items=items,
         issues=issues,
     )
+
+
+def process_many_text_rows(text_rows, **kwargs):
+    output_dir = Path(kwargs.get('output_dir') or default_output_dir())
+    with run_lease(output_dir / '.event-writer.lock'):
+        return _process_many_text_rows(text_rows, **kwargs)
 
 
 def process_one_text_row(

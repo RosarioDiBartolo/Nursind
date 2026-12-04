@@ -344,10 +344,12 @@ def parse_document_pages(
     low_coverage_pages: list[dict[str, Any]] = []
 
     document = decode_bologna_layout(document)
+    checkpoint = PageCheckpoint(checkpoint_dir, document, source_context, source_path,
+                                max_unmatched_examples_per_file)
     primary_parser = resolve_parser(document)
     primary_error = None
     try:
-        deduped_rows = dedupe_rows(primary_parser.parse_document(document))
+        deduped_rows = dedupe_rows(checkpoint.parser_rows(primary_parser, document))
     except Exception as exc:
         # A document-level parser failure must not discard all valid pages.
         primary_error = f"{type(exc).__name__}: {exc}"
@@ -356,7 +358,7 @@ def parse_document_pages(
     for row in deduped_rows:
         rows_by_page[normalize_page_no(row.line.page_no)].append(row)
 
-    alternatives = compare_parsers(document, primary_parser, deduped_rows)
+    alternatives = compare_parsers(document, primary_parser, deduped_rows, checkpoint)
     page_texts = resolve_page_texts(document)
     layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
     extraction_metadata = {normalize_page_no(p.get("page_no")): p
@@ -381,8 +383,6 @@ def parse_document_pages(
     pages_skipped_non_event_total = 0
     pages_error_total = 0
 
-    checkpoint = PageCheckpoint(checkpoint_dir, document, source_context, source_path,
-                                max_unmatched_examples_per_file)
     for page_no in page_numbers:
         counters_before = (rows_considered_total, rows_with_events_total, rows_without_events_total,
                            events_extracted_total, events_dropped_missing_year_month_total,
@@ -524,6 +524,9 @@ def parse_document_pages(
                         if resolved_year is None or resolved_month is None:
                             continue
                         if parsed_row.printed_date and event.day != parsed_row.printed_date.day:
+                            invalid_events += 1
+                            continue
+                        if (event.line.line_id, event.source_word_start, event.day, event.event_kind, event.event_time_hhmm) in comparison.get('conflicts', []):
                             invalid_events += 1
                             continue
                         event_row = build_event_row(
@@ -704,6 +707,7 @@ def parse_document_pages(
                         decision_reason=extraction_errors[page["page_no"]],
                         parse_error=extraction_errors[page["page_no"]])
     result['pages_checkpoint_reused'] = checkpoint.reused
+    result['parser_checkpoints_reused'] = checkpoint.parser_reused
     result["extraction_completeness"] = "partial" if extraction_errors else "complete"
     result["primary_parser_error"] = primary_error
     result["review_pages"] = sum(bool(page["review_required"]) for page in page_rows)
