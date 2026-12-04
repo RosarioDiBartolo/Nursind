@@ -311,7 +311,10 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     parsed_by_line = {}
     for row in parsed_rows:
         parsed_by_line.setdefault(row.line.line_id or row.line.line_no, []).extend(getattr(row, "events", ()))
-    matched_rows = sum((r["line_id"] or r.get("line_no")) in parsed_ids for r in evidence["rows"])
+    for row in evidence["rows"]:
+        row["status"] = ("matched" if (row["line_id"] or row.get("line_no")) in parsed_ids
+                         else "unresolved")
+    matched_rows = sum(row["status"] == "matched" for row in evidence["rows"])
     # Match each physical source anchor only once; equal times alone are not proof.
     candidates = evidence["punches"]
     used = set()
@@ -411,6 +414,42 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         reasons.append("uncertain_clock_signals")
     if matched_rows < len(evidence["rows"]):
         reasons.append("unmatched_daily_rows")
+    # Keep validation deficits separate from punch candidates: a missing
+    # independent match is not proof that the emitted event is incorrect.
+    diagnostics = [
+        {**row, "kind": "unmatched_daily_row", "reason": "unmatched_daily_rows",
+         "category": "row_recognition"}
+        for row in evidence["rows"] if row["status"] != "matched"
+    ]
+    for i, event in enumerate(events):
+        if i not in used or not event.get("event_ts"):
+            reason = "unsupported_output_event" if i not in used else "missing_event_timestamp"
+            diagnostics.append({
+                "kind": "output_event_validation", "category": "validation_gap",
+                "status": "unresolved", "reason": reason, "bbox": None,
+                "event_id": event.get("event_id"), "source_event_ref": event.get("source_event_ref"),
+                "line_id": event.get("source_line_id"), "line_no": event.get("source_line_no"),
+                "text": event.get("event_raw"), "time": event.get("event_time_hhmm"),
+                "direction": event.get("event_kind"), "event_ts": event.get("event_ts"),
+            })
+    if events and not candidates:
+        reasons.append("no_independent_punch_candidates")
+    if len(used) < len(events):
+        reasons.append("unsupported_output_event")
+    if any(not event.get("event_ts") for event in events) and "missing_event_timestamp" not in reasons:
+        reasons.append("missing_event_timestamp")
+    if state == "PARTIAL" and not reasons:
+        reasons.append("insufficient_validation_evidence")
+    evidence["validation"] = {
+        "schema": "nursind.page_validation.v1",
+        "metrics": {
+            "daily_rows": {"matched": matched_rows, "total": len(evidence["rows"])},
+            "punch_candidates": {"matched": len(used), "total": len(candidates)},
+            "output_events": {"matched": len(used), "total": len(events)},
+            "dated_events": {"matched": sum(bool(e.get("event_ts")) for e in events), "total": len(events)},
+        },
+        "issues": diagnostics,
+    }
     def ratio(a, b):
         return round(a / b, 6) if b else None
     return dict(quality_state=state, attendance_relevance=evidence["relevance"],

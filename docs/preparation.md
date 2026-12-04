@@ -130,3 +130,14 @@ It continues after a failed lot, stops on Ctrl+C, and writes per-lot logs and
 `Supervisione/events-report.json` (or `events-plan.json` for dry runs).
 It never runs scan, OCR, document extraction or midnight filtering. The batch
 invalidates downstream supervisor state without removing existing derived files.
+
+
+### Explain incomplete page validation
+
+The page evidence JSONL includes a `validation` section with explicit count
+pairs for rows, candidate punches, supported output events and dated events.
+Unmatched daily rows and unsupported output events are distinct review items
+and appear in the unresolved evidence CSV and the Inspector. An unsupported
+output event indicates missing independent validation, not a proven false
+punch. Original classifications and event extraction rules are unchanged.
+Older artifacts need a new Extract Events run for the additional details.

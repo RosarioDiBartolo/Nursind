@@ -79,3 +79,22 @@ def test_catalog_marks_legacy_and_obsolete(tmp_path):
     assert catalog.parser_version("lot")["status"] == "current"
     path.write_text(json.dumps(dict(manifest, code_fingerprint="old")), encoding="utf-8")
     assert catalog.parser_version("lot")["status"] == "obsolete"
+
+
+def test_validation_issues_with_and_without_coordinates(tmp_path):
+    base = tmp_path / "lot"
+    docs = base / "documents/docs"
+    docs.mkdir(parents=True)
+    (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
+        layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
+    publish(base, "parsed", "08:00")
+    evidence = {"page_ref": "doc.json#p1", "validation": {"metrics": {"daily_rows": {"matched": 0, "total": 1}},
+        "issues": [{"kind": "unmatched_daily_row", "text": "01 LU", "bbox": [1, 1, 20, 4], "reason": "unmatched_daily_rows"},
+                   {"kind": "output_event_validation", "event_id": "e1", "reason": "unsupported_output_event", "bbox": None}]}}
+    (base / "events/page_evidence.jsonl").write_text(json.dumps(evidence)+"\n", encoding="utf-8")
+    catalog = server.Catalog(tmp_path)
+    page = catalog.page("lot", "doc.json", 1)
+    assert page["validation_available"]
+    assert [issue["kind"] for issue in page["validation_issues"]] == ["unmatched_rows", "unsupported_events"]
+    assert any(o["kind"] == "unmatched_rows" for o in page["overlays"])
+    assert page["validation_issues"][1]["bbox"] is None

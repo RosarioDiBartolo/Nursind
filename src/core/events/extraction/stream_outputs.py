@@ -11,7 +11,7 @@ from .versioning import MANIFEST_NAME
 
 UNRESOLVED = ["page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
               "text", "time", "direction", "bbox", "status", "reason", "page_word_index", "word_start", "word_end",
-              "char_start", "char_end", "line_no", "context"]
+              "char_start", "char_end", "line_no", "context", "category", "event_id", "source_event_ref"]
 
 
 class EventOutputWriter:
@@ -72,7 +72,8 @@ class EventOutputWriter:
             self.disagreement_count += "parser_disagreement" in (page.get("quality_reasons") or "")
             evidence = page.get("_evidence", {})
             self.handles["page_evidence"].write(json.dumps({"page_ref": page["page_ref"], **evidence}, ensure_ascii=False) + "\n")
-            for candidate in evidence.get("punches", []) + evidence.get("uncertain", []):
+            for candidate in (evidence.get("punches", []) + evidence.get("uncertain", [])
+                              + evidence.get("validation", {}).get("issues", [])):
                 if candidate.get("status") != "matched":
                     self.writers["unresolved_evidence"].writerow({"page_ref": page["page_ref"],
                         "source_file_id": page.get("source_file_id"), "page_no": page["page_no"],

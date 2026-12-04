@@ -154,3 +154,32 @@ def test_textual_absences_still_supported():
             for row in evidence["rows"]]
     assert len(rows) == 3
     assert validate_page(evidence, rows, [], "parsed")["quality_state"] == "EMPTY_VALID"
+
+
+def test_partial_without_unresolved_punches_exposes_unmatched_row():
+    evidence = dict(rows=[dict(line_id="r1"), dict(line_id="r2", text="02 MA", bbox=[0, 1, 5, 2])],
+                    punches=[dict(line_id="r1", word_index=2, direction="E", time="07:30")],
+                    uncertain=[], relevance="attendance", has_absence=False)
+    rows = [SimpleNamespace(line=SimpleNamespace(line_id="r1"))]
+    events = [dict(source_line_id="r1", source_event_ref="doc:w2", event_kind="E",
+                   event_time_hhmm="07:30", event_ts="2025-01-01 07:30:00")]
+    result = validate_page(evidence, rows, events, "parsed")
+    assert result["quality_state"] == "PARTIAL"
+    assert result["unmatched_punches"] == 0
+    assert evidence["validation"]["metrics"]["daily_rows"] == {"matched": 1, "total": 2}
+    issue, = evidence["validation"]["issues"]
+    assert issue["kind"] == "unmatched_daily_row" and issue["bbox"] == [0, 1, 5, 2]
+
+
+def test_partial_without_candidates_exposes_unsupported_output_event():
+    evidence = dict(rows=[], punches=[], uncertain=[], relevance="attendance", has_absence=False)
+    events = [dict(event_id="one", source_line_id="r1", source_event_ref="doc:w2",
+                   event_kind="E", event_time_hhmm="07:30", event_ts="2025-01-01 07:30:00")]
+    result = validate_page(evidence, [], events, "parsed")
+    assert result["quality_state"] == "PARTIAL"
+    assert result["unmatched_punches"] == 0
+    assert "unsupported_output_event" in result["quality_reasons"]
+    assert "no_independent_punch_candidates" in result["quality_reasons"]
+    issue, = evidence["validation"]["issues"]
+    assert issue["event_id"] == "one" and issue["category"] == "validation_gap"
+    assert evidence["validation"]["metrics"]["output_events"] == {"matched": 0, "total": 1}

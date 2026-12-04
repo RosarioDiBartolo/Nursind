@@ -203,6 +203,7 @@ class Catalog:
             for cell in table.get("cells", []):
                 add("inferred_cells", f"{cell['direction']} {cell['slot']}", cell.get("bbox"), cell, cell["origin"])
         unlocated = []
+        event_boxes = {}
         for event in events:
             line = by_line.get(event.get("source_line_id"), {})
             lw = [by_word[i] for i in line.get("word_indices", []) if i in by_word]
@@ -212,6 +213,11 @@ class Catalog:
                 a, b = int(anchor[1]), int(anchor[2] or anchor[1])
                 if 0 <= a <= b < len(lw):
                     coords = union(box(w) for w in lw[a:b+1])
+            if coords:
+                if event.get("event_id"):
+                    event_boxes[("id", event["event_id"])] = coords
+                if event.get("source_event_ref"):
+                    event_boxes[("ref", event["source_event_ref"])] = coords
             if not coords:
                 unlocated.append(event)
             add("events", f"{event.get('event_kind')} {event.get('event_time_hhmm')}",
@@ -237,7 +243,28 @@ class Catalog:
                 if not item.get("bbox"):
                     unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
+        validation = trace.get("validation")
+        validation_issues = []
+        for i, item in enumerate((validation or {}).get("issues", [])):
+            detail = dict(item)
+            row_issue = item.get("kind") == "unmatched_daily_row"
+            kind = "unmatched_rows" if row_issue else "unsupported_events"
+            coords = item.get("bbox") if row_issue else (
+                event_boxes.get(("id", item.get("event_id"))) or
+                event_boxes.get(("ref", item.get("source_event_ref"))))
+            label = (item.get("text") or "Riga giornaliera") if row_issue else (
+                f"{item.get('direction') or ''} {item.get('time') or ''}".strip() or "Evento")
+            detail["bbox"] = coords
+            origin = "independent daily row" if row_issue else "output event validation"
+            before = len(overlays)
+            add(kind, label, coords, detail, origin)
+            validation_issues.append(overlays[-1] if len(overlays) > before else
+                dict(id=f"validation:{i}", kind=kind, label=label, bbox=None,
+                     detail=detail, origin=origin))
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
+                    validation_metrics=(validation or {}).get("metrics"),
+                    validation_issues=validation_issues,
+                    validation_available=validation is not None,
                     parser_provenance=provenance,
                     row_dates=trace.get("row_dates"), page_date=period,
                     row_date_evidence=trace.get("row_date_evidence"),
