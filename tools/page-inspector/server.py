@@ -164,6 +164,9 @@ class Catalog:
                     unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
+                    row_dates=trace.get("row_dates"),
+                    trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
+                                       if isinstance(item.get("day"), int)}),
                     unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))

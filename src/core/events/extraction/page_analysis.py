@@ -429,6 +429,7 @@ def parse_document_pages(
             if recovered:
                 page_year, page_month, year_month_source = recovered
 
+        evidence["row_dates"] = []
         rows_with_events = 0
         dated_periods = {(row.printed_date.year, row.printed_date.month)
                          for row in page_rows_input if row.printed_date}
@@ -453,6 +454,19 @@ def parse_document_pages(
                 row_events = list(parsed_row.events)
                 candidate_events += len(row_events)
 
+                row_day = parsed_row.printed_date or (
+                    _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
+                    if page_year is not None and page_month is not None else None
+                )
+                reliable_dow = parsed_row.dow or None
+                valid_weekday = not (row_day is not None and reliable_dow
+                                     and calendar_dow(row_day) != reliable_dow)
+                evidence["row_dates"].append({
+                    "line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no,
+                    "day": parsed_row.day, "dow": parsed_row.dow,
+                    "date": row_day.isoformat() if row_day else None,
+                    "weekday_mismatch": not valid_weekday,
+                })
                 if not row_events:
                     rows_without_events += 1
                     line_example = parsed_row.line.text.strip()
@@ -470,13 +484,6 @@ def parse_document_pages(
                          "day": parsed_row.day, "kind": event.event_kind, "time": event.event_time_hhmm}
                         for event in row_events
                     )
-                row_day = parsed_row.printed_date or (
-                    _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
-                    if page_year is not None and page_month is not None else None
-                )
-                reliable_dow = parsed_row.dow or None
-                valid_weekday = not (row_day is not None and reliable_dow
-                                     and calendar_dow(row_day) != reliable_dow)
                 if not valid_weekday:
                     date_mismatches += len(row_events)
                 if (parsed_row.printed_date or has_page_year_month) and valid_weekday:

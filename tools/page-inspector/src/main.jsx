@@ -197,6 +197,23 @@ function App() {
         const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
         return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
+      {data && <><hr/><label>Periodo della pagina</label>
+        <b>{stats.page_month && stats.page_year
+          ? String(stats.page_month).padStart(2,'0')+'/'+stats.page_year
+          : 'Periodo non determinato'}</b>
+        {stats.year_month_source && <small>Fonte: {stats.year_month_source}</small>}
+        <details open><summary>Date delle righe</summary><div className="eventlist">
+          {data.row_dates == null ? <>
+            <small>Dettaglio per riga assente in questa estrazione.</small>
+            {!!data.trace_days?.length && <span>Giorni nella traccia: {data.trace_days.join(', ')}</span>}
+            {[...new Set(data.events.map(e=>e.event_ts?.split(' ')[0]).filter(Boolean))].map(date=>
+              <span key={date}>{date.split('-').reverse().join('/')} · eventi CSV</span>)}
+          </> : data.row_dates.length ? data.row_dates.map((row,i)=>
+            <div key={i}><b>{row.date ? row.date.split('-').reverse().join('/') : 'Giorno '+row.day}</b>
+              <small>{row.line_id || 'Riga '+row.line_no} · {row.dow}
+                {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
+          ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
+        </div></details></>}
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Copertura timbrature',stats.punch_coverage]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
       {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}
