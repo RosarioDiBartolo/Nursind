@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import re
 from core.parsing import parse_day_header, normalize_text, extract_events
-from .parsers.punch_columns import ocr_columns, parse_time
+from .parsers.punch_columns import parse_time
+from .parsers.column_punches import _header, _clock_groups
+from .parsers.structural_rows import daily_header, daily_rows
 from .models import DocumentLine
 from .parsers.common import explicit_events_for_line
 from .table_geometry import infer_punch_grid
@@ -39,24 +41,29 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     clock_signals = 0
     headers = []
     column_labels = []
-    for line in lines:
+    views = [DocumentLine(index, str(line.get("text") or ""), 0,
+                          len(str(line.get("text") or "")), line_id=line.get("line_id"),
+                          words=tuple(words[i] for i in line.get("word_indices", []) if i in words))
+             for index,line in enumerate(lines)]
+    structural = {id(view): (day,dow) for view,day,dow in daily_rows(views)}
+    for line, view in zip(lines, views):
         raw = str(line.get("text") or "")
         lid = line.get("line_id")
         lw = [words[i] for i in line.get("word_indices", []) if i in words]
-        # Reuse the shared column recognizer with a lightweight line view.
-        view = DocumentLine(0, raw, 0, len(raw), line_id=lid, words=tuple(lw))
         prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
-        detected = ocr_columns(view, variable_count=True)
+        detected = _header(view)
         if detected:
             columns = detected
+            punch_columns = [(center, direction) for center,direction,_ in detected if direction]
             labels.append(dict(kind="punch_header", text=raw, line_id=lid, bbox=bbox(line)))
-            headers.append(dict(line_id=lid, centers=list(detected), bbox=bbox(line)))
-            for i, center in enumerate(detected):
+            headers.append(dict(line_id=lid, centers=[x for x,_ in punch_columns],
+                                directions=[d for _,d in punch_columns], bbox=bbox(line)))
+            for center, direction in punch_columns:
                 nearest = min(lw, key=lambda w: abs((float(w["x0"])+float(w["x1"]))/2-center))
                 column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
-                                          direction="U" if i % 2 else "E", center=center,
+                                          direction=direction, center=center,
                                           line_id=lid, bbox=bbox(nearest)))
-        daily = bool(parse_day_header(raw) or DAY.match(raw) or DATE.match(raw))
+        daily = id(view) in structural or bool(DATE.match(raw))
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
@@ -70,30 +77,41 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
             absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
+        clocks = {}
+        for group, clock in _clock_groups(view):
+            indices = [i for i,_ in group]
+            boxes = [bbox(w) for _,w in group]
+            if any(box is None for box in boxes):
+                continue
+            box = [min(b[0] for b in boxes),min(b[1] for b in boxes),
+                   max(b[2] for b in boxes),max(b[3] for b in boxes)]
+            clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group))
         for i, word in enumerate(lw):
             token = str(word.get("text") or "")
-            parsed = parse_time(token)
-            if not parsed and i not in explicit_by_word:
+            clock_data = clocks.get(i)
+            if clock_data is None and i not in explicit_by_word:
                 continue
+            clock, box, token = clock_data or (None,bbox(word),token)
             clock_signals += 1
             kind = None
             if i in explicit_by_word:
                 kind, clock = explicit_by_word[i]
-                parsed = (clock, 0)
             if kind is None and i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
                 kind = str(lw[i-1]["text"]).upper()
-            box = bbox(word)
+            accounting = False
             if kind is None and columns and daily and box:
                 center = (box[0] + box[2]) / 2
-                slot = min(range(len(columns)), key=lambda j: abs(columns[j] - center))
-                gap = min(abs(columns[slot] - other) for j, other in enumerate(columns) if j != slot)
-                if abs(columns[slot] - center) <= gap * .45:
-                    kind = "E" if slot % 2 == 0 else "U"
+                slot = min(range(len(columns)), key=lambda j: abs(columns[j][0] - center))
+                x, direction, _ = columns[slot]
+                gap = min(abs(x - other[0]) for j, other in enumerate(columns) if j != slot)
+                if abs(x - center) < gap * .48:
+                    kind = direction
+                    accounting = direction is None
             evidence = dict(kind="punch_candidate", line_id=lid, word_index=i,
-                            text=token, time=parsed[0], direction=kind, bbox=box)
+                            text=token, time=clock, direction=kind, bbox=box)
             if kind:
                 punches.append(evidence)
-            elif daily:
+            elif daily and not accounting:
                 uncertain.append(evidence)
         # Explicit markers can be embedded in a single OCR word. Keep unmatched
         # textual signals as uncertain rather than inventing their geometry.
