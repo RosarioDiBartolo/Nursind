@@ -8,7 +8,8 @@ from core.drive.fs_utils import atomic_output
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS
 
 UNRESOLVED = ["page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
-              "text", "time", "direction", "bbox", "status"]
+              "text", "time", "direction", "bbox", "status", "reason", "page_word_index", "word_start", "word_end",
+              "char_start", "char_end", "line_no", "context"]
 
 
 class EventOutputWriter:

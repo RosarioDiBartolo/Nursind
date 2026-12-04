@@ -6,17 +6,17 @@ automatically a punch: explicit E/U or a detected punch column is required.
 from __future__ import annotations
 
 import re
-from core.parsing import parse_day_header, normalize_text, extract_events
-from .parsers.punch_columns import parse_time
+from collections import Counter
+from dataclasses import replace
+from core.parsing import normalize_text
 from .parsers.column_punches import _header, _clock_groups
-from .parsers.structural_rows import daily_header, daily_rows
-from .models import DocumentLine
+from .parsers.structural_rows import daily_rows, summary_line
+from .parsers.movement_list import has_movement_record
+from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
 from .table_geometry import infer_punch_grid
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
-EXPLICIT = re.compile(r"(?<!\w)([EU])\s*[:=-]?\s*(\d{1,2}[:.,][0-5]\d)(?!\d)", re.I)
-DAY = re.compile(r"^\s*(?:0?[1-9]|[12]\d|3[01])\s+[LMGVSD](?:\s|$)", re.I)
 DATE = re.compile(r"^\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b")
 ATTENDANCE = re.compile(r"\b(timbratur\w*|cartellino|rilevazione presenze|situazione mensile presenze|orologio presenza)\b")
 ADMIN = re.compile(r"\b(messa in mora|delega sindacale|carta di identit[aà]|contratto di lavoro|diffida|cedolino)\b")
@@ -31,9 +31,9 @@ def bbox(item):
 
 def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     lines = layout.get("lines") or []
-    words = {w.get("word_index"): w for w in layout.get("words", [])}
     rows, punches, uncertain, labels = [], [], [], []
     columns = ()
+    punch_region = None
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
     admin = bool(ADMIN.search(normalize_text(text)))
     absence_rows = 0
@@ -43,43 +43,75 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     accounting_clock_signals = 0
     headers = []
     column_labels = []
-    views = [DocumentLine(index, str(line.get("text") or ""), 0,
-                          len(str(line.get("text") or "")), line_id=line.get("line_id"),
-                          words=tuple(words[i] for i in line.get("word_indices", []) if i in words))
-             for index,line in enumerate(lines)]
-    structural = {id(view): (day,dow) for view,day,dow in daily_rows(views)}
+    views = iter_preferred_lines({"layout": {"pages": [{**layout, "words": layout.get("words", [])}]},
+                                  "document": {"full_text": text}})
+    if not lines:
+        lines = [{"text": v.text} for v in views]
+    movement = has_movement_record("\n".join(view.text for view in views))
+    structural = {id(view): (day,dow) for view,day,dow,_ in daily_rows(views)}
     for line, view in zip(lines, views):
         raw = str(line.get("text") or "")
-        lid = line.get("line_id")
-        lw = [words[i] for i in line.get("word_indices", []) if i in words]
+        lid = view.line_id
+        lw = view.words
         prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
+        if summary_line(raw):
+            columns, punch_region = (), None
+            labels.append(dict(kind="summary", text=raw, line_id=lid, bbox=bbox(line)))
+            continue
+        ordered = sorted(lw, key=lambda w: float(w["x0"]))
+        for label, following in zip(ordered, ordered[1:]):
+            if str(label.get("text", "")).casefold() in {"timbrature", "transiti"}:
+                punch_region = None
+                if re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
+                                str(following.get("text", "")), re.I):
+                    punch_region = float(label["x0"]), float(following["x0"])
         detected = _header(view)
         if detected:
             columns = detected
+            punch_region = None
             punch_columns = [(center, direction) for center,direction,_ in detected if direction]
-            labels.append(dict(kind="punch_header", text=raw, line_id=lid, bbox=bbox(line)))
-            headers.append(dict(line_id=lid, centers=[x for x,_ in punch_columns],
+            labels.append(dict(kind="punch_header", text=raw, line_id=lid, line_no=view.line_no, bbox=bbox(line)))
+            headers.append(dict(line_id=lid, line_no=view.line_no, centers=[x for x,_ in punch_columns],
                                 directions=[d for _,d in punch_columns], bbox=bbox(line)))
             for center, direction in punch_columns:
                 nearest = min(lw, key=lambda w: abs((float(w["x0"])+float(w["x1"]))/2-center))
                 column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
                                           direction=direction, center=center,
-                                          line_id=lid, bbox=bbox(nearest)))
-        daily = id(view) in structural or bool(DATE.match(raw))
+                                          line_id=lid, line_no=view.line_no, bbox=bbox(nearest)))
+        daily = id(view) in structural or (movement and bool(DATE.match(raw)))
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
         for event in explicit_signals(view, day=1, dow=""):
             index = event.source_word_end
             if index is None or index >= len(lw):
-                uncertain.append(dict(kind="explicit_signal", line_id=lid, text=event.event_raw,
-                                      bbox=bbox(line)))
+                punches.append(dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, text=event.event_raw,
+                                    context=raw, word_index=None, char_start=event.match_start,
+                                    char_end=event.match_end, time=event.event_time_hhmm,
+                                    direction=event.event_kind, bbox=None))
                 continue
             explicit_by_word.setdefault(index, []).append(event)
         if daily:
-            rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
+            rows.append(dict(kind="daily_row", line_id=lid, line_no=view.line_no, text=raw, bbox=bbox(line)))
             absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
+        # A damaged, explicitly marked clock in a daily row remains visible
+        # even when none of the lexical strategies can normalize it.
+        for i, word in enumerate(lw):
+            token = str(word.get("text", ""))
+            if (daily and i not in explicit_by_word and
+                    re.fullmatch(r"[|!]*[EU]\d{1,2}[:.,][\d?OIl]{2}(?:\[\d*\])?", token, re.I)):
+                uncertain.append(dict(kind="explicit_signal", line_id=lid, line_no=view.line_no,
+                                      context=raw, word_index=i, page_word_index=word.get("word_index"),
+                                      text=token, bbox=bbox(word), reason="unrecognized_punch_lexeme",
+                                      status="unresolved"))
         clocks = {}
+        movement_word = None
+        if movement and DATE.match(raw):
+            match = re.match(r"^\s*\d{1,2}/\d{1,2}/\d{4}\s+(?:ora\s*:\s*)?(\d{1,2}[:.,]\d{2})(?:\s|$)", raw, re.I)
+            if match:
+                positions = [i for i,w in enumerate(lw) if w.get("text") == match[1]]
+                if len(positions) == 1:
+                    movement_word = positions[0]
         for group, clock in _clock_groups(view):
             indices = [i for i,_ in group]
             boxes = [bbox(w) for _,w in group]
@@ -99,7 +131,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             if i in explicit_by_word:
                 for event in explicit_by_word[i]:
                     coords = [event.source_bbox_x0,event.source_bbox_y0,event.source_bbox_x1,event.source_bbox_y1]
-                    punches.append(dict(kind="punch_candidate",line_id=lid,word_index=i,
+                    punches.append(dict(kind="punch_candidate",line_id=lid, line_no=view.line_no,word_index=i,
+                                        context=raw, page_word_index=word.get("word_index"),
+                                        word_start=event.source_word_start, word_end=index,
+                                        char_start=event.match_start, char_end=event.match_end,
                                         text=event.event_raw,time=event.event_time_hhmm,
                                         direction=event.event_kind,bbox=coords if all(v is not None for v in coords) else box,
                                         source_origin=event.source_origin))
@@ -115,9 +150,18 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 if abs(x - center) < gap * .48:
                     kind = direction
                     accounting = direction is None
-            evidence = dict(kind="punch_candidate", line_id=lid, word_index=i,
+            evidence = dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, word_index=i,
                             text=token, time=clock, direction=kind, bbox=box)
+            evidence.update(page_word_index=word.get("word_index"), context=raw)
             if kind:
+                punches.append(evidence)
+            elif i == movement_word:
+                evidence.update(source_origin="dated_movement_record")
+                punches.append(evidence)
+            elif (daily and not accounting and punch_region and box
+                  and punch_region[0] <= box[0] < box[2] <= punch_region[1]
+                  and CLOCK.fullmatch(token)):
+                evidence.update(source_origin="labelled_punch_region")
                 punches.append(evidence)
             elif daily:
                 # A clock-shaped value is not a punch without positive
@@ -130,8 +174,21 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     unclassified_clock_signals += 1
         # Explicit markers can be embedded in a single OCR word. Keep unmatched
         # textual signals as uncertain rather than inventing their geometry.
-        if EXPLICIT.search(raw) and not any(p["line_id"] == lid for p in punches):
-            uncertain.append(dict(kind="explicit_signal", line_id=lid, text=raw, bbox=bbox(line)))
+        # A textual match lost during word association remains independently
+        # reviewable. The character interval is not a fabricated word box.
+        if lw and re.search(r"(?:[EU]\s*[:=(|\-]?\s*\d|\d\s*[EU]\b)", raw, re.I):
+            recognized = Counter((e.event_kind, e.event_time_hhmm)
+                                 for group in explicit_by_word.values() for e in group)
+            for event in explicit_signals(replace(view, words=()), day=1, dow=""):
+                key = event.event_kind, event.event_time_hhmm
+                if recognized[key]:
+                    recognized[key] -= 1
+                else:
+                    uncertain.append(dict(kind="explicit_signal", line_id=lid, line_no=view.line_no, text=event.event_raw,
+                                          time=event.event_time_hhmm, direction=event.event_kind,
+                                          char_start=event.match_start, char_end=event.match_end,
+                                          context=raw, bbox=None, status="unresolved",
+                                          reason="incompatible_source_anchor"))
     meta = extraction_meta or {}
     native = meta.get("method") == "native" or meta.get("has_text_layer") is True
     # Prose is a strong exclusion signal only with native text and no clock,
@@ -139,7 +196,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     prose = native and prose_lines >= 5 and len(text.split()) >= 80 and not clock_signals
     if extraction_error or not text.strip():
         relevance = "unknown"
-    elif attendance or columns or punches or len(rows) >= 3 or EXPLICIT.search(text) or extract_events(text):
+    elif attendance or columns or punches or len(rows) >= 3 or uncertain:
         relevance = "attendance"
     elif (admin or prose) and not rows and not uncertain and not layout.get("tables") and not clock_signals and len(text.split()) >= 20:
         relevance = "non_attendance"
@@ -155,49 +212,72 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                          "table_present": bool(layout.get("tables")), "native_text": native},
                 has_absence=bool(rows) and absence_rows == len(rows))
 
-def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False):
-    parsed_ids = {row.line.line_id for row in parsed_rows if row.line.line_id}
+def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False, conflicts=()):
+    parsed_ids = {row.line.line_id or row.line.line_no for row in parsed_rows}
     parsed_by_line = {}
     for row in parsed_rows:
-        parsed_by_line.setdefault(row.line.line_id, []).extend(row.events)
-    matched_rows = sum(r["line_id"] in parsed_ids for r in evidence["rows"])
+        parsed_by_line.setdefault(row.line.line_id or row.line.line_no, []).extend(getattr(row, "events", ()))
+    matched_rows = sum((r["line_id"] or r.get("line_no")) in parsed_ids for r in evidence["rows"])
     # Match each physical source anchor only once; equal times alone are not proof.
     candidates = evidence["punches"]
     used = set()
     for candidate in candidates:
         candidate["status"] = "unresolved"
-        anchor_events = [e for e in parsed_by_line.get(candidate["line_id"], [])
-                         if e.source_word_start is not None and
+        anchor_events = [e for e in parsed_by_line.get(candidate["line_id"] or candidate.get("line_no"), [])
+                         if candidate.get("word_index") is not None and e.source_word_start is not None and
                          e.source_word_start <= candidate["word_index"] <=
                          (e.source_word_end if e.source_word_end is not None else e.source_word_start)]
-        if candidate["line_id"] not in parsed_ids:
+        word_index = candidate.get("word_index")
+        conflict = any(item["line_id"] == candidate["line_id"] and
+                       any(anchor and anchor[0] == "word" and word_index is not None
+                           and anchor[1] <= word_index <= anchor[2]
+                           for anchor in (c["anchor"] for c in item["candidates"]))
+                       for item in conflicts)
+        if extraction_error:
+            candidate["reason"] = "document_extraction_error"
+        elif conflict:
+            candidate.update(status="conflict", reason="engine_conflict")
+        elif not candidate.get("direction"):
+            candidate["reason"] = "ambiguous_direction"
+        elif (candidate["line_id"] or candidate.get("line_no")) not in parsed_ids:
             candidate["reason"] = "unrecognized_daily_row"
         elif anchor_events:
             candidate["reason"] = legacy_decision if legacy_decision.startswith("error_") else "event_rejected_before_output"
         else:
-            candidate["reason"] = "no_matching_source_event"
+            candidate["reason"] = "incompatible_source_anchor"
         for i, event in enumerate(events):
             if i in used:
                 continue
             ref = str(event.get("source_event_ref") or "")
             anchor = re.search(r":w(\d+)(?:-(\d+))?$", ref)
             if not anchor:
+                column = re.search(r":col(\d+)$", ref)
+                if (column and candidate.get("char_start") == int(column[1])-1
+                        and (candidate["line_id"] or candidate.get("line_no")) == (event.get("source_line_id") or event.get("source_line_no"))
+                        and candidate["time"] == event.get("event_time_hhmm")
+                        and candidate["direction"] == event.get("event_kind")):
+                    used.add(i)
+                    candidate.update(status="matched", reason=None, event_id=event.get("event_id"))
+                    break
+                continue
+            if candidate.get("word_index") is None:
                 continue
             start, end = int(anchor[1]), int(anchor[2] or anchor[1])
-            same_anchor = (candidate["line_id"] and candidate["line_id"] == event.get("source_line_id")
+            same_anchor = (candidate["line_id"] and (candidate["line_id"] or candidate.get("line_no")) == (event.get("source_line_id") or event.get("source_line_no"))
                            and start <= candidate["word_index"] <= end)
-            if same_anchor and (candidate["time"] != event.get("event_time_hhmm")
+            if same_anchor and candidate.get("direction") and (candidate["time"] != event.get("event_time_hhmm")
                                 or candidate["direction"] != event.get("event_kind")):
                 candidate["status"] = "conflict"
                 candidate["reason"] = "time_or_direction_conflict"
-            if same_anchor and candidate["time"] == event.get("event_time_hhmm") and candidate["direction"] == event.get("event_kind"):
+            if same_anchor and candidate["time"] == event.get("event_time_hhmm") and candidate["direction"] in (None, event.get("event_kind")):
                 used.add(i)
                 candidate["status"] = "matched"
                 candidate["reason"] = None
                 candidate["event_id"] = event.get("event_id")
+                candidate["resolved_direction"] = event.get("event_kind")
                 break
     missing = sum(p["status"] != "matched" for p in candidates)
-    direction_resolved = sum(bool(p.get("direction")) for p in candidates)
+    direction_resolved = sum(bool(p.get("direction") or p.get("resolved_direction")) for p in candidates)
     dated = sum(bool(events[i].get("event_ts")) for i in used)
     reasons = []
     if extraction_error:

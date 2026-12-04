@@ -157,11 +157,14 @@ class Catalog:
             add("columns", item.get("text"), item.get("bbox"), item, "printed column header")
         for item in trace.get("rows", []) + trace.get("labels", []):
             add("labels", item.get("kind"), item.get("bbox"), item, "independent evidence")
+        unlocated_candidates = []
         for item in trace.get("punches", []) + trace.get("uncertain", []):
             if item.get("status") != "matched":
+                if not item.get("bbox"):
+                    unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
-                    overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),
+                    unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 

@@ -2,15 +2,15 @@
 from dataclasses import replace
 import re
 from .base import BaseFormatParser
-from .common import explicit_events_for_line, to_row_result, _event_word_position, _union_bbox
-from ..models import ParsedEvent
+from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
+from ..models import ParsedEvent, ParsedRow
 from .punch_columns import parse_time
 from .structural_rows import pages, daily_rows
 
 _CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
 _MARKER = r"entrata|uscita|ingresso|[EU]"
 # The terminal identifier is not part of the clock (e.g. U2342-003).
-_COMPACT = re.compile(r"(?P<kind>[EU])(?P<clock>\d{3,4}|(?:[0-2]?\d)[:.,]\d{2})(?:-[A-Za-z0-9]+|[A-Za-z])?", re.I)
+_COMPACT = re.compile(r"(?:-\d+)?[|!]*(?P<kind>[EU])(?P<clock>\d{3,4}|(?:[0-2]?\d)[:.,]\d{2})(?:\[\d*\]|-[A-Za-z0-9]+|[A-Za-z])?[|!]*", re.I)
 
 def _clock(raw):
     token = str(raw).strip()
@@ -44,8 +44,9 @@ def _geometric_signals(line, day, dow):
                      key=lambda item: _geometry(item[1])[0])
     events = []
     used = set()
+    spans = {i: (start, end) for i,start,end,_ in _line_word_spans(line)}
 
-    def add(clock, kind, members, raw, pattern):
+    def add(clock, kind, members, raw, pattern, prefix_length=0):
         indices = [i for i,_ in members]
         # Never create a word range covering unrelated source tokens.
         clock_index = members[-1][0] if pattern == "prefix_words" else members[0][0]
@@ -53,9 +54,16 @@ def _geometric_signals(line, day, dow):
             start,end = min(indices),max(indices)
         else:
             start=end=clock_index
+        char_start = char_end = None
+        if all(i in spans for i in indices):
+            left = min(spans[i][0] for i in indices)
+            right = max(spans[i][1] for i in indices)
+            left += prefix_length
+            if line.text[left:right].split() == raw.split():
+                char_start, char_end = left, right
         events.append(ParsedEvent(line,day,dow,kind,clock,raw,
                     "explicit_punches:"+pattern,source_origin="layout_explicit",
-                    source_word_start=start,source_word_end=end,
+                    source_word_start=start,source_word_end=end,match_start=char_start,match_end=char_end,
                     **_union_bbox(w for _,w in members)))
         used.update(indices)
 
@@ -63,25 +71,32 @@ def _geometric_signals(line, day, dow):
         raw = str(w.get("text","")).strip()
         match = _COMPACT.fullmatch(raw)
         if match and (clock := _clock(match["clock"])):
-            add(clock,match["kind"].upper(),[(i,w)],raw,"compact_word")
-    for left,right in zip(ordered,ordered[1:]):
-        i,a=left
-        j,b=right
-        if i in used or j in used or not _close(a,b):
+            start = match.start("kind")
+            add(clock, match["kind"].upper(), [(i,w)], raw[start:], "compact_word", start)
+    # Consecutive alternating words form a path. An even path has a
+    # unique complete pairing; an odd path has competing assignments.
+    edges = []
+    for left, right in zip(ordered, ordered[1:]):
+        i, a = left
+        j, b = right
+        if i in used or j in used or not _close(a, b):
             continue
-        kind = _direction(a.get("text",""))
-        clock = _clock(b.get("text",""))
-        if kind and clock:
-            add(clock,kind,[left,right],str(a["text"])+" "+str(b["text"]),"prefix_words")
-    for left,right in zip(ordered,ordered[1:]):
-        i,a=left
-        j,b=right
-        if i in used or j in used or not _close(a,b):
+        for marker, clock_word, pattern in ((a, b, "prefix_words"), (b, a, "suffix_words")):
+            kind, clock = _direction(marker["text"]), _clock(clock_word["text"])
+            if kind and clock:
+                edges.append((left, right, kind, clock, pattern))
+                break
+    groups = []
+    for edge in edges:
+        if not groups or groups[-1][-1][1][0] != edge[0][0]:
+            groups.append([])
+        groups[-1].append(edge)
+    for group in groups:
+        if len(group) % 2 == 0:
+            used.update(member[0] for edge in group for member in edge[:2])
             continue
-        kind = _direction(b.get("text",""))
-        clock = _clock(a.get("text",""))
-        if kind and clock:
-            add(clock,kind,[left,right],str(a["text"])+" "+str(b["text"]),"suffix_words")
+        for left, right, kind, clock, pattern in group[::2]:
+            add(clock, kind, [left, right], left[1]["text"]+" "+right[1]["text"], pattern)
     return events,used
 
 def explicit_signals(line, day, dow):
@@ -121,7 +136,11 @@ def explicit_signals(line, day, dow):
             members=[line.words[i] for i in sorted(indices)]
             if all(_geometry(w) for w in members) and not all(_close(a,b) for a,b in zip(members,members[1:])):
                 continue
-        events.append(replace(e,line=line,event_raw=line.text[e.match_start:e.match_end],
+        end = e.match_end
+        accessory = re.match(r"(?:\[\d*\]|-\d+)", line.text[end:])
+        if accessory:
+            end += accessory.end()
+        events.append(replace(e,line=line,event_raw=line.text[e.match_start:end],match_end=end,
                               event_pattern="explicit_punches:"+e.event_pattern))
     return tuple(sorted(events,key=lambda e:(e.source_word_start if e.source_word_start is not None else (e.match_start or 0),
                                                e.match_start or 0)))
@@ -136,6 +155,6 @@ class ExplicitPunchesEngine(BaseFormatParser):
     def parse_document(self, document):
         rows = []
         for lines in pages(document):
-            for line,day,dow in daily_rows(lines):
-                rows.append(to_row_result(day,dow,line,explicit_signals(line,day,dow)))
+            for line,day,dow,printed in daily_rows(lines):
+                rows.append(ParsedRow(day,dow,line,explicit_signals(line,day,dow),printed))
         return tuple(rows)

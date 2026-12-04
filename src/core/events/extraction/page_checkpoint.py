@@ -14,8 +14,13 @@ def _version():
 
 class PageCheckpoint:
     def __init__(self, directory, document, context, source_path, max_examples):
-        self.root = None if directory is None else Path(directory) / fingerprint(
-            [_version(), date.today().year, document, context, str(source_path), max_examples])
+        self.root = None
+        if directory is not None:
+            layout = document.get("layout") or {}
+            identity = {k:v for k,v in document.items() if k != "layout"}
+            identity["layout"] = {**layout, "pages": [fingerprint(p) for p in layout.get("pages", [])]}
+            self.root = Path(directory) / fingerprint(
+                [_version(), date.today().year, identity, context, str(source_path), max_examples])
         self.reused = 0
         self.parser_reused = 0
 

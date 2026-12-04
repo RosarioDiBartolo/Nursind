@@ -121,6 +121,14 @@ def _page_rows(lines):
             yield ParsedRow(0, "", line, (), unresolved_reason="verso senza ora associata")
 
 
+def has_movement_record(text):
+    record = re.search(
+            r"(?im)^[^\S\n]*\d{1,2}/\d{1,2}/\d{4}[^\S\n]+(?:ora[^\S\n]*:[^\S\n]*)?"
+            r"\d{1,2}[:.,]\d{2}(?:[^\S\n]+|[^\S\n]*\n[^\S\n]*)"
+            r"(?:entrata|uscita|[EU])\b", text)
+    return bool(record)
+
+
 class MovementListEngine(BaseFormatParser):
     parser_id = legacy_doc_format = "movement_list"
     priority = 30
@@ -129,9 +137,9 @@ class MovementListEngine(BaseFormatParser):
         # Require at least one dated movement-shaped line, not merely a
         # print date somewhere in a monthly attendance table.
         text = document_text(document)
-        dated_clock = re.search(r"(?m)^\s*\d{1,2}/\d{1,2}/\d{4}\s+(?:ora\s*:\s*)?\d{1,2}[:.,]\d{2}", text, re.I)
-        direction = re.search(r"\b(?:entrata|uscita|verso|[EU])\b", text, re.I)
-        return 100 if dated_clock and direction else 0
+        # Require the date, clock and direction in a single visual record.
+        # A print timestamp and E/U elsewhere on the page are independent.
+        return 100 if has_movement_record(text) else 0
 
     def parse_document(self, document):
         pages = defaultdict(list)

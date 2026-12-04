@@ -610,7 +610,7 @@ def parse_document_pages(
             decision_reason = page_parser_error
             unresolved.append(page_parser_error)
         quality = validate_page(evidence, page_rows_input, event_rows[event_start:],
-                                decision, page_no in extraction_errors)
+                                decision, page_no in extraction_errors, comparison.get("anchor_conflicts", ()))
         if comparison['disagreement'] and quality['quality_state'] not in {'EXTRACTION_ERROR', 'PARSER_ERROR'}:
             quality['quality_state'] = 'AMBIGUOUS'
             quality['review_required'] = True

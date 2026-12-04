@@ -88,7 +88,7 @@ class ColumnPunchesEngine(BaseFormatParser):
     def parse_document(self, document):
         rows = []
         for lines in pages(document):
-            daily = {id(line):(day,dow) for line, day, dow in daily_rows(lines)}
+            daily = {id(line):(day,dow,printed) for line, day, dow, printed in daily_rows(lines)}
             columns = ()
             for line in lines:
                 found = _header(line)
@@ -97,7 +97,7 @@ class ColumnPunchesEngine(BaseFormatParser):
                     continue
                 if id(line) not in daily or not columns:
                     continue
-                day,dow = daily[id(line)]
+                day,dow,printed = daily[id(line)]
                 slots = defaultdict(list)
                 for group, time in _clock_groups(line):
                     x0 = min(float(w["x0"]) for _, w in group)
@@ -131,5 +131,5 @@ class ColumnPunchesEngine(BaseFormatParser):
                         source_bbox_y0=min(float(w["y0"]) for _,w in group),
                         source_bbox_x1=max(float(w["x1"]) for _,w in group),
                         source_bbox_y1=max(float(w["y1"]) for _,w in group)))
-                rows.append(ParsedRow(day,dow,line,tuple(events),unresolved_reason="; ".join(errors) or None))
+                rows.append(ParsedRow(day,dow,line,tuple(events),printed_date=printed,unresolved_reason="; ".join(errors) or None))
         return tuple(rows)

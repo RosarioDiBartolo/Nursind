@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from statistics import median
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_text
 from .common import iter_preferred_lines
 
@@ -12,6 +12,10 @@ _SHORT_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s+(L|M|G|V|S|D)(?=\s|[!|]|$
 _LONG_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)(?=[!|:;*])", re.I)
 _CLOCK = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3])[:.,][0-5]\d(?!\d)|(?<!\d)24[:.,]00(?!\d)")
 _STOP = re.compile(r"\b(?:totali?|riepilogo|saldo|intestazione|elaborazione|stampa)\b", re.I)
+
+def summary_line(text):
+    return bool(re.match(r"^\s*(?:riepilog\w*|totali?\b|ind(?:ennit\w*|\.)\s+(?:festiv\w*|notturn\w*))", text, re.I))
+
 
 def pages(document):
     grouped = defaultdict(list)
@@ -127,6 +131,42 @@ def _day_column_anchors(lines,boxes,period):
             proposals[i].add((day,dow))
     return {i:next(iter(values)) for i,values in proposals.items() if len(values)==1}
 
+_DATE_CELL = re.compile(
+    r"^\s*(?P<dow>lun|mar|mer|gio|ven|sab|dom)\.?\s+"
+    r"(?P<day>\d{1,2})/(?P<month>\d{1,2})/(?P<year>\d{4}|\d{2})\b", re.I)
+_PERIOD_RANGE = re.compile(
+    r"\bdal\s+(\d{1,2}/\d{1,2}/\d{4})\s+al\s+(\d{1,2}/\d{1,2}/\d{4})\b", re.I)
+
+
+def printed_period(lines):
+    ranges = set()
+    for line in lines:
+        for start, end in _PERIOD_RANGE.findall(line.text):
+            try:
+                ranges.add(tuple(datetime.strptime(v, "%d/%m/%Y").date() for v in (start, end)))
+            except ValueError:
+                return None
+    return next(iter(ranges)) if len(ranges) == 1 else None
+
+
+def printed_day(match, bounds):
+    year = match["year"]
+    years = [int(year)] if len(year) == 4 else []
+    if len(year) == 2 and bounds:
+        years = [y for y in range(bounds[0].year, bounds[1].year + 1) if y % 100 == int(year)]
+    dates = []
+    for y in years:
+        try:
+            day = date(y, int(match["month"]), int(match["day"]))
+        except ValueError:
+            continue
+        if bounds and not bounds[0] <= day <= bounds[1]:
+            continue
+        if calendar_dow(day) == match["dow"][:2].upper():
+            dates.append(day)
+    return dates[0] if len(dates) == 1 else None
+
+
 def daily_rows(lines):
     """Associate printed day evidence with physical lines, preserving their source anchors."""
     lines = list(lines)
@@ -134,6 +174,9 @@ def daily_rows(lines):
     periods = {infer_year_month_from_text(t) for t in titles}
     periods = {p for p in periods if all(p)}
     period = next(iter(periods)) if len(periods)==1 else (None,None)
+    bounds = printed_period(lines)
+    printed = {}
+    blocked = set()
     boxes = [_bbox(line) for line in lines]
 
     # First identify day evidence independently of punch recognition. A layout
@@ -141,6 +184,18 @@ def daily_rows(lines):
     # physical lines, or concatenate the words in a different reading order.
     anchors = {}
     for i,line in enumerate(lines):
+        if summary_line(line.text):
+            blocked.add(i)
+            continue
+        cell = _DATE_CELL.match(line.text) or _DATE_CELL.match(_spatial_text(line))
+        if cell:
+            value = printed_day(cell, bounds)
+            if value:
+                printed[i] = value
+                anchors[i] = (value.day, calendar_dow(value))
+            else:
+                blocked.add(i)
+            continue
         header = daily_header(line.text,period)
         spatial = daily_header(_spatial_text(line),period)
         if header and spatial and header!=spatial:
@@ -148,12 +203,13 @@ def daily_rows(lines):
         if header or spatial:
             anchors[i] = header or spatial
     for i,header in _day_column_anchors(lines,boxes,period).items():
-        anchors.setdefault(i,header)
+        if i not in blocked:
+            anchors.setdefault(i,header)
 
     # Look at same-baseline left fragments before considering a continuation.
     # Require a unique day, not the most recent date in reading order.
     for i,(line,box) in enumerate(zip(lines,boxes)):
-        if i in anchors or not box or not _has_clock(line):
+        if i in anchors or i in blocked or not box or not _has_clock(line):
             continue
         left = [j for j,other in enumerate(boxes) if j!=i and other
                 and other[2] <= box[0] and _same_baseline(box,other)]
@@ -166,7 +222,10 @@ def daily_rows(lines):
                 candidates.add(combined)
         days = {day for day,_ in candidates}
         weekdays = {dow for _,dow in candidates if dow}
-        if len(days)==1 and len(weekdays)<=1:
+        dates = {printed[j] for j in left if j in printed}
+        if len(days)==1 and len(weekdays)<=1 and len(dates)<=1:
+            if dates:
+                printed[i] = next(iter(dates))
             anchors[i] = (next(iter(days)),next(iter(weekdays),""))
 
     # Daily-row pitch helps distinguish an actual continuation from the next
@@ -175,6 +234,7 @@ def daily_rows(lines):
     gaps = [y2-y1 for (y1,d1),(y2,d2) in zip(physical,physical[1:])
             if d2==d1+1 and y2>y1]
     pitch = median(gaps) if gaps else None
+    next_day = {a: anchors[b][0] for a, b in zip(sorted(anchors), sorted(anchors)[1:])}
     previous = None
     last_box = None
     date_right = None
@@ -183,7 +243,9 @@ def daily_rows(lines):
         box = boxes[i]
         if header:
             same_day_fragment = previous==header and _same_baseline(last_box,box)
+            anchor_index = i
             previous = header
+            previous_date = printed.get(i)
             last_box = box
             if not same_day_fragment:
                 date_right = None
@@ -192,9 +254,9 @@ def daily_rows(lines):
                         date_right = max(float(w["x1"]) for w in sorted(line.words,key=lambda w:float(w["x0"]))[:2])
                     except (KeyError,ValueError,TypeError):
                         pass
-            yield line,*header
+            yield line,*header,previous_date
             continue
-        if not previous or not line.text.strip() or _STOP.search(line.text):
+        if i in blocked or not previous or not line.text.strip() or _STOP.search(line.text):
             previous = last_box = date_right = None
             continue
         delimited = bool(re.match(r"^\s*[!|]\s*(?:[!|]|1\s)",line.text))
@@ -203,11 +265,21 @@ def daily_rows(lines):
             height = max(1.,last_box[3]-last_box[1])
             gap = box[1]-last_box[1]
             limit = min(1.8*height,.7*pitch) if pitch else 1.8*height
+            # A wrapped line between consecutive printed dates can consume a
+            # full row pitch. Require alignment to the prior first punch cell.
+            prior_words = lines[anchor_index].words
+            first_x = [float(w["x0"]) for w in prior_words
+                       if re.match(r"^[EU](?=\d)", str(w.get("text", "")), re.I)]
+            bracketed = (i == anchor_index+1 and next_day.get(anchor_index) == previous[0]+1
+                         and i+1 in anchors and first_x and abs(box[0]-min(first_x)) < height/2
+                         and re.match(r"^[EU](?=\d)", line.text, re.I))
+            if bracketed:
+                limit = 1.8*height
             geometric = box[0]>date_right and 0<gap<=limit
         clocks = _CLOCK.findall(line.text.replace("_",""))
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",line.text,re.I))
         if (delimited and (clocks or explicit)) or (geometric and (len(clocks)>=2 or explicit)):
-            yield line,*previous
+            yield line,*previous,previous_date
             last_box = box
         else:
             previous = last_box = date_right = None

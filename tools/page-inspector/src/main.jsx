@@ -44,6 +44,9 @@ function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
     origin: overlay.origin,
     line_id: lineId,
     word_index: d.word_index ?? null,
+    page_word_index: d.page_word_index ?? null,
+    char_start: d.char_start ?? null,
+    char_end: d.char_end ?? null,
     event_id: d.event_id ?? null,
     source_event_ref: d.source_event_ref ?? null,
     bbox: overlay.bbox ?? null,
@@ -79,8 +82,8 @@ async function copyText(text) {
 }
 function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
-  const [docs,setDocs]=useState([]), [doc,setDoc]=useState(''), [page,setPage]=useState(1);
-  const [data,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
+  const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
+  const [loaded,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
   const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true});
   const [labels,setLabels]=useState(true), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
   const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
@@ -88,8 +91,17 @@ function App() {
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
   const [size,setSize]=useState(null);
   const canvas=useRef(null);
-  const current=docs.find(d=>d.id===doc);
-  const pageNumbers=Object.keys(current?.pages||{}).map(Number).sort((a,b)=>a-b);
+  const visiblePages=d=>Object.keys(d.pages||{}).map(Number).filter(n=>{
+    const row=d.pages[n];
+    return filter==='all'||(filter==='review'?review(row):state(row)===filter);
+  }).sort((a,b)=>a-b);
+  const shown=docs.filter(d=>(d.name+' '+(d.employee||'')).toLowerCase().includes(search.toLowerCase())
+    &&visiblePages(d).length>0);
+  const current=shown.find(d=>d.id===requestedDoc)||shown[0];
+  const doc=current?.id||'';
+  const pageNumbers=current?visiblePages(current):[];
+  const page=pageNumbers.includes(requestedPage)?requestedPage:pageNumbers[0];
+  const data=loaded?.lot===lot&&loaded?.doc===doc&&loaded?.page===page?loaded.value:null;
   useEffect(()=>{get('lots').then(v=>{setLots(v);setLot(v[0]||'')}).catch(e=>setError(e.message))},[]);
   useEffect(()=>{
     setDocs([]);setDoc('');setData(null);setLocal(null);
@@ -102,7 +114,7 @@ function App() {
     setData(null);setSelected(null);setError('');
     if(!lot||!doc)return;
     let active=true;
-    get('page',{lot,doc,page}).then(v=>active&&setData(v)).catch(e=>active&&setError(e.message));
+    get('page',{lot,doc,page}).then(v=>active&&setData({lot,doc,page,value:v})).catch(e=>active&&setError(e.message));
     return ()=>{active=false};
   },[lot,doc,page]);
   const pdfAvailable=data?.pdf;
@@ -129,8 +141,6 @@ function App() {
     }).catch(e=>{if(active&&e.name!=='RenderingCancelledException')setPdfError(e.message)});
     return ()=>{active=false;task?.cancel()};
   },[pdf,page,data]);
-  const shown=docs.filter(d=>(d.name+' '+(d.employee||'')).toLowerCase().includes(search.toLowerCase())
-    &&(filter==='all'||Object.values(d.pages).some(p=>filter==='review'?review(p):state(p)===filter)));
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
   const aligned=!size||Math.abs(size.width/size.height-w/h)<.015;
   const overlayAllowed=w&&h&&(!pdf||(rendered&&aligned));
@@ -153,21 +163,21 @@ function App() {
       setCopyStatus('Copiati '+selection.length+' riferimenti.');
     } catch (e) {setCopyStatus('Copia non riuscita: '+e.message)}
   };
-  const selectDoc=d=>{setDoc(d.id);setPage(Number(Object.keys(d.pages)[0]||1));setLocal(null);setSelected(null)};
+  const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
   return <><header><strong>NURSIND / Page Inspector</strong><span>Diagnostica locale · sola lettura</span></header>
     <main><aside>
       <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v}>{v}</option>)}</select>
-      <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>setSearch(e.target.value)}/>
-      <select value={filter} onChange={e=>setFilter(e.target.value)}>
+      <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>{setSearch(e.target.value);setLocal(null)}}/>
+      <select value={filter} onChange={e=>{setFilter(e.target.value);setLocal(null)}}>
         <option value="all">Tutti</option><option value="review">Da revisionare</option>
         {['COMPLETE','PARTIAL','UNRECOGNIZED','NON_ATTENDANCE','EMPTY_VALID','AMBIGUOUS','EXTRACTION_ERROR','PARSER_ERROR','NOT_PROCESSED'].map(v=><option key={v}>{v}</option>)}
       </select>
       <div className="documents">{shown.map(d=><button key={d.id} className={d.id===doc?'active':''} onClick={()=>selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.</small></button>)}</div>
-      <label>Pagina</label><select value={page} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
+      <label>Pagina</label><select disabled={!pageNumbers.length} value={page??''} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
-      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button onClick={()=>move(-1)}>‹</button><button onClick={()=>move(1)}>›</button><label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
+      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
       {error&&<p className="notice">{error}</p>}{pdfError&&<p className="notice">PDF: {pdfError}</p>}
       {data&&!pdfAvailable&&!local&&<p className="notice">PDF originale non disponibile: layout ricostruito. Seleziona il PDF esatto per la sovrapposizione. <input type="file" accept="application/pdf" onChange={async e=>{const f=e.target.files[0];if(f)setLocal(await f.arrayBuffer())}}/>{data.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte</a>}</p>}
       {pdf&&rendered&&!aligned&&<p className="notice">Dimensioni incompatibili: overlay disattivati.</p>}
@@ -189,6 +199,7 @@ function App() {
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Copertura timbrature',stats.punch_coverage]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
+      {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}
       <hr/><label>Eventi estratti</label><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div>
       <hr/><label>Riferimenti selezionati · {selection.length}</label>
       <small>Clicca sui box o sugli eventi per aggiungerli o rimuoverli. La selezione resta disponibile anche cambiando pagina o documento.</small>

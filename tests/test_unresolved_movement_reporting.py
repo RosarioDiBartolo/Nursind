@@ -87,7 +87,7 @@ def test_partial_movement_page_reports_error_and_retains_valid_event(
 
 def test_stacked_direction_between_two_clocks_is_not_assigned():
     from types import SimpleNamespace
-    from core.events.extraction.parsers.orologio_presenza import _page_rows
+    from core.events.extraction.parsers.movement_list import _page_rows
 
     words = [
         {"text": text, "x0": x, "x1": x + width, "y0": y, "y1": y + 10,
