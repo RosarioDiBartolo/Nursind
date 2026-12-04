@@ -24,7 +24,7 @@ def infer_punch_grid(headers, rows, width=None):
         _, top, _, bottom = row["bbox"]
         for i, (left,right) in enumerate(zip(bounds,bounds[1:])):
             cells.append(dict(kind="inferred_cell_band", line_id=row.get("line_id"),
-                              direction="U" if i%2 else "E", slot=i+1,
+                              direction=(header.get("directions") or ["U" if j%2 else "E" for j in range(len(centers))])[i], slot=i+1,
                               bbox=[left,top,right,bottom],
                               origin="inferred_from_printed_headers_and_word_rows"))
     return [dict(kind="inferred_punch_table", bbox=[bounds[0],header["bbox"][1],
