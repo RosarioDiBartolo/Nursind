@@ -18,18 +18,12 @@ def _document(text: str) -> dict[str, object]:
 
 def test_load_parsers_discovers_expected_ids() -> None:
     parser_ids = {parser.parser_id for parser in load_parsers()}
-    assert {
-        "timbrature_web",
-        "cartellino_classic",
-        "situazione_mensile",
-        "cartellino_unico",
-        "cartellino_ocr",
-    }.issubset(parser_ids)
+    assert parser_ids == {"explicit_punches", "column_punches", "movement_list"}
 
 
 def test_resolve_parser_uses_deterministic_fallback() -> None:
     parser = resolve_parser(_document("documento senza indicatori forti"))
-    assert parser.parser_id == "timbrature_web"
+    assert parser.parser_id == "explicit_punches"
 
 
 def test_resolve_parser_and_parse_document_for_rilevazione_compact_rows() -> None:
@@ -43,7 +37,7 @@ def test_resolve_parser_and_parse_document_for_rilevazione_compact_rows() -> Non
 
     parser = resolve_parser(_document(text))
 
-    assert parser.parser_id == "cartellino_classic"
+    assert parser.parser_id == "explicit_punches"
     rows = parser.parse_document(_document(text))
     assert len(rows) == 3
     assert [(event.event_kind, event.event_time_hhmm) for event in rows[0].events] == [
@@ -62,7 +56,7 @@ def test_cartellino_unico_explicit_punches_exclude_hours_totals() -> None:
     )
     parser = resolve_parser(document)
 
-    assert parser.parser_id == "cartellino_unico"
+    assert parser.parser_id == "explicit_punches"
     assert [
         [(event.event_kind, event.event_time_hhmm) for event in row.events]
         for row in parser.parse_document(document)
@@ -146,6 +140,6 @@ def test_presenze_columns_distinguish_exit_from_contractual_hours():
         [("03", 10), ("Me", 24), ("REC", 45), ("6,00", 250)],
     ], title)
     parser = resolve_parser(document)
-    assert parser.parser_id == "cartellino_classic"
+    assert parser.parser_id == "column_punches"
     assert [[(e.event_kind, e.event_time_hhmm) for e in row.events]
             for row in parser.parse_document(document)] == [[("U", "07:45")], []]
