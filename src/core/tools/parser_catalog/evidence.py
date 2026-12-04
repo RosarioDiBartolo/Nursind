@@ -9,8 +9,7 @@ from textwrap import dedent
 from core.tools.parser_catalog.cases import ROOT
 
 EXTRACTION = "core.events.extraction"
-PARSERS = {"cartellino_classic", "cartellino_ocr", "cartellino_unico", "situazione_mensile",
-           "timbrature_web", "workflow_monthly", "orologio_presenza", "generic_attendance", "common", "router"}
+PARSERS = {"explicit_punches", "column_punches", "movement_list", "structural_rows", "common", "router"}
 
 
 class Sources:
@@ -20,12 +19,19 @@ class Sources:
     def link(self, reference: str, label: str | None = None) -> str:
         module_name, _, qualname = reference.partition(":")
         namespace = f"{EXTRACTION}.parsers" if module_name in PARSERS else EXTRACTION
-        module = import_module(f"{namespace}.{module_name}" if module_name != "parsing" else "core.parsing")
+        try:
+            module = import_module(f"{namespace}.{module_name}" if module_name != "parsing" else "core.parsing")
+        except ModuleNotFoundError:
+            # Old fixture guides are historical regression references, not live parser code.
+            return escape(label or qualname.split(".")[-1]) + " (riferimento storico)"
         anchor = "code-" + reference.replace(":", "-").replace(".", "-")
         if anchor not in self.excerpts:
             symbol = module
-            for part in qualname.split("."):
-                symbol = getattr(symbol, part)
+            try:
+                for part in qualname.split("."):
+                    symbol = getattr(symbol, part)
+            except AttributeError:
+                return escape(label or qualname.split(".")[-1]) + " (riferimento storico)"
             raw, first_line = inspect.getsourcelines(symbol)
             path = ROOT.joinpath(inspect.getfile(symbol)).relative_to(ROOT).as_posix()
             snippet = "\n".join(f"{n:>4}  {line}" for n, line in
