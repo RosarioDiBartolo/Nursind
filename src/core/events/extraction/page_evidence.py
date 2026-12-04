@@ -21,6 +21,24 @@ DATE = re.compile(r"^\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b")
 ATTENDANCE = re.compile(r"\b(timbratur\w*|cartellino|rilevazione presenze|situazione mensile presenze|orologio presenza)\b")
 ADMIN = re.compile(r"\b(messa in mora|delega sindacale|carta di identit[aà]|contratto di lavoro|diffida|cedolino)\b")
 ABSENCE = re.compile(r"\b(ferie|riposo|malattia|assenza|congedo|festivo|permesso)\b")
+ABSENCE_DESCRIPTION = re.compile(
+    r"\b(ferie|riposo|malattia|assenza|congedo|festivo|permesso|maternit[aà]|"
+    r"interdizione(?:\s+da(?:l)?\s+lavoro)?)\b"
+)
+_GG_CODE = re.compile(r"GG\s*:\s*([0-9][A-Z0-9]{3,7})(?![A-Z0-9])", re.I)
+_LEGEND_ENTRY = re.compile(
+    r"^\s*(?:GG\s*:\s*)?([0-9][A-Z0-9]{3,7})\s*(?:[-:–]\s*|\s+)(\S.*)$", re.I
+)
+# Observed on manually reviewed zero-punch daily rows. These are not global
+# translations of employer codes: they only support a blank, labelled punch
+# region alongside a geometrically anchored GG justification on every row.
+_REVIEWED_GG_CODES = frozenset({"1M101", "3AANT", "3MATE", "3A100"})
+_SECTION = re.compile(
+    r"(?:giorn[oi]|gg|data|turno|orario|timbrature|transiti|timbr\.?|"
+    r"giustificativ[oi]|giust\.?|assenze?|ore|lavorato|mensa|totali?|saldo|"
+    r"debito|credito|straord\.?|anomalie)", re.I
+)
+_JUST_HEADER = re.compile(r"giustificativ[oi]|giust\.?|assenze?", re.I)
 
 def bbox(item):
     try:
@@ -28,6 +46,74 @@ def bbox(item):
     except (KeyError, TypeError, ValueError):
         return None
     return box if box[2] > box[0] and box[3] > box[1] else None
+
+def _coded_absences(views, structural):
+    """Recognize coded daily justifications without treating codes as punches.
+
+    Require a labelled punch/justification layout, a known or explained code
+    inside the justification column, and a physically empty punch region.
+    Never promote an arbitrary GG code or a text-only OCR guess.
+    """
+    definitions = {}
+    for view in views:
+        if id(view) in structural:
+            continue
+        entry = _LEGEND_ENTRY.fullmatch(view.text)
+        if entry:
+            code, description = entry.groups()
+            definitions.setdefault(code.upper(), set()).add(
+                bool(ABSENCE_DESCRIPTION.search(normalize_text(description)))
+            )
+    known = (_REVIEWED_GG_CODES | {code for code, values in definitions.items()
+                                   if values == {True}}) - {
+        code for code, values in definitions.items() if values != {True}
+    }
+    regions = None
+    supported = {}
+    for view in views:
+        if summary_line(view.text):
+            regions = None
+            continue
+        ordered = sorted((w for w in view.words if bbox(w)), key=lambda w: float(w["x0"]))
+        if id(view) not in structural:
+            headings = [w for w in ordered if _SECTION.fullmatch(str(w["text"]).strip())]
+            punch = [i for i, w in enumerate(headings)
+                     if str(w["text"]).casefold() in {"timbrature", "transiti"}]
+            just = [i for i, w in enumerate(headings)
+                    if _JUST_HEADER.fullmatch(str(w["text"]).strip())]
+            if len(punch) == 1 and len(just) == 1 and punch[0] < just[0]:
+                p, j = punch[0], just[0]
+                left = float(headings[p]["x0"])
+                right = float(headings[p + 1]["x0"])
+                just_left = float(headings[j]["x0"])
+                just_right = (float(headings[j + 1]["x0"])
+                              if j + 1 < len(headings) else float("inf"))
+                regions = (left, right, just_left, just_right) if left < right <= just_left < just_right else None
+            continue
+        if not regions or not ordered:
+            continue
+        left, right, just_left, just_right = regions
+        # Reject any visible non-placeholder token in the punch zone, even
+        # if the clock recognizers were unable to interpret it.
+        if any(float(w["x0"]) < right and float(w["x1"]) > left
+               and not re.fullmatch(r"[|!_.\-–]+", str(w["text"]).strip())
+               for w in ordered):
+            continue
+        # A clock to the left of the labelled punch region is not explained
+        # by the accounting columns to its right.
+        if any(min(float(w["x0"]) for _, w in group) < left
+               for group, _ in _clock_groups(view)):
+            continue
+        tokens = [w for w in ordered
+                  if just_left <= float(w["x0"]) < just_right
+                  and float(w["x1"]) <= just_right]
+        codes = [code.upper() for code in _GG_CODE.findall(
+            " ".join(str(w["text"]) for w in tokens))]
+        raw_codes = [code.upper() for code in _GG_CODE.findall(view.text)]
+        if codes and Counter(codes) == Counter(raw_codes) and all(code in known for code in codes):
+            supported[id(view)] = codes
+    return supported
+
 
 def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     lines = layout.get("lines") or []
@@ -49,6 +135,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         lines = [{"text": v.text} for v in views]
     movement = has_movement_record("\n".join(view.text for view in views))
     structural = {id(view): (day,dow) for view,day,dow,_ in daily_rows(views)}
+    coded_absences = _coded_absences(views, structural)
     for line, view in zip(lines, views):
         raw = str(line.get("text") or "")
         lid = view.line_id
@@ -93,7 +180,13 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             explicit_by_word.setdefault(index, []).append(event)
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, line_no=view.line_no, text=raw, bbox=bbox(line)))
-            absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
+            coded = coded_absences.get(id(view))
+            textual = bool(ABSENCE.search(normalize_text(raw)))
+            if coded:
+                rows[-1]["absence_evidence"] = {"source": "coded_justification", "codes": coded}
+            elif textual:
+                rows[-1]["absence_evidence"] = {"source": "text"}
+            absence_rows += int(bool(coded or textual))
         # A damaged, explicitly marked clock in a daily row remains visible
         # even when none of the lexical strategies can normalize it.
         for i, word in enumerate(lw):
@@ -210,6 +303,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                          "unclassified_clock_signals": unclassified_clock_signals,
                          "accounting_clock_signals": accounting_clock_signals,
                          "table_present": bool(layout.get("tables")), "native_text": native},
+                absence_rows=absence_rows,
                 has_absence=bool(rows) and absence_rows == len(rows))
 
 def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False, conflicts=()):
@@ -284,7 +378,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         state = "EXTRACTION_ERROR"
     elif legacy_decision == "error_parser_exception":
         state = "PARSER_ERROR"
-    elif any(p["status"] == "conflict" for p in candidates):
+    elif conflicts or any(p["status"] == "conflict" for p in candidates):
         state = "AMBIGUOUS"
         reasons.append("conflicting_source_event")
     elif legacy_decision.startswith("error"):
@@ -296,10 +390,19 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         state = "PARTIAL" if events else "UNRECOGNIZED"
     elif events and candidates and len(used) == len(events) and dated == len(events):
         state = "COMPLETE"
-    elif not events and evidence["has_absence"] and evidence["rows"] and matched_rows == len(evidence["rows"]):
+    elif (not events and not candidates and not conflicts and evidence["has_absence"]
+          and evidence["rows"] and matched_rows == len(evidence["rows"])
+          and not any(getattr(row, "events", ()) or getattr(row, "unresolved_reason", None)
+                      for row in parsed_rows)):
         state = "EMPTY_VALID"
     else:
         state = "PARTIAL" if events else "UNRECOGNIZED"
+    if state == "UNRECOGNIZED" and evidence["rows"] and not events and not candidates:
+        if not evidence["has_absence"]:
+            reasons.append("absence_not_proven_for_all_daily_rows")
+        elif any(getattr(row, "events", ()) or getattr(row, "unresolved_reason", None)
+                 for row in parsed_rows):
+            reasons.append("unresolved_parser_rows")
     if dated < len(used):
         reasons.append("missing_event_timestamp")
     if missing:
