@@ -18,6 +18,8 @@ def _range(event):
     return None
 
 def _overlap(a, b):
+    if a.match_start is not None and b.match_start is not None:
+        return max(a.match_start, b.match_start) < min(a.match_end, b.match_end)
     ra, rb = _range(a), _range(b)
     if ra and rb and ra[0] == rb[0]:
         return max(ra[1], rb[1]) <= min(ra[2], rb[2])
