@@ -53,6 +53,8 @@ def _read(word):
     # Explicit prefixes/suffixes remain visible to the independent text engine.
     clean = re.sub(r"^[EU]\s*", "", clean, flags=re.I)
     clean = re.sub(r"\s*[EU]$", "", clean, flags=re.I)
+    if re.fullmatch(r"\d{3,4}", clean):
+        clean = clean[:-2] + ":" + clean[-2:]
     return parse_time(clean)
 
 def _clock_groups(line):
