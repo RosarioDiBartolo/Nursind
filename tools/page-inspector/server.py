@@ -157,6 +157,15 @@ class Catalog:
             add("columns", item.get("text"), item.get("bbox"), item, "printed column header")
         for item in trace.get("rows", []) + trace.get("labels", []):
             add("labels", item.get("kind"), item.get("bbox"), item, "independent evidence")
+        period = trace.get("page_date")
+        if period:
+            for item in period.get("anchors", []):
+                add("page_date", f"{period['month']:02d}/{period['year']}",
+                    item.get("bbox"), {**item, "year": period["year"], "month": period["month"],
+                                      "source": period["source"]}, "page date evidence")
+        for item in trace.get("row_date_evidence", []):
+            add("row_dates", item.get("date") or item.get("text"),
+                item.get("bbox"), item, "printed row date evidence")
         unlocated_candidates = []
         for item in trace.get("punches", []) + trace.get("uncertain", []):
             if item.get("status") != "matched":
@@ -164,7 +173,8 @@ class Catalog:
                     unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
-                    row_dates=trace.get("row_dates"),
+                    row_dates=trace.get("row_dates"), page_date=period,
+                    row_date_evidence=trace.get("row_date_evidence"),
                     trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
                                        if isinstance(item.get("day"), int)}),
                     unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),

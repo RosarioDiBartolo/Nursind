@@ -1,7 +1,7 @@
 name: Parser evidence and inspector checks
 on:
   push:
-    branches: [feature/parser-evidence-inspector]
+    branches: [feature/parser-evidence-inspector, feature/three-structural-engines]
   workflow_dispatch:
 concurrency:
   group: parser-evidence-inspector-${{ github.ref }}

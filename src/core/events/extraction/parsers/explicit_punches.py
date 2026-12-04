@@ -76,7 +76,7 @@ def _geometric_signals(line, day, dow):
     # Consecutive alternating words form a path. An even path has a
     # unique complete pairing; an odd path has competing assignments.
     edges = []
-    for left, right in zip(ordered, ordered[1:]):
+    for pair_index, (left, right) in enumerate(zip(ordered, ordered[1:])):
         i, a = left
         j, b = right
         if i in used or j in used or not _close(a, b):
@@ -84,6 +84,18 @@ def _geometric_signals(line, day, dow):
         for marker, clock_word, pattern in ((a, b, "prefix_words"), (b, a, "suffix_words")):
             kind, clock = _direction(marker["text"]), _clock(clock_word["text"])
             if kind and clock:
+                # A long direction word can be the beginning of a justification
+                # description, not a punch marker (code + description).
+                marker_raw = str(marker["text"]).strip()
+                clock_raw = str(clock_word["text"]).strip()
+                marker_pos = pair_index if pattern == "prefix_words" else pair_index + 1
+                following = ordered[marker_pos + 1][1] if marker_pos + 1 < len(ordered) else None
+                if len(marker_raw) > 1:
+                    if following and following is not clock_word and re.fullmatch(
+                            r"[^\W\d_]+", str(following["text"])):
+                        continue
+                    if pattern == "suffix_words" and re.fullmatch(r"\d{3,4}", clock_raw):
+                        continue
                 edges.append((left, right, kind, clock, pattern))
                 break
     groups = []
@@ -115,6 +127,9 @@ def explicit_signals(line, day, dow):
         for match in re.finditer(pattern,line.text,re.I):
             if any(match.start()<e.match_end and e.match_start<match.end() for e in (*lexical,*extra)):
                 continue
+            if len(match["kind"]) > 1 and match.end("kind") == match.end():
+                if re.match(r"\s+[^\W\d_]+", line.text[match.end():]):
+                    continue
             clock=_clock(match["time"])
             if not clock:
                 continue

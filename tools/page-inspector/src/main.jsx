@@ -7,6 +7,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   tables:['Tabelle acquisite','#9333ea'], cells:['Celle acquisite','#0891b2'],
   inferred_tables:['Tabelle stimate','#7c3aed'], inferred_cells:['Celle stimate','#0d9488'],
+  page_date:['Data pagina','#9333ea'], row_dates:['Date giornaliere','#0891b2'],
   events:['Eventi CSV','#16a34a'], trace:['Trace parser','#0284c7'],
   labels:['Label e righe candidate','#db2777'], columns:['Intestazioni colonne','#ea580c'], candidates:['Evidenze irrisolte','#dc2626']};
 const url = (endpoint, params={}) => '/api/'+endpoint+'?'+new URLSearchParams(params);
@@ -84,7 +85,7 @@ function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
   const [loaded,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
-  const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true});
+  const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true,page_date:true,row_dates:false});
   const [labels,setLabels]=useState(true), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
   const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
@@ -194,7 +195,7 @@ function App() {
       </div>}</div>
     </section><aside className="right">
       <label>Livelli</label>{Object.entries(layers).map(([k,[name,color]])=>{
-        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
+        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
         return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       {data && <><hr/><label>Periodo della pagina</label>
@@ -202,6 +203,8 @@ function App() {
           ? String(stats.page_month).padStart(2,'0')+'/'+stats.page_year
           : 'Periodo non determinato'}</b>
         {stats.year_month_source && <small>Fonte: {stats.year_month_source}</small>}
+        {stats.page_month && stats.page_year && !data.page_date?.anchors?.some(a=>a.bbox) &&
+          <small>{data.page_date ? 'Nessuna coordinata sorgente dimostrabile sulla pagina.' : 'Evidenza geometrica non salvata: rieseguire Extract Events.'}</small>}
         <details open><summary>Date delle righe</summary><div className="eventlist">
           {data.row_dates == null ? <>
             <small>Dettaglio per riga assente in questa estrazione.</small>

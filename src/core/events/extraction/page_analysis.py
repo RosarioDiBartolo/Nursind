@@ -22,6 +22,7 @@ from core.events.extraction.workflow_header import workflow_year_month, is_workf
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
+from .date_evidence import locate_dates
 from .parsers import load_parsers
 from .parser_comparison import choose_page_parser
 from .page_checkpoint import PageCheckpoint
@@ -598,6 +599,10 @@ def parse_document_pages(
                     }
                 )
 
+        evidence["page_date"], evidence["row_date_evidence"] = locate_dates(
+            layouts.get(page_no, {}), page_year, page_month, year_month_source,
+            evidence["row_dates"],
+        )
         evidence["parser_trace"] = [
             {"kind": "parsed_event", "line_id": event.line.line_id, "text": event.event_raw,
              "time": event.event_time_hhmm, "direction": event.event_kind,
