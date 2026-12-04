@@ -80,3 +80,7 @@ For `orologio_presenza`, a direction printed below the time field may align
 with the `ora:` label to the left of the numeric time. The same bounded
 horizontal tolerance applies on either side. Multiple matching directions or
 competing clocks remain unresolved; the parser does not infer a direction.
+
+## Parser comparison and page checkpoints
+
+All format parsers are evaluated on the complete document. Page routing uses positive format scores (document parser as tie-breaker); alternative events are never merged. Disagreement is retained in page evidence and requires review. Final page results are checkpointed under `.page_checkpoints`, keyed by the complete input, source context, parser code and options. Document-level parsing is repeated to preserve context; completed page validation and event construction are reused.

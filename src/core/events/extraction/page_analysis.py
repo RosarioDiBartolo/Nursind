@@ -22,7 +22,9 @@ from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
 from .parsers import resolve_parser
-from .parsers.router import recover_unparsed_page, page_document
+from .parsers.router import page_document
+from .parser_comparison import compare_parsers, choose_page_parser
+from .page_checkpoint import PageCheckpoint
 from .parsers.common import document_text, get_layout_pages
 
 LOW_COVERAGE_RATIO = 0.6
@@ -326,6 +328,7 @@ def parse_document_pages(
     source_context: dict[str, Any],
     source_path: Path,
     max_unmatched_examples_per_file: int,
+    checkpoint_dir: Path | None = None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -352,6 +355,7 @@ def parse_document_pages(
     for row in deduped_rows:
         rows_by_page[normalize_page_no(row.line.page_no)].append(row)
 
+    alternatives = compare_parsers(document, primary_parser, deduped_rows)
     page_texts = resolve_page_texts(document)
     layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
     extraction_metadata = {normalize_page_no(p.get("page_no")): p
@@ -376,7 +380,25 @@ def parse_document_pages(
     pages_skipped_non_event_total = 0
     pages_error_total = 0
 
+    checkpoint = PageCheckpoint(checkpoint_dir, document, source_context, source_path,
+                                max_unmatched_examples_per_file)
     for page_no in page_numbers:
+        counters_before = (rows_considered_total, rows_with_events_total, rows_without_events_total,
+                           events_extracted_total, events_dropped_missing_year_month_total,
+                           pages_relevant_total, pages_skipped_non_event_total, pages_error_total)
+        cached = checkpoint.load(page_no)
+        if cached is not None:
+            event_rows.extend(cached['events'])
+            page_rows.append(cached['page'])
+            pages_missing_year_month.extend(cached['missing'])
+            low_coverage_pages.extend(cached['low'])
+            rows_without_events_examples.extend(cached['examples'][:max(0, max_unmatched_examples_per_file - len(rows_without_events_examples))])
+            (rows_considered_total, rows_with_events_total, rows_without_events_total,
+             events_extracted_total, events_dropped_missing_year_month_total,
+             pages_relevant_total, pages_skipped_non_event_total, pages_error_total) = (
+                a + b for a, b in zip(counters_before, cached['counters']))
+            continue
+        missing_start, low_start, examples_start = (len(pages_missing_year_month), len(low_coverage_pages), len(rows_without_events_examples))
         parser = primary_parser
         event_start = len(event_rows)
         page_rows_input = rows_by_page.get(page_no, [])
@@ -405,13 +427,15 @@ def parse_document_pages(
 
         evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors,
                                 extraction_metadata.get(page_no))
-        if not page_rows_input and page_no not in extraction_errors:
-            parser, recovered_rows = recover_unparsed_page(
-                document, layouts.get(page_no, {}), page_text, evidence, primary_parser)
-            if recovered_rows:
-                page_rows_input = list(dedupe_rows(recovered_rows))
-                rows_considered = len(page_rows_input)
-                page_parser_error = None
+        if page_no not in extraction_errors and not primary_error:
+            parser, page_rows_input, comparison = choose_page_parser(
+                document, layouts.get(page_no), page_text, page_no, primary_parser,
+                page_rows_input, alternatives)
+            page_rows_input = list(dedupe_rows(tuple(page_rows_input)))
+            rows_considered = len(page_rows_input)
+            evidence['parser_comparison'] = comparison
+        else:
+            comparison = {'disagreement': False}
 
         page_year, page_month, year_month_source = resolve_page_year_month(
             page_text=page_text,
@@ -548,10 +572,10 @@ def parse_document_pages(
             decision_reason = f"{invalid_events} events rejected: invalid date or time"
             pages_error_total += 1
 
-        if date_mismatches:
+        if date_mismatches and not str(decision).startswith('error_'):
             decision = "error_day_weekday_mismatch"
             decision_reason = f"{date_mismatches} events rejected: day/weekday mismatch"
-            pages_error_total += int(not undated_events and not invalid_events)
+            pages_error_total += 1
 
         unresolved = [f"{row.line.line_id}: {row.unresolved_reason}" for row in page_rows_input
                       if row.unresolved_reason]
@@ -610,6 +634,10 @@ def parse_document_pages(
             unresolved.append(page_parser_error)
         quality = validate_page(evidence, page_rows_input, event_rows[event_start:],
                                 decision, page_no in extraction_errors)
+        if comparison['disagreement'] and quality['quality_state'] not in {'EXTRACTION_ERROR', 'PARSER_ERROR'}:
+            quality['quality_state'] = 'AMBIGUOUS'
+            quality['review_required'] = True
+            quality['quality_reasons'] = ';'.join(filter(None, [quality['quality_reasons'], 'parser_disagreement']))
         if decision == "skipped_non_event" and evidence["relevance"] == "attendance":
             decision = "error_unrecognized_page"
             decision_reason = "attendance_evidence_without_parsed_rows"
@@ -648,6 +676,14 @@ def parse_document_pages(
             }
         )
 
+        counters_after = (rows_considered_total, rows_with_events_total, rows_without_events_total,
+                          events_extracted_total, events_dropped_missing_year_month_total,
+                          pages_relevant_total, pages_skipped_non_event_total, pages_error_total)
+        checkpoint.save(page_no, {'events': event_rows[event_start:], 'page': page_rows[-1],
+                                  'missing': pages_missing_year_month[missing_start:],
+                                  'low': low_coverage_pages[low_start:], 'examples': rows_without_events_examples[examples_start:],
+                                  'counters': [b-a for a,b in zip(counters_before, counters_after)]})
+
     extraction_errors = {
         int(item["page_no"]): str(item["error"])
         for item in document.get("extraction", {}).get("page_errors", [])
@@ -658,6 +694,7 @@ def parse_document_pages(
             page.update(decision="error_extraction",
                         decision_reason=extraction_errors[page["page_no"]],
                         parse_error=extraction_errors[page["page_no"]])
+    result['pages_checkpoint_reused'] = checkpoint.reused
     result["extraction_completeness"] = "partial" if extraction_errors else "complete"
     result["primary_parser_error"] = primary_error
     result["review_pages"] = sum(bool(page["review_required"]) for page in page_rows)

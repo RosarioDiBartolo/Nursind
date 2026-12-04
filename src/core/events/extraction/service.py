@@ -40,6 +40,7 @@ def _process_one_document(
     *,
     input_dir: str | None,
     max_unmatched_examples_per_file: int,
+    checkpoint_dir: Path | None = None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -70,6 +71,7 @@ def _process_one_document(
             source_context=source_context,
             source_path=source_path,
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
+            checkpoint_dir=checkpoint_dir,
         )
     except Exception as exc:
         result = base_process_result(source_context)
@@ -122,6 +124,7 @@ def process_many_text_rows(
             row,
             input_dir=input_dir,
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
+            checkpoint_dir=Path(output_dir) / '.page_checkpoints',
         )
 
         items.append(
@@ -218,6 +221,7 @@ def process_many_text_rows(
         "page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
         "text", "time", "direction", "bbox", "status"])
     stats["review_pages"] = len(review)
+    stats["pages_checkpoint_reused"] = sum(int(item.get("pages_checkpoint_reused") or 0) for item in items)
     stats["non_attendance_pages"] = sum(p.get("quality_state") == "NON_ATTENDANCE" for p in all_page_rows)
 
     return build_stage_report(

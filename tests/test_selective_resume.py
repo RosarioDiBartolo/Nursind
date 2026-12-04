@@ -32,7 +32,8 @@ def test_selected_document_ids_do_not_include_other_source_documents(tmp_path):
     assert set(state["source"].files) == {"a", "b"}
 
 
-def test_failed_recovery_retains_existing_usable_document_and_reports_failure():
+def test_failed_recovery_retains_existing_usable_document_and_reports_failure(tmp_path):
+    write_json(str(tmp_path / 'docs/file.json'), {'old': True})
     included = {"file": IndexFile(employee="Test", file_id="file")}
     rows = {"file": {"doc_json": "docs/file.json"}}
     items = []
@@ -41,9 +42,10 @@ def test_failed_recovery_retains_existing_usable_document_and_reports_failure():
         {"status": "failed", "stage": "download", "reason": "network",
          "doc": {"file_id": "file"}},
         stats=stats, items=items, included_map=included, excluded_map={},
-        text_rows_by_file_id=rows, preserve_existing_on_failure=True,
+        text_rows_by_file_id=rows, preserve_existing_on_failure=True, output_dir=str(tmp_path),
     )
-    assert "file" in included and "file" in rows
+    assert "file" not in included and "file" not in rows
+    assert (tmp_path / items[0]["backup_doc_json"]).is_file()
     assert stats["failed"] == 1
     assert items[0]["retained_existing"] is True
 
