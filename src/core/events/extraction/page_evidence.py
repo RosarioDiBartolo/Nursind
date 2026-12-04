@@ -39,6 +39,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     absence_rows = 0
     prose_lines = 0
     clock_signals = 0
+    unclassified_clock_signals = 0
+    accounting_clock_signals = 0
     headers = []
     column_labels = []
     views = [DocumentLine(index, str(line.get("text") or ""), 0,
@@ -111,8 +113,15 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                             text=token, time=clock, direction=kind, bbox=box)
             if kind:
                 punches.append(evidence)
-            elif daily and not accounting:
-                uncertain.append(evidence)
+            elif daily:
+                # A clock-shaped value is not a punch without positive
+                # evidence of direction or membership in a punch column.
+                # Accounting values and unclassified clocks must not inflate
+                # missing-punch counts or create candidate overlays.
+                if accounting:
+                    accounting_clock_signals += 1
+                else:
+                    unclassified_clock_signals += 1
         # Explicit markers can be embedded in a single OCR word. Keep unmatched
         # textual signals as uncertain rather than inventing their geometry.
         if EXPLICIT.search(raw) and not any(p["line_id"] == lid for p in punches):
@@ -135,6 +144,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
                 signals={"administrative_terms": admin, "attendance_terms": attendance,
                          "prose_lines": prose_lines, "clock_signals": clock_signals,
+                         "unclassified_clock_signals": unclassified_clock_signals,
+                         "accounting_clock_signals": accounting_clock_signals,
                          "table_present": bool(layout.get("tables")), "native_text": native},
                 has_absence=bool(rows) and absence_rows == len(rows))
 
