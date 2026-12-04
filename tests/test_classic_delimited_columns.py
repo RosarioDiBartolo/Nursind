@@ -1,4 +1,4 @@
-from core.events.extraction.parsers.cartellino_classic import CartellinoClassicParser
+from core.events.extraction.parsers.column_punches import ColumnPunchesEngine
 
 
 def test_printed_slots_keep_direction_and_exclude_accounting_totals():
@@ -14,7 +14,7 @@ def test_printed_slots_keep_direction_and_exclude_accounting_totals():
             words.append(dict(text=text, word_index=len(words), x0=x, x1=x+18, y0=10, y1=20))
         lines.append(dict(text=" ".join(text for _, text in tokens), word_indices=list(range(start, len(words)))))
     doc = {"layout": {"pages": [{"page_no": 1, "lines": lines, "words": words}]}}
-    events = [event for row in CartellinoClassicParser().parse_document(doc) for event in row.events]
+    events = [event for row in ColumnPunchesEngine().parse_document(doc) for event in row.events]
     assert [(event.day, event.event_kind, event.event_time_hhmm) for event in events] == [
         (26, "U", "01:08"), (26, "E", "12:48"), (26, "U", "19:30"), (26, "E", "19:46"),
     ]
