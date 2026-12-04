@@ -84,3 +84,8 @@ The thresholds and structural heuristics are initial conservative rules, not
 calibrated probabilities. Native table detection, full strategy composition
 for all legacy formats, automatic candidate-level retry/merge, OCR recovery, and
 a representative annotated validation set remain follow-up work.
+
+
+### Copiare riferimenti diagnostici
+
+Clicca sui box dei livelli attivi o sugli eventi nella lista per aggiungerli alla selezione; clicca nuovamente per rimuoverli. La selezione rimane disponibile durante la navigazione tra pagine, documenti e lotti. Premi **Copia riferimenti** per copiare un JSON contenente lotto, percorso/ID dell'artefatto, pagina, livello, ancoraggi sorgente (quando disponibili), bounding box e dettaglio dell'elemento. Gli ID overlay sono locali alla pagina; non sostituiscono gli ancoraggi del documento. Il pulsante **Svuota** azzera la selezione. Incolla il JSON nella conversazione insieme alla descrizione del problema; verifica prima che non contenga dati personali non necessari.
