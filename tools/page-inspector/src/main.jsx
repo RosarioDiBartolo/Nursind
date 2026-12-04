@@ -18,12 +18,49 @@ async function get(endpoint, params) {
 const state = row => row.quality_state || row.decision || 'NOT_PROCESSED';
 const review = row => row.review_required == null
   ? row.decision !== 'parsed' : String(row.review_required).toLowerCase() === 'true';
+// Overlay IDs are only local to a page. Scope selections to their source.
+const selectionKey = (lot, doc, page, overlay) => JSON.stringify([lot,doc,page,overlay.kind,overlay.id]);
+function referenceFor(lot, doc, page, overlay, diagnostic) {
+  const d=overlay.detail||{};
+  return {
+    lot,
+    document_json: diagnostic.source_doc_json || lot+'/documents/docs/'+doc,
+    document_id: doc,
+    page_no: page,
+    page_ref: diagnostic.page_ref || null,
+    layer: overlay.kind,
+    overlay_id: overlay.id,
+    label: overlay.label,
+    origin: overlay.origin,
+    line_id: d.source_line_id ?? d.line_id ?? null,
+    word_index: d.word_index ?? null,
+    event_id: d.event_id ?? null,
+    source_event_ref: d.source_event_ref ?? null,
+    bbox: overlay.bbox ?? null,
+    parser_id: d.parser_id ?? diagnostic.parser_id ?? null,
+    detail: d
+  };
+}
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+  }
+  const input=document.createElement('textarea');
+  input.value=text;
+  input.style.position='fixed';input.style.opacity='0';
+  document.body.appendChild(input);
+  try {
+    input.select();
+    if(!document.execCommand('copy')) throw Error('Clipboard non disponibile');
+  } finally { input.remove(); }
+}
 function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [doc,setDoc]=useState(''), [page,setPage]=useState(1);
   const [data,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
   const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true});
   const [labels,setLabels]=useState(true), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
+  const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
   const [size,setSize]=useState(null);
@@ -74,6 +111,25 @@ function App() {
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
   const aligned=!size||Math.abs(size.width/size.height-w/h)<.015;
   const overlayAllowed=w&&h&&(!pdf||(rendered&&aligned));
+  const keyFor=o=>selectionKey(lot,doc,page,o);
+  const isSelected=o=>selection.some(item=>item.key===keyFor(o));
+  const toggleSelection=o=>{
+    if(!data||!doc)return;
+    const key=keyFor(o);
+    setSelected(o);
+    setCopyStatus('');
+    setSelection(previous=>previous.some(item=>item.key===key)
+      ?previous.filter(item=>item.key!==key)
+      :[...previous,{key,reference:referenceFor(lot,doc,page,o,stats)}]);
+  };
+  const clearSelection=()=>{setSelection([]);setSelected(null);setCopyStatus('')};
+  const copySelection=async()=>{
+    if(!selection.length)return;
+    try {
+      await copyText(JSON.stringify({schema:'nursind.inspector.references.v1',elements:selection.map(item=>item.reference)},null,2));
+      setCopyStatus('Copiati '+selection.length+' riferimenti.');
+    } catch (e) {setCopyStatus('Copia non riuscita: '+e.message)}
+  };
   const selectDoc=d=>{setDoc(d.id);setPage(Number(Object.keys(d.pages)[0]||1));setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
   return <><header><strong>NURSIND / Page Inspector</strong><span>Diagnostica locale · sola lettura</span></header>
@@ -97,8 +153,8 @@ function App() {
         <canvas ref={canvas} style={{display:pdf?'block':'none'}}/>
         {overlayAllowed&&<svg viewBox={'0 0 '+w+' '+h} preserveAspectRatio="none">
           {!pdf&&overlays.filter(o=>o.kind==='words').map(o=><text key={o.id} x={o.bbox[0]} y={o.bbox[3]} fontSize={Math.max(3,o.bbox[3]-o.bbox[1])*.8} fill="#222">{o.label}</text>)}
-          {overlays.filter(o=>enabled[o.kind]).map(o=><g key={o.id} onClick={()=>setSelected(o)}>
-            <rect x={o.bbox[0]} y={o.bbox[1]} width={o.bbox[2]-o.bbox[0]} height={o.bbox[3]-o.bbox[1]} fill={layers[o.kind][1]} fillOpacity={selected?.id===o.id?'.3':'.09'} stroke={layers[o.kind][1]} strokeWidth={selected?.id===o.id?2:.65}/>
+          {overlays.filter(o=>enabled[o.kind]).map(o=><g key={o.id} onClick={()=>toggleSelection(o)}>
+            <rect x={o.bbox[0]} y={o.bbox[1]} width={o.bbox[2]-o.bbox[0]} height={o.bbox[3]-o.bbox[1]} fill={layers[o.kind][1]} fillOpacity={isSelected(o)?'.35':'.09'} stroke={layers[o.kind][1]} strokeWidth={isSelected(o)?2:.65}/>
             {labels&&!['words','lines'].includes(o.kind)&&<text x={o.bbox[0]} y={o.bbox[1]-1} fontSize="6" fill={layers[o.kind][1]}>{o.label}</text>}<title>{o.label}</title>
           </g>)}
         </svg>}
@@ -110,8 +166,13 @@ function App() {
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Copertura timbrature',stats.punch_coverage]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
-      <hr/><label>Eventi estratti</label><div className="eventlist">{data?.events.map((e,i)=><button key={i} onClick={()=>setSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div>
-      <hr/><label>Elemento selezionato</label>{selected?<><b>{selected.label}</b><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}
+      <hr/><label>Eventi estratti</label><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div>
+      <hr/><label>Riferimenti selezionati · {selection.length}</label>
+      <small>Clicca sui box o sugli eventi per aggiungerli o rimuoverli. La selezione resta disponibile anche cambiando pagina o documento.</small>
+      <div className="selection-actions"><button className="copy-references" disabled={!selection.length} onClick={copySelection}>Copia riferimenti ({selection.length})</button><button disabled={!selection.length} onClick={clearSelection}>Svuota</button></div>
+      {copyStatus&&<small role="status">{copyStatus}</small>}
+      <div className="selection-list">{selection.map(({key,reference:r})=><div key={key} className="selection-item"><div><b>{r.label||r.layer}</b><small>{r.layer} · p. {r.page_no} · {r.line_id||r.event_id||r.document_id}</small><small title={r.document_id}>{r.lot} / {r.document_id}</small></div><button title="Rimuovi dalla selezione" aria-label="Rimuovi riferimento" onClick={()=>{setSelection(previous=>previous.filter(item=>item.key!==key));setCopyStatus('')}}>×</button></div>)}</div>
+      <hr/><label>Ultimo elemento ispezionato</label>{selected?<><b>{selected.label}</b><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}
     </aside></main></>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
