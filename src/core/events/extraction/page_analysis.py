@@ -280,7 +280,7 @@ def build_event_row(
             line_no=line_no,
             word_start=event.source_word_start,
             word_end=event.source_word_end,
-            slot=normalized_slot,
+            slot=event.source_slot,
             col_start=match_col_start,
         ),
     }
@@ -432,7 +432,7 @@ def parse_document_pages(
         rows_with_events = 0
         dated_periods = {(row.printed_date.year, row.printed_date.month)
                          for row in page_rows_input if row.printed_date}
-        if dated_periods:
+        if dated_periods and not any(row.events and not row.printed_date for row in page_rows_input):
             page_year, page_month = next(iter(dated_periods)) if len(dated_periods) == 1 else (None, None)
             year_month_source = "movement_dates"
         rows_without_events = 0
