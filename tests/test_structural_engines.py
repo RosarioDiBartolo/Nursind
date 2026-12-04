@@ -84,3 +84,80 @@ def test_page_checkpoint_skips_engines_after_final_page_is_cached(tmp_path, monk
     second, reused, *_ = parse_document_pages(**kwargs)
     assert events == reused
     assert second["pages_checkpoint_reused"] == 1
+
+
+def test_compact_terminal_suffix_preserves_valid_exit():
+    d = document([[(10,"17"),(28,"Lu"),(175.2,"U2342-003")]])
+    _, rows, _ = reconcile(d)
+    events = [e for row in rows for e in row.events]
+    assert [(e.event_kind,e.event_time_hhmm,e.event_raw) for e in events] == [
+        ("U","23:42","U2342-003")]
+    assert events[0].source_word_start == 2
+
+def test_accounting_clock_shapes_are_not_unresolved_punch_candidates():
+    from core.events.extraction.page_evidence import analyze_page
+    d = document([
+        [(10,"17"),(28,"Lu"),(128,"E0800"),(175,"U1512"),
+         (443.301,"06.00"),(472.101,"07.12"),(507.301,"01.12")],
+        [(10,"18"),(28,"Ma"),(443.301,"06.00"),(472.101,"06.00")],
+    ])
+    layout = d["layout"]["pages"][0]
+    evidence = analyze_page(layout,d["document"]["full_text"])
+    assert [(p["direction"],p["time"]) for p in evidence["punches"]] == [
+        ("E","08:00"),("U","15:12")]
+    assert not evidence["uncertain"]
+    assert evidence["signals"]["unclassified_clock_signals"] == 5
+
+def test_separated_eu_words_and_date_fragment_on_same_baseline():
+    from core.events.extraction.page_evidence import analyze_page
+    d = document([[(10,"17"),(25,"Lu")]])
+    layout = d["layout"]["pages"][0]
+    # The source fragment has the coordinates reported in the inspector.
+    # Its date is represented by a separate left-hand physical line.
+    for w in layout["words"]:
+        w.update(y0=545.332,y1=553.332)
+    coordinates = [
+        ("E",128.15,132.638),("13:40",134.84,155.104),
+        ("U",167.56,172.8),("21:05",174.61,194.874),
+    ]
+    indices = []
+    for token,x0,x1 in coordinates:
+        indices.append(len(layout["words"]))
+        layout["words"].append(dict(text=token,word_index=indices[-1],
+                                    x0=x0,x1=x1,y0=545.332,y1=553.332))
+    # Deliberately scrambled reading order: geometry, not raw text, proves the pairs.
+    layout["lines"].append(dict(line_id="p1_l34",text="13:40 E 21:05 U",word_indices=indices))
+    d["document"]["full_text"] += "\n13:40 E 21:05 U"
+    _, rows, _ = reconcile(d)
+    assert punches(rows) == [(17,"E","13:40"),(17,"U","21:05")]
+    events = [e for row in rows for e in row.events]
+    assert [(e.line.line_id,e.source_word_start,e.source_word_end) for e in events] == [
+        ("p1_l34",0,1),("p1_l34",2,3)]
+    evidence = analyze_page(layout,d["document"]["full_text"])
+    assert [(p["direction"],p["time"]) for p in evidence["punches"]] == [
+        ("E","13:40"),("U","21:05")]
+    assert any(r["line_id"]=="p1_l34" for r in evidence["rows"])
+    result, output, *_ = parse_document_pages(
+        document=d,source_context={"source_doc_json":"fixture.json"},
+        source_path=Path("fixture.pdf"),max_unmatched_examples_per_file=5)
+    assert [(e["event_kind"],e["event_ts"]) for e in output] == [
+        ("E","2024-06-17 13:40:00"),("U","2024-06-17 21:05:00")]
+
+def test_bare_day_numbers_require_label_and_sequence():
+    d = document([
+        [(10,"Giorno"),(128,"Timbrature")],
+        [(10,"17"),(128,"E0800")],
+        [(10,"18"),(128,"U1512")],
+        [(10,"19"),(128,"E1340")],
+    ],title="Rilevazione del mese di giugno 2024")
+    _, rows, _ = reconcile(d)
+    assert punches(rows)==[(17,"E","08:00"),(18,"U","15:12"),(19,"E","13:40")]
+
+def test_unanchored_explicit_pair_is_not_assigned_an_invented_day():
+    from core.events.extraction.page_evidence import analyze_page,validate_page
+    d = document([[(128,"E"),(140,"13:40")]])
+    _, rows, _ = reconcile(d)
+    assert not punches(rows)
+    evidence = analyze_page(d["layout"]["pages"][0],d["document"]["full_text"])
+    validate_page(evidence,rows,[],"error_unrecognized_page")
+    assert evidence["punches"][0]["reason"]=="unrecognized_daily_row"
