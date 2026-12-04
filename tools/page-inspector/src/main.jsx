@@ -12,8 +12,12 @@ const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   labels:['Label e righe candidate','#db2777'], columns:['Intestazioni colonne','#ea580c'], candidates:['Evidenze irrisolte','#dc2626']};
 const url = (endpoint, params={}) => '/api/'+endpoint+'?'+new URLSearchParams(params);
 async function get(endpoint, params) {
-  const response = await fetch(url(endpoint, params));
-  if (!response.ok) throw Error(endpoint+': '+response.status);
+  const response = await fetch(url(endpoint, params), {cache:'no-store'});
+  if (!response.ok) {
+    const error=Error(endpoint+': '+response.status);
+    error.status=response.status;
+    throw error;
+  }
   return response.json();
 }
 const state = row => row.quality_state || row.decision || 'NOT_PROCESSED';
@@ -91,6 +95,8 @@ function App() {
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
   const [size,setSize]=useState(null);
+  const [refresh,setRefresh]=useState(0), [refreshStatus,setRefreshStatus]=useState('');
+  const revision=useRef(null);
   const canvas=useRef(null);
   const visiblePages=d=>Object.keys(d.pages||{}).map(Number).filter(n=>{
     const row=d.pages[n];
@@ -106,18 +112,59 @@ function App() {
   useEffect(()=>{get('lots').then(v=>{setLots(v);setLot(v[0]||'')}).catch(e=>setError(e.message))},[]);
   useEffect(()=>{
     setDocs([]);setDoc('');setData(null);setLocal(null);
-    if(!lot)return;
-    let active=true;
-    get('documents',{lot}).then(v=>{if(active){setDocs(v);setDoc(v[0]?.id||'');setPage(Number(Object.keys(v[0]?.pages||{})[0]||1))}}).catch(e=>active&&setError(e.message));
-    return ()=>{active=false};
+    revision.current=null;setRefreshStatus('');
   },[lot]);
   useEffect(()=>{
-    setData(null);setSelected(null);setError('');
+    if(!lot)return;
+    let active=true;
+    let timer;
+    const poll=async()=>{
+      try {
+        const v=await get('revision',{lot});
+        if(!active)return;
+        const next=JSON.stringify(v.revision);
+        if(revision.current!==next){
+          revision.current=next;
+          setRefresh(n=>n+1);
+          // Overlay IDs refer to one generation; invalidate only this lot.
+          setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));
+          setSelected(null);setCopyStatus('');
+        }
+        setRefreshStatus('');
+      } catch(e) {
+        if(active)setRefreshStatus(e.status===503?'Pubblicazione in corso…':'Controllo aggiornamenti non disponibile');
+      } finally {
+        if(active)timer=setTimeout(poll,3000);
+      }
+    };
+    poll();
+    return ()=>{active=false;clearTimeout(timer)};
+  },[lot]);
+  useEffect(()=>{
+    if(!lot)return;
+    let active=true;
+    get('documents',{lot}).then(v=>{if(active){setDocs(v);setError('')}}).catch(e=>{
+      if(active){
+        if(e.status===503)revision.current=null;
+        else setError(e.message);
+      }
+    });
+    return ()=>{active=false};
+  },[lot,refresh]);
+  useEffect(()=>{
+    setSelected(null);setError('');
     if(!lot||!doc)return;
     let active=true;
-    get('page',{lot,doc,page}).then(v=>active&&setData({lot,doc,page,value:v})).catch(e=>active&&setError(e.message));
+    get('page',{lot,doc,page}).then(v=>{
+      if(active){setData({lot,doc,page,value:v});setError('')}
+    }).catch(e=>{
+      if(active){
+        if(e.status===503)revision.current=null;
+        else setError(e.message);
+      }
+    });
     return ()=>{active=false};
-  },[lot,doc,page]);
+  },[lot,doc,page,refresh]);
   const pdfAvailable=data?.pdf;
   useEffect(()=>{
     setPdf(null);setPdfError('');
@@ -141,7 +188,7 @@ function App() {
       return task.promise.then(()=>active&&setRendered(true));
     }).catch(e=>{if(active&&e.name!=='RenderingCancelledException')setPdfError(e.message)});
     return ()=>{active=false;task?.cancel()};
-  },[pdf,page,data]);
+  },[pdf,page,data?.width,data?.height,!!data]);
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
   const aligned=!size||Math.abs(size.width/size.height-w/h)<.015;
   const overlayAllowed=w&&h&&(!pdf||(rendered&&aligned));
@@ -178,7 +225,7 @@ function App() {
       <label>Pagina</label><select disabled={!pageNumbers.length} value={page??''} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
-      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
+      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
       {error&&<p className="notice">{error}</p>}{pdfError&&<p className="notice">PDF: {pdfError}</p>}
       {data&&!pdfAvailable&&!local&&<p className="notice">PDF originale non disponibile: layout ricostruito. Seleziona il PDF esatto per la sovrapposizione. <input type="file" accept="application/pdf" onChange={async e=>{const f=e.target.files[0];if(f)setLocal(await f.arrayBuffer())}}/>{data.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte</a>}</p>}
       {pdf&&rendered&&!aligned&&<p className="notice">Dimensioni incompatibili: overlay disattivati.</p>}

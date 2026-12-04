@@ -6,9 +6,22 @@ import json
 import re
 from collections import defaultdict
 from functools import lru_cache
+from threading import RLock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+class PublicationChanged(RuntimeError):
+    """The lot is being published; keep the last consistent view."""
+
+
+def file_version(path):
+    try:
+        stat = path.stat()
+        return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+    except FileNotFoundError:
+        return None
+
 
 def csv_rows(path):
     if path.is_file():
@@ -37,6 +50,7 @@ class Catalog:
     def __init__(self, runs, pdf_root=None):
         root = Path(runs).resolve()
         self.lots = {}
+        self.lock = RLock()
         self.pdf_names = defaultdict(list)
         if pdf_root:
             for path in Path(pdf_root).resolve().rglob("*.pdf"):
@@ -50,8 +64,36 @@ class Catalog:
             if not any(part.startswith(".") for part in rel.parts):
                 self.lots[rel.as_posix()] = base
 
-    @lru_cache(maxsize=8)
+    def revision(self, lot):
+        base = self.lots[lot]
+        if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
+            raise PublicationChanged()
+        paths = ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl", "documents/docs")
+        version = tuple(file_version(base / path) for path in paths)
+        if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
+            raise PublicationChanged()
+        return version
+
+    def consistent(self, lot, read):
+        # A revision identifies all artifacts in a lot, not just one CSV.
+        # Retry only on the next client request if publication races a read.
+        with self.lock:
+            before = self.revision(lot)
+            try:
+                result = read(before)
+            except (OSError, ValueError, KeyError):
+                if self.revision(lot) != before:
+                    raise PublicationChanged() from None
+                raise
+            if self.revision(lot) != before:
+                raise PublicationChanged()
+            return result
+
     def documents(self, lot):
+        return self.consistent(lot, lambda version: self._documents(lot, version))
+
+    @lru_cache(maxsize=8)
+    def _documents(self, lot, version):
         base = self.lots[lot]
         docs = {}
         for row in csv_rows(base / "events/pages.csv"):
@@ -76,13 +118,13 @@ class Catalog:
                        for n in range(1, count + 1)})
         return docs
 
-    def payload(self, lot, key):
-        doc = self.documents(lot)[key]
+    def payload(self, lot, key, version=None):
+        doc = (self.documents(lot) if version is None else self._documents(lot, version))[key]
         path = self.lots[lot] / "documents/docs" / basename(key)
         return read_json(path), doc
 
-    def pdf(self, lot, key):
-        payload, doc = self.payload(lot, key)
+    def pdf(self, lot, key, version=None):
+        payload, doc = self.payload(lot, key, version)
         source = payload.get("source", {})
         path = Path(source.get("drive_path") or "")
         if source.get("local") and path.is_absolute() and path.is_file() and path.suffix.lower() == ".pdf":
@@ -92,7 +134,7 @@ class Catalog:
         return None
 
     @lru_cache(maxsize=4)
-    def evidence(self, lot):
+    def evidence(self, lot, version):
         path = self.lots[lot] / "events/page_evidence.jsonl"
         result = {}
         if path.is_file():
@@ -103,19 +145,22 @@ class Catalog:
         return result
 
     @lru_cache(maxsize=4)
-    def events(self, lot):
+    def events(self, lot, version):
         result = defaultdict(list)
         for row in csv_rows(self.lots[lot] / "events/events.csv"):
             result[(basename(row.get("source_doc_json")), int(row["source_page_no"]))].append(row)
         return result
 
     def page(self, lot, key, number):
-        payload, doc = self.payload(lot, key)
+        return self.consistent(lot, lambda version: self._page(lot, key, number, version))
+
+    def _page(self, lot, key, number, version):
+        payload, doc = self.payload(lot, key, version)
         diagnostic = doc["pages"][number]
         page = next((p for p in payload.get("layout", {}).get("pages", [])
                      if int(p["page_no"]) == number), {})
-        trace = self.evidence(lot).get(diagnostic.get("page_ref"), {})
-        events = self.events(lot)[(key, number)]
+        trace = self.evidence(lot, version).get(diagnostic.get("page_ref"), {})
+        events = self.events(lot, version).get((key, number), [])
         overlays = []
         def add(kind, label, coords, detail, origin):
             if coords and len(coords) == 4 and coords[2] > coords[0] and coords[3] > coords[1]:
@@ -177,7 +222,7 @@ class Catalog:
                     row_date_evidence=trace.get("row_date_evidence"),
                     trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
                                        if isinstance(item.get("day"), int)}),
-                    unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key)),
+                    unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key, version)),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
@@ -189,6 +234,8 @@ def serve(catalog, port):
             try:
                 if url.path == "/api/lots":
                     result = sorted(catalog.lots)
+                elif url.path == "/api/revision":
+                    result = {"revision": catalog.revision(q["lot"])}
                 elif url.path == "/api/documents":
                     result = list(catalog.documents(q["lot"]).values())
                 elif url.path == "/api/page":
@@ -215,6 +262,8 @@ def serve(catalog, port):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(data)
+            except PublicationChanged:
+                self.send_error(503, "Event publication in progress; retry shortly")
             except (KeyError, ValueError, OSError):
                 self.send_error(404, "Artifact unavailable")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

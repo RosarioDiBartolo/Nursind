@@ -1,0 +1,62 @@
+"""Live inspector reloads published outputs without restarting its catalog."""
+import csv
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+spec = importlib.util.spec_from_file_location(
+    "inspector_server", Path(__file__).resolve().parents[1] / "tools/page-inspector/server.py"
+)
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+
+
+def replace_csv(path, row):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
+    tmp.replace(path)
+
+
+def publish(base, decision, time):
+    events = base / "events"
+    events.mkdir(exist_ok=True)
+    replace_csv(events / "pages.csv", dict(source_doc_json="doc.json", page_no=1,
+                                           page_ref="doc.json#p1", decision=decision))
+    replace_csv(events / "events.csv", dict(source_doc_json="doc.json", source_page_no=1,
+                                            event_time_hhmm=time))
+    tmp = events / "evidence.tmp"
+    tmp.write_text(json.dumps(dict(page_ref="doc.json#p1", parser_trace=[
+        dict(direction="E", time=time, bbox=[1, 1, 2, 2])])) + "\n", encoding="utf-8")
+    tmp.replace(events / "page_evidence.jsonl")
+
+
+def test_catalog_refreshes_all_artifacts(tmp_path):
+    base = tmp_path / "lot"
+    docs = base / "documents/docs"
+    docs.mkdir(parents=True)
+    (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
+        layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
+    publish(base, "old", "08:00")
+    catalog = server.Catalog(tmp_path)
+    old_revision = catalog.revision("lot")
+    old = catalog.page("lot", "doc.json", 1)
+    assert old["diagnostic"]["decision"] == "old"
+    assert old["events"][0]["event_time_hhmm"] == "08:00"
+    publish(base, "new", "09:00")
+    assert catalog.revision("lot") != old_revision
+    assert catalog.documents("lot")["doc.json"]["pages"][1]["decision"] == "new"
+    new = catalog.page("lot", "doc.json", 1)
+    assert new["events"][0]["event_time_hhmm"] == "09:00"
+    assert any(o["label"] == "E 09:00" for o in new["overlays"])
+    journal = base / ".publication/pending.json"
+    journal.parent.mkdir()
+    journal.write_text("[]", encoding="utf-8")
+    with pytest.raises(server.PublicationChanged):
+        catalog.page("lot", "doc.json", 1)
+    journal.unlink()
+    assert catalog.page("lot", "doc.json", 1)["diagnostic"]["decision"] == "new"

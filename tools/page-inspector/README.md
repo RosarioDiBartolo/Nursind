@@ -89,3 +89,13 @@ a representative annotated validation set remain follow-up work.
 ### Copiare riferimenti diagnostici
 
 Clicca sui box dei livelli attivi o sugli eventi nella lista per aggiungerli alla selezione; clicca nuovamente per rimuoverli. La selezione rimane disponibile durante la navigazione tra pagine, documenti e lotti. Premi **Copia riferimenti** per copiare un JSON contenente lotto, percorso/ID dell'artefatto, pagina, livello, ancoraggi sorgente (quando disponibili), bounding box e dettaglio dell'elemento. Gli ID overlay sono locali alla pagina; non sostituiscono gli ancoraggi del documento. Il pulsante **Svuota** azzera la selezione. Incolla il JSON nella conversazione insieme alla descrizione del problema; verifica prima che non contenga dati personali non necessari.
+
+## Live refresh
+
+The viewer checks the selected lot's artifact revision every three seconds. The
+server keys its bounded caches by artifact metadata, so unchanged lots are not
+reparsed. During the publication journal window it returns a retryable response;
+the viewer keeps the previous page. The refresh button also reloads the lot.
+Document, page, zoom and layers remain selected where still available; old
+overlay selections for the updated lot are discarded because their IDs may have
+changed. No restart is required after subsequent Extract Events runs.
