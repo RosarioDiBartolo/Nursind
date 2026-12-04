@@ -20,8 +20,18 @@ const review = row => row.review_required == null
   ? row.decision !== 'parsed' : String(row.review_required).toLowerCase() === 'true';
 // Overlay IDs are only local to a page. Scope selections to their source.
 const selectionKey = (lot, doc, page, overlay) => JSON.stringify([lot,doc,page,overlay.kind,overlay.id]);
-function referenceFor(lot, doc, page, overlay, diagnostic) {
+function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
   const d=overlay.detail||{};
+  const lineId=d.source_line_id ?? d.line_id ?? null;
+  const line=allOverlays.find(o=>o.kind==='lines'&&o.detail.line_id===lineId);
+  const words=allOverlays.filter(o=>o.kind==='words'&&lineId&&o.detail.line_id===lineId);
+  const box=line?.bbox||overlay.bbox;
+  const alignedLeft=box?allOverlays.filter(o=>{
+    if(o.kind!=='lines'||o.detail.line_id===lineId||!o.bbox||o.bbox[2]>box[0])return false;
+    const b=o.bbox;
+    const overlap=Math.min(box[3],b[3])-Math.max(box[1],b[1]);
+    return overlap>=.6*Math.min(box[3]-box[1],b[3]-b[1]);
+  }).map(o=>({line_id:o.detail.line_id,text:o.label,bbox:o.bbox})):[];
   return {
     lot,
     document_json: diagnostic.source_doc_json || lot+'/documents/docs/'+doc,
@@ -32,12 +42,25 @@ function referenceFor(lot, doc, page, overlay, diagnostic) {
     overlay_id: overlay.id,
     label: overlay.label,
     origin: overlay.origin,
-    line_id: d.source_line_id ?? d.line_id ?? null,
+    line_id: lineId,
     word_index: d.word_index ?? null,
     event_id: d.event_id ?? null,
     source_event_ref: d.source_event_ref ?? null,
     bbox: overlay.bbox ?? null,
     parser_id: d.parser_id ?? diagnostic.parser_id ?? null,
+    page_context: {
+      year: diagnostic.page_year ?? null,
+      month: diagnostic.page_month ?? null,
+      year_month_source: diagnostic.year_month_source ?? null,
+      decision: diagnostic.decision ?? null,
+      quality_reasons: diagnostic.quality_reasons ?? null
+    },
+    line_context: lineId?{
+      text: line?.label ?? null,
+      bbox: line?.bbox ?? null,
+      words: words.map(o=>({word_index:o.detail.word_index,text:o.label,bbox:o.bbox})),
+      aligned_left_lines: alignedLeft
+    }:null,
     detail: d
   };
 }
@@ -120,7 +143,7 @@ function App() {
     setCopyStatus('');
     setSelection(previous=>previous.some(item=>item.key===key)
       ?previous.filter(item=>item.key!==key)
-      :[...previous,{key,reference:referenceFor(lot,doc,page,o,stats)}]);
+      :[...previous,{key,reference:referenceFor(lot,doc,page,o,stats,overlays)}]);
   };
   const clearSelection=()=>{setSelection([]);setSelected(null);setCopyStatus('')};
   const copySelection=async()=>{
