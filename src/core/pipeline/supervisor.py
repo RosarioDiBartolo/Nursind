@@ -54,7 +54,7 @@ def stage_plan(config, step, saved):
     }
 
 
-def supervise(block, *, only=(), start_from=None, dry_run=False):
+def select_lots(block, *, only=(), start_from=None):
     block = Path(block).resolve()
     runs = load_json(str(block / "indice.json"))["runs"]
     if only:
@@ -70,6 +70,12 @@ def supervise(block, *, only=(), start_from=None, dry_run=False):
         if position is None:
             raise ValueError(f"Unknown start lot: {start_from}")
         runs = runs[position:]
+    return runs
+
+
+def supervise(block, *, only=(), start_from=None, dry_run=False):
+    block = Path(block).resolve()
+    runs = select_lots(block, only=only, start_from=start_from)
     work = block / "Supervisione"
     work.mkdir(exist_ok=True)
     result = {"status": "planned" if dry_run else "running", "lots": []}

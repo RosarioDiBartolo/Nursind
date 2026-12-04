@@ -33,7 +33,7 @@ from .source_context import (
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from .stream_outputs import EventOutputWriter
 from .page_checkpoint import _version
-from .versioning import new_run, current_parser, utc_now
+from .versioning import new_run, current_parser, utc_now, parser_config, document_fingerprint
 from core.pipeline.fingerprints import fingerprint
 from core.drive.io_json import write_json
 from core.pipeline.task_store import run_lease
@@ -63,7 +63,7 @@ def _process_one_document(
             "MISSING_DOCUMENT_EXTRACTION_DOC: canonical document payload is required "
             "and could not be loaded"
         )
-        result["_input_fingerprint"] = fingerprint([row, None])
+        result["_input_fingerprint"] = document_fingerprint(row, None, input_dir)
         return result, [], [], [], []
 
     source_context = resolve_source_context(row, payload, input_dir=input_dir)
@@ -72,7 +72,7 @@ def _process_one_document(
         payload,
         fallback=source_context["source_file_ref"] or source_context["source_doc_json"],
     )
-    input_fingerprint = fingerprint([row, payload])
+    input_fingerprint = document_fingerprint(row, payload, input_dir)
     try:
         parsed = parse_document_pages(
             document=payload,
@@ -106,7 +106,7 @@ def _process_many_text_rows(
     output_dir = output_dir or default_output_dir()
     documents = list(text_rows)
     _version.cache_clear()
-    run = new_run({"max_unmatched_examples_per_file": max_unmatched_examples_per_file})
+    run = new_run(parser_config(max_unmatched_examples_per_file))
     if _version() != run["code_fingerprint"]:
         raise RuntimeError("Parser changed while starting extraction")
     history = Path(output_dir) / ".runs" / (run["run_id"] + ".json")
@@ -220,6 +220,8 @@ def _process_many_text_rows(
 
         stats['review_pages'] = writer.review_count
         stats['non_attendance_pages'] = writer.non_attendance_count
+        stats['quality_states'] = dict(writer.quality_states)
+        stats['parser_disagreement_pages'] = writer.disagreement_count
         stats['pages_checkpoint_reused'] = sum(int(item.get('pages_checkpoint_reused') or 0) for item in items)
         stats['parser_checkpoints_reused'] = sum(int(item.get('parser_checkpoints_reused') or 0) for item in items)
         current = current_parser()

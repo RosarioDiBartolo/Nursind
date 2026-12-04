@@ -2,6 +2,7 @@
 import csv
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
 from core.drive.io_json import write_json, load_json
 from core.drive.fs_utils import atomic_output
@@ -27,6 +28,8 @@ class EventOutputWriter:
         self.work = self.root / ".publication"
         self.journal = self.work / "pending.json"
         self.event_count = self.page_count = self.review_count = self.non_attendance_count = 0
+        self.quality_states = Counter()
+        self.disagreement_count = 0
 
     def _recover(self):
         if self.journal.exists():
@@ -65,6 +68,8 @@ class EventOutputWriter:
                 self.review_count += 1
                 self.writers["review_queue"].writerow(page)
             self.non_attendance_count += page.get("quality_state") == "NON_ATTENDANCE"
+            self.quality_states[page.get("quality_state") or "UNKNOWN"] += 1
+            self.disagreement_count += "parser_disagreement" in (page.get("quality_reasons") or "")
             evidence = page.get("_evidence", {})
             self.handles["page_evidence"].write(json.dumps({"page_ref": page["page_ref"], **evidence}, ensure_ascii=False) + "\n")
             for candidate in evidence.get("punches", []) + evidence.get("uncertain", []):

@@ -108,3 +108,25 @@ The Inspector displays the published version and live code comparison for
 lots and pages; copied references include parser provenance. Legacy output
 is explicitly marked. “Aggiornato (codice)” compares code and calendar year,
 not current input files or a subsequently edited pipeline configuration.
+
+
+### Run Extract Events across Blocco 2
+
+From the repository root, using the existing block `indice.json`:
+
+```powershell
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --dry-run
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --only CROTONE CALTANISSETTA
+```
+
+Use the actual directory containing `indice.json`. The runner processes one
+lot per subprocess, with the existing page checkpoints. It skips lots with
+matching code, parsing settings and document-content fingerprints. It retries
+missing or incompatible publications and file/parser failures. Stable semantic
+review gaps do not cause repeated work. `--retry-incomplete` revisits them;
+`--force` republishes even current lots but does not bypass valid checkpoints.
+It continues after a failed lot, stops on Ctrl+C, and writes per-lot logs and
+`Supervisione/events-report.json` (or `events-plan.json` for dry runs).
+It never runs scan, OCR, document extraction or midnight filtering. The batch
+invalidates downstream supervisor state without removing existing derived files.

@@ -41,3 +41,14 @@ def version_status(manifest, current, *, has_output):
             or manifest.get("calendar_year") != current["calendar_year"]):
         return "obsolete"
     return "current" if manifest.get("status") == "complete" else "incomplete"
+
+
+def parser_config(max_unmatched_examples_per_file):
+    return {"max_unmatched_examples_per_file": int(max_unmatched_examples_per_file)}
+
+
+def document_fingerprint(row, payload, input_dir):
+    # The source context is the actual parser input. Recovery callers may
+    # supply unrelated non-JSON objects (e.g. pathlib.Path) in their rows.
+    from .source_context import resolve_source_context
+    return fingerprint([resolve_source_context(row, payload or {}, input_dir=input_dir), payload])

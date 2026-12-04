@@ -32,6 +32,8 @@ class PageCheckpoint:
             data = item["data"]
             if item["sha256"] != fingerprint(data) or data["page"]["page_no"] != page_no:
                 return None
+            if data["page"].get("quality_state") == "PARSER_ERROR":
+                return None  # transient parser errors must be retried
             self.reused += 1
             return data
         except (OSError, ValueError, KeyError, TypeError):
