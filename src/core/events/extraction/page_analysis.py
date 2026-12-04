@@ -22,9 +22,8 @@ from core.events.extraction.workflow_header import workflow_year_month, is_workf
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
-from .parsers import resolve_parser
-from .parsers.router import page_document
-from .parser_comparison import compare_parsers, choose_page_parser
+from .parsers import load_parsers
+from .parser_comparison import choose_page_parser
 from .page_checkpoint import PageCheckpoint
 from .parsers.common import document_text, get_layout_pages
 
@@ -119,9 +118,7 @@ def dedupe_rows(rows: tuple[ParsedRow, ...]) -> tuple[ParsedRow, ...]:
     seen: set[tuple] = set()
     for row in rows:
         page_no = normalize_page_no(row.line.page_no)
-        key = (page_no, row.day, row.dow, row.line.text)
-        if row.printed_date or row.unresolved_reason:
-            key += (row.printed_date, row.line.line_no)
+        key = (page_no, row.line.line_id or row.line.line_no, row.day, row.dow, row.printed_date)
         if key in seen:
             continue
         seen.add(key)
@@ -187,7 +184,7 @@ def resolve_page_year_month(
     source_path: Path,
     parser_id: str | None = None,
 ) -> tuple[int | None, int | None, str]:
-    if parser_id == "situazione_mensile" or "situazione mensile presenze" in normalize_text(page_text):
+    if "situazione mensile presenze" in normalize_text(page_text):
         year, month = monthly_title_year_month(page_text)
         return year, month, "monthly_title" if year is not None else "monthly_missing_title"
 
@@ -346,19 +343,11 @@ def parse_document_pages(
     document = decode_bologna_layout(document)
     checkpoint = PageCheckpoint(checkpoint_dir, document, source_context, source_path,
                                 max_unmatched_examples_per_file)
-    primary_parser = resolve_parser(document)
+    # No whole-document parser output is retained: final page checkpoints are
+    # consulted before running the engines.
+    primary_parser = load_parsers()[0]
     primary_error = None
-    try:
-        deduped_rows = dedupe_rows(checkpoint.parser_rows(primary_parser, document))
-    except Exception as exc:
-        # A document-level parser failure must not discard all valid pages.
-        primary_error = f"{type(exc).__name__}: {exc}"
-        deduped_rows = ()
-    rows_by_page: dict[int, list[ParsedRow]] = defaultdict(list)
-    for row in deduped_rows:
-        rows_by_page[normalize_page_no(row.line.page_no)].append(row)
-
-    alternatives = compare_parsers(document, primary_parser, deduped_rows, checkpoint)
+    rows_by_page = {}
     page_texts = resolve_page_texts(document)
     layouts = {normalize_page_no(p.get("page_no")): p for p in get_layout_pages(document)}
     extraction_metadata = {normalize_page_no(p.get("page_no")): p
@@ -411,32 +400,20 @@ def parse_document_pages(
             page_text = document_text(document)
 
         page_parser_error = None
-        if primary_error and page_no not in extraction_errors:
-            try:
-                layout = layouts.get(page_no)
-                if not layout:
-                    raise ValueError("No page layout available for isolated retry")
-                page_rows_input = list(dedupe_rows(primary_parser.parse_document(
-                    page_document(document, layout, page_text))))
-                if any(row.line.page_no != page_no for row in page_rows_input):
-                    raise ValueError("Isolated retry returned rows outside source page")
-                rows_considered = len(page_rows_input)
-            except Exception as exc:
-                page_parser_error = f"{type(exc).__name__}: {exc}"
-                page_rows_input = []
-                rows_considered = 0
-
         evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors,
                                 extraction_metadata.get(page_no))
-        if page_no not in extraction_errors and not primary_error:
+        if page_no not in extraction_errors:
             parser, page_rows_input, comparison = choose_page_parser(
                 document, layouts.get(page_no), page_text, page_no, primary_parser,
-                page_rows_input, alternatives)
+                [], None)
             page_rows_input = list(dedupe_rows(tuple(page_rows_input)))
             rows_considered = len(page_rows_input)
-            evidence['parser_comparison'] = comparison
+            evidence["parser_comparison"] = comparison
+            failures = [f"{d['parser_id']}: {d['error']}" for d in comparison["candidates"] if d["error"]]
+            if failures:
+                page_parser_error = "; ".join(failures)
         else:
-            comparison = {'disagreement': False}
+            comparison = {"disagreement": False}
 
         page_year, page_month, year_month_source = resolve_page_year_month(
             page_text=page_text,
@@ -444,24 +421,13 @@ def parse_document_pages(
             parser_id=parser.parser_id,
         )
         page_kind = classify_page_kind(page_text=page_text, rows_considered=rows_considered)
-        classic_columns = parser.parser_id == "cartellino_classic" and any(
-            event.source_origin == "layout_column" for row in page_rows_input for event in row.events
-        )
-        if classic_columns:
-            # The elaboration date on these sheets can be years after the punches.
-            titles = [line for line in page_text.splitlines()[:12] if "mese" in line.lower()]
-            page_year, page_month = infer_year_month_from_text("\n".join(titles))
-            year_month_source = "attendance_title" if page_year else "none"
-        if year_month_source == 'header_date' and layouts.get(page_no):
-            # A print date is not evidence of the attendance period.
-            page_year, page_month, year_month_source = None, None, 'none'
-        if parser.parser_id in {"cartellino_unico", "timbrature_web"} and page_rows_input:
-            if page_year is None or year_month_source == "header_date":
-                recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
-                if recovered:
-                    page_year, page_month, year_month_source = recovered
-                elif "dedalus" in page_text.lower() or parser.parser_id == "cartellino_unico":
-                    page_year, page_month, year_month_source = None, None, "none"
+        if year_month_source == "header_date":
+            # A print date is not an attendance period.
+            page_year, page_month, year_month_source = None, None, "none"
+        if page_year is None and page_rows_input:
+            recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
+            if recovered:
+                page_year, page_month, year_month_source = recovered
 
         rows_with_events = 0
         dated_periods = {(row.printed_date.year, row.printed_date.month)
@@ -508,11 +474,7 @@ def parse_document_pages(
                     _build_day(year=page_year, month=page_month, day_value=parsed_row.day)
                     if page_year is not None and page_month is not None else None
                 )
-                printed_header = parse_day_header(parsed_row.line.text)
-                reliable_dow = (printed_header[1] if printed_header and printed_header[0] == parsed_row.day
-                                and parser.parser_id != 'workflow_monthly' and layouts.get(page_no) else None)
-                if parser.parser_id == 'situazione_mensile' or classic_columns:
-                    reliable_dow = parsed_row.dow
+                reliable_dow = parsed_row.dow or None
                 valid_weekday = not (row_day is not None and reliable_dow
                                      and calendar_dow(row_day) != reliable_dow)
                 if not valid_weekday:
@@ -531,7 +493,10 @@ def parse_document_pages(
                             continue
                         event_row = build_event_row(
                             source_context=source_context,
-                            parser_id=parser.parser_id,
+                            parser_id=(event.event_pattern.split(":", 1)[0]
+                                       if event.event_pattern.split(":", 1)[0] in
+                                       {"explicit_punches", "column_punches", "movement_list"}
+                                       else parser.parser_id),
                             page_no=page_no,
                             page_year=resolved_year,
                             page_month=resolved_month,
@@ -715,8 +680,14 @@ def parse_document_pages(
     result["status"] = "ok"
     result["error"] = None
     result["error_code"] = None
-    result["doc_format"] = primary_parser.legacy_doc_format
-    result["parser_id"] = primary_parser.parser_id
+    # A mixed document reports its most frequent engine; event-level provenance
+    # remains authoritative and page diagnostics retain the other engines.
+    engine_counts = defaultdict(int)
+    for event in event_rows:
+        engine_counts[event["parser_id"]] += 1
+    document_engine = max(engine_counts, key=lambda key: (engine_counts[key], key)) if engine_counts else primary_parser.parser_id
+    result["doc_format"] = document_engine
+    result["parser_id"] = document_engine
     result["rows_considered"] = rows_considered_total
     result["rows_with_events"] = rows_with_events_total
     result["rows_without_events"] = rows_without_events_total
