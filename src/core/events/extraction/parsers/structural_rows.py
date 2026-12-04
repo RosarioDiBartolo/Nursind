@@ -96,9 +96,9 @@ def daily_rows(lines):
             geometric = (box[0] > date_right and
                          0 < box[1] - last_box[1] <= 1.8 * height)
         # Reject prose and lines consisting only of a duration/one bare clock.
-        clocks = _CLOCK.findall(line.text)
+        clocks = _CLOCK.findall(line.text.replace("_", ""))
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d", line.text, re.I))
-        if (delimited or geometric) and (len(clocks) >= 2 or explicit):
+        if (delimited and (clocks or explicit)) or (geometric and (len(clocks) >= 2 or explicit)):
             yield line, *previous
             last_box = box
         else:
