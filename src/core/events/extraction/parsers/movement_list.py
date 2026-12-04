@@ -14,7 +14,7 @@ from .punch_columns import parse_time
 
 def _kind(text):
     token = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
-    return {"entrata": "E", "uscita": "U"}.get(token.strip("()[]|:.,"))
+    return {"entrata": "E", "uscita": "U", "e": "E", "u": "U"}.get(token.strip("()[]|:.,"))
 
 
 def _page_rows(lines):
