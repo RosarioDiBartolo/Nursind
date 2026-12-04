@@ -86,3 +86,25 @@ competing clocks remain unresolved; the parser does not infer a direction.
 All format parsers are evaluated on the complete document. Page routing uses positive format scores (document parser as tie-breaker); alternative events are never merged. Disagreement is retained in page evidence and requires review. Final page results are checkpointed under `.page_checkpoints`, keyed by the complete input, source context, parser code and options. Document-level parsing is repeated to preserve context; completed page validation and event construction are reused.
 
 For positioned attendance rows with an unambiguous printed weekday, reject date conflicts across formats. Do not treat a print timestamp as an attendance period on positioned pages. Explicit printed dates must match the event day. Parser disagreement evidence includes the differing event signatures, not just counts.
+
+
+## Extract Events provenance
+
+Each published lot has an `events/run_manifest.json` in the same journalled
+publication as the CSVs and page evidence. It records the declared parser
+version, shared core code fingerprint, individual engine source fingerprints,
+configuration, input content fingerprint, unique run ID, timestamps and stats.
+The declared version starts at 1.0.0; bump it for intentional releases. The
+code fingerprint also detects uncommitted changes and is intentionally
+conservative (all core Python files). Checkpoints remain content-addressed and
+are never reused across incompatible code/configuration or document context.
+Run manifests are retained under `events/.runs/`; a running entry without a
+completed publication may indicate an interrupted attempt. This is metadata
+history, not a full archive of previous CSV generations. Normal document/page
+errors can publish an incomplete generation; an exception before publication
+keeps the previous generation. Re-running a lot does not download or OCR.
+
+The Inspector displays the published version and live code comparison for
+lots and pages; copied references include parser provenance. Legacy output
+is explicitly marked. “Aggiornato (codice)” compares code and calendar year,
+not current input files or a subsequently edited pipeline configuration.

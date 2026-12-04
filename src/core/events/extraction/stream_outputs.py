@@ -6,6 +6,7 @@ from pathlib import Path
 from core.drive.io_json import write_json, load_json
 from core.drive.fs_utils import atomic_output
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS
+from .versioning import MANIFEST_NAME
 
 UNRESOLVED = ["page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
               "text", "time", "direction", "bbox", "status", "reason", "page_word_index", "word_start", "word_end",
@@ -13,13 +14,15 @@ UNRESOLVED = ["page_ref", "source_file_id", "page_no", "kind", "line_id", "word_
 
 
 class EventOutputWriter:
-    def __init__(self, root, events_name, pages_name):
+    def __init__(self, root, events_name, pages_name, *, versioned=False):
         self.root = root.resolve()
         pages = self.root / pages_name
         self.paths = {"events_csv": self.root / events_name, "pages_csv": pages,
                       "page_evidence": pages.parent / "page_evidence.jsonl",
                       "review_queue": pages.parent / "review_queue.csv",
                       "unresolved_evidence": pages.parent / "unresolved_evidence.csv"}
+        if versioned:
+            self.paths["run_manifest"] = self.root / MANIFEST_NAME
         self.outputs = {k: str(v.resolve()) for k,v in self.paths.items()}
         self.work = self.root / ".publication"
         self.journal = self.work / "pending.json"
@@ -45,7 +48,7 @@ class EventOutputWriter:
         for key in self.paths:
             handle = (self.work / key).open("w", encoding="utf-8", newline="")
             self.handles[key] = handle
-            if key != "page_evidence":
+            if key not in {"page_evidence", "run_manifest"}:
                 columns = EVENT_COLUMNS if key == "events_csv" else UNRESOLVED if key == "unresolved_evidence" else PAGE_COLUMNS
                 writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
                 writer.writeheader()
@@ -69,6 +72,9 @@ class EventOutputWriter:
                     self.writers["unresolved_evidence"].writerow({"page_ref": page["page_ref"],
                         "source_file_id": page.get("source_file_id"), "page_no": page["page_no"],
                         **candidate, "bbox": json.dumps(candidate.get("bbox"))})
+
+    def set_manifest(self, manifest):
+        json.dump(manifest, self.handles["run_manifest"], ensure_ascii=False, indent=2)
 
     def __exit__(self, typ, value, traceback):
         for handle in self.handles.values():

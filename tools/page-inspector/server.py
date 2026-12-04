@@ -4,12 +4,16 @@ import argparse
 import csv
 import json
 import re
+import sys
 from collections import defaultdict
 from functools import lru_cache
 from threading import RLock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status
 
 class PublicationChanged(RuntimeError):
     """The lot is being published; keep the last consistent view."""
@@ -68,11 +72,20 @@ class Catalog:
         base = self.lots[lot]
         if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
             raise PublicationChanged()
-        paths = ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl", "documents/docs")
+        paths = ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl",
+                 "events/" + MANIFEST_NAME, "documents/docs")
         version = tuple(file_version(base / path) for path in paths)
         if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
             raise PublicationChanged()
         return version
+
+    def parser_version(self, lot, current=None):
+        current = current or current_parser()
+        base = self.lots[lot] / "events"
+        path = base / MANIFEST_NAME
+        manifest = read_json(path) if path.is_file() else None
+        return {"current": current, "run": manifest,
+                "status": version_status(manifest, current, has_output=(base / "pages.csv").is_file())}
 
     def consistent(self, lot, read):
         # A revision identifies all artifacts in a lot, not just one CSV.
@@ -156,7 +169,14 @@ class Catalog:
 
     def _page(self, lot, key, number, version):
         payload, doc = self.payload(lot, key, version)
-        diagnostic = doc["pages"][number]
+        diagnostic = dict(doc["pages"][number])
+        provenance = self.parser_version(lot)
+        if diagnostic.get("quality_state") == "NOT_PROCESSED":
+            provenance = {**provenance, "status": "not_processed", "run": None}
+        run = provenance["run"] or {}
+        diagnostic.update(parser_version=run.get("parser_version"),
+                          parser_fingerprint=run.get("parser_fingerprint"),
+                          parser_run_id=run.get("run_id"))
         page = next((p for p in payload.get("layout", {}).get("pages", [])
                      if int(p["page_no"]) == number), {})
         trace = self.evidence(lot, version).get(diagnostic.get("page_ref"), {})
@@ -218,6 +238,7 @@ class Catalog:
                     unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
+                    parser_provenance=provenance,
                     row_dates=trace.get("row_dates"), page_date=period,
                     row_date_evidence=trace.get("row_date_evidence"),
                     trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
@@ -235,7 +256,18 @@ def serve(catalog, port):
                 if url.path == "/api/lots":
                     result = sorted(catalog.lots)
                 elif url.path == "/api/revision":
-                    result = {"revision": catalog.revision(q["lot"])}
+                    current = current_parser()
+                    result = catalog.consistent(q["lot"], lambda version: {
+                        "revision": [version, current["code_fingerprint"], current["calendar_year"]],
+                        "parser_provenance": catalog.parser_version(q["lot"], current)})
+                elif url.path == "/api/versions":
+                    current = current_parser()
+                    result = {}
+                    for lot in catalog.lots:
+                        try:
+                            result[lot] = catalog.consistent(lot, lambda _: catalog.parser_version(lot, current))
+                        except PublicationChanged:
+                            result[lot] = {"status": "publishing"}
                 elif url.path == "/api/documents":
                     result = list(catalog.documents(q["lot"]).values())
                 elif url.path == "/api/page":

@@ -25,6 +25,7 @@ const review = row => row.review_required == null
   ? row.decision !== 'parsed' : String(row.review_required).toLowerCase() === 'true';
 // Overlay IDs are only local to a page. Scope selections to their source.
 const selectionKey = (lot, doc, page, overlay) => JSON.stringify([lot,doc,page,overlay.kind,overlay.id]);
+const versionLabel = s => ({current:'Aggiornato (codice)',obsolete:'Obsoleto',incomplete:'Incompleto',legacy:'Legacy',not_processed:'Non elaborato',publishing:'Pubblicazione in corso'})[s] || 'Non disponibile';
 function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
   const d=overlay.detail||{};
   const lineId=d.source_line_id ?? d.line_id ?? null;
@@ -56,6 +57,9 @@ function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
     source_event_ref: d.source_event_ref ?? null,
     bbox: overlay.bbox ?? null,
     parser_id: d.parser_id ?? diagnostic.parser_id ?? null,
+    parser_version: diagnostic.parser_version ?? null,
+    parser_fingerprint: diagnostic.parser_fingerprint ?? null,
+    parser_run_id: diagnostic.parser_run_id ?? null,
     page_context: {
       year: diagnostic.page_year ?? null,
       month: diagnostic.page_month ?? null,
@@ -97,6 +101,7 @@ function App() {
   const [size,setSize]=useState(null);
   const [refresh,setRefresh]=useState(0), [refreshStatus,setRefreshStatus]=useState('');
   const revision=useRef(null);
+  const [versions,setVersions]=useState({});
   const canvas=useRef(null);
   const visiblePages=d=>Object.keys(d.pages||{}).map(Number).filter(n=>{
     const row=d.pages[n];
@@ -109,7 +114,7 @@ function App() {
   const pageNumbers=current?visiblePages(current):[];
   const page=pageNumbers.includes(requestedPage)?requestedPage:pageNumbers[0];
   const data=loaded?.lot===lot&&loaded?.doc===doc&&loaded?.page===page?loaded.value:null;
-  useEffect(()=>{get('lots').then(v=>{setLots(v);setLot(v[0]||'')}).catch(e=>setError(e.message))},[]);
+  useEffect(()=>{get('lots').then(v=>{setLots(v);setLot(v[0]||'');get('versions').then(setVersions).catch(()=>{})}).catch(e=>setError(e.message))},[]);
   useEffect(()=>{
     setDocs([]);setDoc('');setData(null);setLocal(null);
     revision.current=null;setRefreshStatus('');
@@ -125,6 +130,7 @@ function App() {
         const next=JSON.stringify(v.revision);
         if(revision.current!==next){
           revision.current=next;
+          get('versions').then(v=>{if(active)setVersions(v)}).catch(()=>{});
           setRefresh(n=>n+1);
           // Overlay IDs refer to one generation; invalidate only this lot.
           setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));
@@ -215,7 +221,8 @@ function App() {
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
   return <><header><strong>NURSIND / Page Inspector</strong><span>Diagnostica locale · sola lettura</span></header>
     <main><aside>
-      <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v}>{v}</option>)}</select>
+      <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v} value={v}>{v} · {versionLabel(versions[v]?.status)}</option>)}</select>
+      {versions[lot]&&<div className="version-info"><b>{versionLabel(versions[lot].status)}</b><small>Parser del lotto: {versions[lot].run?.parser_version||"—"}</small><small>Codice corrente: {versions[lot].current?.parser_version||"—"} / {versions[lot].current?.code_fingerprint?.slice(0,12)||"—"}</small></div>}
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>{setSearch(e.target.value);setLocal(null)}}/>
       <select value={filter} onChange={e=>{setFilter(e.target.value);setLocal(null)}}>
         <option value="all">Tutti</option><option value="review">Da revisionare</option>
@@ -264,6 +271,7 @@ function App() {
                 {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
           ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
         </div></details></>}
+      {data?.parser_provenance&&<><hr/><label>Versione estrazione pagina</label><b>{versionLabel(data.parser_provenance.status)}</b><small>Parser: {stats.parser_version||"—"} · {stats.parser_fingerprint?.slice(0,12)||"—"}</small><small>Run: {stats.parser_run_id||"—"}</small><small>{data.parser_provenance.run?.finished_at||""}</small><details><summary>Provenienza completa</summary><pre>{JSON.stringify(data.parser_provenance,null,2)}</pre></details></>}
       <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Copertura timbrature',stats.punch_coverage]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
       {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}

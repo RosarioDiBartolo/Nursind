@@ -3,13 +3,13 @@ from functools import lru_cache
 from pathlib import Path
 from datetime import date
 from core.drive.io_json import load_json, write_json
-from core.pipeline.fingerprints import fingerprint, code_digest
+from core.pipeline.fingerprints import fingerprint
+from .versioning import current_parser
 
 
 @lru_cache(maxsize=1)
 def _version():
-    root = Path(__file__).resolve().parents[2]
-    return code_digest(root.rglob("*.py"))
+    return current_parser()["code_fingerprint"]
 
 
 class PageCheckpoint:

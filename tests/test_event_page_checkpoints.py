@@ -44,3 +44,27 @@ def test_repeated_event_run_reuses_page_and_preserves_outputs(tmp_path):
     second = process_many_text_rows([row], **kwargs)
     assert second["stats"]["pages_checkpoint_reused"] == 1
     assert all(Path(second["outputs"][key]).read_bytes() == value for key, value in expected.items())
+
+
+def test_run_manifest_versions_and_history(tmp_path):
+    import json
+    from core.events.extraction.versioning import current_parser
+    source = tmp_path / "input"
+    output = tmp_path / "events"
+    row = build_manifest_row(source, employee="Test", employee_id="emp", file_id="sample",
+                             file_name="giugno23.pdf", full_text="Riepilogo presenze/assenze - giugno 2023\n01 gi E 08:00 U 14:00")
+    kwargs = {"input_dir": str(source), "output_dir": str(output)}
+    first = process_many_text_rows([row], **kwargs)
+    manifest = json.loads(Path(first["outputs"]["run_manifest"]).read_text())
+    assert manifest["code_fingerprint"] == current_parser()["code_fingerprint"]
+    assert manifest["input_fingerprint"]
+    second = process_many_text_rows([row], **kwargs)
+    updated = json.loads(Path(second["outputs"]["run_manifest"]).read_text())
+    assert manifest["run_id"] != updated["run_id"]
+    assert manifest["parser_fingerprint"] == updated["parser_fingerprint"]
+    assert manifest["input_fingerprint"] == updated["input_fingerprint"]
+    assert (output / ".runs" / (manifest["run_id"] + ".json")).is_file()
+    third = process_many_text_rows([row], max_unmatched_examples_per_file=2, **kwargs)
+    changed = json.loads(Path(third["outputs"]["run_manifest"]).read_text())
+    assert changed["parser_fingerprint"] != updated["parser_fingerprint"]
+    assert third["stats"]["pages_checkpoint_reused"] == 0

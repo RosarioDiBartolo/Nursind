@@ -32,6 +32,10 @@ from .source_context import (
 )
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from .stream_outputs import EventOutputWriter
+from .page_checkpoint import _version
+from .versioning import new_run, current_parser, utc_now
+from core.pipeline.fingerprints import fingerprint
+from core.drive.io_json import write_json
 from core.pipeline.task_store import run_lease
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,7 @@ def _process_one_document(
             "MISSING_DOCUMENT_EXTRACTION_DOC: canonical document payload is required "
             "and could not be loaded"
         )
+        result["_input_fingerprint"] = fingerprint([row, None])
         return result, [], [], [], []
 
     source_context = resolve_source_context(row, payload, input_dir=input_dir)
@@ -67,18 +72,22 @@ def _process_one_document(
         payload,
         fallback=source_context["source_file_ref"] or source_context["source_doc_json"],
     )
+    input_fingerprint = fingerprint([row, payload])
     try:
-        return parse_document_pages(
+        parsed = parse_document_pages(
             document=payload,
             source_context=source_context,
             source_path=source_path,
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
             checkpoint_dir=checkpoint_dir,
         )
+        parsed[0]["_input_fingerprint"] = input_fingerprint
+        return parsed
     except Exception as exc:
         result = base_process_result(source_context)
         result["error_code"] = "processing_error"
         result["error"] = f"{type(exc).__name__}: {exc}"
+        result["_input_fingerprint"] = input_fingerprint
         return result, [], [], [], []
 
 
@@ -96,6 +105,13 @@ def _process_many_text_rows(
     del max_pattern_examples
     output_dir = output_dir or default_output_dir()
     documents = list(text_rows)
+    _version.cache_clear()
+    run = new_run({"max_unmatched_examples_per_file": max_unmatched_examples_per_file})
+    if _version() != run["code_fingerprint"]:
+        raise RuntimeError("Parser changed while starting extraction")
+    history = Path(output_dir) / ".runs" / (run["run_id"] + ".json")
+    write_json(str(history), run)
+    input_fingerprints = []
 
     stats: dict[str, Any] = {
         "files_total": len(documents),
@@ -117,7 +133,7 @@ def _process_many_text_rows(
     issues: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     writer = EventOutputWriter(Path(output_dir), out_name.strip() or DEFAULT_OUT_NAME,
-                               pages_name.strip() or DEFAULT_PAGES_NAME)
+                               pages_name.strip() or DEFAULT_PAGES_NAME, versioned=True)
     pages_missing_year_month = 0
     low_coverage_pages = 0
 
@@ -130,6 +146,7 @@ def _process_many_text_rows(
                 checkpoint_dir=Path(output_dir) / '.page_checkpoints',
             )
 
+            input_fingerprints.append(result.pop("_input_fingerprint"))
             items.append(
                 {
                     key: value
@@ -201,15 +218,25 @@ def _process_many_text_rows(
             )
 
 
-    stats['review_pages'] = writer.review_count
-    stats['non_attendance_pages'] = writer.non_attendance_count
-    stats['pages_checkpoint_reused'] = sum(int(item.get('pages_checkpoint_reused') or 0) for item in items)
-    stats['parser_checkpoints_reused'] = sum(int(item.get('parser_checkpoints_reused') or 0) for item in items)
+        stats['review_pages'] = writer.review_count
+        stats['non_attendance_pages'] = writer.non_attendance_count
+        stats['pages_checkpoint_reused'] = sum(int(item.get('pages_checkpoint_reused') or 0) for item in items)
+        stats['parser_checkpoints_reused'] = sum(int(item.get('parser_checkpoints_reused') or 0) for item in items)
+        current = current_parser()
+        if any(run[key] != value for key, value in current.items()):
+            raise RuntimeError("Parser changed during extraction; publication cancelled")
+        run.update(status="incomplete" if stats["files_error"] or stats["pages_error"] else "complete",
+                   finished_at=utc_now(), input_fingerprint=fingerprint(input_fingerprints),
+                   stats=stats)
+        writer.set_manifest(run)
+
+    write_json(str(history), run)
     return build_stage_report(
         stage="extract_events_from_documents",
         status="warning" if issues or writer.review_count else "ok",
         inputs={
             "input_mode": "employee_manifest_csv",
+            "parser_run": run,
             "input_dir": os.path.abspath(input_dir) if input_dir else None,
             "output_dir": os.path.abspath(output_dir),
             "manifest_glob": manifest_glob,

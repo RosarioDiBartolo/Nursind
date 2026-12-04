@@ -60,3 +60,22 @@ def test_catalog_refreshes_all_artifacts(tmp_path):
         catalog.page("lot", "doc.json", 1)
     journal.unlink()
     assert catalog.page("lot", "doc.json", 1)["diagnostic"]["decision"] == "new"
+
+
+def test_catalog_marks_legacy_and_obsolete(tmp_path):
+    base = tmp_path / "lot"
+    docs = base / "documents/docs"
+    docs.mkdir(parents=True)
+    (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
+        layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
+    publish(base, "old", "08:00")
+    catalog = server.Catalog(tmp_path)
+    assert catalog.page("lot", "doc.json", 1)["parser_provenance"]["status"] == "legacy"
+    current = server.current_parser()
+    manifest = dict(current, run_id="run1", parser_fingerprint="fp", status="complete")
+    path = base / "events" / server.MANIFEST_NAME
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert catalog.page("lot", "doc.json", 1)["diagnostic"]["parser_run_id"] == "run1"
+    assert catalog.parser_version("lot")["status"] == "current"
+    path.write_text(json.dumps(dict(manifest, code_fingerprint="old")), encoding="utf-8")
+    assert catalog.parser_version("lot")["status"] == "obsolete"
