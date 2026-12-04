@@ -126,11 +126,12 @@ class MovementListEngine(BaseFormatParser):
     priority = 30
 
     def score_document(self, document):
-        # Require a full date, a clock and a semantic direction, not a title.
+        # Require at least one dated movement-shaped line, not merely a
+        # print date somewhere in a monthly attendance table.
         text = document_text(document)
-        if re.search(r"\b\d{1,2}/\d{1,2}/\d{4}\b", text) and re.search(r"\b(?:entrata|uscita|verso|[EU])\b", text, re.I):
-            return 100
-        return 0
+        dated_clock = re.search(r"(?m)^\s*\d{1,2}/\d{1,2}/\d{4}\s+(?:ora\s*:\s*)?\d{1,2}[:.,]\d{2}", text, re.I)
+        direction = re.search(r"\b(?:entrata|uscita|verso|[EU])\b", text, re.I)
+        return 100 if dated_clock and direction else 0
 
     def parse_document(self, document):
         pages = defaultdict(list)
