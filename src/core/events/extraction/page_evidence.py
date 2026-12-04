@@ -11,7 +11,7 @@ from .parsers.punch_columns import parse_time
 from .parsers.column_punches import _header, _clock_groups
 from .parsers.structural_rows import daily_header, daily_rows
 from .models import DocumentLine
-from .parsers.common import explicit_events_for_line
+from .parsers.explicit_punches import explicit_signals
 from .table_geometry import infer_punch_grid
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
@@ -69,13 +69,13 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
-        for event in explicit_events_for_line(view, day=1, dow=""):
+        for event in explicit_signals(view, day=1, dow=""):
             index = event.source_word_end
             if index is None or index >= len(lw):
                 uncertain.append(dict(kind="explicit_signal", line_id=lid, text=event.event_raw,
                                       bbox=bbox(line)))
                 continue
-            explicit_by_word[index] = (event.event_kind, event.event_time_hhmm)
+            explicit_by_word.setdefault(index, []).append(event)
         if daily:
             rows.append(dict(kind="daily_row", line_id=lid, text=raw, bbox=bbox(line)))
             absence_rows += int(bool(ABSENCE.search(normalize_text(raw))))
@@ -97,9 +97,15 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             clock_signals += 1
             kind = None
             if i in explicit_by_word:
-                kind, clock = explicit_by_word[i]
-            if kind is None and i and str(lw[i-1].get("text") or "").upper() in ("E", "U"):
-                kind = str(lw[i-1]["text"]).upper()
+                for event in explicit_by_word[i]:
+                    coords = [event.source_bbox_x0,event.source_bbox_y0,event.source_bbox_x1,event.source_bbox_y1]
+                    punches.append(dict(kind="punch_candidate",line_id=lid,word_index=i,
+                                        text=event.event_raw,time=event.event_time_hhmm,
+                                        direction=event.event_kind,bbox=coords if all(v is not None for v in coords) else box,
+                                        source_origin=event.source_origin))
+                continue
+            # A bare adjacent E/U in reading order is not sufficient: the
+            # shared explicit recognizer already validates physical proximity.
             accounting = False
             if kind is None and columns and daily and box:
                 center = (box[0] + box[2]) / 2
@@ -151,13 +157,25 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
 
 def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False):
     parsed_ids = {row.line.line_id for row in parsed_rows if row.line.line_id}
+    parsed_by_line = {}
+    for row in parsed_rows:
+        parsed_by_line.setdefault(row.line.line_id, []).extend(row.events)
     matched_rows = sum(r["line_id"] in parsed_ids for r in evidence["rows"])
     # Match each physical source anchor only once; equal times alone are not proof.
     candidates = evidence["punches"]
     used = set()
     for candidate in candidates:
         candidate["status"] = "unresolved"
-        candidate["reason"] = "no_matching_source_event"
+        anchor_events = [e for e in parsed_by_line.get(candidate["line_id"], [])
+                         if e.source_word_start is not None and
+                         e.source_word_start <= candidate["word_index"] <=
+                         (e.source_word_end if e.source_word_end is not None else e.source_word_start)]
+        if candidate["line_id"] not in parsed_ids:
+            candidate["reason"] = "unrecognized_daily_row"
+        elif anchor_events:
+            candidate["reason"] = legacy_decision if legacy_decision.startswith("error_") else "event_rejected_before_output"
+        else:
+            candidate["reason"] = "no_matching_source_event"
         for i, event in enumerate(events):
             if i in used:
                 continue
