@@ -222,6 +222,19 @@ function App() {
       setCopyStatus('Copiati '+selection.length+' riferimenti.');
     } catch (e) {setCopyStatus('Copia non riuscita: '+e.message)}
   };
+  const pageOverlay={kind:'page',id:'page',label:'Pagina '+page,origin:'whole page',
+    detail:{quality_state:state(stats),quality_reasons:stats.quality_reasons??null,
+      parser_id:stats.parser_id??null,source_link:data?.source_link??null}};
+  const [pageCopyStatus,setPageCopyStatus]=useState(null);
+  const copyPageReference=async()=>{
+    if(!data||!doc||!page)return;
+    const key=keyFor(pageOverlay);
+    try {
+      const reference=referenceFor(lot,doc,page,pageOverlay,stats,overlays);
+      await copyText(JSON.stringify({schema:'nursind.inspector.references.v1',elements:[reference]},null,2));
+      setPageCopyStatus({key,message:'Riferimento pagina copiato.'});
+    } catch(e) {setPageCopyStatus({key,message:'Copia non riuscita: '+e.message})}
+  };
   const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
   return <><header><strong>NURSIND / Page Inspector</strong><span>Diagnostica locale · sola lettura</span></header>
@@ -238,7 +251,7 @@ function App() {
       <label>Pagina</label><select disabled={!pageNumbers.length} value={page??''} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
-      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
+      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
       {error&&<p className="notice">{error}</p>}{pdfError&&<p className="notice">PDF: {pdfError}</p>}
       {data&&!pdfAvailable&&!local&&<p className="notice">PDF originale non disponibile: layout ricostruito. Seleziona il PDF esatto per la sovrapposizione. <input type="file" accept="application/pdf" onChange={async e=>{const f=e.target.files[0];if(f)setLocal(await f.arrayBuffer())}}/>{data.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte</a>}</p>}
       {pdf&&rendered&&!aligned&&<p className="notice">Dimensioni incompatibili: overlay disattivati.</p>}
