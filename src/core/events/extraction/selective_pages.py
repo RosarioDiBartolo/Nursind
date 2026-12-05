@@ -152,7 +152,7 @@ class PreviousPublication:
         if report_path and Path(report_path).is_file():
             report = load_json(str(report_path))
             if report.get("inputs", {}).get("parser_run", {}).get("run_id") != prior.manifest["run_id"]:
-                raise ValueError("Previous event report and manifest disagree; run full Extract Events")
+                log.warning("Previous report is stale; reusing verified pages and manifest")
         return prior
 
     def for_document(self, doc, digest):

@@ -108,3 +108,60 @@ def test_selective_invalid_baseline_does_not_replace_events(tmp_path):
 def test_page_selection_uses_quality_not_event_count(quality, review, expected):
     assert is_complete_page({"quality_state": quality, "review_required": review,
                              "decision": "parsed", "events_extracted": 0}) is expected
+
+
+def test_selective_repairs_stale_report_and_preserves_complete_page(tmp_path):
+    row, output, kwargs = _fixture(tmp_path)
+    report_path = output / "extract_events.report.json"
+    service.process_many_text_rows([row], **kwargs, baseline_report_path=str(report_path))
+    first = _manifest(output)
+    old_events = [r for r in _rows(output / "events.csv") if r["source_page_no"] == "1"]
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["inputs"]["parser_run"]["run_id"] = "interrupted-old-report"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    for _ in range(2):
+        result = service.process_many_text_rows([row], **kwargs, only_incomplete_pages=True,
+                                                baseline_report_path=str(report_path))
+        assert result["stats"]["pages_retained"] == 1
+        assert [r for r in _rows(output / "events.csv") if r["source_page_no"] == "1"] == old_events
+        manifest = _manifest(output)
+        assert versioning.page_parser_run(manifest, _rows(output / "pages.csv")[0]["page_ref"])["run_id"] == first["run_id"]
+        assert json.loads(report_path.read_text(encoding="utf-8"))["inputs"]["parser_run"]["run_id"] == manifest["run_id"]
+
+
+def test_publication_does_not_remove_staging_directory(tmp_path, monkeypatch):
+    row, output, kwargs = _fixture(tmp_path)
+    original = Path.rmdir
+    def deny_staging_removal(path):
+        if path.name == ".publication":
+            raise PermissionError("Drive denies directory removal")
+        return original(path)
+    monkeypatch.setattr(Path, "rmdir", deny_staging_removal)
+    for _ in range(2):
+        service.process_many_text_rows([row], **kwargs, only_incomplete_pages=True)
+    assert len(_rows(output / "events.csv")) == 2
+    assert not (output / ".publication/pending.json").exists()
+
+
+def test_report_rolls_back_with_events_on_publication_failure(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from core.events.extraction import stream_outputs
+    row, output, kwargs = _fixture(tmp_path)
+    report_path = output / "extract_events.report.json"
+    service.process_many_text_rows([row], **kwargs, baseline_report_path=str(report_path))
+    before = {p: p.read_bytes() for p in (report_path, output / "events.csv", output / versioning.MANIFEST_NAME)}
+    original = stream_outputs.atomic_output
+    failed = False
+    @contextmanager
+    def fail_report_once(path, *args, **kw):
+        nonlocal failed
+        if Path(path) == report_path and not failed:
+            failed = True
+            raise PermissionError("report locked")
+        with original(path, *args, **kw) as handle:
+            yield handle
+    monkeypatch.setattr(stream_outputs, "atomic_output", fail_report_once)
+    with pytest.raises(PermissionError, match="report locked"):
+        service.process_many_text_rows([row], **kwargs, only_incomplete_pages=True,
+                                       baseline_report_path=str(report_path))
+    assert all(p.read_bytes() == data for p, data in before.items())

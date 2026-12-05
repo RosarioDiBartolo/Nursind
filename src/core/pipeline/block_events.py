@@ -44,7 +44,8 @@ def lot_plan(config, current, *, force=False, retry_incomplete=False, only_incom
     try:
         manifest = load_json(str(root / MANIFEST_NAME))
         report = load_json(str(root / "extract_events.report.json"))
-        if report.get("inputs", {}).get("parser_run", {}).get("run_id") != manifest["run_id"]:
+        if (not only_incomplete_pages
+                and report.get("inputs", {}).get("parser_run", {}).get("run_id") != manifest["run_id"]):
             return "inconsistent_report", manifest
         settings = parser_config(config.step("extract_events").get("max_unmatched_examples_per_file", 5))
         if only_incomplete_pages:

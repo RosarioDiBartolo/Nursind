@@ -91,3 +91,17 @@ input sono identici alla baseline. Il rapporto finale distingue
 Una pubblicazione incoerente/mancante è rifiutata, senza sovrascrivere
 gli output esistenti. I retry usano checkpoint separati per la generazione
 di partenza e riprendono solo il lavoro interrotto.
+
+
+### Rilanci selettivi e sincronizzazione Drive
+
+Il comando con `--only-incomplete-pages` può essere rilanciato: conserva le
+pagine complete e invariate anche di parser precedenti, mantenendone la
+provenienza, e riprova quelle incomplete. Un report precedente rimasto indietro
+non impone un run completo se CSV, manifest ed evidenze superano i controlli
+di coerenza; il nuovo run ripubblica anche il report aggiornato.
+Report, manifest ed eventi sono pubblicati nella stessa transazione con rollback.
+La cartella `.publication` viene mantenuta e svuotata, evitando di rimuovere
+la directory che Windows/Drive può tenere occupata. Un errore di pulizia dopo
+il commit è un warning e viene riprovato al rilancio. File mancanti o evidenze
+incoerenti continuano a bloccare il riuso selettivo.

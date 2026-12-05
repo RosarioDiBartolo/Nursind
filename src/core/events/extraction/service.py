@@ -11,7 +11,7 @@ from core.drive.text_extraction_csv import (
     read_text_extraction_rows,
 )
 from core.drive.fs_utils import atomic_output
-from core.reporting import build_stage_report, compact_stage_report, write_json_report
+from core.reporting import build_stage_report, compact_stage_report
 
 from .options import (
     DEFAULT_MANIFEST_GLOB,
@@ -271,32 +271,37 @@ def _process_many_text_rows(
                                              for old in retained_parser_runs.values()))
         writer.set_manifest(run)
 
+        report = build_stage_report(
+            stage="extract_events_from_documents",
+            status="warning" if issues or writer.review_count else "ok",
+            inputs={
+                "input_mode": "employee_manifest_csv",
+                "parser_run": run,
+                "input_dir": os.path.abspath(input_dir) if input_dir else None,
+                "output_dir": os.path.abspath(output_dir),
+                "manifest_glob": manifest_glob,
+                "out_name": out_name,
+                "pages_name": pages_name,
+            },
+            outputs=writer.outputs,
+            stats=stats,
+            row_totals={
+                "items": len(items),
+                "issues": len(issues),
+                "event_rows": writer.event_count,
+                "page_rows": writer.page_count,
+                "pages_missing_year_month": pages_missing_year_month,
+                "low_coverage_pages": low_coverage_pages,
+            },
+            items=items,
+            issues=issues,
+        )
+        if baseline_report_path:
+            report["outputs"]["report_json"] = str(Path(baseline_report_path).resolve())
+            writer.set_report(baseline_report_path, compact_stage_report(report))
+
     write_json(str(history), run)
-    return build_stage_report(
-        stage="extract_events_from_documents",
-        status="warning" if issues or writer.review_count else "ok",
-        inputs={
-            "input_mode": "employee_manifest_csv",
-            "parser_run": run,
-            "input_dir": os.path.abspath(input_dir) if input_dir else None,
-            "output_dir": os.path.abspath(output_dir),
-            "manifest_glob": manifest_glob,
-            "out_name": out_name,
-            "pages_name": pages_name,
-        },
-        outputs=writer.outputs,
-        stats=stats,
-        row_totals={
-            "items": len(items),
-            "issues": len(issues),
-            "event_rows": writer.event_count,
-            "page_rows": writer.page_count,
-            "pages_missing_year_month": pages_missing_year_month,
-            "low_coverage_pages": low_coverage_pages,
-        },
-        items=items,
-        issues=issues,
-    )
+    return report
 
 
 def process_many_text_rows(text_rows, **kwargs):
@@ -375,7 +380,6 @@ def extract_events_from_documents_dir(
         baseline_report_path=report_json,
     )
     report["outputs"]["report_json"] = str(Path(report_json).resolve())
-    write_json_report(report_json, compact_stage_report(report))
     return report
 
 

@@ -2,12 +2,15 @@
 import csv
 import json
 import shutil
+import logging
 from collections import Counter
 from pathlib import Path
 from core.drive.io_json import write_json, load_json
 from core.drive.fs_utils import atomic_output
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS
 from .versioning import MANIFEST_NAME
+
+log = logging.getLogger(__name__)
 
 UNRESOLVED = ["page_ref", "source_file_id", "page_no", "kind", "line_id", "word_index",
               "text", "time", "direction", "bbox", "status", "reason", "page_word_index", "word_start", "word_end",
@@ -40,12 +43,20 @@ class EventOutputWriter:
                         shutil.copyfileobj(source, dest)
                 else:
                     target.unlink(missing_ok=True)
+            self.journal.unlink()
+        # Keep the staging directory: Drive/Windows may allow file writes but
+        # deny removal of the directory itself. Never discard a pending journal
+        # before rollback has finished.
         if self.work.exists():
-            shutil.rmtree(self.work)
+            for child in self.work.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
 
     def __enter__(self):
         self._recover()
-        self.work.mkdir(parents=True)
+        self.work.mkdir(parents=True, exist_ok=True)
         self.handles = {}
         self.writers = {}
         for key in self.paths:
@@ -82,6 +93,12 @@ class EventOutputWriter:
     def set_manifest(self, manifest):
         json.dump(manifest, self.handles["run_manifest"], ensure_ascii=False, indent=2)
 
+    def set_report(self, path, report):
+        self.paths["report_json"] = Path(path).resolve()
+        self.outputs["report_json"] = str(self.paths["report_json"])
+        self.handles["report_json"] = (self.work / "report_json").open("w", encoding="utf-8")
+        json.dump(report, self.handles["report_json"], ensure_ascii=False, indent=2)
+
     def __exit__(self, typ, value, traceback):
         for handle in self.handles.values():
             handle.close()
@@ -104,5 +121,10 @@ class EventOutputWriter:
             self._recover()
             raise
         self.journal.unlink()
-        shutil.rmtree(self.work)
+        try:
+            self._recover()
+        except OSError as exc:
+            # Publication is committed; housekeeping must not turn it into a
+            # failed generation with an obsolete report. Retry cleanup on entry.
+            log.warning("Published events; staging cleanup deferred: %s", exc)
         return False
