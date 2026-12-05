@@ -162,3 +162,44 @@ def test_unanchored_explicit_pair_is_not_assigned_an_invented_day():
     validate_page(evidence,rows,[],"error_unrecognized_page")
     assert not evidence["punches"]
     assert evidence["uncertain"][0]["reason"] == "unrecognized_daily_row"
+
+
+def test_compact_wrapped_punches_inherit_previous_printed_day_and_keep_source():
+    from core.events.extraction.parsers.explicit_punches import ExplicitPunchesEngine
+    for tokens, expected in (
+        ([(40, "e1645-00REP"), (90, "E1943-0040")], [("E", "16:45"), ("E", "19:43")]),
+        ([(40, "E2002")], [("E", "20:02")]),
+        ([(40, "U2114-00REP")], [("U", "21:14")]),
+    ):
+        d = document([
+            [(10, "17 Lu"), (40, "E0800"), (90, "U1400")],
+            tokens,
+            [(10, "18 Ma"), (40, "E0755"), (90, "U1410")],
+        ])
+        rows = ExplicitPunchesEngine().parse_document(d)
+        events = [e for row in rows for e in row.events if e.line.line_id == "p1_l2"]
+        assert [(e.day, e.event_kind, e.event_time_hhmm) for e in events] == [
+            (17, kind, clock) for kind, clock in expected]
+        assert [e.source_word_start for e in events] == list(range(len(tokens)))
+        assert [e.source_bbox_x0 for e in events] == [x for x, _ in tokens]
+        _, reconciled, _ = reconcile(d)
+        assert [(e.day, e.event_kind, e.event_time_hhmm)
+                for row in reconciled for e in row.events if e.line.line_id == "p1_l2"] == [
+            (17, kind, clock) for kind, clock in expected]
+
+
+def test_wrapped_compact_punch_not_inherited_across_missing_day_or_summary():
+    from core.events.extraction.parsers.explicit_punches import ExplicitPunchesEngine
+    for rows in (
+        [[(10, "17 Lu"), (40, "E0800")],
+         [(40, "E2002")],
+         [(10, "19 Me"), (40, "E0755")]],
+        [[(10, "17 Lu"), (40, "E0800")],
+         [(10, "Totale")],
+         [(40, "E2002")],
+         [(10, "18 Ma"), (40, "E0755")]],
+        [[(10, "17 Lu"), (40, "E0800")],
+         [(40, "E2002")]],
+    ):
+        parsed = ExplicitPunchesEngine().parse_document(document(rows))
+        assert not any(e.event_time_hhmm == "20:02" for row in parsed for e in row.events)
