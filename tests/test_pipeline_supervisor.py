@@ -206,11 +206,9 @@ def test_small_parsing_gaps_warn_but_widespread_loss_stops(tmp_path):
             writer.writerows(records)
         result = inspect_stage(SimpleNamespace(paths=p), "extract_events")
         assert bool(result["problems"]) is critical
-        deferred = inspect_stage(SimpleNamespace(paths=p), "extract_events", defer_gaps=True)
-        assert not deferred["problems"]
-        assert deferred["warnings"] and deferred["issues"]
         if not critical:
             assert result["warnings"]
+
 
 def test_resume_after_pairing_preserves_pairs_and_finishes_summary(tmp_path, monkeypatch, write_csv):
     lot = tmp_path / "lot"

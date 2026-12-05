@@ -56,3 +56,7 @@ producono un errore esplicito. Il piano non certifica i risultati.
 
 Le estensioni OCR sperimentali e le trascrizioni particolari sono state archiviate
 sotto Supervisione/esperimenti-archiviati e non fanno parte del codice attivo.
+
+## Solo Extract Events
+
+`--events-only` riusa gli artefatti di Extract Documents e non avvia scan, OCR o fasi successive. `--retry-incomplete` riguarda i lotti con una pubblicazione incompleta; `--force` ripubblica tutti i lotti selezionati riusando checkpoint compatibili.

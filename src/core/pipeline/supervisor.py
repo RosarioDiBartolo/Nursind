@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from contextlib import nullcontext
 import subprocess
 import sys
 import time
@@ -58,12 +59,9 @@ def stage_plan(config, step, saved):
     }
 
 
-def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts'):
+def select_lots(block, *, only=(), start_from=None):
     block = Path(block).resolve()
-    index = load_json(str(block / "indice.json"))
-    scopes = census_scopes(block, index)
-    runs = index["runs"]
-    stages = STAGES[:STAGES.index(through) + 1]
+    runs = load_json(str(block / "indice.json"))["runs"]
     if only:
         for name in only:
             if not any(r["folder"].upper().startswith(name.upper()) for r in runs):
@@ -77,6 +75,16 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
         if position is None:
             raise ValueError(f"Unknown start lot: {start_from}")
         runs = runs[position:]
+    return runs
+
+
+def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts'):
+    block = Path(block).resolve()
+    index = load_json(str(block / "indice.json"))
+    scopes = census_scopes(block, index)
+    runs = index["runs"]
+    stages = STAGES[:STAGES.index(through) + 1]
+    runs = select_lots(block, only=only, start_from=start_from)
     work = block / "Supervisione"
     work.mkdir(exist_ok=True)
     result = {"status": "planned" if dry_run else "running", "lots": []}
@@ -189,7 +197,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                                 write_json(str(execution_config), payload)
                                 record["selected_file_ids"] = selected
                         write_json(str(work / "report.json"), result)
-                        with replace_stage(config, step), log_path.open("w", encoding="utf-8") as stream:
+                        with (nullcontext() if step in {'extract_documents', 'extract_events'} else replace_stage(config, step)), log_path.open("w", encoding="utf-8") as stream:
                             proc = subprocess.run(
                                 [
                                     sys.executable,

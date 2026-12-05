@@ -1,0 +1,101 @@
+# Page evidence and inspector
+
+Experimental branch. Existing event CSV columns are unchanged. Extra columns in
+pages.csv describe relevance and independent evidence coverage, not measured
+ground-truth recall. Never equate the old rows-with-events ratio with accuracy.
+
+## Review rules
+
+- NON_ATTENDANCE: strong administrative/prose evidence without attendance,
+  clock, row or table signals; extraction failures are never excluded.
+- EMPTY_VALID: all detected daily rows matched and all carry absence evidence.
+- COMPLETE: all detected punch evidence and output events correspond; no
+  unresolved clock signals. This does not certify the underlying OCR.
+- PARTIAL / UNRECOGNIZED: preserve usable events and queue unresolved pages.
+- EXTRACTION_ERROR: keep in review even if no text is available.
+
+The generic attendance profile requires a printed attendance period, consistent
+weekdays, three supported daily rows, and either explicit directions or
+numbered entry/exit columns. A page-level fallback is attempted only when the
+primary document parser has no rows, with positive unambiguous routing and
+independent support for the proposed events. Existing recognized rows are not
+replaced or unioned automatically.
+
+## Artifacts
+
+Run the existing extract_events step on the canonical document manifests.
+The output includes:
+
+- events.csv: unchanged event contract;
+- pages.csv: quality_state, attendance_relevance, review_required,
+  row_coverage, punch_coverage, direction_coverage, date_coverage, event_support,
+  candidate_punches, unmatched_punches, uncertain_signals, quality_reasons;
+- page_evidence.jsonl: per-page source anchors, recognized rows, printed
+  column headers, parser event trace, and unresolved evidence;
+- unresolved_evidence.csv: individual candidate gaps;
+- review_queue.csv: pages selected for review.
+
+Use review_queue.csv as the work list; a whole document is excluded only if
+all its pages are NON_ATTENDANCE. For isolated replay of only documents referenced in the review queue, run:
+
+    python src/scripts/tools/replay_review.py --lot <artifact-root> --out <proposal-dir>
+
+Replay retains the full document context but exports only selected pages as
+proposals. It never automatically merges into operational events. Existing
+lot-level resume still works; after accepting changes, rerun affected stages.
+
+## Local inspector
+
+From the repository root:
+
+    .\.venv\Scripts\python.exe tools\page-inspector\server.py --runs runs
+
+In a second terminal:
+
+    cd tools/page-inspector
+    npm install
+    npm run dev
+
+Open http://localhost:5173. The server and Vite listen on loopback only.
+No PDF or operational output should be committed to Git. Keep this tool
+local: it is not an authenticated multi-user server.
+
+The API discovers canonical documents across the runs directory, including
+lots not yet parsed. Search by document/employee and filter by page quality.
+Select an individual page; toggle words, lines, available tables and cells,
+events, parser trace, headers, candidate rows, and unresolved evidence. Estimated table/cell bands
+are drawn in separate layers, only when supported by printed headers and rows.
+The right pane shows source metadata and individual events. When original
+PDF is unavailable, the viewer reconstructs text from layout. Select the
+exact PDF manually, or follow the source link. Original local paths may
+be served automatically. Bounding boxes from source word anchors are labelled
+as reconstructed. Missing coordinates and missing table/cell extraction are
+not fabricated. Dimension mismatch disables overlays; same-size but incorrect
+PDFs and unusual rotations require manual verification.
+
+## Validation
+
+    python -m pytest tests/test_page_evidence.py
+    python -m pytest
+    cd tools/page-inspector
+    npm run build
+
+The thresholds and structural heuristics are initial conservative rules, not
+calibrated probabilities. Native table detection, full strategy composition
+for all legacy formats, automatic candidate-level retry/merge, OCR recovery, and
+a representative annotated validation set remain follow-up work.
+
+
+### Copiare riferimenti diagnostici
+
+Clicca sui box dei livelli attivi o sugli eventi nella lista per aggiungerli alla selezione; clicca nuovamente per rimuoverli. La selezione rimane disponibile durante la navigazione tra pagine, documenti e lotti. Premi **Copia riferimenti** per copiare un JSON contenente lotto, percorso/ID dell'artefatto, pagina, livello, ancoraggi sorgente (quando disponibili), bounding box e dettaglio dell'elemento. Gli ID overlay sono locali alla pagina; non sostituiscono gli ancoraggi del documento. Il pulsante **Svuota** azzera la selezione. Incolla il JSON nella conversazione insieme alla descrizione del problema; verifica prima che non contenga dati personali non necessari.
+
+## Live refresh
+
+The viewer checks the selected lot's artifact revision every three seconds. The
+server keys its bounded caches by artifact metadata, so unchanged lots are not
+reparsed. During the publication journal window it returns a retryable response;
+the viewer keeps the previous page. The refresh button also reloads the lot.
+Document, page, zoom and layers remain selected where still available; old
+overlay selections for the updated lot are discarded because their IDs may have
+changed. No restart is required after subsequent Extract Events runs.

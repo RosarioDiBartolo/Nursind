@@ -6,7 +6,7 @@ from ..models import DocumentLine, ParsedEvent
 
 _TIME_RE = re.compile(r"^(?P<h>[0-2]?\d)[:.,](?P<m>[0-5]\d)$")
 
-def ocr_columns(line: DocumentLine, *, presenze: bool = False) -> tuple[float, ...]:
+def ocr_columns(line: DocumentLine, *, presenze: bool = False, variable_count: bool = False) -> tuple[float, ...]:
     # Require the complete, ordered series of printed entry/exit labels.
     labels = []
     for word in line.words:
@@ -20,7 +20,7 @@ def ocr_columns(line: DocumentLine, *, presenze: bool = False) -> tuple[float, .
             number = int(match[2].replace("i", "1")) if match[2] else None
             center = (float(word["x0"]) + float(word["x1"])) / 2
             labels.append((match[1], number, center))
-    if len(labels) not in (4, 12):
+    if (len(labels) not in (4, 12) if not variable_count else not (2 <= len(labels) <= 12 and len(labels) % 2 == 0)):
         return ()
     if sum(number is None for _, number, _ in labels) > 2:
         return ()

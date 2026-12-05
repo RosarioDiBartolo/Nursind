@@ -1,0 +1,55 @@
+{
+  "title": "Orologio presenza: movimenti con data e verso",
+  "lines": [
+    "OROLOGIO PRESENZA ora verso",
+    [
+      [
+        "01/01/2021",
+        10,
+        50
+      ],
+      [
+        "08:00",
+        80,
+        25
+      ],
+      [
+        "Entrata",
+        114,
+        35
+      ]
+    ],
+    [
+      [
+        "02/01/2021",
+        10,
+        50
+      ],
+      [
+        "14:00",
+        80,
+        25
+      ],
+      [
+        "Uscita",
+        114,
+        30
+      ]
+    ]
+  ],
+  "notes": {
+    "2": "Data e direzione stampate sulla stessa riga.",
+    "3": "Il verso non viene dedotto dall'alternanza."
+  },
+  "period_lines": [],
+  "expected": {
+    "days": [
+      1,
+      2
+    ],
+    "events": [
+      "E 2021-01-01 08:00",
+      "U 2021-01-02 14:00"
+    ]
+  }
+}

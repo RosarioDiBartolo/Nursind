@@ -10,7 +10,6 @@ class BaseFormatParser(ABC):
     parser_id: str = ""
     legacy_doc_format: str = "unknown"
     priority: int = 100
-    fallback_strategy: type[BaseFormatParser] | None = None
 
     @abstractmethod
     def score_document(self, document: dict[str, Any]) -> int:

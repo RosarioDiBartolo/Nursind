@@ -18,8 +18,8 @@ def render_case(case: Case, sources: Sources, opened: bool) -> str:
     for event in view["events"]:
         emitted.setdefault(event["source_line_no"], []).append(event)
 
-    parser_code = sources.link(f"{case.parser_id}:{type(view['parser']).__name__}.parse_document", "Parser")
-    format_code = sources.link(f"{case.parser_id}:{type(view['parser']).__name__}.score_document", "Riconoscimento formato")
+    parser_code = sources.link(f"{view['parser'].parser_id}:{type(view['parser']).__name__}.parse_document", "Parser")
+    format_code = sources.link(f"{view['parser'].parser_id}:{type(view['parser']).__name__}.score_document", "Evidenza strutturale")
     explicit_code = sources.link("common:explicit_events_for_line", "Prefissi e riferimenti")
     date_code = sources.link("page_analysis:resolve_page_year_month", "Periodo")
     identity_code = sources.link("identity:employee_identity", "Identità")
@@ -114,12 +114,12 @@ def render_catalog() -> str:
             f'<a href="../../{path.relative_to(ROOT).as_posix()}">{escape(path.name)}</a>'
             for path in sorted(directory.glob("*.txt"))
         ]
-        legacy = (f'<p class="legacy">Documenti testuali di routing · {" · ".join(source_docs)}</p>'
+        legacy = (f'<p class="legacy">Documenti testuali di regressione · {" · ".join(source_docs)}</p>'
                   if source_docs else "")
         cases = "".join(render_case(load_case(path), sources, index == 0)
                         for index, path in enumerate(sorted(directory.glob("*.case.json"))))
         sections.append(
-            f'<section id="{parser_id}"><h2>{title}</h2><details class="rules"><summary>Regole di estrazione e limiti'
+            f'<section id="{parser_id}"><h2>{title}</h2><details class="rules"><summary>Regole storiche di estrazione (baseline)'
             f'</summary><ul>{"".join(steps)}</ul></details>{cases}{legacy}</section>'
         )
 

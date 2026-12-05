@@ -36,6 +36,7 @@ class TaskGraph:
     states: dict = field(default_factory=dict)
     results: dict = field(default_factory=dict)
     futures: dict = field(default_factory=dict)
+    started_at: dict = field(default_factory=dict)
     metrics: dict = field(default_factory=lambda: {
         "tasks_executed": 0, "tasks_reused": 0, "tasks_failed": 0,
         "peak_cpu_tasks": 0, "peak_io_tasks": 0,
@@ -74,6 +75,10 @@ class TaskGraph:
             if key in self.states or not all(self.states.get(dep) in TERMINAL
                                             for dep in task.dependencies):
                 continue
+            # Do not repeatedly hash dependencies and validate disk caches for
+            # tasks that cannot be dispatched until a resource slot is free.
+            if counts[task.resource] >= self.limits[task.resource]:
+                continue
             dependencies = {dep: self.results[dep] for dep in task.dependencies}
             inputs = fingerprint([task.identity, dependencies])
             if not task.allow_failed_dependencies and any(
@@ -94,8 +99,6 @@ class TaskGraph:
                         cached.get("artifacts", []))
                 changed = True
                 continue
-            if counts[task.resource] >= self.limits[task.resource]:
-                continue
             self.store.start(task, inputs)
             kwargs = {"dependencies": dependencies} if task.with_dependencies else {}
             try:
@@ -105,6 +108,7 @@ class TaskGraph:
                 changed = True
                 continue
             self.futures[future] = key
+            self.started_at[future] = time.monotonic()
             self.states[key] = "running"
             counts[task.resource] += 1
             metric = f"peak_{task.resource}_tasks"
@@ -122,6 +126,7 @@ class TaskGraph:
 
     def collect(self, future):
         key = self.futures.pop(future)
+        started = self.started_at.pop(future, None)
         try:
             result = future.result()
             state = result.get("task_state", "completed")
@@ -130,13 +135,17 @@ class TaskGraph:
         except Exception as exc:
             result, state = {"error": f"{type(exc).__name__}: {exc}"}, "failed"
         self._finish(key, result, state)
-        logger.info("Task %s: %s", self.tasks[key].kind, state)
+        elapsed = time.monotonic() - started if started is not None else 0.0
+        logger.info("Task %s: %s | wall=%.2fs | pages executed=%s reused=%s",
+                    self.tasks[key].kind, state, elapsed,
+                    result.get("pages_executed", 0), result.get("pages_reused", 0))
 
     def interrupt(self):
         # Running processes finish their atomic checkpoints; no dependent task starts.
         for future in list(self.futures):
             if future.cancel():
                 key = self.futures.pop(future)
+                self.started_at.pop(future, None)
                 self._finish(key, {"error": "interrupted"}, "interrupted")
         started = time.monotonic()
         from core.pipeline.completion import completed_with_progress

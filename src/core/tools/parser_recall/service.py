@@ -436,6 +436,11 @@ def _issue_bucket(
         or str(row.get("decision_reason") or "").strip() == "missing_page_year_month"
     ):
         return "missing_year_month"
+    state = row.get("quality_state")
+    if state in {"NON_ATTENDANCE", "EMPTY_VALID", "COMPLETE"}:
+        return None
+    if state in {"UNRECOGNIZED", "PARTIAL", "AMBIGUOUS", "EXTRACTION_ERROR", "PARSER_ERROR"}:
+        return "independent_evidence_gap"
     if not row.get("relevant_for_coverage"):
         return None
     rows_considered = int(row.get("rows_considered") or 0)
@@ -455,7 +460,7 @@ def _likely_legitimate_no_events(row: dict[str, Any]) -> bool:
         return False
     absence_hits = int(row.get("absence_keyword_hits") or 0)
     zero_run_length = int(row.get("zero_run_length") or 0)
-    return absence_hits >= 5 or zero_run_length >= 4
+    return absence_hits >= 5 and not row.get("event_candidate_line_count")
 
 
 def _suspicion_score(row: dict[str, Any]) -> int:
@@ -467,7 +472,9 @@ def _suspicion_score(row: dict[str, Any]) -> int:
     neighbor_avg_coverage = float(row.get("neighbor_avg_coverage") or 0.0)
     coverage_ratio_page = float(row.get("coverage_ratio_page") or 0.0)
 
-    if bucket == "missing_year_month":
+    if bucket == "independent_evidence_gap":
+        score = 85
+    elif bucket == "missing_year_month":
         score = 100 + min(rows_considered, 20)
     elif bucket == "tiny_page":
         score = 90 - min(rows_considered, 3) * 15 + round(neighbor_avg_coverage * 20)

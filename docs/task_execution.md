@@ -41,11 +41,30 @@ worker is needed to process ranges simultaneously; the ordinary pipeline retains
 its conservative default of one CPU worker. The example is a starting point for
 measurement, not a hardware-specific optimum.
 
-At most `download_workers` documents are active. CPU tasks are bounded by
-`min(extract_workers, max_in_flight)`. Source snapshots and page results travel
+At most `download_workers + min(extract_workers, max_in_flight)` documents
+are active, including queued acquisitions and documents already being extracted.
+Actual concurrent downloads remain bounded by `download_workers`; CPU tasks
+are bounded by `min(extract_workers, max_in_flight)`. The additional active
+window keeps extraction workers fed while downloads proceed independently.
+Source snapshots and page results travel
 between workers as paths, not complete PDF byte buffers. These limits and the OCR
 pixel limit are resource controls, not an enforced total RAM budget. Assembly
 and the downstream parser still load a complete document's layout into memory.
+
+For scan-heavy runs on a 4-core CPU, a starting configuration is
+`download_workers: 4`, `extract_workers: 4`, `max_in_flight: 8`,
+`page_parallel_threshold: 8`, `page_batch_size: 4`. Compare against two CPU
+workers if memory or disk pressure is high; smaller ranges also incur more PDF
+openings and checkpoint coordination. Do not change OCR parameters just to
+improve throughput.
+
+The coordinator logs elapsed wall time for each executed acquisition,
+inspection, page-range and assembly task (including dispatch/collection
+overhead), alongside the counts of newly executed and reused pages. These are
+diagnostic timings, not CPU time. Cache validation is deferred until the
+corresponding resource has a free slot, avoiding repeated hashing of waiting
+tasks. These scheduling changes do not alter the extraction fingerprint or
+invalidate existing page checkpoints.
 
 `task_engine: false` keeps the bounded legacy document-level executor. Its skip
 rules and byte-buffer behavior remain the legacy behavior described in ingestion.

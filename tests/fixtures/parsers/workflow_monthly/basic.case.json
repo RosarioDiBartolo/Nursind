@@ -1,0 +1,71 @@
+{
+  "title": "WORKFLOW: colonne fisse e orari estranei",
+  "lines": [
+    "WORKFLOWGCARTELLINOGMENSILEGGGSGGEGGGTGGTEMBRE 2020",
+    [
+      [
+        "3",
+        31.58,
+        15.4
+      ],
+      [
+        "G",
+        44.61,
+        15.4
+      ],
+      [
+        "06:55",
+        59.61,
+        15.4
+      ],
+      [
+        "14:03",
+        81.61,
+        15.4
+      ],
+      [
+        "14:04",
+        103.61,
+        15.4
+      ],
+      [
+        "20:06",
+        125.61,
+        15.4
+      ],
+      [
+        "001",
+        199.87,
+        15.4
+      ],
+      [
+        "7.00",
+        224.31,
+        15.4
+      ],
+      [
+        "12:30",
+        374,
+        15.4
+      ]
+    ]
+  ],
+  "notes": {
+    "1": "Titolo mensile con padding.",
+    "2": "Sono incluse solo le colonne di timbratura."
+  },
+  "period_lines": [
+    1
+  ],
+  "expected": {
+    "days": [
+      3
+    ],
+    "events": [
+      "E 2020-09-03 06:55",
+      "U 2020-09-03 14:03",
+      "E 2020-09-03 14:04",
+      "U 2020-09-03 20:06"
+    ]
+  }
+}

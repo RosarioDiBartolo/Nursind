@@ -219,3 +219,5 @@ limita la ricerca agli originali locali. Un errore su un gruppo compare in
 `errore_gruppo.json` e gli altri gruppi proseguono. Il codice di uscita 2 indica
 che restano casi da verificare. I risultati sono distinti dagli elaborati pubblicati
 in `Consegna`.
+
+Failed re-extractions with `preserve_existing_on_failure` retain a content-addressed copy under `.backups/documents`, outside active manifests. The old document is excluded from subsequent event extraction.

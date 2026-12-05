@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import shutil
+from core.drive.fs_utils import atomic_output
+from core.drive.text_extraction_csv import resolve_doc_json_path
+from core.pipeline.fingerprints import file_digest
 import threading
 import time
 from typing import Any, Iterable
@@ -174,8 +179,8 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     source = MapIndex.load_index(index_path, strict=True)
     existing_included = MapIndex.load_index(included_path, strict=False)
     existing_excluded = MapIndex.load_index(excluded_path, strict=False)
-    included_map: dict[str, IndexFile] = dict(existing_included.files)
-    excluded_map: dict[str, IndexFile] = dict(existing_excluded.files)
+    included_map: dict[str, IndexFile] = {key: value for key, value in existing_included.files.items() if key in source.files}
+    excluded_map: dict[str, IndexFile] = {key: value for key, value in existing_excluded.files.items() if key in source.files}
     text_rows_by_file_id = {
         file_id: row
         for file_id, row in load_text_extraction_rows(options.out).items()
@@ -227,6 +232,7 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
 
     return {
         "index_path": index_path,
+        "output_dir": options.out,
         "signature": signature,
         "preserve_existing_on_failure": options.preserve_existing_on_failure,
         "included_path": included_path,
@@ -260,6 +266,7 @@ def apply_extraction_result(
     excluded_map: dict[str, IndexFile],
     text_rows_by_file_id: dict[str, dict[str, object]],
     preserve_existing_on_failure: bool = False,
+    output_dir: str | None = None,
 ) -> None:
     items.append(dict(result))
     if result["status"] == "success":
@@ -317,9 +324,15 @@ def apply_extraction_result(
     if file_id:
         if (preserve_existing_on_failure and file_id in included_map
                 and file_id in text_rows_by_file_id):
-            result["retained_existing"] = True
-            items[-1]["retained_existing"] = True
-            return
+            if output_dir is None:
+                raise ValueError("output_dir is required to preserve a failed extraction as backup")
+            source = resolve_doc_json_path(output_dir, str(text_rows_by_file_id[file_id].get("doc_json") or ""))
+            if source is not None and source.is_file():
+                backup = Path(output_dir) / ".backups" / "documents" / file_digest(source) / source.name
+                with source.open("rb") as stream, atomic_output(backup, "wb") as target:
+                    shutil.copyfileobj(stream, target)
+                items[-1]["backup_doc_json"] = str(backup.relative_to(output_dir))
+                items[-1]["retained_existing"] = True
         text_rows_by_file_id.pop(file_id, None)
         included_map.pop(file_id, None)
         excluded_map[file_id] = IndexFile(

@@ -177,3 +177,36 @@ def test_mixed_ocr_ranges_reconstruct_the_same_page_layout_and_blank_positions(t
     assert canonical["layout"]["pages"] == sequential["layout"]["pages"]
     assert canonical["document"]["full_text"] == sequential["text"]
     assert [page["method"] for page in canonical["extraction"]["pages"]] == ["normal", "ocr", "blank"]
+
+
+def test_single_download_worker_can_feed_two_extraction_workers(tmp_path, monkeypatch):
+    from threading import Barrier
+    from core.documents import task_runtime
+
+    source, options = prepare(tmp_path, make_pdf(1, rows=2))
+    second = tmp_path / "second.pdf"
+    second.write_bytes(make_pdf(1, rows=2, title="APRILE 2024"))
+    index = Path(options.index)
+    payload = json.loads(index.read_text(encoding="utf-8"))
+    payload["files"]["local::second"] = {
+        "file_id": "local::second", "file_name": "second.pdf",
+        "employee": "Test", "drive_path": str(second), "local": True,
+    }
+    index.write_text(json.dumps(payload), encoding="utf-8")
+
+    # A barrier forces both independent ranges to run simultaneously. The old
+    # one-document active window could never reach it with one download worker.
+    barrier = Barrier(2, timeout=10)
+    original = task_runtime.extract_range
+
+    def synchronized_range(*args):
+        barrier.wait()
+        return original(*args)
+
+    monkeypatch.setattr(task_runtime, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(task_runtime, "extract_range", synchronized_range)
+    report = run_extraction(options, auto_load_creds=False, return_report=True)
+    assert report["stats"]["succeeded"] == 2
+    assert report["stats"]["peak_cpu_tasks"] == 2
+    assert report["stats"]["peak_io_tasks"] == 1
+    assert report["stats"]["pages_executed"] == 2

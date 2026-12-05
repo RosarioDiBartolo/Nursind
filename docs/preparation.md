@@ -80,3 +80,64 @@ For `orologio_presenza`, a direction printed below the time field may align
 with the `ora:` label to the left of the numeric time. The same bounded
 horizontal tolerance applies on either side. Multiple matching directions or
 competing clocks remain unresolved; the parser does not infer a direction.
+
+## Parser comparison and page checkpoints
+
+All format parsers are evaluated on the complete document. Page routing uses positive format scores (document parser as tie-breaker); alternative events are never merged. Disagreement is retained in page evidence and requires review. Final page results are checkpointed under `.page_checkpoints`, keyed by the complete input, source context, parser code and options. Document-level parsing is repeated to preserve context; completed page validation and event construction are reused.
+
+For positioned attendance rows with an unambiguous printed weekday, reject date conflicts across formats. Do not treat a print timestamp as an attendance period on positioned pages. Explicit printed dates must match the event day. Parser disagreement evidence includes the differing event signatures, not just counts.
+
+
+## Extract Events provenance
+
+Each published lot has an `events/run_manifest.json` in the same journalled
+publication as the CSVs and page evidence. It records the declared parser
+version, shared core code fingerprint, individual engine source fingerprints,
+configuration, input content fingerprint, unique run ID, timestamps and stats.
+The declared version starts at 1.0.0; bump it for intentional releases. The
+code fingerprint also detects uncommitted changes and is intentionally
+conservative (all core Python files). Checkpoints remain content-addressed and
+are never reused across incompatible code/configuration or document context.
+Run manifests are retained under `events/.runs/`; a running entry without a
+completed publication may indicate an interrupted attempt. This is metadata
+history, not a full archive of previous CSV generations. Normal document/page
+errors can publish an incomplete generation; an exception before publication
+keeps the previous generation. Re-running a lot does not download or OCR.
+
+The Inspector displays the published version and live code comparison for
+lots and pages; copied references include parser provenance. Legacy output
+is explicitly marked. “Aggiornato (codice)” compares code and calendar year,
+not current input files or a subsequently edited pipeline configuration.
+
+
+### Run Extract Events across Blocco 2
+
+From the repository root, using the existing block `indice.json`:
+
+```powershell
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --dry-run
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --only CROTONE CALTANISSETTA
+```
+
+Use the actual directory containing `indice.json`. The runner processes one
+lot per subprocess, with the existing page checkpoints. It skips lots with
+matching code, parsing settings and document-content fingerprints. It retries
+missing or incompatible publications and file/parser failures. Stable semantic
+review gaps do not cause repeated work. `--retry-incomplete` revisits them;
+`--force` republishes even current lots but does not bypass valid checkpoints.
+It continues after a failed lot, stops on Ctrl+C, and writes per-lot logs and
+`Supervisione/events-report.json` (or `events-plan.json` for dry runs).
+It never runs scan, OCR, document extraction or midnight filtering. The batch
+invalidates downstream supervisor state without removing existing derived files.
+
+
+### Explain incomplete page validation
+
+The page evidence JSONL includes a `validation` section with explicit count
+pairs for rows, candidate punches, supported output events and dated events.
+Unmatched daily rows and unsupported output events are distinct review items
+and appear in the unresolved evidence CSV and the Inspector. An unsupported
+output event indicates missing independent validation, not a proven false
+punch. Original classifications and event extraction rules are unchanged.
+Older artifacts need a new Extract Events run for the additional details.

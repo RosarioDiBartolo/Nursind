@@ -1,28 +1,13 @@
 {
-  "title": "WORKFLOW mensile",
+  "title": "WORKFLOW: colonne fisse e orari estranei",
   "steps": [
     [
-      "Formato e periodo",
-      "Riconosce il titolo WORKFLOW CARTELLINO MENSILE anche con certe codifiche PDF e lettere di riempimento. Il periodo viene dal titolo. La data di assunzione non vale come periodo.",
-      "workflow_header:is_workflow_monthly",
-      "workflow_header:workflow_year_month"
-    ],
-    [
-      "Coordinate",
-      "Legge tre coppie E/U in sei colonne fisse relative alla larghezza della pagina. Esclude parole fuori fascia, conserva gli slot vuoti e applica uno spostamento di un giorno all’uscita notturna di una coppia.",
-      "workflow_monthly:WorkflowMonthlyParser.parse_document"
-    ],
-    [
-      "Giorno e nome",
-      "Il parser legge il giorno numerico e il codice del giorno settimanale. L’evento emesso usa il calendario. Il nome viene cercato dal mapping con le regole condivise, dopo la decodifica WORKFLOW.",
-      "page_analysis:build_event_row",
-      "identity:employee_identity"
+      "Riconoscimento",
+      "Il formato richiede le evidenze riportate nel campione."
     ],
     [
       "Limiti",
-      "Il testo senza coordinate non produce righe. Cambiamenti di scala relativa, struttura delle colonne o ordine delle parole possono impedirne la lettura. Un titolo privo di periodo blocca l’emissione anche in presenza di candidati validi.",
-      "workflow_monthly:WorkflowMonthlyParser.parse_document",
-      "page_analysis:resolve_page_year_month"
+      "Non inventare date, direzioni o timbrature mancanti."
     ]
   ]
 }

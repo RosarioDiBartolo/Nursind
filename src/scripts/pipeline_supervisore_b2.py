@@ -1,4 +1,4 @@
-"""Supervise Blocco 2 from scan through the employee summary, with persistent gates."""
+"""Supervise Blocco 2 from scan through filter_midnight, with persistent gates."""
 import argparse
 import logging
 from pathlib import Path
@@ -13,11 +13,24 @@ def main():
     parser.add_argument('--only', nargs='+', default=[])
     parser.add_argument('--start-from')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument("--defer-gaps", action="store_true", help="Collect parsing gaps and continue with independent lots after technical failures.")
+    parser.add_argument('--events-only', action='store_true', help='Run only version-aware Extract Events')
+    parser.add_argument('--force', action='store_true', help='Republish all selected event lots; reuse compatible checkpoints')
+    parser.add_argument('--retry-incomplete', action='store_true', help='Revisit incomplete event publications')
+    parser.add_argument("--defer-gaps", action="store_true", help="Collect parsing gaps and continue independent lots")
     parser.add_argument("--through", choices=STAGES, default=STAGES[-1])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-    result = supervise(args.block, only=args.only, start_from=args.start_from, dry_run=args.dry_run, defer_gaps=args.defer_gaps, through=args.through)
+    if args.events_only:
+        from core.pipeline.block_events import run_block_events
+        result = run_block_events(args.block, only=args.only, start_from=args.start_from,
+                                  dry_run=args.dry_run, force=args.force,
+                                  retry_incomplete=args.retry_incomplete)
+        logging.info('Events summary: %s', result['summary'])
+        return 130 if result['status'] == 'interrupted' else 2 if result['status'] == 'failed' else 0
+    if args.force or args.retry_incomplete:
+        parser.error('--force and --retry-incomplete require --events-only')
+    result = supervise(args.block, only=args.only, start_from=args.start_from, dry_run=args.dry_run,
+                       defer_gaps=args.defer_gaps, through=args.through)
     if result["status"] == "interrupted":
         return 130
     return 2 if result['status'] == 'blocked' else 0
