@@ -3,8 +3,13 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import re
 import sys
+import traceback
+from hashlib import sha256
+from time import perf_counter
+from uuid import uuid4
 from collections import defaultdict
 from functools import lru_cache
 from threading import RLock
@@ -13,7 +18,28 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
+from core.drive.logging_utils import setup_logging
+from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
+
+logger = logging.getLogger(__name__)
+ROUTES = frozenset(("/api/lots", "/api/revision", "/api/versions",
+                    "/api/documents", "/api/page", "/api/pdf"))
+POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
+SLOW_REQUEST_MS = 1000
+
+
+def lot_id(lot):
+    # Lot paths can contain names; use a stable, opaque reference in logs.
+    return sha256(lot.encode("utf-8")).hexdigest()[:12]
+
+
+def log_failure(request_id, route, exc):
+    # Exception messages and filenames may contain source data. Keep the
+    # exception class and stack locations, without messages or local values.
+    frames = " > ".join(f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+                        for frame in traceback.extract_tb(exc.__traceback__))
+    logger.error("request_failed | request=%s | route=%s | error=%s | stack=%s",
+                 request_id, route, type(exc).__name__, frames)
 
 class PublicationChanged(RuntimeError):
     """The lot is being published; keep the last consistent view."""
@@ -52,8 +78,10 @@ def union(boxes):
 
 class Catalog:
     def __init__(self, runs, pdf_root=None):
+        started = perf_counter()
         root = Path(runs).resolve()
         self.lots = {}
+        self._observed_revisions = {}
         self.lock = RLock()
         self.pdf_names = defaultdict(list)
         if pdf_root:
@@ -67,6 +95,9 @@ class Catalog:
             rel = base.relative_to(root)
             if not any(part.startswith(".") for part in rel.parts):
                 self.lots[rel.as_posix()] = base
+        logger.info("catalog_ready | lots=%d | indexed_pdfs=%d | duration_ms=%.1f",
+                    len(self.lots), sum(map(len, self.pdf_names.values())),
+                    (perf_counter() - started) * 1000)
 
     def revision(self, lot):
         base = self.lots[lot]
@@ -90,7 +121,12 @@ class Catalog:
     def consistent(self, lot, read):
         # A revision identifies all artifacts in a lot, not just one CSV.
         # Retry only on the next client request if publication races a read.
+        waiting = perf_counter()
         with self.lock:
+            waited_ms = (perf_counter() - waiting) * 1000
+            if waited_ms >= SLOW_REQUEST_MS:
+                logger.warning("catalog_lock_wait | lot=%s | duration_ms=%.1f",
+                               lot_id(lot), waited_ms)
             before = self.revision(lot)
             try:
                 result = read(before)
@@ -100,6 +136,10 @@ class Catalog:
                 raise
             if self.revision(lot) != before:
                 raise PublicationChanged()
+            previous = self._observed_revisions.get(lot)
+            if previous is not None and previous != before:
+                logger.info("artifact_revision_changed | lot=%s", lot_id(lot))
+            self._observed_revisions[lot] = before
             return result
 
     def documents(self, lot):
@@ -107,8 +147,10 @@ class Catalog:
 
     @lru_cache(maxsize=8)
     def _documents(self, lot, version):
+        started = perf_counter()
         base = self.lots[lot]
         docs = {}
+        skipped = 0
         for row in csv_rows(base / "events/pages.csv"):
             key = basename(row.get("source_doc_json"))
             if not key:
@@ -124,11 +166,17 @@ class Catalog:
                 source = payload["source"]
                 count = int(payload["document"]["page_count"])
             except (OSError, ValueError, KeyError, TypeError):
+                skipped += 1
                 continue
             docs[path.name] = dict(id=path.name, name=source.get("file_name") or path.name,
                 employee=source.get("employee"),
                 pages={n: {"quality_state": "NOT_PROCESSED", "review_required": "True"}
                        for n in range(1, count + 1)})
+        logger.info("documents_loaded | lot=%s | documents=%d | pages=%d | duration_ms=%.1f",
+                    lot_id(lot), len(docs), sum(len(d["pages"]) for d in docs.values()),
+                    (perf_counter() - started) * 1000)
+        if skipped:
+            logger.warning("documents_skipped | lot=%s | count=%d", lot_id(lot), skipped)
         return docs
 
     def payload(self, lot, key, version=None):
@@ -148,6 +196,7 @@ class Catalog:
 
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
+        started = perf_counter()
         path = self.lots[lot] / "events/page_evidence.jsonl"
         result = {}
         if path.is_file():
@@ -155,13 +204,19 @@ class Catalog:
                 for line in stream:
                     row = json.loads(line)
                     result[row["page_ref"]] = row
+        logger.debug("evidence_cache_load | lot=%s | pages=%d | duration_ms=%.1f",
+                     lot_id(lot), len(result), (perf_counter() - started) * 1000)
         return result
 
     @lru_cache(maxsize=4)
     def events(self, lot, version):
+        started = perf_counter()
         result = defaultdict(list)
         for row in csv_rows(self.lots[lot] / "events/events.csv"):
             result[(basename(row.get("source_doc_json")), int(row["source_page_no"]))].append(row)
+        logger.debug("events_cache_load | lot=%s | pages=%d | events=%d | duration_ms=%.1f",
+                     lot_id(lot), len(result), sum(map(len, result.values())),
+                     (perf_counter() - started) * 1000)
         return result
 
     def page(self, lot, key, number):
@@ -294,62 +349,152 @@ class Catalog:
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
-def serve(catalog, port):
+def make_handler(catalog):
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            # The standard HTTP logger includes raw URLs and query strings.
+            pass
+
+        def send_response(self, code, message=None):
+            self._response_status = code
+            super().send_response(code, message)
+
         def do_GET(self):
-            url = urlparse(self.path)
-            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            started = perf_counter()
+            self._response_status = None
+            request_id = uuid4().hex[:12]
+            route = "<unknown>"
+            outcome = "ok"
             try:
-                if url.path == "/api/lots":
-                    result = sorted(catalog.lots)
-                elif url.path == "/api/revision":
-                    current = current_parser()
-                    result = catalog.consistent(q["lot"], lambda version: {
-                        "revision": [version, current["code_fingerprint"], current["calendar_year"]],
-                        "parser_provenance": catalog.parser_version(q["lot"], current)})
-                elif url.path == "/api/versions":
-                    current = current_parser()
-                    result = {}
-                    for lot in catalog.lots:
-                        try:
-                            result[lot] = catalog.consistent(lot, lambda _: catalog.parser_version(lot, current))
-                        except PublicationChanged:
-                            result[lot] = {"status": "publishing"}
-                elif url.path == "/api/documents":
-                    result = list(catalog.documents(q["lot"]).values())
-                elif url.path == "/api/page":
-                    result = catalog.page(q["lot"], q["doc"], int(q["page"]))
-                elif url.path == "/api/pdf":
+                url = urlparse(self.path)
+                route = url.path if url.path in ROUTES else "<unknown>"
+                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                self._dispatch(route, q)
+                if self._response_status == 404:
+                    outcome = "not_found"
+            except PublicationChanged:
+                outcome = "publishing"
+                self._error_if_unsent(503, "Event publication in progress; retry shortly")
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                outcome = "client_disconnected"
+                self.close_connection = True
+            except FileNotFoundError as exc:
+                outcome = type(exc).__name__
+                self._error_if_unsent(404, "Artifact unavailable")
+            except Exception as exc:
+                outcome = type(exc).__name__
+                log_failure(request_id, route, exc)
+                self._error_if_unsent(500, "Internal server error")
+            finally:
+                elapsed = (perf_counter() - started) * 1000
+                status = self._response_status
+                if outcome == "client_disconnected":
+                    level = logging.DEBUG
+                elif status is not None and status >= 500 and status != 503:
+                    level = logging.ERROR
+                elif elapsed >= SLOW_REQUEST_MS or status == 404:
+                    level = logging.WARNING
+                elif route in POLL_ROUTES:
+                    level = logging.DEBUG
+                else:
+                    level = logging.INFO
+                logger.log(level, "http_request | request=%s | method=GET | route=%s | status=%s | duration_ms=%.1f | outcome=%s",
+                           request_id, route, status, elapsed, outcome)
+                if route in ("/api/documents", "/api/page") and logger.isEnabledFor(logging.DEBUG):
+                    logger.debug("cache_stats | request=%s | documents=%s | evidence=%s | events=%s",
+                                 request_id, catalog._documents.cache_info(),
+                                 catalog.evidence.cache_info(), catalog.events.cache_info())
+
+        def _error_if_unsent(self, status, message):
+            if self._response_status is not None:
+                # A response has already started: never append a second one.
+                self.close_connection = True
+                return
+            try:
+                self.send_error(status, message)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True
+
+        def _dispatch(self, route, q):
+            if route == "<unknown>":
+                self.send_error(404)
+                return
+            if route in ("/api/revision", "/api/documents", "/api/page", "/api/pdf"):
+                if q.get("lot") not in catalog.lots:
+                    self.send_error(404, "Artifact unavailable")
+                    return
+            if route in ("/api/page", "/api/pdf") and not q.get("doc"):
+                self.send_error(404, "Artifact unavailable")
+                return
+            if route == "/api/page":
+                try:
+                    number = int(q.get("page", ""))
+                except ValueError:
+                    self.send_error(404, "Artifact unavailable")
+                    return
+            if route == "/api/lots":
+                result = sorted(catalog.lots)
+            elif route == "/api/revision":
+                current = current_parser()
+                result = catalog.consistent(q["lot"], lambda version: {
+                    "revision": [version, current["code_fingerprint"], current["calendar_year"]],
+                    "parser_provenance": catalog.parser_version(q["lot"], current)})
+            elif route == "/api/versions":
+                current = current_parser()
+                result = {}
+                for lot in catalog.lots:
+                    try:
+                        result[lot] = catalog.consistent(lot, lambda _: catalog.parser_version(lot, current))
+                    except PublicationChanged:
+                        result[lot] = {"status": "publishing"}
+            elif route == "/api/documents":
+                result = list(catalog.documents(q["lot"]).values())
+            elif route in ("/api/page", "/api/pdf"):
+                docs = catalog.documents(q["lot"])
+                doc = docs.get(q["doc"])
+                if doc is None or (route == "/api/page" and number not in doc["pages"]):
+                    self.send_error(404, "Artifact unavailable")
+                    return
+                if route == "/api/page":
+                    result = catalog.page(q["lot"], q["doc"], number)
+                else:
                     path = catalog.pdf(q["lot"], q["doc"])
                     if not path:
                         self.send_error(404)
                         return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/pdf")
-                    self.send_header("Content-Length", str(path.stat().st_size))
-                    self.end_headers()
                     with path.open("rb") as stream:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/pdf")
+                        self.send_header("Content-Length", str(path.stat().st_size))
+                        self.end_headers()
                         while chunk := stream.read(1024 * 1024):
                             self.wfile.write(chunk)
                     return
-                else:
-                    self.send_error(404)
-                    return
-                data = json.dumps(result, ensure_ascii=False).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
-            except PublicationChanged:
-                self.send_error(503, "Event publication in progress; retry shortly")
-            except (KeyError, ValueError, OSError):
-                self.send_error(404, "Artifact unavailable")
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+            data = json.dumps(result, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+    return Handler
+
+
+def serve(catalog, port):
+    with ThreadingHTTPServer(("127.0.0.1", port), make_handler(catalog)) as httpd:
+        logger.info("server_started | host=127.0.0.1 | port=%d | parser=%s | level=%s",
+                    httpd.server_port, PARSER_VERSION, logging.getLevelName(logger.getEffectiveLevel()))
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            logger.info("server_stopped | reason=keyboard_interrupt")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", default="runs")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--verbose", action="store_true", help="Enable debug logs, including refresh polling")
     args = parser.parse_args()
+    setup_logging(args.verbose)
     serve(Catalog(args.runs), args.port)
