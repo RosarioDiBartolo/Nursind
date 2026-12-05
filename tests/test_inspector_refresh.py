@@ -123,3 +123,77 @@ def test_uncertain_signals_keep_identity_and_fallback_geometry(tmp_path):
     assert third["bbox"] is None
     assert [o for o in page["overlays"] if o["kind"] == "ambiguities"] == [first, second]
     assert len({issue["id"] for issue in page["ambiguities"]}) == 3
+
+
+def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
+    import logging
+    from threading import Thread
+    from time import monotonic, sleep
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    base = tmp_path / "lot"
+    docs = base / "documents/docs"
+    docs.mkdir(parents=True)
+    (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
+        layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
+    publish(base, "parsed", "08:00")
+    catalog = server.Catalog(tmp_path)
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(catalog))
+    worker = Thread(target=httpd.serve_forever, daemon=True)
+    worker.start()
+    root = f"http://127.0.0.1:{httpd.server_port}"
+
+    def request(path):
+        route = path.split("?", 1)[0]
+        before = len(caplog.records)
+        try:
+            with urlopen(root + path, timeout=5) as response:
+                response.read()
+                status = response.status
+        except HTTPError as exc:
+            with exc:
+                exc.read()
+                status = exc.code
+        if route != "/api/revision" or server.logger.isEnabledFor(logging.DEBUG):
+            deadline = monotonic() + 2
+            while not any("http_request" in record.message and f"route={route} | status={status}" in record.message
+                          for record in caplog.records[before:]):
+                assert monotonic() < deadline, "Missing HTTP request log"
+                sleep(0.01)
+        return status
+
+    try:
+        caplog.set_level(logging.INFO, logger=server.logger.name)
+        assert request("/api/lots") == 200
+        assert request("/api/revision?lot=lot") == 200
+        assert "route=/api/lots | status=200" in caplog.text
+        assert "route=/api/revision" not in caplog.text
+        assert request("/api/page?lot=lot&doc=PRIVATE_EMPLOYEE&page=1") == 404
+        assert "route=/api/page | status=404" in caplog.text
+        assert "PRIVATE_EMPLOYEE" not in caplog.text
+
+        caplog.set_level(logging.DEBUG, logger=server.logger.name)
+        assert request("/api/revision?lot=lot") == 200
+        assert "route=/api/revision | status=200" in caplog.text
+        journal = base / ".publication/pending.json"
+        journal.parent.mkdir()
+        journal.write_text("[]", encoding="utf-8")
+        assert request("/api/documents?lot=lot") == 503
+        assert "outcome=publishing" in caplog.text
+        journal.unlink()
+
+        def fail(*args):
+            raise RuntimeError("PRIVATE_EXCEPTION_CONTENT")
+
+        monkeypatch.setattr(catalog, "page", fail)
+        assert request("/api/page?lot=lot&doc=doc.json&page=1") == 500
+        assert "error=RuntimeError" in caplog.text
+        assert "stack=" in caplog.text
+        assert "route=/api/page | status=500" in caplog.text
+        assert "PRIVATE_EXCEPTION_CONTENT" not in caplog.text
+        assert "duration_ms=" in caplog.text
+    finally:
+        httpd.shutdown()
+        worker.join(timeout=5)
+        httpd.server_close()
