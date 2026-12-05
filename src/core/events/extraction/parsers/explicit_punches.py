@@ -5,7 +5,8 @@ from .base import BaseFormatParser
 from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
 from ..models import ParsedEvent, ParsedRow
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows
+from .structural_rows import pages, daily_rows, summary_regions
+from .column_punches import _header, accounting_event
 
 _CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
 _MARKER = r"entrata|uscita|ingresso|[EU]"
@@ -157,6 +158,20 @@ def explicit_signals(line, day, dow):
             end += accessory.end()
         events.append(replace(e,line=line,event_raw=line.text[e.match_start:end],match_end=end,
                               event_pattern="explicit_punches:"+e.event_pattern))
+    # "o r e 21.30" is a split accounting label, not a punch marker.
+    # Match the exact E anchor, not every E event sharing the same line.
+    fake_markers = {m.end() - 1 for m in re.finditer(r"\bo\s+r\s+e\b", line.text, re.I)}
+    spans = {i: (start, end) for i, start, end, _ in _line_word_spans(line)}
+    def split_ore(event):
+        if event.event_kind != "E":
+            return False
+        if event.match_start in fake_markers:
+            return True
+        if event.source_word_start is not None:
+            stop = event.source_word_end if event.source_word_end is not None else event.source_word_start
+            return any(spans[i][0] in fake_markers for i in range(event.source_word_start, stop + 1) if i in spans)
+        return False
+    events = [event for event in events if not split_ore(event)]
     return tuple(sorted(events,key=lambda e:(e.source_word_start if e.source_word_start is not None else (e.match_start or 0),
                                                e.match_start or 0)))
 
@@ -170,6 +185,20 @@ class ExplicitPunchesEngine(BaseFormatParser):
     def parse_document(self, document):
         rows = []
         for lines in pages(document):
-            for line,day,dow,printed in daily_rows(lines):
-                rows.append(ParsedRow(day,dow,line,explicit_signals(line,day,dow),printed))
+            daily = {id(line): (day, dow, printed) for line, day, dow, printed in daily_rows(lines)}
+            summaries = summary_regions(lines)
+            columns = ()
+            for line in lines:
+                if id(line) in summaries:
+                    columns = ()
+                    continue
+                found = _header(line)
+                if found:
+                    columns = found
+                    continue
+                if id(line) not in daily:
+                    continue
+                day, dow, printed = daily[id(line)]
+                events = tuple(e for e in explicit_signals(line, day, dow) if not accounting_event(e, columns))
+                rows.append(ParsedRow(day, dow, line, events, printed))
         return tuple(rows)

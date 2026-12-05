@@ -511,7 +511,13 @@ def parse_document_pages(
                             event_index=event_index,
                             event=event,
                         )
-                        if event_row is None:
+                        if (event_row is None or event.event_kind not in {"E", "U"}
+                                or event.day != parsed_row.day
+                                or (event.source_word_start is None and event.match_start is None)
+                                or (event.source_word_start is not None and not (
+                                    0 <= event.source_word_start <= (event.source_word_end if event.source_word_end is not None else event.source_word_start) < len(event.line.words)))
+                                or (event.source_word_start is None and not (
+                                    0 <= event.match_start < (event.match_end or 0) <= len(event.line.text)))):
                             invalid_events += 1
                             continue
                         emitted_for_row += 1

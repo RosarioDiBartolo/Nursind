@@ -5,7 +5,7 @@ from collections import defaultdict
 from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows, daily_header
+from .structural_rows import pages, daily_rows, daily_header, summary_regions
 
 _LABEL = re.compile(r"(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])([0-9]+|i)?[abcd]?$")
 _ACCOUNT = re.compile(r"(tot(?:ale|ali)?|saldo|ore|durata|straord(?:inario)?|mensa|debito|credito|assenza|giustificativi|orario|turno|anomalie)$")
@@ -46,6 +46,16 @@ def _header(line):
     if len({x[0] for x in result}) != len(result):
         return ()
     return tuple(sorted(result))
+
+def accounting_event(event, columns):
+    if len(columns) < 2 or event.source_bbox_x0 is None or event.source_bbox_x1 is None:
+        return False
+    center = (event.source_bbox_x0 + event.source_bbox_x1) / 2
+    slot = min(range(len(columns)), key=lambda j: abs(columns[j][0] - center))
+    x, direction, _ = columns[slot]
+    gap = min(abs(x - other[0]) for j, other in enumerate(columns) if j != slot)
+    return direction is None and abs(x - center) < .48 * gap
+
 
 def _read(word):
     raw = str(word.get("text", ""))
@@ -90,7 +100,11 @@ class ColumnPunchesEngine(BaseFormatParser):
         for lines in pages(document):
             daily = {id(line):(day,dow,printed) for line, day, dow, printed in daily_rows(lines)}
             columns = ()
+            summaries = summary_regions(lines)
             for line in lines:
+                if id(line) in summaries:
+                    columns = ()
+                    continue
                 found = _header(line)
                 if found:
                     columns = found

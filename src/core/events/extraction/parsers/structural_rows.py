@@ -14,7 +14,39 @@ _CLOCK = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3])[:.,][0-5]\d(?!\d)|(?<!\d)24[:.,]
 _STOP = re.compile(r"\b(?:totali?|riepilogo|saldo|intestazione|elaborazione|stampa)\b", re.I)
 
 def summary_line(text):
-    return bool(re.match(r"^\s*(?:riepilog\w*|totali?\b|ind(?:ennit\w*|\.)\s+(?:festiv\w*|notturn\w*))", text, re.I))
+    return bool(re.match(
+        r"^\s*(?:riepilog\w*|totali?\b|debito\s+mensile\b|saldo\s+complessivo\b|"
+        r"ind(?:ennit\w*|\.)\s+(?:festiv\w*|notturn\w*)|"
+        r"festivit[aà]\s+intere\b|ore\s+anno\s+(?:prec\w*|corr\w*))", text, re.I))
+
+
+def probable_daily_prefix(text):
+    return bool(daily_header(text) or _DATE_CELL.match(text) or re.match(
+        r"^\s*(?:lu|ma|me|gi|ve|sa|do)[* .]?\s*[0-9OIlS]{1,2}(?=\s|[!|:;*]|$)", text, re.I))
+
+
+def summary_regions(lines):
+    """Return IDs of positively identified summary lines and their continuations.
+
+    A new printed daily row or calendar/table header ends a summary region.
+    A bare "saldo" elsewhere on a page is deliberately not a boundary.
+    """
+    result = set()
+    active = False
+    for line in lines:
+        text = _spatial_text(line)
+        if probable_daily_prefix(line.text) or probable_daily_prefix(text):
+            active = False
+            continue
+        if re.search(r"\b(?:giorn[oi]|gg|data)\b", text, re.I) and re.search(
+                r"\b(?:timbratur\w*|transiti|ent\w*|usc\w*|turno)\b", text, re.I):
+            active = False
+            continue
+        if summary_line(line.text) or summary_line(text):
+            active = True
+        if active:
+            result.add(id(line))
+    return result
 
 
 def pages(document):
@@ -178,11 +210,14 @@ def daily_rows(lines):
     printed = {}
     blocked = set()
     boxes = [_bbox(line) for line in lines]
+    summaries = summary_regions(lines)
     # Only independently valid weekday/date pairs corroborate a damaged year.
     # A single conflicting row or a filename cannot establish a correction.
     date_cells = {}
     votes = defaultdict(set)
     for i, line in enumerate(lines):
+        if id(line) in summaries:
+            continue
         cell = _DATE_CELL.match(line.text) or _DATE_CELL.match(_spatial_text(line))
         if not cell:
             continue
@@ -190,7 +225,7 @@ def daily_rows(lines):
             tail = cell.string[cell.end():]
             # Do not mistake a print timestamp or a movement-list record for
             # a monthly day cell.
-            if re.match(r"\s+(?:ora\s*:\s*)?\d{1,2}[:.,]\d{2}\s+(?:am|pm|entrata|uscita|[EU])\b", tail, re.I):
+            if re.match(r"\s+(?:ora\s*:\s*)?\d{1,2}[:.,]\d{2}\s+(?:(?:verso\s*[:)]\s*)?(?:am|pm|entrata|uscita|[EU]))\b", tail, re.I):
                 continue
             if not _has_clock(line):
                 continue
@@ -208,7 +243,7 @@ def daily_rows(lines):
     # physical lines, or concatenate the words in a different reading order.
     anchors = {}
     for i,line in enumerate(lines):
-        if summary_line(line.text):
+        if id(line) in summaries:
             blocked.add(i)
             continue
         cell = date_cells.get(i)
@@ -247,6 +282,46 @@ def daily_rows(lines):
         if i not in blocked:
             anchors.setdefault(i,header)
 
+    # Recover a damaged weekday-first day cell only when both neighbours and
+    # the calendar prove the date. Never infer it from the previous day alone.
+    if all(period):
+        known = sorted((i for i in anchors if boxes[i]), key=lambda i: boxes[i][1])
+        for left, right in zip(known, known[1:]):
+            a, b = anchors[left][0], anchors[right][0]
+            if b != a + 2 or not (left < right) or any(i in blocked for i in range(left, right + 1)):
+                continue
+            try:
+                if any(anchors[j][1] and calendar_dow(date(*period, anchors[j][0])) != anchors[j][1]
+                       for j in (left, right)):
+                    continue
+            except ValueError:
+                continue
+            first, last = boxes[left], boxes[right]
+            height = min(first[3] - first[1], last[3] - last[1])
+            if height <= 0 or abs(first[0] - last[0]) > height:
+                continue
+            options = []
+            for i in range(left + 1, right):
+                box = boxes[i]
+                if i in anchors or i in blocked or not box:
+                    continue
+                if abs(box[0] - first[0]) > height or not first[1] < box[1] < last[1]:
+                    continue
+                if abs(box[1] - (first[1] + last[1]) / 2) > height * .6:
+                    continue
+                match = re.match(r"^\s*(lu|ma|me|gi|ve|sa|do)\s*([0-9OIlS]{2})(?=\s|[!|:;*]|$)", _spatial_text(lines[i]), re.I)
+                if not match:
+                    continue
+                raw = match[2].upper().translate(str.maketrans({"O":"0","I":"1","L":"1","S":"5"}))
+                try:
+                    day = date(*period, int(raw))
+                except ValueError:
+                    continue
+                if day.day == a + 1 and calendar_dow(day) == match[1].upper():
+                    options.append((i, day))
+            if len(options) == 1:
+                i, value = options[0]
+                anchors[i] = (value.day, calendar_dow(value))
     # Look at same-baseline left fragments before considering a continuation.
     # Require a unique day, not the most recent date in reading order.
     for i,(line,box) in enumerate(zip(lines,boxes)):
@@ -322,7 +397,13 @@ def daily_rows(lines):
             geometric = box[0]>date_right and 0<gap<=limit
         clocks = _CLOCK.findall(line.text.replace("_",""))
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",line.text,re.I))
-        if (delimited and (clocks or explicit)) or (geometric and (len(clocks)>=2 or explicit)):
+        next_anchor = anchors.get(i + 1)
+        bracketed_delimiter = (delimited and i == anchor_index + 1
+                               and next_anchor and next_anchor[0] == previous[0] + 1
+                               and box and last_box and 0 < box[1] - last_box[1]
+                               and box[1] < boxes[i + 1][1]) if i + 1 < len(boxes) and boxes[i + 1] else False
+        if ((delimited and (geometric or bracketed_delimiter) and (clocks or explicit))
+                or (geometric and (len(clocks)>=2 or explicit))):
             yield line,*previous,previous_date
             last_box = box
         else:

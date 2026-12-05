@@ -20,7 +20,10 @@ def test_row_date_checked_against_weekday_and_printed_range(date_cell, expected)
     _, events, pages, *_ = parse_document_pages(document=d, source_context={"source_doc_json":"fixture"},
                                                source_path=Path("fixture.pdf"), max_unmatched_examples_per_file=1)
     assert [event["event_ts"] for event in events] == expected
-    assert pages[0]["candidate_punches"] == 1
+    if expected:
+        assert pages[0]["candidate_punches"] == 1
+    else:
+        assert pages[0]["review_required"]
     assert bool(pages[0]["review_required"]) == (not expected)
 
 

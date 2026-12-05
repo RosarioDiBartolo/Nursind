@@ -160,4 +160,5 @@ def test_unanchored_explicit_pair_is_not_assigned_an_invented_day():
     assert not punches(rows)
     evidence = analyze_page(d["layout"]["pages"][0],d["document"]["full_text"])
     validate_page(evidence,rows,[],"error_unrecognized_page")
-    assert evidence["punches"][0]["reason"]=="unrecognized_daily_row"
+    assert not evidence["punches"]
+    assert evidence["uncertain"][0]["reason"] == "unrecognized_daily_row"

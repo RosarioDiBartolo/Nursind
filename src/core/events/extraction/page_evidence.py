@@ -9,9 +9,9 @@ import re
 from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
-from .parsers.column_punches import _header, _clock_groups
-from .parsers.structural_rows import daily_rows, summary_line
-from .parsers.movement_list import has_movement_record
+from .parsers.column_punches import _header, _clock_groups, accounting_event
+from .parsers.structural_rows import daily_rows, summary_line, summary_regions, probable_daily_prefix, _bbox as line_bbox
+from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
 from .table_geometry import infer_punch_grid
@@ -136,12 +136,24 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     movement = has_movement_record("\n".join(view.text for view in views))
     structural = {id(view): (day,dow) for view,day,dow,_ in daily_rows(views)}
     coded_absences = _coded_absences(views, structural)
+    summaries = summary_regions(views)
+    movement_rows = labelled_movement_rows(views)
+    movement_events = {}
+    for row in movement_rows or ():
+        for event in row.events:
+            movement_events.setdefault(event.line.line_no, []).append(event)
+    movement_lines = {row.line.line_no for row in movement_rows or ()}
+    for row in movement_rows or ():
+        if row.unresolved_reason:
+            uncertain.append(dict(kind="movement_record", line_id=row.line.line_id,
+                line_no=row.line.line_no, text=row.line.text, status="unresolved",
+                reason=row.unresolved_reason, bbox=line_bbox(row.line)))
     for line, view in zip(lines, views):
         raw = str(line.get("text") or "")
         lid = view.line_id
         lw = view.words
         prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
-        if summary_line(raw):
+        if id(view) in summaries or summary_line(raw):
             columns, punch_region = (), None
             labels.append(dict(kind="summary", text=raw, line_id=lid, bbox=bbox(line)))
             continue
@@ -165,11 +177,28 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
                                           direction=direction, center=center,
                                           line_id=lid, line_no=view.line_no, bbox=bbox(nearest)))
-        daily = id(view) in structural or (movement and bool(DATE.match(raw)))
+        movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
+        daily = id(view) in structural or movement_daily
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
-        for event in explicit_signals(view, day=1, dow=""):
+        all_signals = explicit_signals(view, day=1, dow="")
+        excluded_signals = tuple(e for e in all_signals if accounting_event(e, columns))
+        signals = tuple(e for e in all_signals if not accounting_event(e, columns))
+        if movement_rows is not None:
+            signals = tuple(movement_events.get(view.line_no, ()))
+        if not daily:
+            for event in signals:
+                coords = [event.source_bbox_x0, event.source_bbox_y0,
+                          event.source_bbox_x1, event.source_bbox_y1]
+                uncertain.append(dict(kind="explicit_signal", line_id=lid, line_no=view.line_no,
+                    text=event.event_raw, context=raw, time=event.event_time_hhmm,
+                    direction=event.event_kind, word_index=event.source_word_end,
+                    char_start=event.match_start, char_end=event.match_end,
+                    bbox=coords if all(v is not None for v in coords) else None,
+                    status="unresolved", reason="unrecognized_daily_row"))
+            signals = ()
+        for event in signals:
             index = event.source_word_end
             if index is None or index >= len(lw):
                 punches.append(dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, text=event.event_raw,
@@ -191,7 +220,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         # even when none of the lexical strategies can normalize it.
         for i, word in enumerate(lw):
             token = str(word.get("text", ""))
-            if (daily and i not in explicit_by_word and
+            if ((daily or probable_daily_prefix(raw)) and i not in explicit_by_word and
                     re.fullmatch(r"[|!]*[EU]\d{1,2}[:.,][\d?OIl]{2}(?:\[\d*\])?", token, re.I)):
                 uncertain.append(dict(kind="explicit_signal", line_id=lid, line_no=view.line_no,
                                       context=raw, word_index=i, page_word_index=word.get("word_index"),
@@ -199,7 +228,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                       status="unresolved"))
         clocks = {}
         movement_word = None
-        if movement and DATE.match(raw):
+        if movement_rows is None and movement and DATE.match(raw):
             match = re.match(r"^\s*\d{1,2}/\d{1,2}/\d{4}\s+(?:ora\s*:\s*)?(\d{1,2}[:.,]\d{2})(?:\s|$)", raw, re.I)
             if match:
                 positions = [i for i,w in enumerate(lw) if w.get("text") == match[1]]
@@ -269,9 +298,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         # textual signals as uncertain rather than inventing their geometry.
         # A textual match lost during word association remains independently
         # reviewable. The character interval is not a fabricated word box.
-        if lw and re.search(r"(?:[EU]\s*[:=(|\-]?\s*\d|\d\s*[EU]\b)", raw, re.I):
+        if daily and movement_rows is None and lw and re.search(r"(?:[EU]\s*[:=(|\-]?\s*\d|\d\s*[EU]\b)", raw, re.I):
             recognized = Counter((e.event_kind, e.event_time_hhmm)
                                  for group in explicit_by_word.values() for e in group)
+            recognized.update((e.event_kind, e.event_time_hhmm) for e in excluded_signals)
             for event in explicit_signals(replace(view, words=()), day=1, dow=""):
                 key = event.event_kind, event.event_time_hhmm
                 if recognized[key]:
@@ -289,6 +319,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     prose = native and prose_lines >= 5 and len(text.split()) >= 80 and not clock_signals
     if extraction_error or not text.strip():
         relevance = "unknown"
+    elif (labels and any(label["kind"] == "summary" for label in labels)
+          and not rows and not punches and not uncertain
+          and not any(probable_daily_prefix(view.text) or explicit_signals(view, 1, "") for view in views)
+          and sum(id(view) in summaries for view in views) >= max(2, len(views) // 2)):
+        relevance = "non_attendance"
     elif attendance or columns or punches or len(rows) >= 3 or uncertain:
         relevance = "attendance"
     elif (admin or prose) and not rows and not uncertain and not layout.get("tables") and not clock_signals and len(text.split()) >= 20:
@@ -360,7 +395,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
             if candidate.get("word_index") is None:
                 continue
             start, end = int(anchor[1]), int(anchor[2] or anchor[1])
-            same_anchor = (candidate["line_id"] and (candidate["line_id"] or candidate.get("line_no")) == (event.get("source_line_id") or event.get("source_line_no"))
+            same_anchor = ((candidate["line_id"] or candidate.get("line_no")) == (event.get("source_line_id") or event.get("source_line_no"))
                            and start <= candidate["word_index"] <= end)
             if same_anchor and candidate.get("direction") and (candidate["time"] != event.get("event_time_hhmm")
                                 or candidate["direction"] != event.get("event_kind")):
