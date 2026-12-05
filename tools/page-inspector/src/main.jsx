@@ -98,8 +98,8 @@ function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
   const [loaded,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
-  const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true,ambiguities:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
-  const [labels,setLabels]=useState(true), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
+  const [enabled,setEnabled]=useState({events:true,trace:false,candidates:true,ambiguities:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
+  const [labels,setLabels]=useState(false), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
   const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
@@ -132,10 +132,11 @@ function App() {
       try {
         const v=await get('revision',{lot});
         if(!active)return;
+        if(v.parser_provenance)setVersions(previous=>({...previous,[lot]:v.parser_provenance}));
         const next=JSON.stringify(v.revision);
         if(revision.current!==next){
           revision.current=next;
-          get('versions').then(v=>{if(active)setVersions(v)}).catch(()=>{});
+          // The revision response includes fresh provenance for the selected lot.
           setRefresh(n=>n+1);
           // Overlay IDs refer to one generation; invalidate only this lot.
           setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));
@@ -201,6 +202,16 @@ function App() {
     return ()=>{active=false;task?.cancel()};
   },[pdf,page,data?.width,data?.height,!!data]);
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
+  const provenance=versions[lot]||data?.parser_provenance;
+  const running=provenance?.current, extracted=provenance?.run;
+  const comparable=!!(running?.code_fingerprint&&extracted?.code_fingerprint&&running?.parser_version&&extracted?.parser_version&&running?.calendar_year!=null&&extracted?.calendar_year!=null);
+  const compatibility=provenance?.status==='publishing'?'publishing':!extracted?provenance?.status:!comparable?'legacy':running.code_fingerprint===extracted.code_fingerprint&&running.parser_version===extracted.parser_version&&running.calendar_year===extracted.calendar_year?'current':'obsolete';
+  const shortVersion=p=>p?((p.parser_version||'—')+' · '+(p.code_fingerprint?.slice(0,12)||'—')):'—';
+  const basicLayers=['events','candidates','ambiguities','unmatched_rows','unsupported_events','page_date','row_dates'];
+  const renderLayer=([k,[name,color]])=>{
+    const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates','ambiguities'].includes(k)?!data.trace_available:false);
+    return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled(previous=>({...previous,[k]:e.target.checked}))}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>;
+  };
   const aligned=!size||Math.abs(size.width/size.height-w/h)<.015;
   const overlayAllowed=w&&h&&(!pdf||(rendered&&aligned));
   const keyFor=o=>selectionKey(lot,doc,page,o);
@@ -237,10 +248,16 @@ function App() {
   };
   const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
-  return <><header><strong>NURSIND / Page Inspector</strong><span>Diagnostica locale · sola lettura</span></header>
+  return <><header><strong>NURSIND / Page Inspector</strong><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span></header>
     <main><aside>
       <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v} value={v}>{v} · {versionLabel(versions[v]?.status)}</option>)}</select>
-      {versions[lot]&&<div className="version-info"><b>{versionLabel(versions[lot].status)}</b><small>Parser del lotto: {versions[lot].run?.parser_version||"—"}</small><small>Codice corrente: {versions[lot].current?.parser_version||"—"} / {versions[lot].current?.code_fingerprint?.slice(0,12)||"—"}</small></div>}
+      {provenance&&<div className={'version-info '+(compatibility||'unknown')}>
+        <b>{compatibility==='current'?'Eventi compatibili col parser':compatibility==='obsolete'?'Eventi obsoleti':versionLabel(compatibility)}</b>
+        <small>Corrente: {shortVersion(running)}</small><small>Estratto: {shortVersion(extracted)}</small>
+        <small>Run: {extracted?.status||'—'}{extracted?.finished_at?' · '+new Date(extracted.finished_at).toLocaleString('it-IT'):''}</small>
+        {compatibility==='obsolete'&&<small>Rieseguire Extract Events per aggiornare gli eventi.</small>}
+        <details><summary>Provenienza tecnica</summary><pre>{JSON.stringify(provenance,null,2)}</pre></details>
+      </div>}
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>{setSearch(e.target.value);setLocal(null)}}/>
       <select value={filter} onChange={e=>{setFilter(e.target.value);setLocal(null)}}>
         <option value="all">Tutti</option><option value="review">Da revisionare</option>
@@ -267,10 +284,8 @@ function App() {
         </svg>}
       </div>}</div>
     </section><aside className="right">
-      <label>Livelli</label>{Object.entries(layers).map(([k,[name,color]])=>{
-        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates','ambiguities'].includes(k)?!data.trace_available:false);
-        return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
-      })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
+      <label>Livelli essenziali</label>{Object.entries(layers).filter(([k])=>basicLayers.includes(k)).map(renderLayer)}
+      <details><summary>Livelli avanzati</summary>{Object.entries(layers).filter(([k])=>!basicLayers.includes(k)).map(renderLayer)}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div></details>
       {data && <><hr/><label>Periodo della pagina</label>
         <b>{stats.page_month && stats.page_year
           ? String(stats.page_month).padStart(2,'0')+'/'+stats.page_year
@@ -278,7 +293,7 @@ function App() {
         {stats.year_month_source && <small>Fonte: {stats.year_month_source}</small>}
         {stats.page_month && stats.page_year && !data.page_date?.anchors?.some(a=>a.bbox) &&
           <small>{data.page_date ? 'Nessuna coordinata sorgente dimostrabile sulla pagina.' : 'Evidenza geometrica non salvata: rieseguire Extract Events.'}</small>}
-        <details open><summary>Date delle righe</summary><div className="eventlist">
+        <details><summary>Date delle righe</summary><div className="eventlist">
           {data.row_dates == null ? <>
             <small>Dettaglio per riga assente in questa estrazione.</small>
             {!!data.trace_days?.length && <span>Giorni nella traccia: {data.trace_days.join(', ')}</span>}
@@ -290,14 +305,16 @@ function App() {
                 {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
           ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
         </div></details></>}
-      {data?.parser_provenance&&<><hr/><label>Stato run del lotto</label><b>{versionLabel(data.parser_provenance.status)}</b><small>Parser: {stats.parser_version||"—"} · {stats.parser_fingerprint?.slice(0,12)||"—"}</small><small>Run: {stats.parser_run_id||"—"}</small><small>{data.parser_provenance.run?.finished_at||""}</small><details><summary>Provenienza completa</summary><pre>{JSON.stringify(data.parser_provenance,null,2)}</pre></details></>}
-      <hr/><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
+      <hr/><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id||'—'}</small>{data&&stats.quality_state==='NOT_PROCESSED'&&<small>Questa pagina non è stata elaborata.</small>}
+      <div className="metrics">{[['Eventi',data?.events.length],['Da verificare',data?Number(stats.unmatched_punches||0)+Number(stats.uncertain_signals||0):null]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null?'—':v}</strong></div>)}</div>
+      <details><summary>Metriche di validazione</summary>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Segnali incerti',stats.uncertain_signals],['Copertura righe',percent(stats.row_coverage)],['Copertura timbrature',percent(stats.punch_coverage)],['Supporto eventi',percent(stats.event_support)],['Copertura direzione',percent(stats.direction_coverage)],['Copertura data',percent(stats.date_coverage)]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
+      </details>
       {data&&<><label>Motivi della validazione</label>
         {(stats.quality_reasons||'').split(';').filter(Boolean).map(reason=><small key={reason}>{reasonLabel(reason)}</small>)}
         {stats.parse_error&&<small>Errore: {stats.parse_error}</small>}
         {!data.validation_available&&<small>Dettaglio non presente negli artefatti: rieseguire Extract Events.</small>}
-        {data.validation_metrics&&<div className="metrics">{[['Righe giornaliere','daily_rows'],['Candidati','punch_candidates'],['Eventi supportati','output_events'],['Eventi con data','dated_events']].map(([label,key])=>{const metric=data.validation_metrics[key];return <div key={key}><small>{label}</small><strong>{metric?.total?metric.matched+'/'+metric.total:'—'}</strong></div>})}</div>}
+        {data.validation_metrics&&<details><summary>Conteggi di validazione</summary><div className="metrics">{[['Righe giornaliere','daily_rows'],['Candidati','punch_candidates'],['Eventi supportati','output_events'],['Eventi con data','dated_events']].map(([label,key])=>{const metric=data.validation_metrics[key];return <div key={key}><small>{label}</small><strong>{metric?.total?metric.matched+'/'+metric.total :'—'}</strong></div>})}</div></details>}
         {!!data.validation_issues?.length&&<details open><summary>Righe ed eventi da verificare ({data.validation_issues.length})</summary><div className="eventlist">
           {data.validation_issues.map(item=><button key={item.id} className={isSelected(item)?'active':''} onClick={()=>{setEnabled(previous=>({...previous,[item.kind]:true}));toggleSelection(item)}}>{item.label}<small>{reasonLabel(item.detail.reason)}{!item.bbox?' · coordinate non disponibili':''}</small></button>)}
         </div></details>}
@@ -308,13 +325,12 @@ function App() {
         {Number(stats.uncertain_signals)>(data.ambiguities?.length||0)&&<small>Alcune evidenze non sono salvate negli artefatti: rieseguire Extract Events.</small>}
       </div></details>}
       {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}
-      <hr/><label>Eventi estratti</label><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div>
+      <hr/><details><summary>Eventi estratti ({data?.events.length||0})</summary><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div></details>
       <hr/><label>Riferimenti selezionati · {selection.length}</label>
-      <small>Clicca sui box o sugli eventi per aggiungerli o rimuoverli. La selezione resta disponibile anche cambiando pagina o documento.</small>
       <div className="selection-actions"><button className="copy-references" disabled={!selection.length} onClick={copySelection}>Copia riferimenti ({selection.length})</button><button disabled={!selection.length} onClick={clearSelection}>Svuota</button></div>
       {copyStatus&&<small role="status">{copyStatus}</small>}
       <div className="selection-list">{selection.map(({key,reference:r})=><div key={key} className="selection-item"><div><b>{r.label||r.layer}</b><small>{r.layer} · p. {r.page_no} · {r.line_id||r.event_id||r.document_id}</small><small title={r.document_id}>{r.lot} / {r.document_id}</small></div><button title="Rimuovi dalla selezione" aria-label="Rimuovi riferimento" onClick={()=>{setSelection(previous=>previous.filter(item=>item.key!==key));setCopyStatus('')}}>×</button></div>)}</div>
-      <hr/><label>Ultimo elemento ispezionato</label>{selected?<><b>{selected.label}</b><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}
+      <hr/><details open={!!selected}><summary>Ultimo elemento ispezionato</summary>{selected?<><b>{selected.label}</b><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}</details>
     </aside></main></>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
