@@ -10,7 +10,7 @@ const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   page_date:['Data pagina','#9333ea'], row_dates:['Date giornaliere','#0891b2'],
   events:['Eventi CSV','#16a34a'], trace:['Trace parser','#0284c7'],
   labels:['Label e righe candidate','#db2777'], columns:['Intestazioni colonne','#ea580c'], candidates:['Evidenze irrisolte','#dc2626'],
-  unmatched_rows:['Righe non riconosciute','#c2410c'], unsupported_events:['Eventi non validati','#a21caf']};
+  ambiguities:['Ambiguità orarie','#f59e0b'], unmatched_rows:['Righe non riconosciute','#c2410c'], unsupported_events:['Eventi non validati','#a21caf']};
 const url = (endpoint, params={}) => '/api/'+endpoint+'?'+new URLSearchParams(params);
 async function get(endpoint, params) {
   const response = await fetch(url(endpoint, params), {cache:'no-store'});
@@ -27,7 +27,8 @@ const review = row => row.review_required == null
 // Overlay IDs are only local to a page. Scope selections to their source.
 const selectionKey = (lot, doc, page, overlay) => JSON.stringify([lot,doc,page,overlay.kind,overlay.id]);
 const reasonLabels = {unmatched_daily_rows:'Righe giornaliere non riconosciute', unsupported_output_event:'Evento senza riscontro indipendente (non necessariamente errato)', no_independent_punch_candidates:'Nessuna timbratura candidata rilevata dal validatore', missing_event_timestamp:'Data/ora evento mancante', unmatched_punch_candidates:'Timbrature candidate non riconciliate', uncertain_clock_signals:'Segnali orari incerti', insufficient_validation_evidence:'Evidenza insufficiente per confermare la pagina', conflicting_source_event:'Evidenze in conflitto', parser_disagreement:'Disaccordo tra motori'};
-const reasonLabel = reason => reasonLabels[reason] || reason;
+const reasonLabel = reason => reasonLabels[reason] || ({incompatible_source_anchor:'Segnale testuale senza ancoraggio compatibile alle parole',unrecognized_punch_lexeme:'Token orario non riconosciuto'})[reason] || reason;
+const reasonsOf = row => (row.quality_reasons||'').split(';').map(s=>s.trim()).filter(Boolean);
 const percent = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : (Number(value)*100).toFixed(1)+'%';
 const versionLabel = s => ({current:'Aggiornato (codice)',obsolete:'Obsoleto',incomplete:'Incompleto',legacy:'Legacy',not_processed:'Non elaborato',publishing:'Pubblicazione in corso'})[s] || 'Non disponibile';
 function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
@@ -97,7 +98,7 @@ function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
   const [loaded,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
-  const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
+  const [enabled,setEnabled]=useState({events:true,trace:true,candidates:true,ambiguities:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
   const [labels,setLabels]=useState(true), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
   const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
@@ -109,7 +110,7 @@ function App() {
   const canvas=useRef(null);
   const visiblePages=d=>Object.keys(d.pages||{}).map(Number).filter(n=>{
     const row=d.pages[n];
-    return filter==='all'||(filter==='review'?review(row):state(row)===filter);
+    return filter==='all'||(filter==='review'?review(row):filter.startsWith('reason:')?reasonsOf(row).includes(filter.slice(7)):state(row)===filter);
   }).sort((a,b)=>a-b);
   const shown=docs.filter(d=>(d.name+' '+(d.employee||'')).toLowerCase().includes(search.toLowerCase())
     &&visiblePages(d).length>0);
@@ -231,6 +232,7 @@ function App() {
       <select value={filter} onChange={e=>{setFilter(e.target.value);setLocal(null)}}>
         <option value="all">Tutti</option><option value="review">Da revisionare</option>
         {['COMPLETE','PARTIAL','UNRECOGNIZED','NON_ATTENDANCE','EMPTY_VALID','AMBIGUOUS','EXTRACTION_ERROR','PARSER_ERROR','NOT_PROCESSED'].map(v=><option key={v}>{v}</option>)}
+        <optgroup label="Motivi diagnostici">{[...new Set(docs.flatMap(d=>Object.values(d.pages||{}).flatMap(reasonsOf)))].sort().map(reason=><option key={reason} value={'reason:'+reason}>{reasonLabel(reason)}</option>)}</optgroup>
       </select>
       <div className="documents">{shown.map(d=><button key={d.id} className={d.id===doc?'active':''} onClick={()=>selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.</small></button>)}</div>
       <label>Pagina</label><select disabled={!pageNumbers.length} value={page??''} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
@@ -253,7 +255,7 @@ function App() {
       </div>}</div>
     </section><aside className="right">
       <label>Livelli</label>{Object.entries(layers).map(([k,[name,color]])=>{
-        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates'].includes(k)?!data.trace_available:false);
+        const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates','ambiguities'].includes(k)?!data.trace_available:false);
         return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled({...enabled,[k]:e.target.checked})}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>
       })}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div>
       {data && <><hr/><label>Periodo della pagina</label>
@@ -275,8 +277,8 @@ function App() {
                 {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
           ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
         </div></details></>}
-      {data?.parser_provenance&&<><hr/><label>Versione estrazione pagina</label><b>{versionLabel(data.parser_provenance.status)}</b><small>Parser: {stats.parser_version||"—"} · {stats.parser_fingerprint?.slice(0,12)||"—"}</small><small>Run: {stats.parser_run_id||"—"}</small><small>{data.parser_provenance.run?.finished_at||""}</small><details><summary>Provenienza completa</summary><pre>{JSON.stringify(data.parser_provenance,null,2)}</pre></details></>}
-      <hr/><label>Diagnostica</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
+      {data?.parser_provenance&&<><hr/><label>Stato run del lotto</label><b>{versionLabel(data.parser_provenance.status)}</b><small>Parser: {stats.parser_version||"—"} · {stats.parser_fingerprint?.slice(0,12)||"—"}</small><small>Run: {stats.parser_run_id||"—"}</small><small>{data.parser_provenance.run?.finished_at||""}</small><details><summary>Provenienza completa</summary><pre>{JSON.stringify(data.parser_provenance,null,2)}</pre></details></>}
+      <hr/><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id} · {stats.quality_reasons||stats.decision_reason}</small>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Segnali incerti',stats.uncertain_signals],['Copertura righe',percent(stats.row_coverage)],['Copertura timbrature',percent(stats.punch_coverage)],['Supporto eventi',percent(stats.event_support)],['Copertura direzione',percent(stats.direction_coverage)],['Copertura data',percent(stats.date_coverage)]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
       {data&&<><label>Motivi della validazione</label>
         {(stats.quality_reasons||'').split(';').filter(Boolean).map(reason=><small key={reason}>{reasonLabel(reason)}</small>)}
@@ -288,6 +290,10 @@ function App() {
         </div></details>}
         {data.validation_available&&state(stats)==='PARTIAL'&&!data.validation_issues?.length&&!stats.quality_reasons&&<small>Validazione incompleta: consultare decisione e motivazione del parser.</small>}
       </>}
+      {data&&((data.ambiguities?.length||0)>0||Number(stats.uncertain_signals)>0)&&<details open><summary>Ambiguità orarie ({data.ambiguities?.length||0})</summary><div className="eventlist">
+        {(data.ambiguities||[]).map(item=><button key={item.id} className={isSelected(item)?'active':''} onClick={()=>{setEnabled(previous=>({...previous,ambiguities:true}));toggleSelection(item)}}><b>{item.label}</b><small>{reasonLabel(item.detail.reason)} · {stats.parser_id||'validatore'}</small><small>{item.detail.line_id||'Riga non disponibile'} · {item.origin==='source line fallback'?'Box della riga (non del segnale)':item.bbox?'Box del segnale':'Coordinate non disponibili'}</small>{item.detail.context&&<small style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.detail.context}</small>}</button>)}
+        {Number(stats.uncertain_signals)>(data.ambiguities?.length||0)&&<small>Alcune evidenze non sono salvate negli artefatti: rieseguire Extract Events.</small>}
+      </div></details>}
       {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}
       <hr/><label>Eventi estratti</label><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div>
       <hr/><label>Riferimenti selezionati · {selection.length}</label>

@@ -98,3 +98,28 @@ def test_validation_issues_with_and_without_coordinates(tmp_path):
     assert [issue["kind"] for issue in page["validation_issues"]] == ["unmatched_rows", "unsupported_events"]
     assert any(o["kind"] == "unmatched_rows" for o in page["overlays"])
     assert page["validation_issues"][1]["bbox"] is None
+
+
+def test_uncertain_signals_keep_identity_and_fallback_geometry(tmp_path):
+    base = tmp_path / "lot"
+    docs = base / "documents/docs"
+    docs.mkdir(parents=True)
+    (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
+        layout=dict(pages=[dict(page_no=1, width=100, height=100, lines=[
+            dict(line_id="l1", text="01 E 08:00", x0=1, y0=2, x1=40, y1=5)
+        ])]))), encoding="utf-8")
+    publish(base, "parsed", "08:00")
+    evidence = dict(page_ref="doc.json#p1", uncertain=[
+        dict(text="E08:00", line_id="l1", bbox=None, reason="incompatible_source_anchor"),
+        dict(text="U1?:00", line_id="l1", bbox=[10, 2, 20, 5]),
+        dict(text="E09:00", line_id="missing", bbox=None)])
+    (base / "events/page_evidence.jsonl").write_text(json.dumps(evidence)+"\n", encoding="utf-8")
+    page = server.Catalog(tmp_path).page("lot", "doc.json", 1)
+    first, second, third = page["ambiguities"]
+    assert first["bbox"] == [1, 2, 40, 5]
+    assert first["detail"]["bbox"] is None
+    assert first["origin"] == "source line fallback"
+    assert second["bbox"] == [10, 2, 20, 5]
+    assert third["bbox"] is None
+    assert [o for o in page["overlays"] if o["kind"] == "ambiguities"] == [first, second]
+    assert len({issue["id"] for issue in page["ambiguities"]}) == 3

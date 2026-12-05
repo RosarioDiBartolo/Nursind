@@ -238,11 +238,27 @@ class Catalog:
             add("row_dates", item.get("date") or item.get("text"),
                 item.get("bbox"), item, "printed row date evidence")
         unlocated_candidates = []
-        for item in trace.get("punches", []) + trace.get("uncertain", []):
+        for item in trace.get("punches", []):
             if item.get("status") != "matched":
                 if not item.get("bbox"):
                     unlocated_candidates.append(item)
                 add("candidates", item.get("text"), item.get("bbox"), item, "independent evidence")
+        ambiguities = []
+        for i, item in enumerate(trace.get("uncertain", [])):
+            detail = dict(item)
+            coords = item.get("bbox")
+            if coords and len(coords) == 4 and coords[2] > coords[0] and coords[3] > coords[1]:
+                origin = "signal coordinates"
+            else:
+                coords = box(by_line.get(item.get("line_id"), {}))
+                origin = "source line fallback" if coords else "coordinates unavailable"
+            detail["display_geometry"] = origin
+            label = item.get("text") or item.get("time") or "Segnale orario incerto"
+            issue = dict(id=f"ambiguity:{i}", kind="ambiguities", label=label,
+                         bbox=coords, detail=detail, origin=origin)
+            ambiguities.append(issue)
+            if coords:
+                overlays.append(issue)
         validation = trace.get("validation")
         validation_issues = []
         for i, item in enumerate((validation or {}).get("issues", [])):
@@ -263,7 +279,7 @@ class Catalog:
                      detail=detail, origin=origin))
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
                     validation_metrics=(validation or {}).get("metrics"),
-                    validation_issues=validation_issues,
+                    validation_issues=validation_issues, ambiguities=ambiguities,
                     validation_available=validation is not None,
                     parser_provenance=provenance,
                     row_dates=trace.get("row_dates"), page_date=period,
