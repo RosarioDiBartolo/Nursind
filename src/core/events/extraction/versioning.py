@@ -33,6 +33,20 @@ def new_run(config):
             "started_at": utc_now(), "status": "running"}
 
 
+def parser_run_descriptor(run):
+    return {key: run[key] for key in ("run_id", "parser_version", "code_fingerprint",
+            "calendar_year", "parser_fingerprint", "config", "engines", "status") if key in run}
+
+
+def page_parser_run(manifest, page_ref):
+    if not manifest:
+        return None
+    origin = manifest.get("page_parser_runs", {}).get(page_ref)
+    if origin is not None:
+        return manifest.get("retained_parser_runs", {}).get(origin)
+    return parser_run_descriptor(manifest)
+
+
 def version_status(manifest, current, *, has_output):
     if not manifest:
         return "legacy" if has_output else "not_processed"
@@ -40,6 +54,8 @@ def version_status(manifest, current, *, has_output):
             or manifest.get("parser_version") != current["parser_version"]
             or manifest.get("calendar_year") != current["calendar_year"]):
         return "obsolete"
+    if manifest.get("mixed_parser_versions"):
+        return "mixed"
     return "current" if manifest.get("status") == "complete" else "incomplete"
 
 

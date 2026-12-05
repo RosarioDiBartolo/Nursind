@@ -40,7 +40,7 @@ def test_event_only_dry_run_and_continues_missing_lots(tmp_path, monkeypatch):
         {"folder": "B", "config": "B.json", "artifacts": "B"},
     ]}))
     def load(path):
-        return SimpleNamespace(paths=SimpleNamespace(pipeline_root=tmp_path / path.stem))
+        return SimpleNamespace(paths=SimpleNamespace(pipeline_root=tmp_path / path.stem), step=lambda _: {})
     monkeypatch.setattr(block_events, "load_pipeline_config", load)
     def plan(config, *args, **kwargs):
         if config.paths.pipeline_root.name == "A":

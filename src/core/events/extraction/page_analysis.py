@@ -328,6 +328,7 @@ def parse_document_pages(
     source_path: Path,
     max_unmatched_examples_per_file: int,
     checkpoint_dir: Path | None = None,
+    retained_pages: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -363,6 +364,10 @@ def parse_document_pages(
         rows_by_page=rows_by_page,
     )
 
+    retained_pages = retained_pages or {}
+    if not set(retained_pages).issubset(page_numbers) or set(retained_pages).intersection(extraction_errors):
+        raise ValueError("Retained pages no longer match the source document")
+
     rows_without_events_examples: list[str] = []
     rows_considered_total = 0
     rows_with_events_total = 0
@@ -377,7 +382,9 @@ def parse_document_pages(
         counters_before = (rows_considered_total, rows_with_events_total, rows_without_events_total,
                            events_extracted_total, events_dropped_missing_year_month_total,
                            pages_relevant_total, pages_skipped_non_event_total, pages_error_total)
-        cached = checkpoint.load(page_no)
+        cached = retained_pages.get(page_no)
+        if cached is None:
+            cached = checkpoint.load(page_no)
         if cached is not None:
             event_rows.extend(cached['events'])
             page_rows.append(cached['page'])
@@ -689,6 +696,8 @@ def parse_document_pages(
             page.update(decision="error_extraction",
                         decision_reason=extraction_errors[page["page_no"]],
                         parse_error=extraction_errors[page["page_no"]])
+    result['pages_retained'] = len(retained_pages)
+    result['pages_reparsed'] = len(page_numbers) - len(retained_pages) - checkpoint.reused
     result['pages_checkpoint_reused'] = checkpoint.reused
     result['parser_checkpoints_reused'] = checkpoint.parser_reused
     result["extraction_completeness"] = "partial" if extraction_errors else "complete"

@@ -126,3 +126,12 @@ motore documenti. `supervisor_checks` contiene i controlli di qualità; il CLI
 resta sottile. Vedere [supervisione](pipeline_supervision.md).
 I movimenti non risolti sono segnalati da page_analysis come errori pagina,
 riusando la diagnostica e gli issue del servizio di estrazione eventi.
+
+## Riesecuzione selettiva di Extract Events
+
+`core.events.extraction.selective_pages` riusa gli identificatori di documento,
+le colonne e la pubblicazione atomica esistenti. La selezione è basata sulla
+qualità della pagina pubblicata e sull'identità del documento; le evidenze
+JSONL sono lette tramite offset. `versioning.page_parser_run` conserva la
+provenienza originale delle pagine non rielaborate, senza promuovere
+checkpoint vecchi alla versione corrente.

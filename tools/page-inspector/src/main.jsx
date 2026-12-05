@@ -30,7 +30,7 @@ const reasonLabels = {unmatched_daily_rows:'Righe giornaliere non riconosciute',
 const reasonLabel = reason => reasonLabels[reason] || ({incompatible_source_anchor:'Segnale testuale senza ancoraggio compatibile alle parole',unrecognized_punch_lexeme:'Token orario non riconosciuto'})[reason] || reason;
 const reasonsOf = row => (row.quality_reasons||'').split(';').map(s=>s.trim()).filter(Boolean);
 const percent = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : (Number(value)*100).toFixed(1)+'%';
-const versionLabel = s => ({current:'Aggiornato (codice)',obsolete:'Obsoleto',incomplete:'Incompleto',legacy:'Legacy',not_processed:'Non elaborato',publishing:'Pubblicazione in corso'})[s] || 'Non disponibile';
+const versionLabel = s => ({mixed:'Versioni miste',current:'Aggiornato (codice)',obsolete:'Obsoleto',incomplete:'Incompleto',legacy:'Legacy',not_processed:'Non elaborato',publishing:'Pubblicazione in corso'})[s] || 'Non disponibile';
 function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
   const d=overlay.detail||{};
   const lineId=d.source_line_id ?? d.line_id ?? null;
@@ -202,10 +202,10 @@ function App() {
     return ()=>{active=false;task?.cancel()};
   },[pdf,page,data?.width,data?.height,!!data]);
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
-  const provenance=versions[lot]||data?.parser_provenance;
+  const provenance=versions[lot]?.status==='publishing'?versions[lot]:data?.parser_provenance||versions[lot];
   const running=provenance?.current, extracted=provenance?.run;
   const comparable=!!(running?.code_fingerprint&&extracted?.code_fingerprint&&running?.parser_version&&extracted?.parser_version&&running?.calendar_year!=null&&extracted?.calendar_year!=null);
-  const compatibility=provenance?.status==='publishing'?'publishing':!extracted?provenance?.status:!comparable?'legacy':running.code_fingerprint===extracted.code_fingerprint&&running.parser_version===extracted.parser_version&&running.calendar_year===extracted.calendar_year?'current':'obsolete';
+  const compatibility=provenance?.status==='publishing'?'publishing':provenance?.status==='mixed'?'mixed':!extracted?provenance?.status:!comparable?'legacy':running.code_fingerprint===extracted.code_fingerprint&&running.parser_version===extracted.parser_version&&running.calendar_year===extracted.calendar_year?'current':'obsolete';
   const shortVersion=p=>p?((p.parser_version||'—')+' · '+(p.code_fingerprint?.slice(0,12)||'—')):'—';
   const basicLayers=['events','candidates','ambiguities','unmatched_rows','unsupported_events','page_date','row_dates'];
   const renderLayer=([k,[name,color]])=>{

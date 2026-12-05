@@ -16,15 +16,19 @@ def main():
     parser.add_argument('--events-only', action='store_true', help='Run only version-aware Extract Events')
     parser.add_argument('--force', action='store_true', help='Republish all selected event lots; reuse compatible checkpoints')
     parser.add_argument('--retry-incomplete', action='store_true', help='Revisit incomplete event publications')
+    parser.add_argument('--only-incomplete-pages', action='store_true', help='Reparse only non-complete pages; preserve unchanged complete pages and provenance')
     parser.add_argument("--defer-gaps", action="store_true", help="Collect parsing gaps and continue independent lots")
     parser.add_argument("--through", choices=STAGES, default=STAGES[-1])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-    if args.events_only:
+    if args.only_incomplete_pages and args.force:
+        parser.error('--only-incomplete-pages and --force are mutually exclusive')
+    if args.events_only or args.only_incomplete_pages:
         from core.pipeline.block_events import run_block_events
         result = run_block_events(args.block, only=args.only, start_from=args.start_from,
                                   dry_run=args.dry_run, force=args.force,
-                                  retry_incomplete=args.retry_incomplete)
+                                  retry_incomplete=args.retry_incomplete,
+                                  only_incomplete_pages=args.only_incomplete_pages)
         logging.info('Events summary: %s', result['summary'])
         return 130 if result['status'] == 'interrupted' else 2 if result['status'] == 'failed' else 0
     if args.force or args.retry_incomplete:

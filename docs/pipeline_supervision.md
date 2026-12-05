@@ -60,3 +60,34 @@ sotto Supervisione/esperimenti-archiviati e non fanno parte del codice attivo.
 ## Solo Extract Events
 
 `--events-only` riusa gli artefatti di Extract Documents e non avvia scan, OCR o fasi successive. `--retry-incomplete` riguarda i lotti con una pubblicazione incompleta; `--force` ripubblica tutti i lotti selezionati riusando checkpoint compatibili.
+
+## Solo pagine non complete
+
+```powershell
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --only-incomplete-pages --dry-run
+python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --only-incomplete-pages
+```
+
+La selezione avviene **per pagina**, non per documento. `COMPLETE`,
+`EMPTY_VALID` e `NON_ATTENDANCE`, senza revisione o errore, vengono conservate
+quando l'input è identico; tutte le altre pagine e quelle nuove vengono
+elaborate. Per input modificati, l'identità del documento intero è usata
+perché la data può dipendere dalle altre pagine del documento. Le pubblicazioni
+legacy senza hash per documento devono avere la stessa impronta complessiva
+degli input; altrimenti serve una nuova elaborazione completa.
+
+Le pagine conservate provengono dai CSV e dal JSONL pubblicati, non richiedono
+i vecchi checkpoint. Il manifest mantiene `page_parser_runs` e
+`retained_parser_runs`, cosicché l'Inspector mostri la versione effettiva
+della pagina. Un lotto con versioni miste non è globalmente aggiornato.
+Una successiva esecuzione normale uniforma la versione. L'opzione non è
+compatibile con `--force`. In alternativa si può impostare
+`steps.extract_events.only_incomplete_pages: true` nella configurazione;
+togliere l'opzione per un run completo.
+
+Il piano mostra i conteggi delle pagine da conservare/riprovare quando gli
+input sono identici alla baseline. Il rapporto finale distingue
+`pages_retained`, `pages_reparsed` e `pages_checkpoint_reused`.
+Una pubblicazione incoerente/mancante è rifiutata, senza sovrascrivere
+gli output esistenti. I retry usano checkpoint separati per la generazione
+di partenza e riprendono solo il lavoro interrotto.

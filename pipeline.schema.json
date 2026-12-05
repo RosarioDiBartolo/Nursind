@@ -228,6 +228,11 @@
         "extract_events": {
           "type": "object",
           "properties": {
+            "only_incomplete_pages": {
+              "type": "boolean",
+              "default": false,
+              "description": "Retain previously complete unchanged pages and reparse only incomplete or changed pages."
+            },
             "max_pattern_examples": {
               "type": "integer",
               "default": 12,

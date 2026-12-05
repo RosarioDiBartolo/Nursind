@@ -85,6 +85,7 @@ def run_extract_events_step(config: PipelineConfig, verbose: bool) -> None:
             input_dir=str(paths.documents_dir),
             output_dir=str(paths.events_dir),
             report_json=str(paths.events_report),
+            only_incomplete_pages=bool(settings.get("only_incomplete_pages", False)),
             max_pattern_examples=int(settings.get("max_pattern_examples", 12)),
             max_unmatched_examples_per_file=int(
                 settings.get("max_unmatched_examples_per_file", 5)

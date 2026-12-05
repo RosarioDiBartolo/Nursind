@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status
+from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
 
 class PublicationChanged(RuntimeError):
     """The lot is being published; keep the last consistent view."""
@@ -173,6 +173,10 @@ class Catalog:
         provenance = self.parser_version(lot)
         if diagnostic.get("quality_state") == "NOT_PROCESSED":
             provenance = {**provenance, "status": "not_processed", "run": None}
+        elif provenance["run"]:
+            original = page_parser_run(provenance["run"], diagnostic.get("page_ref"))
+            provenance = {**provenance, "run": original,
+                          "status": version_status(original, provenance["current"], has_output=True)}
         run = provenance["run"] or {}
         diagnostic.update(parser_version=run.get("parser_version"),
                           parser_fingerprint=run.get("parser_fingerprint"),

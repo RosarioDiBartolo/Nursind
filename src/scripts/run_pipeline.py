@@ -1,6 +1,7 @@
  
 
 import argparse
+from dataclasses import replace
 import logging
 import sys
 
@@ -10,7 +11,7 @@ bootstrap()
 
 from core.config import load_pipeline_config
 from core.drive.logging_utils import setup_logging
-from core.pipeline.runner import STEP_ORDER, run_pipeline_steps
+from core.pipeline.runner import STEP_ORDER, run_pipeline_steps, select_pipeline_steps
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,6 +25,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip", action="append", default=[], help="Step name or comma list to skip")
     parser.add_argument("--config", default="pipeline.json", help="Pipeline JSON configuration")
     parser.add_argument("--verbose", "-v", action="store_true")
+    parser.add_argument("--only-incomplete-pages", action="store_true", help="Selective Extract Events on unchanged inputs")
     parser.epilog = "Canonical order: " + ", ".join(STEP_ORDER) + ". Block step: crea_consegna --blocco PATH"
     return parser.parse_args()
 
@@ -41,8 +43,14 @@ def main() -> int:
         selected.append(args.steps_csv)
 
     try:
+        config = load_pipeline_config(args.config)
+        if args.only_incomplete_pages:
+            if select_pipeline_steps(steps=selected, start=args.start, end=args.end, skip=args.skip) != ["extract_events"]:
+                raise ValueError("--only-incomplete-pages requires Extract Events as the only step")
+            config = replace(config, steps={**config.steps, "extract_events": {
+                **config.step("extract_events"), "only_incomplete_pages": True}})
         ran = run_pipeline_steps(
-            load_pipeline_config(args.config),
+            config,
             steps=selected,
             start=args.start,
             end=args.end,

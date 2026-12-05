@@ -33,6 +33,7 @@ from .source_context import (
 from .writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from .stream_outputs import EventOutputWriter
 from .page_checkpoint import _version
+from .selective_pages import PreviousPublication, input_identities
 from .versioning import new_run, current_parser, utc_now, parser_config, document_fingerprint
 from core.pipeline.fingerprints import fingerprint
 from core.drive.io_json import write_json
@@ -47,6 +48,7 @@ def _process_one_document(
     input_dir: str | None,
     max_unmatched_examples_per_file: int,
     checkpoint_dir: Path | None = None,
+    previous_publication: PreviousPublication | None = None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -74,13 +76,17 @@ def _process_one_document(
     )
     input_fingerprint = document_fingerprint(row, payload, input_dir)
     try:
+        retained, origins = ({}, {}) if previous_publication is None else (
+            previous_publication.for_document(source_context["source_doc_json"], input_fingerprint))
         parsed = parse_document_pages(
             document=payload,
             source_context=source_context,
             source_path=source_path,
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
             checkpoint_dir=checkpoint_dir,
+            retained_pages=retained,
         )
+        parsed[0]["_retained_page_runs"] = origins
         parsed[0]["_input_fingerprint"] = input_fingerprint
         return parsed
     except Exception as exc:
@@ -101,6 +107,8 @@ def _process_many_text_rows(
     manifest_glob: str = DEFAULT_MANIFEST_GLOB,
     max_pattern_examples: int = DEFAULT_MAX_PATTERN_EXAMPLES,
     max_unmatched_examples_per_file: int = DEFAULT_MAX_UNMATCHED_EXAMPLES_PER_FILE,
+    only_incomplete_pages: bool = False,
+    baseline_report_path: str | None = None,
 ) -> dict[str, Any]:
     del max_pattern_examples
     output_dir = output_dir or default_output_dir()
@@ -112,6 +120,9 @@ def _process_many_text_rows(
     history = Path(output_dir) / ".runs" / (run["run_id"] + ".json")
     write_json(str(history), run)
     input_fingerprints = []
+    document_fingerprints = {}
+    page_parser_runs = {}
+    retained_parser_runs = {}
 
     stats: dict[str, Any] = {
         "files_total": len(documents),
@@ -138,15 +149,37 @@ def _process_many_text_rows(
     low_coverage_pages = 0
 
     with writer:
+        previous = None
+        expected_identities = None
+        checkpoint_root = Path(output_dir) / ".page_checkpoints"
+        if only_incomplete_pages:
+            aggregate, expected_identities = input_identities(documents, input_dir)
+            previous = PreviousPublication.load(writer.paths, aggregate, expected_identities, baseline_report_path)
+            # Same baseline and parser resume interrupted work; a new publication
+            # opens a new retry namespace even when the parser has not changed.
+            checkpoint_root = checkpoint_root / "selective" / (
+                previous.manifest["run_id"] if previous is not None else "initial")
         for index, row in enumerate(documents, start=1):
             result, event_rows, page_rows, missing_pages, low_cov_pages = _process_one_document(
                 row,
                 input_dir=input_dir,
                 max_unmatched_examples_per_file=max_unmatched_examples_per_file,
-                checkpoint_dir=Path(output_dir) / '.page_checkpoints',
+                checkpoint_dir=checkpoint_root,
+                previous_publication=previous,
             )
 
-            input_fingerprints.append(result.pop("_input_fingerprint"))
+            digest = result.pop("_input_fingerprint")
+            doc_ref = result["source_doc_json"]
+            if only_incomplete_pages and (result["status"] != "ok" or expected_identities.get(doc_ref) != digest):
+                raise RuntimeError(f"Selective publication cancelled for {doc_ref}: "
+                                   f"{result.get('error') or 'input changed during extraction'}")
+            input_fingerprints.append(digest)
+            document_fingerprints[doc_ref] = digest
+            origins = result.pop("_retained_page_runs", {})
+            page_parser_runs.update(origins)
+            if previous is not None:
+                for run_id in set(origins.values()):
+                    retained_parser_runs[run_id] = previous.runs[run_id]
             items.append(
                 {
                     key: value
@@ -222,6 +255,8 @@ def _process_many_text_rows(
         stats['non_attendance_pages'] = writer.non_attendance_count
         stats['quality_states'] = dict(writer.quality_states)
         stats['parser_disagreement_pages'] = writer.disagreement_count
+        stats['pages_retained'] = sum(int(item.get('pages_retained') or 0) for item in items)
+        stats['pages_reparsed'] = sum(int(item.get('pages_reparsed') or 0) for item in items)
         stats['pages_checkpoint_reused'] = sum(int(item.get('pages_checkpoint_reused') or 0) for item in items)
         stats['parser_checkpoints_reused'] = sum(int(item.get('parser_checkpoints_reused') or 0) for item in items)
         current = current_parser()
@@ -229,7 +264,11 @@ def _process_many_text_rows(
             raise RuntimeError("Parser changed during extraction; publication cancelled")
         run.update(status="incomplete" if stats["files_error"] or stats["pages_error"] else "complete",
                    finished_at=utc_now(), input_fingerprint=fingerprint(input_fingerprints),
-                   stats=stats)
+                   stats=stats, document_fingerprints=document_fingerprints,
+                   only_incomplete_pages=only_incomplete_pages,
+                   page_parser_runs=page_parser_runs, retained_parser_runs=retained_parser_runs,
+                   mixed_parser_versions=any(old["parser_fingerprint"] != run["parser_fingerprint"]
+                                             for old in retained_parser_runs.values()))
         writer.set_manifest(run)
 
     write_json(str(history), run)
@@ -310,6 +349,7 @@ def extract_events_from_documents_dir(
     manifest_glob: str = DEFAULT_MANIFEST_GLOB,
     max_pattern_examples: int = DEFAULT_MAX_PATTERN_EXAMPLES,
     max_unmatched_examples_per_file: int = DEFAULT_MAX_UNMATCHED_EXAMPLES_PER_FILE,
+    only_incomplete_pages: bool = False,
 ) -> dict[str, Any]:
     del max_pattern_examples
     input_dir = input_dir or default_input_dir()
@@ -331,6 +371,8 @@ def extract_events_from_documents_dir(
         input_dir=input_dir,
         manifest_glob=manifest_glob,
         max_unmatched_examples_per_file=max_unmatched_examples_per_file,
+        only_incomplete_pages=only_incomplete_pages,
+        baseline_report_path=report_json,
     )
     report["outputs"]["report_json"] = str(Path(report_json).resolve())
     write_json_report(report_json, compact_stage_report(report))
@@ -347,6 +389,7 @@ def run_from_options(options: ExtractEventsFromTextOptions) -> dict[str, Any]:
         manifest_glob=options.manifest_glob,
         max_pattern_examples=options.max_pattern_examples,
         max_unmatched_examples_per_file=options.max_unmatched_examples_per_file,
+        only_incomplete_pages=options.only_incomplete_pages,
     )
 
 

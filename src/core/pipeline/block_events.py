@@ -10,6 +10,7 @@ from core.config import load_pipeline_config
 from core.drive.io_json import load_json, write_json
 from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_extraction_rows
 from core.events.extraction.source_context import load_manifest_document
+from core.events.extraction.selective_pages import count_complete_pages
 from core.events.extraction.versioning import (
     MANIFEST_NAME, current_parser, document_fingerprint, parser_config, utc_now,
 )
@@ -32,7 +33,7 @@ def input_fingerprint(config):
         row, load_manifest_document(row, input_dir=str(root)), str(root)) for row in rows])
 
 
-def lot_plan(config, current, *, force=False, retry_incomplete=False):
+def lot_plan(config, current, *, force=False, retry_incomplete=False, only_incomplete_pages=False):
     root = config.paths.events_dir
     if not find_text_extraction_csvs(config.paths.documents_dir):
         raise FileNotFoundError(f"No document manifests in {config.paths.documents_dir}")
@@ -46,6 +47,19 @@ def lot_plan(config, current, *, force=False, retry_incomplete=False):
         if report.get("inputs", {}).get("parser_run", {}).get("run_id") != manifest["run_id"]:
             return "inconsistent_report", manifest
         settings = parser_config(config.step("extract_events").get("max_unmatched_examples_per_file", 5))
+        if only_incomplete_pages:
+            if manifest.get("status") not in {"complete", "incomplete"}:
+                return "interrupted", manifest
+            if manifest.get("input_fingerprint") != input_fingerprint(config):
+                return "inputs_changed", manifest
+            total, complete = count_complete_pages(root / "pages.csv")
+            if total != manifest.get("stats", {}).get("pages_total"):
+                return "invalid_artifacts", manifest
+            if total == complete and not manifest.get("stats", {}).get("files_error"):
+                return "no_incomplete_pages", manifest
+            return "incomplete_pages", manifest
+        if manifest.get("mixed_parser_versions"):
+            return "mixed_parser_versions", manifest
         if manifest.get("parser_fingerprint") != fingerprint([current, settings]):
             return "parser_or_config_changed", manifest
         if force:
@@ -73,14 +87,15 @@ def summarize(result):
         stats = lot.get("stats", {})
         quality.update(stats.get("quality_states", {}))
         for key in ("files_total", "files_error", "pages_total", "pages_error",
-                    "events_extracted", "review_pages", "parser_disagreement_pages"):
+                    "events_extracted", "review_pages", "parser_disagreement_pages",
+                    "pages_retained", "pages_reparsed", "pages_checkpoint_reused"):
             totals[key] += stats.get(key, 0)
     result["summary"] = {"lots": dict(states), "totals": dict(totals), "quality_states": dict(quality)}
     return result
 
 
 def run_block_events(block, *, only=(), start_from=None, dry_run=False,
-                     force=False, retry_incomplete=False):
+                     force=False, retry_incomplete=False, only_incomplete_pages=False):
     block = Path(block).resolve()
     runs = select_lots(block, only=only, start_from=start_from)
     work = block / "Supervisione"
@@ -97,11 +112,22 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
                 config = load_pipeline_config(block / run["config"])
                 if config.paths.pipeline_root != (block / run["artifacts"]).resolve():
                     raise ValueError("Config output differs from indexed lot")
+                selective = only_incomplete_pages or config.step("extract_events").get("only_incomplete_pages", False)
+                if selective and force:
+                    raise ValueError("--force conflicts with --only-incomplete-pages")
                 reason, manifest = lot_plan(config, current, force=force,
-                                            retry_incomplete=retry_incomplete)
+                                            retry_incomplete=retry_incomplete,
+                                            only_incomplete_pages=selective)
+                item["only_incomplete_pages"] = bool(selective)
+                if selective and reason in {"incomplete_pages", "no_incomplete_pages"}:
+                    total, complete = count_complete_pages(config.paths.pages_csv)
+                    item["planned_pages"] = {"total": total, "retain": complete,
+                                             "reprocess": total - complete}
                 item["reason"] = reason
                 log.info("%s/%s | %s | %s", index, len(runs), run["folder"], reason)
-                if dry_run or reason == "up_to_date":
+                if reason == "no_incomplete_pages":
+                    item["status"] = "skipped_complete"
+                elif dry_run or reason == "up_to_date":
                     item["status"] = ("planned" if reason != "up_to_date" else
                                       "up_to_date_with_gaps" if manifest.get("status") == "incomplete"
                                       else "up_to_date")
@@ -122,7 +148,8 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
                     with log_path.open("w", encoding="utf-8") as stream:
                         proc = subprocess.run(
                             [sys.executable, "-u", str(config.repository_root / "src/scripts/run_pipeline.py"),
-                             "extract_events", "--config", str(config.config_path)],
+                             "extract_events", "--config", str(config.config_path)]
+                            + (["--only-incomplete-pages"] if selective else []),
                             cwd=config.repository_root, stdout=stream, stderr=subprocess.STDOUT)
                     if proc.returncode:
                         raise RuntimeError(f"extract_events exit={proc.returncode}; see {log_path}")
@@ -144,9 +171,12 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
                                       else "completed_with_gaps")
                     if manifest.get("stats", {}).get("files_error"):
                         item["status"] = "failed"
+                    elif manifest.get("stats", {}).get("review_pages"):
+                        item["status"] = "completed_with_gaps"
                 item.update(run_id=manifest.get("run_id"),
                             parser_fingerprint=manifest.get("parser_fingerprint"),
-                            stats=manifest.get("stats", {}))
+                            stats=manifest.get("stats", {}),
+                            mixed_parser_versions=bool(manifest.get("mixed_parser_versions")))
             except KeyboardInterrupt:
                 item["status"] = "interrupted"
                 result["status"] = "interrupted"

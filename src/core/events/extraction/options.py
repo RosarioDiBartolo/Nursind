@@ -22,6 +22,7 @@ class ExtractEventsFromTextOptions:
     max_pattern_examples: int = DEFAULT_MAX_PATTERN_EXAMPLES
     max_unmatched_examples_per_file: int = DEFAULT_MAX_UNMATCHED_EXAMPLES_PER_FILE
     verbose: bool = False
+    only_incomplete_pages: bool = False
 
 
 def default_output_dir() -> str:
