@@ -15,9 +15,17 @@ _STOP = re.compile(r"\b(?:totali?|riepilogo|saldo|intestazione|elaborazione|stam
 
 def summary_line(text):
     return bool(re.match(
-        r"^\s*(?:riepilog\w*|totali?\b|debito\s+mensile\b|saldo\s+complessivo\b|"
+        r"^\s*(?:riepilog\w*|totali?\b|debito\s+mensile\b|"
+        r"saldo\s+(?:complessivo|mese|al\s+mese|anno)\b|"
+        r"scost(?:amenti|\.)\s+(?:negativ\w*|positiv\w*)|"
         r"ind(?:ennit\w*|\.)\s+(?:festiv\w*|notturn\w*)|"
-        r"festivit[aà]\s+intere\b|ore\s+anno\s+(?:prec\w*|corr\w*))", text, re.I))
+        r"festivit[aà]\s+intere\b|ore\s+anno\s+(?:prec\w*|corr\w*)|"
+        r"[A-Z]{2,6}\d{2,5}[A-Z]?\s+(?:ferie|festivit\w*)\b)", text, re.I))
+
+
+def daily_table_header(text):
+    return bool(re.search(r"\b(?:giorn[oi]|gg|data)\b", text, re.I) and re.search(
+        r"\b(?:timbratur\w*|transiti|ent\w*|usc\w*|turno)\b", text, re.I))
 
 
 def probable_daily_prefix(text):
@@ -35,15 +43,14 @@ def summary_regions(lines):
     active = False
     for line in lines:
         text = _spatial_text(line)
-        if probable_daily_prefix(line.text) or probable_daily_prefix(text):
-            active = False
-            continue
-        if re.search(r"\b(?:giorn[oi]|gg|data)\b", text, re.I) and re.search(
-                r"\b(?:timbratur\w*|transiti|ent\w*|usc\w*|turno)\b", text, re.I):
-            active = False
-            continue
         if summary_line(line.text) or summary_line(text):
             active = True
+        elif probable_daily_prefix(line.text) or probable_daily_prefix(text):
+            active = False
+            continue
+        elif daily_table_header(text):
+            active = False
+            continue
         if active:
             result.add(id(line))
     return result
@@ -199,6 +206,62 @@ def printed_day(match, bounds):
     return dates[0] if len(dates) == 1 else None
 
 
+# An explicit continuation can contain either a compact or separated clock,
+# including multiple attached accessories. Match the entire line, not merely
+# the presence of a clock somewhere in an accounting/summary row.
+_WRAP_TOKEN = r"[EU]\s*(?:(?:[01]?\d|2[0-3])[:.,]?[0-5]\d|24[:.,]?00)(?:\[\d*\]|-[A-Za-z0-9]+|[A-Za-z])*"
+_WRAP_LINE = re.compile(rf"^\s*{_WRAP_TOKEN}(?:\s+{_WRAP_TOKEN})*\s*$", re.I)
+
+
+def _explicit_positions(line):
+    positions = []
+    for word in line.words:
+        if re.match(r"^[EU](?=\d|\s*$)", str(word.get("text", "")), re.I):
+            try:
+                positions.append(float(word["x0"]))
+            except (KeyError, TypeError, ValueError):
+                return []
+    return positions
+
+
+def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
+    """Prove a complete continuation run between consecutive printed dates.
+
+    Compare every physical line with the neighbouring punch columns and local
+    line height. Never cross an unresolved date, section boundary or missing
+    printed day. Return physical indices so source anchors remain unchanged.
+    """
+    accepted = set()
+    ordered = sorted(anchors)
+    for left, right in zip(ordered, ordered[1:]):
+        if right <= left + 1 or anchors[right][0] != anchors[left][0] + 1:
+            continue
+        indices = range(left, right + 1)
+        if any(i in blocked or not boxes[i] for i in indices):
+            continue
+        before, after = boxes[left], boxes[right]
+        height = min(boxes[i][3] - boxes[i][1] for i in indices)
+        if height <= 0 or abs(before[0] - after[0]) > height:
+            continue
+        if any(not (0 < boxes[i + 1][1] - boxes[i][1] <= 2.5 * height)
+               or boxes[i][3] > boxes[i + 1][1] + .2 * height
+               for i in range(left, right)):
+            continue
+        columns = _explicit_positions(lines[left]) + _explicit_positions(lines[right])
+        if not columns:
+            continue
+        for i in range(left + 1, right):
+            text = _spatial_text(lines[i])
+            positions = _explicit_positions(lines[i])
+            if (not _WRAP_LINE.fullmatch(text) or not positions
+                    or boxes[i][0] <= max(before[0], after[0])
+                    or any(min(abs(x - column) for column in columns) > height for x in positions)):
+                break
+        else:
+            accepted.update(range(left + 1, right))
+    return accepted
+
+
 def daily_rows(lines):
     """Associate printed day evidence with physical lines, preserving their source anchors."""
     lines = list(lines)
@@ -272,12 +335,23 @@ def daily_rows(lines):
             else:
                 blocked.add(i)
             continue
+        spatial_text = _spatial_text(line)
         header = daily_header(line.text,period)
-        spatial = daily_header(_spatial_text(line),period)
+        spatial = daily_header(spatial_text,period)
         if header and spatial and header!=spatial:
+            blocked.add(i)
             continue
         if header or spatial:
-            anchors[i] = header or spatial
+            candidate = header or spatial
+            if all(period):
+                try:
+                    date(*period, candidate[0])
+                except ValueError:
+                    blocked.add(i)
+                    continue
+            anchors[i] = candidate
+        elif daily_table_header(spatial_text):
+            blocked.add(i)
     for i,header in _day_column_anchors(lines,boxes,period).items():
         if i not in blocked:
             anchors.setdefault(i,header)
@@ -351,14 +425,8 @@ def daily_rows(lines):
             if d2==d1+1 and y2>y1]
     pitch = median(gaps) if gaps else None
     next_day = {a: anchors[b][0] for a, b in zip(sorted(anchors), sorted(anchors)[1:])}
-    # Keep the next physical day anchor available for wrapped punch-only
-    # lines, including multiple consecutive continuation lines.
-    following = {}
-    next_index = None
-    for i in range(len(lines) - 1, -1, -1):
-        following[i] = next_index
-        if i in anchors:
-            next_index = i
+    # Prove complete runs before assigning any physical continuation.
+    wrapped = _wrapped_explicit_lines(lines, boxes, anchors, blocked)
     previous = None
     last_box = None
     date_right = None
@@ -383,7 +451,9 @@ def daily_rows(lines):
                         pass
             yield line,*header,previous_date
             continue
-        if i in blocked or not previous or not line.text.strip() or _STOP.search(line.text):
+        if (i in blocked or not previous or not line.text.strip()
+                or _STOP.search(line.text) or probable_daily_prefix(line.text)
+                or probable_daily_prefix(_spatial_text(line))):
             previous = last_box = date_right = None
             continue
         delimited = bool(re.match(r"^\s*[!|]\s*(?:[!|]|1\s)",line.text))
@@ -405,41 +475,18 @@ def daily_rows(lines):
             geometric = box[0]>date_right and 0<gap<=limit
         clocks = _CLOCK.findall(line.text.replace("_",""))
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",line.text,re.I))
-        # A compact punch-only line can start at the first punch cell,
-        # even when date_right accidentally includes that cell (glued day
-        # header, weekday-first layout or split date). Consecutive printed
-        # days on both sides prove that this is not a missing calendar row.
-        compact_token = r"[EU](?:(?:[01]?\d|2[0-3])[0-5]\d|2400)(?:-[A-Za-z0-9]+|\[\d*\]|[A-Za-z])?"
-        compact_only = bool(re.fullmatch(
-            rf"\s*{compact_token}(?:\s+{compact_token})*\s*", line.text, re.I))
-        wrapped_explicit = False
-        next_index = following[i]
-        if (compact_only and box and last_box and next_index is not None
-                and anchors[next_index][0] == previous[0] + 1
-                and boxes[next_index] and boxes[anchor_index]):
-            before, after = boxes[anchor_index], boxes[next_index]
-            height = min(before[3] - before[1], box[3] - box[1],
-                         after[3] - after[1])
-            # Compare with printed punch positions, not the width of the
-            # date cell. No new direction or calendar date is inferred.
-            punch_x = [float(w["x0"]) for j in (anchor_index, next_index)
-                       for w in lines[j].words
-                       if re.match(r"^[EU](?=\d|\s*$)", str(w.get("text", "")), re.I)]
-            wrapped_explicit = (
-                height > 0 and 0 < box[1] - last_box[1] <= 2.5 * height
-                and 0 < after[1] - box[1] <= 2.5 * height
-                and box[3] <= after[1] + .2 * height
-                and abs(before[0] - after[0]) <= height
-                and bool(punch_x) and min(abs(box[0] - x) for x in punch_x) <= height
-            )
+        # Explicit-only lines must satisfy the complete run proof. A clock-
+        # shaped accounting total after the final day is not a new daily row.
+        explicit_only = bool(_WRAP_LINE.fullmatch(_spatial_text(line)))
+        bracketed_day = next_day.get(anchor_index) == previous[0] + 1
         next_anchor = anchors.get(i + 1)
         bracketed_delimiter = (delimited and i == anchor_index + 1
                                and next_anchor and next_anchor[0] == previous[0] + 1
                                and box and last_box and 0 < box[1] - last_box[1]
                                and box[1] < boxes[i + 1][1]) if i + 1 < len(boxes) and boxes[i + 1] else False
         if ((delimited and (geometric or bracketed_delimiter) and (clocks or explicit))
-                or (geometric and (len(clocks)>=2 or explicit))
-                or wrapped_explicit):
+                or (geometric and bracketed_day and not explicit_only and (len(clocks)>=2 or explicit))
+                or i in wrapped):
             yield line,*previous,previous_date
             last_box = box
         else:

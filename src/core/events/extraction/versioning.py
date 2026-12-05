@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
 
-PARSER_VERSION = "1.1.1"
+PARSER_VERSION = "1.1.2"
 MANIFEST_NAME = "run_manifest.json"
 _ENGINE_IDS = ("explicit_punches", "column_punches", "movement_list")
 

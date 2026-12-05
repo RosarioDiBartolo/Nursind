@@ -26,6 +26,12 @@ def _header(line):
     i = 0
     while i < len(words):
         word = words[i]
+        # Inspect the source before removing punctuation: E19:53[04]-03
+        # would otherwise become a numbered E column label.
+        if re.match(r"^[EU]\d{1,2}[:.,]\d{2}|^[EU]\d{3,4}(?:\[|-)",
+                    str(word.get("text", "")).strip(), re.I):
+            i += 1
+            continue
         token = _ALIASES.get(_token(word), _token(word))
         m = _LABEL.fullmatch(token)
         center = _x(word)

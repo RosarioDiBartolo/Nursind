@@ -10,8 +10,9 @@ from .column_punches import _header, accounting_event
 
 _CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
 _MARKER = r"entrata|uscita|ingresso|[EU]"
-# The terminal identifier is not part of the clock (e.g. U2342-003).
-_COMPACT = re.compile(r"(?:-\d+)?[|!]*(?P<kind>[EU])(?P<clock>\d{3,4}|(?:[0-2]?\d)[:.,]\d{2})(?:\[\d*\]|-[A-Za-z0-9]+|[A-Za-z])?[|!]*", re.I)
+# Attached terminal/accessory codes are not part of the clock. A punch can
+# carry several of them (e.g. U21:08[04]-03); keep the entire source word.
+_COMPACT = re.compile(r"(?:-\d+)?[|!]*(?P<kind>[EU])(?P<clock>\d{3,4}|(?:[0-2]?\d)[:.,]\d{2})(?:\[\d*\]|-[A-Za-z0-9]+|[A-Za-z])*[|!]*", re.I)
 
 def _clock(raw):
     token = str(raw).strip()

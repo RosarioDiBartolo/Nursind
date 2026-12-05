@@ -10,7 +10,8 @@ from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
 from .parsers.column_punches import _header, _clock_groups, accounting_event
-from .parsers.structural_rows import daily_rows, summary_line, summary_regions, probable_daily_prefix, _bbox as line_bbox
+from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
+    probable_daily_prefix, daily_table_header, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
@@ -179,6 +180,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           line_id=lid, line_no=view.line_no, bbox=bbox(nearest)))
         movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
         daily = id(view) in structural or movement_daily
+        if not daily and (detected or daily_table_header(raw)):
+            continue
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
