@@ -351,6 +351,14 @@ def daily_rows(lines):
             if d2==d1+1 and y2>y1]
     pitch = median(gaps) if gaps else None
     next_day = {a: anchors[b][0] for a, b in zip(sorted(anchors), sorted(anchors)[1:])}
+    # Keep the next physical day anchor available for wrapped punch-only
+    # lines, including multiple consecutive continuation lines.
+    following = {}
+    next_index = None
+    for i in range(len(lines) - 1, -1, -1):
+        following[i] = next_index
+        if i in anchors:
+            next_index = i
     previous = None
     last_box = None
     date_right = None
@@ -397,13 +405,41 @@ def daily_rows(lines):
             geometric = box[0]>date_right and 0<gap<=limit
         clocks = _CLOCK.findall(line.text.replace("_",""))
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",line.text,re.I))
+        # A compact punch-only line can start at the first punch cell,
+        # even when date_right accidentally includes that cell (glued day
+        # header, weekday-first layout or split date). Consecutive printed
+        # days on both sides prove that this is not a missing calendar row.
+        compact_token = r"[EU](?:(?:[01]?\d|2[0-3])[0-5]\d|2400)(?:-[A-Za-z0-9]+|\[\d*\]|[A-Za-z])?"
+        compact_only = bool(re.fullmatch(
+            rf"\s*{compact_token}(?:\s+{compact_token})*\s*", line.text, re.I))
+        wrapped_explicit = False
+        next_index = following[i]
+        if (compact_only and box and last_box and next_index is not None
+                and anchors[next_index][0] == previous[0] + 1
+                and boxes[next_index] and boxes[anchor_index]):
+            before, after = boxes[anchor_index], boxes[next_index]
+            height = min(before[3] - before[1], box[3] - box[1],
+                         after[3] - after[1])
+            # Compare with printed punch positions, not the width of the
+            # date cell. No new direction or calendar date is inferred.
+            punch_x = [float(w["x0"]) for j in (anchor_index, next_index)
+                       for w in lines[j].words
+                       if re.match(r"^[EU](?=\d|\s*$)", str(w.get("text", "")), re.I)]
+            wrapped_explicit = (
+                height > 0 and 0 < box[1] - last_box[1] <= 2.5 * height
+                and 0 < after[1] - box[1] <= 2.5 * height
+                and box[3] <= after[1] + .2 * height
+                and abs(before[0] - after[0]) <= height
+                and bool(punch_x) and min(abs(box[0] - x) for x in punch_x) <= height
+            )
         next_anchor = anchors.get(i + 1)
         bracketed_delimiter = (delimited and i == anchor_index + 1
                                and next_anchor and next_anchor[0] == previous[0] + 1
                                and box and last_box and 0 < box[1] - last_box[1]
                                and box[1] < boxes[i + 1][1]) if i + 1 < len(boxes) and boxes[i + 1] else False
         if ((delimited and (geometric or bracketed_delimiter) and (clocks or explicit))
-                or (geometric and (len(clocks)>=2 or explicit))):
+                or (geometric and (len(clocks)>=2 or explicit))
+                or wrapped_explicit):
             yield line,*previous,previous_date
             last_box = box
         else:
