@@ -45,6 +45,10 @@ class PublicationChanged(RuntimeError):
     """The lot is being published; keep the last consistent view."""
 
 
+class ArtifactUnavailable(LookupError):
+    """The requested document or page is absent from the current revision."""
+
+
 def file_version(path):
     try:
         stat = path.stat()
@@ -180,7 +184,10 @@ class Catalog:
         return docs
 
     def payload(self, lot, key, version=None):
-        doc = (self.documents(lot) if version is None else self._documents(lot, version))[key]
+        docs = self.documents(lot) if version is None else self._documents(lot, version)
+        doc = docs.get(key)
+        if doc is None:
+            raise ArtifactUnavailable()
         path = self.lots[lot] / "documents/docs" / basename(key)
         return read_json(path), doc
 
@@ -224,6 +231,8 @@ class Catalog:
 
     def _page(self, lot, key, number, version):
         payload, doc = self.payload(lot, key, version)
+        if number not in doc["pages"]:
+            raise ArtifactUnavailable()
         diagnostic = dict(doc["pages"][number])
         provenance = self.parser_version(lot)
         if diagnostic.get("quality_state") == "NOT_PROCESSED":
@@ -378,7 +387,7 @@ def make_handler(catalog):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 outcome = "client_disconnected"
                 self.close_connection = True
-            except FileNotFoundError as exc:
+            except (ArtifactUnavailable, FileNotFoundError) as exc:
                 outcome = type(exc).__name__
                 self._error_if_unsent(404, "Artifact unavailable")
             except Exception as exc:
@@ -390,7 +399,7 @@ def make_handler(catalog):
                 status = self._response_status
                 if outcome == "client_disconnected":
                     level = logging.DEBUG
-                elif status is not None and status >= 500 and status != 503:
+                elif outcome not in ("ok", "not_found", "publishing", "ArtifactUnavailable", "FileNotFoundError") or (status is not None and status >= 500 and status != 503):
                     level = logging.ERROR
                 elif elapsed >= SLOW_REQUEST_MS or status == 404:
                     level = logging.WARNING
@@ -450,11 +459,6 @@ def make_handler(catalog):
             elif route == "/api/documents":
                 result = list(catalog.documents(q["lot"]).values())
             elif route in ("/api/page", "/api/pdf"):
-                docs = catalog.documents(q["lot"])
-                doc = docs.get(q["doc"])
-                if doc is None or (route == "/api/page" and number not in doc["pages"]):
-                    self.send_error(404, "Artifact unavailable")
-                    return
                 if route == "/api/page":
                     result = catalog.page(q["lot"], q["doc"], number)
                 else:
