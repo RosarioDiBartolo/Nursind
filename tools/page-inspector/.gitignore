@@ -4,3 +4,5 @@ __pycache__/
 
 local-annotations.json
 local-annotations.tmp
+
+.pdf-cache/

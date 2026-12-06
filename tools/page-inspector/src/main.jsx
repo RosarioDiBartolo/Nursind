@@ -183,15 +183,16 @@ function App() {
     });
     return ()=>{active=false};
   },[lot,doc,page,refresh]);
-  const pdfAvailable=data?.pdf;
+  const pdfAvailable=!!(data?.pdf||data?.pdf_remote);
+  const [pdfRetry,setPdfRetry]=useState(0);
   useEffect(()=>{
     setPdf(null);setPdfError('');
-    if(!doc||(!local&&!pdfAvailable))return;
+    if(!doc||mode==='reconstruction'||(!local&&!pdfAvailable))return;
     let active=true;
     const task=pdfjs.getDocument(local?{data:local.slice(0)}:url('pdf',{lot,doc}));
     task.promise.then(v=>active&&setPdf(v)).catch(e=>active&&setPdfError(e.message));
     return ()=>{active=false;task.destroy().catch(()=>{})};
-  },[lot,doc,local,pdfAvailable]);
+  },[lot,doc,local,pdfAvailable,mode==='reconstruction',pdfRetry]);
   useEffect(()=>{
     setRendered(false);setSize(null);
     if(!pdf||!data||!canvas.current)return;
@@ -281,8 +282,8 @@ function App() {
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
       <div className="toolbar"><ViewMode value={mode} onChange={setMode}/><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button>{data&&actions(pageOverlay)}<button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
-      {error&&<p className="notice">{error}</p>}{pdfError&&<p className="notice">PDF: {pdfError}</p>}
-      <PageViews mode={mode} data={data} pdf={pdf} pdfAvailable={pdfAvailable} local={local} canvas={canvas} size={size} rendered={rendered} aligned={aligned} zoom={zoom} overlays={overlays} layers={layers} enabled={enabled} labels={labels} selected={selected} isSelected={isSelected} onInspect={showEvidence} actions={actions} onUpload={setLocal} notes={pageNotes} stats={stats}/>
+      {error&&<p className="notice">{error}</p>}
+      <PageViews mode={mode} data={data} pdf={pdf} pdfAvailable={pdfAvailable} pdfError={pdfError} onRetry={()=>setPdfRetry(v=>v+1)} local={local} canvas={canvas} size={size} rendered={rendered} aligned={aligned} zoom={zoom} overlays={overlays} layers={layers} enabled={enabled} labels={labels} selected={selected} isSelected={isSelected} onInspect={showEvidence} actions={actions} onUpload={setLocal} notes={pageNotes} stats={stats}/>
     </section><aside className="right" hidden={!rightOpen}>
       <AccordionSection title="Livelli" defaultOpen><label>Livelli essenziali</label>{Object.entries(layers).filter(([k])=>basicLayers.includes(k)).map(renderLayer)}
       <Disclosure title={<>Livelli avanzati</>}>{Object.entries(layers).filter(([k])=>!basicLayers.includes(k)).map(renderLayer)}<div className="layer"><LayerCheckbox label="Mostra etichette" checked={labels} onChange={setLabels}/>Mostra etichette</div></Disclosure></AccordionSection>

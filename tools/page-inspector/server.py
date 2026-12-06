@@ -20,9 +20,11 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.drive.logging_utils import setup_logging
 from core.tools.inspector_annotations import AnnotationStore
+from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
+remote_pdf_cache = RemotePDFCache(Path(__file__).resolve().parent / '.pdf-cache')
 ROUTES = frozenset(("/api/lots", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/annotations"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
@@ -198,9 +200,12 @@ class Catalog:
         path = Path(source.get("drive_path") or "")
         if source.get("local") and path.is_absolute() and path.is_file() and path.suffix.lower() == ".pdf":
             return path
-        # Filename-only matches are not safe: require the user to select the
-        # exact PDF manually instead of silently showing a similarly named one.
+        # Filename-only matches are never used.
         return None
+
+    def remote_pdf(self, lot, key):
+        payload, _ = self.payload(lot, key)
+        return remote_pdf_cache.get(payload)
 
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
@@ -356,6 +361,8 @@ class Catalog:
                     trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
                                        if isinstance(item.get("day"), int)}),
                     unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key, version)),
+                    pdf_remote=bool(remote_pdf_id(payload.get("source", {}))),
+                    pdf_hash_available=bool(payload.get("extraction", {}).get("source_sha256")),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
@@ -411,6 +418,10 @@ def make_handler(catalog):
                 self._dispatch(route, q)
                 if self._response_status == 404:
                     outcome = "not_found"
+            except SourcePDFError as exc:
+                outcome = "pdf_unavailable"
+                logger.warning("pdf_unavailable | request=%s | reason=%s", request_id, exc.code)
+                self._error_if_unsent(exc.status, exc.code)
             except PublicationChanged:
                 outcome = "publishing"
                 self._error_if_unsent(503, "Event publication in progress; retry shortly")
@@ -496,8 +507,7 @@ def make_handler(catalog):
                 else:
                     path = catalog.pdf(q["lot"], q["doc"])
                     if not path:
-                        self.send_error(404)
-                        return
+                        path = catalog.remote_pdf(q["lot"], q["doc"])
                     with path.open("rb") as stream:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/pdf")
