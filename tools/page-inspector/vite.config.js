@@ -1,11 +1,8 @@
 import { defineConfig } from 'vite';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-    css: {
-        postcss: {
-            plugins: []
-        }
-    },
+    plugins: [tailwindcss()],
     server: {
         host: '127.0.0.1',
         proxy: {

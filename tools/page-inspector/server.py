@@ -1,4 +1,4 @@
-"""Read-only local API for the React page inspector."""
+"""Local page-inspection API; only explicit annotations are writable."""
 from __future__ import annotations
 import argparse
 import csv
@@ -15,6 +15,7 @@ from functools import lru_cache
 from threading import RLock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from annotations import AnnotationStore
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -23,7 +24,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, cur
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -359,6 +360,7 @@ class Catalog:
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
 def make_handler(catalog):
+    annotations = AnnotationStore(Path(__file__).resolve().parent / "local-annotations.json")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             # The standard HTTP logger includes raw URLs and query strings.
@@ -367,6 +369,34 @@ def make_handler(catalog):
         def send_response(self, code, message=None):
             self._response_status = code
             super().send_response(code, message)
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/api/annotations":
+                self.send_error(404)
+                return
+            if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
+                self.send_error(403)
+                return
+            try:
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("JSON required")
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024 * 1024:
+                    raise ValueError("Invalid size")
+                payload = json.loads(self.rfile.read(size))
+                result = annotations.add(payload)
+                data = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            except (ValueError, TypeError, KeyError):
+                self.send_error(400, "Invalid annotation")
+                return
+            except OSError:
+                self.send_error(500, "Annotation storage unavailable")
+                return
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_GET(self):
             started = perf_counter()
@@ -441,7 +471,9 @@ def make_handler(catalog):
                 except ValueError:
                     self.send_error(404, "Artifact unavailable")
                     return
-            if route == "/api/lots":
+            if route == "/api/annotations":
+                result = annotations.list()
+            elif route == "/api/lots":
                 result = sorted(catalog.lots)
             elif route == "/api/revision":
                 current = current_parser()
