@@ -5,11 +5,11 @@ function Overlay({overlays,layers,enabled,labels,selected,isSelected,onInspect,n
   const markers=notes.filter(n=>n.reference.bbox&&n.reference.parser_fingerprint&&n.reference.parser_fingerprint===stats.parser_fingerprint);
   return <svg viewBox={'0 0 '+w+' '+h} preserveAspectRatio="none">
     {reconstruction&&overlays.filter(o=>o.kind==='words'&&o.bbox).map(o=><text key={o.id} x={o.bbox[0]} y={o.bbox[3]} fontSize={Math.max(3,o.bbox[3]-o.bbox[1])*.8} fill="#222">{o.label}</text>)}
-    {visible.map(o=>{const [x,y,x2,y2]=o.bbox,active=isSelected(o)||(selected?.id===o.id&&selected?.kind===o.kind);return <g key={o.kind+':'+o.id} onClick={()=>onInspect(o)}><rect x={x} y={y} width={x2-x} height={y2-y} fill={layers[o.kind][1]} fillOpacity={active?.35:.09} stroke={layers[o.kind][1]} strokeWidth={active?2:.65}/>{labels&&!['words','lines'].includes(o.kind)&&<text x={x} y={y-1} fontSize="6" fill={layers[o.kind][1]}>{o.label}</text>}<title>{o.label}</title></g>})}
+    {visible.map(o=>{const [x,y,x2,y2]=o.bbox,active=isSelected(o)||(selected?.id===o.id&&selected?.kind===o.kind);return <g key={o.kind+':'+o.id} onClick={()=>onInspect(o)}><rect x={x} y={y} width={x2-x} height={y2-y} fill={layers[o.kind][1]} fillOpacity={active ? .35 : .09} stroke={layers[o.kind][1]} strokeWidth={active?2:.65}/>{labels&&!['words','lines'].includes(o.kind)&&<text x={x} y={y-1} fontSize="6" fill={layers[o.kind][1]}>{o.label}</text>}<title>{o.label}</title></g>})}
     {markers.map(n=><g key={n.id} pointerEvents="none"><circle cx={n.reference.bbox[0]} cy={n.reference.bbox[1]} r="6" fill="#1d4ed8"/><text x={n.reference.bbox[0]} y={n.reference.bbox[1]+2} textAnchor="middle" fill="white" fontSize="6">{n.number}</text></g>)}
   </svg>;
 }
-export function PageViews({mode,data,pdf,pdfAvailable,local,canvas,size,rendered,aligned,zoom,overlays,layers,enabled,labels,selected,isSelected,onInspect,onUpload,notes,stats}){
+export function PageViews({mode,data,pdf,pdfAvailable,local,canvas,size,rendered,aligned,zoom,overlays,layers,enabled,labels,selected,isSelected,onInspect,actions,onUpload,notes,stats}){
   const reconstruction=useRef(null), original=useRef(null), syncing=useRef(null);
   function sync(source,target){if(mode!=='split'||!target.current)return;if(syncing.current===source.current){syncing.current=null;return}const a=source.current,b=target.current; if(!a)return;
     const top=a.scrollHeight>a.clientHeight?a.scrollTop/(a.scrollHeight-a.clientHeight)*(b.scrollHeight-b.clientHeight):0;
@@ -19,10 +19,10 @@ export function PageViews({mode,data,pdf,pdfAvailable,local,canvas,size,rendered
   }
   if(!data)return <div className="grid flex-1 place-items-center text-slate-500">Seleziona un documento e una pagina.</div>;
   const w=data.width,h=data.height,props={overlays,layers,enabled,labels,selected,isSelected,onInspect,notes,stats,w,h};
-  return <div className={'grid min-h-0 flex-1 '+(mode==='split'?'grid-cols-2':'grid-cols-1')}>
+  return <><div className="flex items-center gap-2 border-b border-slate-200 bg-white px-3 py-1"><span className="min-w-0 flex-1 truncate text-xs">{selected?selected.label:'Clicca una timbratura o un riquadro per ispezionarlo'}</span>{selected&&actions(selected)}</div><div className={'grid min-h-0 flex-1 '+(mode==='split'?'grid-cols-2':'grid-cols-1')}>
     {mode!=='pdf'&&<div className="flex min-h-0 min-w-0 flex-col border-r border-slate-200"><div className="border-b border-slate-200 bg-white px-3 py-2 font-semibold">Ricostruzione</div><div className="viewport" ref={reconstruction} onScroll={()=>sync(reconstruction,original)}>{w&&h?<div className="paper" style={{width:zoom*6.2,aspectRatio:w+'/'+h}}><Overlay {...props} reconstruction/></div>:<p className="notice">Coordinate della pagina non disponibili.</p>}</div></div>}
     {mode!=='reconstruction'&&<div className="flex min-h-0 min-w-0 flex-col"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2"><b>PDF originale</b><label className="cursor-pointer rounded border border-slate-200 px-2 py-1">Carica PDF<input type="file" accept="application/pdf" className="sr-only" onChange={async e=>{const f=e.target.files?.[0];if(f)onUpload(await f.arrayBuffer());e.target.value=''}}/></label></div><div className="viewport" ref={original} onScroll={()=>sync(original,reconstruction)}>
       {!pdfAvailable&&!local?<div className="mx-auto max-w-xs rounded-lg border border-slate-200 bg-white p-4"><b>PDF sorgente non disponibile</b><p className="my-2 text-slate-500">Carica il PDF esatto per confrontarlo con la ricostruzione.</p>{data.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte</a>}</div>:<><div className="paper" style={{width:zoom*6.2,aspectRatio:size?size.width+'/'+size.height:w&&h?w+'/'+h:'0.707'}}><canvas ref={canvas}/>{pdf&&rendered&&aligned&&<Overlay {...props}/>}</div>{pdf&&rendered&&!aligned&&<p className="notice">Dimensioni incompatibili: overlay disattivati.</p>}</>}
     </div></div>}
-  </div>;
+  </div></>;
 }

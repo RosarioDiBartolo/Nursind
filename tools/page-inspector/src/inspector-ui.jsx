@@ -1,5 +1,5 @@
 import React, {useEffect,useId,useState} from 'react';
-import {Accordion,Collapsible,DropdownMenu,Dialog,Tabs} from '@animate-ui/react/primitives/radix-ui';
+import {Accordion,Collapsible,DropdownMenu,Dialog,Tabs,Checkbox} from '@animate-ui/react/primitives/radix-ui';
 
 export function AccordionSection({title,defaultOpen=false,children}){
   return <Accordion.Root type="single" collapsible defaultValue={defaultOpen?'content':undefined} className="border-b border-slate-200 pb-2">
@@ -27,8 +27,15 @@ export function ViewMode({value,onChange}){
 export function EvidenceMenu({onCopy,onSelect,onNote,selected}){
   return <DropdownMenu.Root><DropdownMenu.Trigger aria-label="Azioni evidenza" className="shrink-0 border-0 bg-transparent px-2 py-1">⋯</DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content sideOffset={4} align="end" className="z-50 min-w-44 rounded-md border border-slate-200 bg-white p-1 shadow-lg">{[[onCopy,'Copia riferimento'],[onSelect,selected?'Rimuovi dalla selezione':'Aggiungi alla selezione'],[onNote,'Aggiungi nota']].map(([fn,label])=><DropdownMenu.Item key={label} onSelect={fn} className="cursor-pointer rounded px-2 py-2 text-sm outline-none data-[highlighted]:bg-blue-50">{label}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>;
 }
-export function NoteDialog({target,onClose,onSave,status}){
+export function NoteDialog({target,onClose,onSave,status,saving}){
   const [note,setNote]=useState('');
   useEffect(()=>setNote(''),[target]);
-  return <Dialog.Root open={!!target} onOpenChange={v=>{if(!v)onClose()}}><Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/40"/><Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(90vw,440px)] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 shadow-xl"><Dialog.Title className="text-base font-semibold">Aggiungi nota</Dialog.Title><Dialog.Description className="mt-1 text-sm text-slate-500">{target?.label}</Dialog.Description><textarea autoFocus value={note} onChange={e=>setNote(e.target.value)} rows={4} className="my-3 w-full rounded-md border border-slate-300 p-2" placeholder="Descrivi l’anomalia…"/>{status&&<small>{status}</small>}<div className="flex justify-end gap-2"><Dialog.Close>Annulla</Dialog.Close><button disabled={!note.trim()} onClick={()=>onSave(note)}>Salva nota</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>;
+  return <Dialog.Root open={!!target} onOpenChange={v=>{if(!v)onClose()}}><Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/40"/><Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(90vw,440px)] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 shadow-xl"><Dialog.Title className="text-base font-semibold">Aggiungi nota</Dialog.Title><Dialog.Description className="mt-1 text-sm text-slate-500">{target?.label}</Dialog.Description><textarea autoFocus value={note} onChange={e=>setNote(e.target.value)} rows={4} className="my-3 w-full rounded-md border border-slate-300 p-2" placeholder="Descrivi l’anomalia…"/>{status&&<small>{status}</small>}<div className="flex justify-end gap-2"><Dialog.Close>Annulla</Dialog.Close><button disabled={!note.trim()||saving} onClick={()=>onSave(note)}>{saving?"Salvataggio…":"Salva nota"}</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>;
+}
+
+export function LayerCheckbox({label,checked,disabled,onChange}){
+  return <Checkbox.Root aria-label={label} checked={checked} disabled={disabled} onCheckedChange={v=>onChange(v===true)} className="grid size-4 shrink-0 place-items-center rounded border border-slate-400 bg-white p-0 data-[state=checked]:border-blue-600 data-[state=checked]:bg-blue-600 data-[state=checked]:text-white"><Checkbox.Indicator>✓</Checkbox.Indicator></Checkbox.Root>;
+}
+export function EvidenceRow({active,onInspect,menu,children}){
+  return <div className={'flex min-w-0 items-center rounded-md border border-slate-200 '+(active?'bg-blue-50':'bg-white')}><button className="min-w-0 flex-1 break-all border-0 bg-transparent" onClick={onInspect}>{children}</button>{menu}</div>;
 }

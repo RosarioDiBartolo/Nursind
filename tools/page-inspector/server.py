@@ -15,11 +15,11 @@ from functools import lru_cache
 from threading import RLock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from annotations import AnnotationStore
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.drive.logging_utils import setup_logging
+from core.tools.inspector_annotations import AnnotationStore
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
