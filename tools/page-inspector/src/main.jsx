@@ -248,7 +248,7 @@ function App() {
   };
   const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
-  return <><header><strong>NURSIND / Page Inspector</strong><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span></header>
+  return <><header><strong>NURSIND / Page Inspector</strong><a href="/inspector.html">Apri Inspector 2</a><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span></header>
     <main><aside>
       <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v} value={v}>{v} · {versionLabel(versions[v]?.status)}</option>)}</select>
       {provenance&&<div className={'version-info '+(compatibility||'unknown')}>
