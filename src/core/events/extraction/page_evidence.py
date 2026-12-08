@@ -356,6 +356,15 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     # Match each physical source anchor only once; equal times alone are not proof.
     candidates = evidence["punches"]
     used = set()
+    # Index once by source line and decode references once per event. Keep
+    # original event order within each line for the same one-to-one matching.
+    events_by_line = {}
+    for i, event in enumerate(events):
+        ref = str(event.get("source_event_ref") or "")
+        anchor = re.search(r":w(\d+)(?:-(\d+))?$", ref)
+        column = None if anchor else re.search(r":col(\d+)$", ref)
+        key = event.get("source_line_id") or event.get("source_line_no")
+        events_by_line.setdefault(key, []).append((i, event, anchor, column))
     for candidate in candidates:
         candidate["status"] = "unresolved"
         anchor_events = [e for e in parsed_by_line.get(candidate["line_id"] or candidate.get("line_no"), [])
@@ -380,13 +389,11 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
             candidate["reason"] = legacy_decision if legacy_decision.startswith("error_") else "event_rejected_before_output"
         else:
             candidate["reason"] = "incompatible_source_anchor"
-        for i, event in enumerate(events):
+        line_key = candidate["line_id"] or candidate.get("line_no")
+        for i, event, anchor, column in events_by_line.get(line_key, ()):
             if i in used:
                 continue
-            ref = str(event.get("source_event_ref") or "")
-            anchor = re.search(r":w(\d+)(?:-(\d+))?$", ref)
             if not anchor:
-                column = re.search(r":col(\d+)$", ref)
                 if (column and candidate.get("char_start") == int(column[1])-1
                         and (candidate["line_id"] or candidate.get("line_no")) == (event.get("source_line_id") or event.get("source_line_no"))
                         and candidate["time"] == event.get("event_time_hhmm")
