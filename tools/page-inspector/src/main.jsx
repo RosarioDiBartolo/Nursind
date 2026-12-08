@@ -261,7 +261,7 @@ function App() {
   };
   const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
-  return <><header><button onClick={()=>setLeftOpen(v=>!v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={()=>setRightOpen(v=>!v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
+  return <><header><button onClick={()=>setLeftOpen(v=>!v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><a href="/inspector.html">Apri Inspector 2</a><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={()=>setRightOpen(v=>!v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
     <main style={{gridTemplateColumns:(leftOpen?'260px ':'0px ')+'minmax(0,1fr) '+(rightOpen?'330px':'0px')}}><aside hidden={!leftOpen}>
       <label>Blocco / lotto</label><SearchPicker label="Lotto" value={lot} options={lots.map(v=>({value:v,label:v.replace(/\/artifacts$/,"").split("/").slice(1).join("/")||v,detail:versionLabel(versions[v]?.status)}))} onChange={setLot}/>
       {provenance&&<div className={'version-info '+(compatibility||'unknown')}>
