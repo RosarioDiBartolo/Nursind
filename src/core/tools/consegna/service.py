@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from shutil import copyfile
 
+from core.integration.delivery import delivery_inputs
 from core.events.extraction.writers import write_rows_csv
 from core.tools.recupero_lacune.counts import recount
 from core.tools.consegna.reports import finish_reports
@@ -40,11 +41,12 @@ def build(block: Path, target: Path, workers: int):
             group = scope.name
             folder = staging / group
             folder.mkdir(parents=True)
-            files, links = inventory(group, scope.roots, folder)
-            write_rows_csv(rows=[], columns=scope.columns, out_csv=folder / "conteggi.csv")
             with TemporaryDirectory(dir=tmp) as scratch:
                 cache = Path(scratch)
-                recount(block / group, folder, scope.roots, cache, None, workers, from_sources=True)
+                extra, additions = delivery_inputs(scope.roots, folder, cache)
+                files, links = inventory(group, scope.roots, folder, additions)
+                write_rows_csv(rows=[], columns=scope.columns, out_csv=folder / "conteggi.csv")
+                recount(block / group, folder, scope.roots, cache, extra, workers, from_sources=True)
                 if scope.rule == "in_attesa":
                     (folder / "conteggi.csv").unlink()
                 else:

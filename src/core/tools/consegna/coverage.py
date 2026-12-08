@@ -23,8 +23,9 @@ def extraction_errors(path):
     return [str(item["page_no"]) for item in metadata.get("extraction", {}).get("page_errors", [])]
 
 
-def inventory(group, roots, folder):
+def inventory(group, roots, folder, additions=None):
     files, folders, links = [], {}, []
+    additions = additions or Counter()
     for index, root in enumerate(roots, 1):
         scan = json.loads((root / "scan/included.index.json").read_bytes())
         root_id = scan["root_id"]
@@ -78,21 +79,24 @@ def inventory(group, roots, folder):
         items = scan["files"].items()
         for fid, meta in track_progress(items, total=len(items), stage=f"{group} | Inventario file lotto {index}/{len(roots)} ({lot})"):
             record = register(meta)
+            integrated = additions[root, fid, "raw"]
+            total = raw[fid] + integrated
+            filtered = total - clean[fid] - additions[root, fid, "clean"]
             if fid in inc and (doc := inc[fid]["outputs"].get("doc_json")):
                 partial[fid] = extraction_errors(root / "documents" / doc)
             record["file_inclusi"] += 1
             record["file_estratti"] += int(fid in inc)
-            record["file_con_eventi"] += int(raw[fid] > 0)
+            record["file_con_eventi"] += int(total > 0)
             status = []
             if fid not in inc:
                 status.append(exc.get(fid, {}).get("reason") or "Estrazione non disponibile")
-            elif not raw[fid]:
+            elif not total:
                 status.append("Senza eventi estratti")
             if errors[fid]:
                 status.append("Errore di parsing pagina")
             if partial[fid]:
                 status.append("Estrazione parziale")
-            if raw[fid] > clean[fid]:
+            if filtered:
                 status.append("Timbrature di mezzanotte filtrate")
             files.append(
                 dict(
@@ -104,8 +108,10 @@ def inventory(group, roots, folder):
                     percorso=meta["drive_path"],
                     link=f"https://drive.google.com/open?id={fid}",
                     pagine=pages[fid],
-                    eventi=raw[fid],
-                    mezzanotte_filtrate=raw[fid] - clean[fid],
+                    eventi=total,
+                    eventi_parser=raw[fid],
+                    eventi_integrati=integrated,
+                    mezzanotte_filtrate=filtered,
                     pagine_errori=", ".join(errors[fid]),
                     pagine_errori_estrazione=", ".join(partial[fid]),
                     esito=" / ".join(status) or "Con eventi",

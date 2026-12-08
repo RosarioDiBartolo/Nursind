@@ -1,0 +1,206 @@
+"""Exercise the actual CLI, event publisher, delivery counts and parser supersession."""
+import csv
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from core.events.extraction.stream_outputs import EventOutputWriter
+from core.integration.delivery import delivery_inputs
+from core.integration.validation import FIELDS
+from core.tools.consegna.service import build
+
+CLI = Path(__file__).resolve().parents[1] / "src/scripts/nursind.py"
+REF = "docs/card.json#p1"
+DAY = "2020-11-12"
+
+
+def command(root, action, *args, ok=True):
+    result = subprocess.run([sys.executable, str(CLI), "integration", action, "--artifacts",
+                             str(root), *map(str, args)], capture_output=True, text=True)
+    assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
+    return json.loads(result.stdout) if ok else result.stderr
+
+
+def publish(root, state="PARTIAL", resolved=None, known_date=True):
+    context = dict(source_doc_json="docs/card.json", source_file_id="card", source_file_name="card.pdf",
+                   source_file_link="https://example.test/card.pdf", source_employee="Test",
+                   source_drive_path="Test/card.pdf")
+    def event(kind, time, word):
+        return dict(**context, event_id=f"{REF}:{word}", event_kind=kind, event_time_hhmm=time,
+                    event_ts=f"{DAY} {time}:00", event_raw=f"{kind} {time}", source_page_no=1,
+                    source_line_id="line1", source_event_ref=f"{REF}:line=line1:w{word}", parser_id="explicit_punches")
+    events = [event("E", "07:30", 2)] if known_date else []
+    if resolved:
+        events.append(event("U", resolved, 5))
+    candidates = [dict(line_id="line1", word_index=5, time=resolved or "14:00", direction="U",
+                       status="matched" if resolved else "unresolved", reason="incompatible_source_anchor")]
+    evidence = dict(rows=[dict(line_id="line1", status="matched", text="12 GIO")],
+                    row_dates=[dict(line_id="line1", day=12, date=DAY if known_date else None)],
+                    punches=candidates, uncertain=[], validation={"issues": []})
+    page = dict(**context, page_no=1, page_ref=REF, page_year=2020 if known_date else "",
+                page_month=11 if known_date else "", decision="parsed", quality_state=state,
+                quality_reasons="unmatched_punch_candidates", events_extracted=len(events), _evidence=evidence)
+    directory = root / "events"
+    directory.mkdir(exist_ok=True, parents=True)
+    with EventOutputWriter(directory, "events.csv", "pages.csv") as writer:
+        writer.append(events, [page])
+    shutil.copyfile(directory / "events.csv", directory / "events.cleaned.csv")
+
+
+def batch(tmp, rows):
+    path = tmp / "integration.csv"
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def proposal(page, kind, **overrides):
+    key = next(k for k, v in page["targets"].items() if v["kind"] == kind)
+    return dict(dict(page_ref=REF, revision=page["revision"], target=key, date=DAY,
+                     time="14:00" if kind == "event" else "", direction="U" if kind == "event" else ""),
+                **overrides)
+
+
+def test_ingest_delivery_and_new_parser(tmp_path):
+    root = tmp_path / "Lotto/artifacts"
+    publish(root)
+    result = command(root, "export")
+    page, = result["pages"]
+    assert page["protected_events"][0]["event_time_hhmm"] == "07:30"
+    assert page["row_dates"]["line1"]["date"] == DAY
+    row = proposal(page, "event")
+    path = batch(tmp_path, [row])
+    command(root, "validate", path)
+    assert not (root / "integration/history.json").exists()
+    for change in (dict(target="invented"), dict(direction="E"), dict(date="2020-11-13"),
+                   dict(time="07:30"), dict(bbox="[0,0,-1,2]"), dict(revision="old")):
+        command(root, "ingest", batch(tmp_path, [row, {**row, **change}]), ok=False)
+        assert not (root / "integration/history.json").exists()
+    batch(tmp_path, [row])
+    command(root, "ingest", path)
+    command(root, "ingest", path, ok=False)
+    snap = command(root, "export")
+    assert snap["coverage"]["parser_ratio"] == 0 and snap["coverage"]["effective_ratio"] == 1
+
+    lot = root.parent
+    (lot / "pipeline.json").write_text(json.dumps({"pipeline": {"base_output_dir": "artifacts"},
+                                                  "drive": {"root_id": "root"}}))
+    (tmp_path / "indice.json").write_text(json.dumps({"runs": [{"config": "Lotto/pipeline.json",
+                                                               "criterio": "M P N"}]}))
+    for file, payload in {
+        "scan/included.index.json": {"root_id": "root", "files": {"card": {
+            "employee": "Test", "employee_id": "employee", "file_name": "card.pdf", "drive_path": "Test/card.pdf"}}},
+        "documents/included_documents.index.json": {"files": {"card": {"outputs": {}}}},
+        "documents/excluded_documents.index.json": {"files": {}},
+    }.items():
+        p = root / file
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(json.dumps(payload))
+    target = tmp_path / "Consegna"
+    build(tmp_path, target, 1)
+    with (target / "Lotto/conteggi.csv").open(encoding="utf-8-sig") as stream:
+        counts, = csv.DictReader(stream)
+    assert counts["totale"] == "1"
+    with (target / "Lotto/copertura_file.csv").open(encoding="utf-8-sig") as stream:
+        file, = csv.DictReader(stream)
+    assert (file["eventi_parser"], file["eventi_integrati"], file["eventi"]) == ("1", "1", "2")
+    assert json.loads((target / "Lotto/integrazioni.json").read_bytes())[0]["coverage"] == snap["coverage"]
+    for time, status in [("14:00", "redundant"), ("14:10", "conflicting")]:
+        publish(root, "COMPLETE", time)
+        new = command(root, "export")
+        assert new["history"][0]["status"] == status and new["history"][0]["time"] == "14:00"
+        assert not new["pages"]
+        command(root, "ingest", path, ok=False)
+
+
+def test_dates_and_stale_csv(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root, known_date=False)
+    page, = command(root, "export")["pages"]
+    rows = [proposal(page, "period", date="2020-11"), proposal(page, "date")]
+    path = batch(tmp_path, rows)
+    command(root, "ingest", path)
+    for change in [dict(date="2020-12-12"), dict(date="2020-11-13")]:
+        command(root, "validate", batch(tmp_path, [proposal(page, "event", **change)]), ok=False)
+    command(root, "ingest", batch(tmp_path, [proposal(page, "event", bbox="[1,2,3,4]")]))
+    publish(root)
+    new = command(root, "export")
+    assert [r["status"] for r in new["history"]] == ["redundant", "redundant", "active"]
+    command(root, "validate", path, ok=False)
+
+
+@pytest.mark.parametrize("state", ["COMPLETE", "NON_ATTENDANCE", "EMPTY_VALID", "EXTRACTION_ERROR", "PARSER_ERROR"])
+def test_protected_pages(tmp_path, state):
+    publish(tmp_path, state)
+    assert command(tmp_path, "export")["pages"] == []
+    command(tmp_path, "ingest", batch(tmp_path, [dict(page_ref=REF, revision="x", target="x")]), ok=False)
+
+
+@pytest.mark.parametrize("state", ["UNRECOGNIZED", "UNSUPPORTED"])
+def test_unrecognized_pdf_row(tmp_path, state):
+    publish(tmp_path, state, known_date=False)
+    evidence_path = tmp_path / "events/page_evidence.jsonl"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence.update(rows=[], row_dates=[], punches=[])
+    evidence_path.write_text(json.dumps(evidence))
+    page, = command(tmp_path, "export")["pages"]
+    assert page["pdf_row_targets"]
+    row = dict(page_ref=REF, revision=page["revision"], target="pdf:3:date", date=DAY)
+    event = {**row, "target": "pdf:3:1", "time": "07:30", "direction": "E"}
+    command(tmp_path, "ingest", batch(tmp_path, [row, event]))
+    result = command(tmp_path, "export")
+    assert result["pages"][0]["integrated_dates"] == {"pdf:3": DAY}
+    assert result["coverage"]["effective_complete"] == 0
+
+
+def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
+    publish(tmp_path, "AMBIGUOUS")
+    evidence_path = tmp_path / "events/page_evidence.jsonl"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence["punches"].append(dict(line_id="line1", word_index=2, time="09:10", status="conflict"))
+    evidence_path.write_text(json.dumps(evidence))
+    page, = command(tmp_path, "export")["pages"]
+    assert len(page["open_targets"]) == 1
+    row = proposal(page, "event")
+    evidence["punches"][0]["reason"] = "ambiguous_direction"
+    evidence_path.write_text(json.dumps(evidence))
+    assert "obsoleta" in command(tmp_path, "ingest", batch(tmp_path, [row]), ok=False)
+
+
+def test_missing_daily_line_on_partial_page(tmp_path):
+    publish(tmp_path)
+    directory = tmp_path / "documents/docs"
+    directory.mkdir(parents=True)
+    (directory / "card.json").write_text(json.dumps({"layout": {"pages": [
+        {"page_no": 1, "lines": [{"line_id": "header", "text": "TIMBRATURE"},
+                                 {"line_id": "extra", "text": "13 VE E 07:40"}]}
+    ]}}))
+    page, = command(tmp_path, "export")["pages"]
+    assert all(v.get("line") != "header" for v in page["targets"].values())
+    target = next(k for k, v in page["targets"].items() if v.get("line") == "extra" and v["kind"] == "date")
+    row = dict(page_ref=REF, revision=page["revision"], target=target, date="2020-11-13")
+    command(tmp_path, "ingest", batch(tmp_path, [row]))
+
+
+def test_midnight_and_adjacent_day_duplicate(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root, "UNSUPPORTED", known_date=False)
+    evidence_path = root / "events/page_evidence.jsonl"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence.update(rows=[], row_dates=[], punches=[])
+    evidence_path.write_text(json.dumps(evidence))
+    page, = command(root, "export")["pages"]
+    row = dict(page_ref=REF, revision=page["revision"], target="pdf:1:1",
+               date=DAY, time="24:00", direction="U")
+    command(root, "ingest", batch(tmp_path, [row]))
+    other = {**row, "target": "pdf:2:1", "date": "2020-11-13", "time": "00:00"}
+    command(root, "ingest", batch(tmp_path, [other]), ok=False)
+    extra, counts = delivery_inputs([root], tmp_path, tmp_path)
+    assert extra is None and counts[root, "card", "raw"] == 1 and not counts[root, "card", "clean"]
+

@@ -129,6 +129,9 @@ src/
 
 Business logic belongs in `src/core`. Scripts must remain thin.
 
+Use the [integration CLI](docs/integration.md) to export parser gaps, validate agent
+submissions and include accepted events in a delivery with separate coverage metrics.
+
 Optional utilities live under `src/scripts/tools/`.
 
 For monthly PDF reports comparing complete post-filter shifts with explicit
