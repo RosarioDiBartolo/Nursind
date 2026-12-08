@@ -1,0 +1,114 @@
+"""Review packages use original PDF pages and the existing integration contract."""
+import csv
+import json
+from hashlib import sha256
+
+import pytest
+
+fitz = pytest.importorskip("fitz")
+
+from core.integration import review
+from core.integration.validation import FIELDS
+
+
+def setup_lot(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    root = run / "LOT" / "artifacts"
+    (root / "events").mkdir(parents=True)
+    for name in ("pages.csv", "events.csv", "page_evidence.jsonl"):
+        (root / "events" / name).touch()
+    docs = root / "documents/docs"
+    docs.mkdir(parents=True)
+    pdf = tmp_path / "original.pdf"
+    with fitz.open() as doc:
+        for i in range(1, 5):
+            page = doc.new_page()
+            page.insert_text((72, 72), f"Page {i}")
+        doc.save(str(pdf))
+    digest = sha256(pdf.read_bytes()).hexdigest()
+    (docs / "card.json").write_text(json.dumps({
+        "source": {"local": True, "drive_path": str(pdf)},
+        "extraction": {"source_sha256": digest},
+    }))
+    def view(number, status, complete=False):
+        ref = f"docs/card.json#p{number}"
+        return dict(page=dict(page_ref=ref, page_no=number, source_doc_json="docs/card.json",
+                              source_digest=digest, quality_state=status),
+                    revision=f"rev{number}", effective_complete=complete,
+                    protected_events=[{"event_kind": "E", "event_time_hhmm": "07:30"}],
+                    row_dates={"line1": {"date": "2020-11-12"}}, open_targets=["event:1"])
+    views = [view(1, "PARTIAL"), view(2, "AMBIGUOUS"),
+             view(3, "COMPLETE"), view(4, "PARTIAL", True)]
+    monkeypatch.setattr(review, "snapshot", lambda root: {
+        "pages": views, "history": [{"page_ref": "docs/card.json#p1", "status": "active"}]})
+    return run, root, pdf
+
+
+def test_create_and_append(tmp_path, monkeypatch):
+    run, root, _ = setup_lot(tmp_path, monkeypatch)
+    out = tmp_path / "review"
+    result = review.create_review(run, lot="LOT", limit=1, out=out)
+    assert result["added"] == 1
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    p, = manifest["pages"]
+    assert p["original_page"] == 1 and p["revision"] == "rev1"
+    with fitz.open(str(out / p["pdf"])) as single:
+        assert len(single) == 1 and single[0].get_text().strip() == "Page 1"
+    context = json.loads((out / p["context"]).read_bytes())
+    assert context["protected_events"][0]["event_kind"] == "E"
+    assert context["history"][0]["status"] == "active"
+    csv_path = out / manifest["lots"][0]["csv"]
+    with csv_path.open(newline="") as stream:
+        assert next(csv.reader(stream)) == [*FIELDS, "depends_on"]
+    with csv_path.open("a", encoding="utf-8") as stream:
+        stream.write("agent-work\n")
+    before = csv_path.read_bytes()
+    result = review.add_pages(out, lot="LOT", refs=["docs/card.json#p2", "docs/card.json#p1"])
+    assert result["added"] == 1 and result["skipped"] == 1
+    assert csv_path.read_bytes() == before
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    assert [p["original_page"] for p in manifest["pages"]] == [1, 2]
+    with pytest.raises(ValueError, match="esistente"):
+        review.create_review(run, out=out)
+
+
+def test_automatic_selection_and_source_mismatch(tmp_path, monkeypatch):
+    run, root, pdf = setup_lot(tmp_path, monkeypatch)
+    result = review.create_review(run, out=tmp_path / "review")
+    assert result["added"] == 2
+    assert any(e["code"] == "page_not_allowed" for e in result["errors"])
+    result = review.add_pages(tmp_path / "review", lot="LOT", refs=["docs/card.json#p3"])
+    assert result["added"] == 0
+    pdf.write_bytes(b"changed")
+    result = review.create_review(run, out=tmp_path / "bad")
+    assert result["added"] == 0
+    assert any(e["code"] == "source_pdf_hash_mismatch" for e in result["errors"])
+
+
+def test_incomplete_run_and_missing_hash(tmp_path, monkeypatch):
+    run, root, _ = setup_lot(tmp_path, monkeypatch)
+    (root / "events/pages.csv").unlink()
+    result = review.create_review(run, out=tmp_path / "review")
+    assert result["added"] == 0
+    assert result["errors"][0]["code"] == "incomplete_run"
+    (root / "events/pages.csv").touch()
+    doc = root / "documents/docs/card.json"
+    payload = json.loads(doc.read_bytes())
+    payload["extraction"] = {}
+    doc.write_text(json.dumps(payload))
+    result = review.create_review(run, out=tmp_path / "nohash")
+    assert result["added"] == 0
+    assert any(e["code"] == "source_hash_unavailable" for e in result["errors"])
+
+
+def test_manual_selection_does_not_export_other_pages(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    out = tmp_path / "review"
+    result = review.create_review(run, lot="LOT", refs=["docs/card.json#p1"], out=out)
+    assert result["added"] == 1
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    assert [p["original_page"] for p in manifest["pages"]] == [1]
+    result = review.add_pages(out, lot="LOT", refs=["docs/card.json#p2"])
+    assert result["added"] == 1
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    assert [p["original_page"] for p in manifest["pages"]] == [1, 2]

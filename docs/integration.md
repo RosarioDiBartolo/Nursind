@@ -66,3 +66,56 @@ scartati per periodo mancante che trovano riscontro nelle integrazioni. Se resta
 problemi di riconoscimento o validazione, gli eventi integrati possono contribuire alla
 consegna anche quando la pagina resta aperta.
 
+
+## Creare un pacchetto di revisione per un agente
+
+Dalla radice del repository, dopo Extract Events:
+
+```powershell
+.\nursind integration create-review --run "runs/Blocco 2-input" --lot "2_LA SPEZIA" --limit 20 --out "reviews/test-001"
+```
+
+Omettere --lot per tutta la run; omettere --out per creare una cartella
+con nome univoco sotto runs/<blocco>/reviews. --limit è globale e conta
+solo le pagine effettivamente esportate. La selezione automatica comprende
+solo PARTIAL e AMBIGUOUS non già completamente recuperate. I lotti
+incompleti e le pagine non esportabili sono riportati in manifest.json
+e nel riepilogo JSON della CLI.
+
+La review contiene AGENTS.md, manifest.json e una cartella per lotto
+(lots/lot-<id>) con integration.csv, pages/ e context/. Ogni PDF ha
+una sola pagina originale; il manifest collega il PDF al page_ref e alla
+revisione reali. Il JSON associato contiene tutte le estrazioni protette,
+i candidati, i riferimenti e lo storico della pagina. Il CSV ha già la
+stessa intestazione accettata da validate e ingest. Non serve convertire
+gli identificativi e non si deve consegnare revisions.sqlite all'agente.
+
+Il recupero PDF usa l'identità documentale e il download Drive/archivio
+del Page Inspector, oppure il percorso locale degli artefatti. Richiede
+l'impronta SHA-256 dell'estrazione originale e verifica i byte prima di
+esportare. Non sostituisce un PDF mancante o non verificabile con una
+ricostruzione e non effettua ricerche per solo nome. Per sorgenti legacy
+senza hash occorre prima aggiornare gli artefatti documentali. Può essere
+necessaria l'autenticazione Google Drive già usata dalla pipeline.
+
+Per scegliere manualmente una o più pagine, passare --page con il page_ref
+esatto ottenuto da integration export (anche più volte). È possibile
+ampliare una review esistente senza sovrascrivere i CSV:
+
+```powershell
+.\nursind integration add-page --review "reviews/test-001" --lot "2_LA SPEZIA" --page "docs/card.json#p11"
+```
+
+Usare il riferimento effettivo, non l'esempio. L'aggiunta manuale rimane
+limitata agli stati PARTIAL e AMBIGUOUS. Le pagine già presenti vengono
+ignorate. Il manifest mantiene la revisione originale di ogni pagina.
+
+Consegnare all'agente la cartella e chiedere di seguire AGENTS.md. I PDF
+contengono dati del personale: conservarli e condividerli soltanto in
+ambienti autorizzati. Non pubblicare la review su GitHub.
+
+Per validare e importare, usare il CSV e il percorso artifacts indicati
+in manifest.json -> lots per ciascun lotto, tramite i comandi esistenti.
+La CLI validate/ingest rivaluta le proposte rispetto agli artefatti
+correnti; la limitazione alle pagine del manifest è un'istruzione per
+l'agente, non un nuovo vincolo di autorizzazione del servizio di ingestione.

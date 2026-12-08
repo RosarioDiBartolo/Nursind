@@ -26,9 +26,28 @@ def main(argv=None):
             cmd.add_argument("csv", type=Path)
             cmd.add_argument("--strict", action="store_true", help="Rifiuta tutto il CSV se una proposta non è valida")
             cmd.add_argument("--report-dir", type=Path, help="Cartella report (default: <csv>.report)")
+    create = ops.add_parser("create-review", help="Prepara pagine PDF e contesto per l'agente")
+    create.add_argument("--run", type=Path, required=True)
+    create.add_argument("--lot", help="Lotto relativo alla run")
+    create.add_argument("--limit", type=int, help="Numero massimo di pagine esportate")
+    create.add_argument("--out", type=Path, help="Nuova cartella review")
+    create.add_argument("--page", action="append", default=[], help="page_ref esatto; ripetibile, richiede --lot")
+    add = ops.add_parser("add-page", help="Aggiungi pagine a una review senza toccare i CSV")
+    add.add_argument("--review", type=Path, required=True)
+    add.add_argument("--lot", required=True)
+    add.add_argument("--page", action="append", required=True, help="page_ref esatto; ripetibile")
     args = cli.parse_args(argv)
     try:
-        if args.action == "export":
+        if args.action in {"create-review", "add-page"}:
+            from core.integration.review import add_pages, create_review
+
+            if args.action == "create-review":
+                result = create_review(args.run, lot=args.lot, limit=args.limit,
+                                       out=args.out, refs=args.page)
+            else:
+                result = add_pages(args.review, lot=args.lot, refs=args.page)
+            print(json.dumps(result, ensure_ascii=True))
+        elif args.action == "export":
             result = snapshot(args.artifacts)
             if args.out:
                 if args.out.resolve().is_relative_to(args.artifacts.resolve()):
