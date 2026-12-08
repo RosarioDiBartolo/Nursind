@@ -75,17 +75,20 @@ Dalla radice del repository, dopo Extract Events:
 python src/scripts/integration.py create-review --run "runs/Blocco 2-input" --lot "2_LA SPEZIA" --limit 20 --out "reviews/test-001"
 ```
 
-Omettere --lot per tutta la run; omettere --out per creare una cartella
-con nome univoco sotto runs/<blocco>/reviews. --limit è globale e conta
-solo le pagine effettivamente esportate. La selezione automatica comprende
+Omettere --lot per tutta la run; omettere --out per usare la review persistente
+`runs/<blocco>/reviews`. Ogni esecuzione aggiunge soltanto pagine non già presenti,
+anche di altri lotti. I CSV compilati, le istruzioni e le pagine esistenti non vengono
+sovrascritti. `--limit` è globale e conta solo le nuove pagine esportate in questa
+esecuzione. `--out` permette di usare una review alternativa, inizializzata o esistente. La selezione automatica comprende
 solo PARTIAL e AMBIGUOUS non già completamente recuperate. I lotti
 incompleti e le pagine non esportabili sono riportati in manifest.json
 e nel riepilogo JSON della CLI.
 
 La review contiene AGENTS.md, manifest.json e una cartella per lotto
-(`lots/<nome-lotto>/`) con integration.csv, pages/ e context/. I lotti annidati
-mantengono il loro percorso relativo. Le review esistenti conservano i percorsi
-già registrati nel manifest. Ogni PDF ha
+(`<nome-lotto>/`) con integration.csv, pages/ e context/, direttamente nella review.
+I lotti annidati mantengono il loro percorso relativo. Le review esistenti conservano
+i percorsi già registrati nel manifest. Le vecchie cartelle review-<id> non sono
+migrate automaticamente; possono essere riaperte con --out e restano intatte. Ogni PDF ha
 una sola pagina originale; il manifest collega il PDF al page_ref e alla
 revisione reali. Il JSON associato contiene tutte le estrazioni protette,
 i candidati, i riferimenti e lo storico della pagina. Il CSV ha già la

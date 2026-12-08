@@ -30,7 +30,7 @@ def main(argv=None):
     create.add_argument("--run", type=Path, required=True)
     create.add_argument("--lot", help="Lotto relativo alla run")
     create.add_argument("--limit", type=int, help="Numero massimo di pagine esportate")
-    create.add_argument("--out", type=Path, help="Nuova cartella review")
+    create.add_argument("--out", type=Path, help="Directory review persistente (default: <run>/reviews)")
     create.add_argument("--page", action="append", default=[], help="page_ref esatto; ripetibile, richiede --lot")
     add = ops.add_parser("add-page", help="Aggiungi pagine a una review senza toccare i CSV")
     add.add_argument("--review", type=Path, required=True)

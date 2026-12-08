@@ -57,9 +57,9 @@ def test_create_and_append(tmp_path, monkeypatch):
     context = json.loads((out / p["context"]).read_bytes())
     assert context["protected_events"][0]["event_kind"] == "E"
     assert context["history"][0]["status"] == "active"
-    assert manifest["lots"][0]["csv"] == "lots/LOT/integration.csv"
-    assert p["pdf"].startswith("lots/LOT/pages/")
-    assert p["context"].startswith("lots/LOT/context/")
+    assert manifest["lots"][0]["csv"] == "LOT/integration.csv"
+    assert p["pdf"].startswith("LOT/pages/")
+    assert p["context"].startswith("LOT/context/")
     csv_path = out / manifest["lots"][0]["csv"]
     with csv_path.open(newline="") as stream:
         assert next(csv.reader(stream)) == [*FIELDS, "depends_on"]
@@ -71,8 +71,9 @@ def test_create_and_append(tmp_path, monkeypatch):
     assert csv_path.read_bytes() == before
     manifest = json.loads((out / "manifest.json").read_bytes())
     assert [p["original_page"] for p in manifest["pages"]] == [1, 2]
-    with pytest.raises(ValueError, match="esistente"):
-        review.create_review(run, out=out)
+    retry = review.create_review(run, out=out)
+    assert retry["added"] == 0 and retry["total_pages"] == 2
+    assert csv_path.read_bytes() == before
 
 
 def test_automatic_selection_and_source_mismatch(tmp_path, monkeypatch):
@@ -192,9 +193,9 @@ def test_lot_paths_keep_original_names(tmp_path):
     root = tmp_path / "2_LA SPEZIA" / "artifacts"
     manifest = {"lots": []}
     entry = review._lot_entry(manifest, "2_LA SPEZIA", root)
-    assert entry["csv"] == "lots/2_LA SPEZIA/integration.csv"
+    assert entry["csv"] == "2_LA SPEZIA/integration.csv"
     nested = review._lot_entry(manifest, "group/LATINA", tmp_path / "group/LATINA/artifacts")
-    assert nested["csv"] == "lots/group/LATINA/integration.csv"
+    assert nested["csv"] == "group/LATINA/integration.csv"
 
 
 def test_existing_review_keeps_legacy_lot_path(tmp_path):
@@ -203,3 +204,52 @@ def test_existing_review_keeps_legacy_lot_path(tmp_path):
     manifest = {"lots": [old]}
     assert review._lot_entry(manifest, "LOT", root) == old
     assert len(manifest["lots"]) == 1
+
+
+def test_persistent_default_adds_lots_and_pages(tmp_path, monkeypatch):
+    import shutil
+
+    run, root, _ = setup_lot(tmp_path, monkeypatch)
+    first = review.create_review(run, lot="LOT", limit=1)
+    out = run / "reviews"
+    assert first["review"] == str(out)
+    csv_path = out / "LOT/integration.csv"
+    with csv_path.open("a", encoding="utf-8") as stream:
+        stream.write("agent-work\n")
+    before = csv_path.read_bytes()
+    agents = out / "AGENTS.md"
+    agents.write_text("custom instructions", encoding="utf-8")
+    second = review.create_review(run, lot="LOT", limit=1)
+    assert second["added"] == 1 and second["total_pages"] == 2
+    shutil.copytree(root, run / "OTHER/artifacts")
+    third = review.create_review(run, lot="OTHER", limit=1)
+    assert third["review"] == str(out)
+    assert third["added"] == 1 and third["total_pages"] == 3
+    assert (out / "OTHER/integration.csv").is_file()
+    assert csv_path.read_bytes() == before
+    assert agents.read_text(encoding="utf-8") == "custom instructions"
+    assert not (out / "lots").exists()
+    assert not list(out.glob("review-*"))
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    assert {p["lot"] for p in manifest["pages"]} == {"LOT", "OTHER"}
+
+
+def test_legacy_packages_are_preserved(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    legacy = run / "reviews/review-old"
+    review.create_review(run, lot="LOT", limit=1, out=legacy)
+    previous = (legacy / "manifest.json").read_bytes()
+    result = review.create_review(run, lot="LOT", limit=1)
+    assert result["added"] == 1
+    assert (run / "reviews/manifest.json").is_file()
+    assert (legacy / "manifest.json").read_bytes() == previous
+
+
+def test_reject_unrelated_existing_destination(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    out = tmp_path / "existing"
+    out.mkdir()
+    (out / "integration.csv").write_text("do not touch", encoding="utf-8")
+    with pytest.raises(ValueError, match="senza manifest"):
+        review.create_review(run, lot="LOT", out=out)
+    assert (out / "integration.csv").read_text(encoding="utf-8") == "do not touch"

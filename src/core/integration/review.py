@@ -3,12 +3,10 @@ import csv
 import logging
 import os
 from collections import defaultdict
-from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from uuid import uuid4
 
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
@@ -198,7 +196,7 @@ def _lot_entry(manifest, lot, root):
         part in {"", ".", ".."} for part in relative.parts
     ):
         raise ValueError(f"Nome lotto non valido: {name}")
-    csv_path = (Path("lots") / relative / "integration.csv").as_posix()
+    csv_path = (relative / "integration.csv").as_posix()
     if any(entry["csv"].casefold() == csv_path.casefold() for entry in manifest["lots"]):
         raise ValueError(f"Percorso CSV già assegnato a un altro lotto: {csv_path}")
     entry = dict(lot=lot, artifacts=str(root), csv=csv_path)
@@ -368,69 +366,88 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
                 total_pages=len(manifest["pages"]), errors=errors)
 
 
+def _load_manifest(review, run):
+    manifest = load_json(str(review / "manifest.json"))
+    if manifest.get("schema") != SCHEMA:
+        raise ValueError("Schema review non supportato")
+    if Path(manifest["run"]).resolve() != run:
+        raise ValueError("La review appartiene a un'altra run")
+    return manifest
+
+
+def _publish_additions(stage, review):
+    """Preserve agent CSVs and publish the manifest after all new files."""
+    moved = []
+    try:
+        for path in sorted(stage.rglob("*")):
+            if not path.is_file() or path == stage / "manifest.json":
+                continue
+            target = review / path.relative_to(stage)
+            if target.exists():
+                if path.name == "integration.csv" or path == stage / "AGENTS.md":
+                    continue
+                raise ValueError(f"File review già presente: {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, target)
+            moved.append(target)
+        os.replace(stage / "manifest.json", review / "manifest.json")
+    except BaseException:
+        for target in moved:
+            target.unlink(missing_ok=True)
+        raise
+
+
+def _update_review(run, review, roots, *, lot=None, limit=None, refs=()):
+    """Initialize or extend one persistent workspace under the same lock."""
+    _check_destination(review, roots)
+    review.parent.mkdir(parents=True, exist_ok=True)
+    with run_lease(review.parent / ("." + review.name + ".lock")):
+        existing = (review / "manifest.json").is_file()
+        if existing:
+            manifest = _load_manifest(review, run)
+        else:
+            if review.exists() and not review.is_dir():
+                raise ValueError(f"Destinazione review non valida: {review}")
+            # Old timestamped review folders may coexist here. Do not silently
+            # adopt arbitrary files or overwrite legacy packages.
+            if review.exists():
+                for child in review.iterdir():
+                    if not (child.is_dir() and child.name.startswith("review-")
+                            and (child / "manifest.json").is_file()):
+                        raise ValueError(f"Directory review senza manifest: {review}")
+            manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(),
+                            lots=[], pages=[], errors=[])
+        logger.info("%s review: %s", "Aggiornamento" if existing else "Creazione", review)
+        # Stage only additions; existing PDFs, contexts and agent CSVs are immutable.
+        with TemporaryDirectory(prefix=".review-", dir=review.parent) as tmp:
+            stage = Path(tmp) / "package"
+            stage.mkdir()
+            if not (review / "AGENTS.md").exists():
+                (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
+            result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs)
+            if not review.exists():
+                stage.rename(review)
+            else:
+                _publish_additions(stage, review)
+        logger.info("Review %s: %s", "aggiornata" if existing else "pubblicata", review)
+        return {**result, "review": str(review)}
+
+
 def create_review(run, *, lot=None, limit=None, out=None, refs=()):
     run = Path(run).resolve()
-    if out is None:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        out = run / "reviews" / ("review-" + stamp + "-" + uuid4().hex[:8])
-    out = Path(out).resolve()
-    logger.info("Creazione review: %s", out)
+    review = Path(out if out is not None else run / "reviews").resolve()
     roots = select_lots(run, lot)
-    _check_destination(out, roots)
-    if out.exists():
-        raise ValueError(f"Review già esistente: {out}")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(), lots=[],
-                    pages=[], errors=[])
-    # Stage in a sibling directory, then rename to avoid a half-created package.
-    with TemporaryDirectory(prefix=".review-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "package"
-        stage.mkdir()
-        (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
-        result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs)
-        stage.rename(out)
-    logger.info("Review pubblicata: %s", out)
-    return {**result, "review": str(out)}
+    return _update_review(run, review, roots, lot=lot, limit=limit, refs=refs)
 
 
 def add_pages(review, *, lot, refs):
     review = Path(review).resolve()
-    logger.info("Aggiunta pagine alla review: %s", review)
     if not refs:
         raise ValueError("Indicare almeno una --page")
     manifest_path = review / "manifest.json"
     if not manifest_path.is_file():
         raise ValueError("Manifest review assente")
-    # External lock file keeps the package itself portable.
-    with run_lease(review.parent / ("." + review.name + ".lock")):
-        manifest = load_json(str(manifest_path))
-        if manifest.get("schema") != SCHEMA:
-            raise ValueError("Schema review non supportato")
-        run = Path(manifest["run"]).resolve()
-        roots = select_lots(run, lot)
-        _check_destination(review, roots)
-        # Stage additions separately. Never replace a CSV that the agent may
-        # already be editing; publish the manifest only after the new files.
-        with TemporaryDirectory(prefix=".review-add-", dir=review.parent) as tmp:
-            stage = Path(tmp)
-            result = _fill(roots, stage, manifest, lot=lot, refs=refs)
-            moved = []
-            try:
-                for path in sorted(stage.rglob("*")):
-                    if not path.is_file() or path.name == "manifest.json":
-                        continue
-                    target = review / path.relative_to(stage)
-                    if target.exists():
-                        if path.name == "integration.csv":
-                            continue
-                        raise ValueError(f"File review già presente: {target}")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(path, target)
-                    moved.append(target)
-                os.replace(stage / "manifest.json", manifest_path)
-            except BaseException:
-                for target in moved:
-                    target.unlink(missing_ok=True)
-                raise
-            logger.info("Review aggiornata: %s", review)
-            return {**result, "review": str(review)}
+    # The run is immutable for a workspace; _update_review reloads its manifest
+    # under the publication lock before selecting additions.
+    run = Path(load_json(str(manifest_path))["run"]).resolve()
+    return create_review(run, lot=lot, out=review, refs=refs)
