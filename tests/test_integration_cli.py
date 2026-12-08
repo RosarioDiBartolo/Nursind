@@ -137,49 +137,62 @@ def test_dates_and_stale_csv(tmp_path):
 
 @pytest.mark.parametrize("state", ["COMPLETE", "NON_ATTENDANCE", "EMPTY_VALID", "EXTRACTION_ERROR", "PARSER_ERROR"])
 def test_protected_pages(tmp_path, state):
-    publish(tmp_path, state)
-    assert command(tmp_path, "export")["pages"] == []
-    command(tmp_path, "ingest", batch(tmp_path, [dict(page_ref=REF, revision="x", target="x")]), ok=False)
+    root = tmp_path / "artifacts"
+    publish(root, state)
+    assert command(root, "export")["pages"] == []
+    result = command(root, "ingest", batch(tmp_path, [dict(page_ref=REF, revision="x", target="x")]))
+    assert result["counts"] == {"PAGE_NOT_ALLOWED": 1}
+    assert result["persisted"] == 0
+    assert not (root / "integration/history.json").exists()
 
 
 @pytest.mark.parametrize("state", ["UNRECOGNIZED", "UNSUPPORTED"])
 def test_unrecognized_pages_excluded(tmp_path, state):
-    publish(tmp_path, state, known_date=False)
-    assert command(tmp_path, "export")["pages"] == []
-    result = command(tmp_path, "ingest", batch(tmp_path, [
+    root = tmp_path / "artifacts"
+    publish(root, state, known_date=False)
+    assert command(root, "export")["pages"] == []
+    result = command(root, "ingest", batch(tmp_path, [
         dict(page_ref=REF, revision="x", target="x", date=DAY)
     ]))
     assert result["counts"] == {"PAGE_NOT_ALLOWED": 1}
-    assert not (tmp_path / "integration/history.json").exists()
+    assert not (root / "integration/history.json").exists()
 
 
 def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
-    publish(tmp_path, "AMBIGUOUS")
-    evidence_path = tmp_path / "events/page_evidence.jsonl"
+    root = tmp_path / "artifacts"
+    publish(root, "AMBIGUOUS")
+    evidence_path = root / "events/page_evidence.jsonl"
     evidence = json.loads(evidence_path.read_bytes())
     evidence["punches"].append(dict(line_id="line1", word_index=2, time="09:10", status="conflict"))
     evidence_path.write_text(json.dumps(evidence))
-    page, = command(tmp_path, "export")["pages"]
+    page, = command(root, "export")["pages"]
     assert len(page["open_targets"]) == 1
     row = proposal(page, "event")
     evidence["punches"][0]["reason"] = "ambiguous_direction"
     evidence_path.write_text(json.dumps(evidence))
-    assert "obsoleta" in command(tmp_path, "ingest", batch(tmp_path, [row]), ok=False)
+    path = batch(tmp_path, [row])
+    result = command(root, "validate", path)
+    assert result["counts"] == {"STALE": 1}
+    assert "obsoleta" in command(root, "ingest", path, ok=False)
+    assert not (root / "integration/history.json").exists()
 
 
 def test_missing_daily_line_on_partial_page(tmp_path):
-    publish(tmp_path)
-    directory = tmp_path / "documents/docs"
+    root = tmp_path / "artifacts"
+    publish(root)
+    directory = root / "documents/docs"
     directory.mkdir(parents=True)
     (directory / "card.json").write_text(json.dumps({"layout": {"pages": [
         {"page_no": 1, "lines": [{"line_id": "header", "text": "TIMBRATURE"},
                                  {"line_id": "extra", "text": "13 VE E 07:40"}]}
     ]}}))
-    page, = command(tmp_path, "export")["pages"]
+    page, = command(root, "export")["pages"]
     assert all(v.get("line") != "header" for v in page["targets"].values())
     target = next(k for k, v in page["targets"].items() if v.get("line") == "extra" and v["kind"] == "date")
     row = dict(page_ref=REF, revision=page["revision"], target=target, date="2020-11-13")
-    command(tmp_path, "ingest", batch(tmp_path, [row]))
+    result = command(root, "ingest", batch(tmp_path, [row]))
+    assert result["counts"] == {"ACCEPTED": 1}
+    assert result["persisted"] == 1
 
 
 def test_midnight_and_adjacent_day_duplicate(tmp_path):
@@ -244,3 +257,15 @@ def test_add_missing_row_and_punch(tmp_path):
     result = command(root, "ingest", batch(tmp_path, [event, row]))
     assert result["persisted"] == 2
     assert command(root, "ingest", batch(tmp_path, [event, row]))["counts"] == {"DUPLICATE": 2}
+
+
+def test_reports_cannot_be_written_inside_artifacts(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root)
+    page, = command(root, "export")["pages"]
+    path = batch(tmp_path, [proposal(page, "event")])
+    report = root / "integration" / "report"
+    error = command(root, "ingest", path, "--report-dir", report, ok=False)
+    assert "destinazione report esterna agli artefatti" in error
+    assert not report.exists()
+    assert not (root / "integration/history.json").exists()
