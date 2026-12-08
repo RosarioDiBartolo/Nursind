@@ -1,0 +1,28 @@
+"""Write machine-readable batch outcomes and CSVs suitable for retry."""
+import csv
+from pathlib import Path
+
+from core.drive.fs_utils import atomic_output
+from core.drive.io_json import write_json
+from core.integration.validation import FIELDS
+
+REPORT_FIELDS = [*FIELDS, "depends_on", "proposal_id", "csv_line", "document", "page", "code", "reason"]
+
+
+def write_report(folder: Path, report):
+    folder.mkdir(parents=True, exist_ok=True)
+    partitions = {"accepted": [], "rejected": [], "skipped": []}
+    for result in report["results"]:
+        code = result["code"]
+        category = ("accepted" if code == "ACCEPTED" else
+                    "skipped" if code in {"DUPLICATE", "REDUNDANT"} else "rejected")
+        row = dict(result["proposal"])
+        row.update({key: result[key] for key in
+                    ("proposal_id", "csv_line", "document", "page", "code", "reason")})
+        partitions[category].append(row)
+    for category, rows in partitions.items():
+        with atomic_output(folder / (category + ".csv"), encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=REPORT_FIELDS, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+    write_json(str(folder / "report.json"), report)

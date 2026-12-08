@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import date
 
-from core.integration.catalog import ALLOWED, line_key
+from core.integration.catalog import ALLOWED
 from core.integration.validation import incompatible, prepare, target_for
 from core.pipeline.fingerprints import fingerprint
 
@@ -15,7 +15,10 @@ def outcome(record, code, reason):
 
 
 def ident(item):
-    return tuple(item[k] for k in ("page_ref", "target", "date", "time", "direction"))
+    # Date aliases refer to the same physical row; identical punches on that
+    # row are redundant even if submitted through a different target alias.
+    return (item["page_ref"], item["kind"], item["line"], item["date"],
+            item["time"], item["direction"])
 
 
 def setup(number, raw, pages, revisions):
@@ -34,11 +37,11 @@ def setup(number, raw, pages, revisions):
     record.update(document=page["source_doc_json"], page=page["page_no"])
     changed = raw["revision"] != view.get("revision")
     old = revisions.get(raw["revision"]) if changed else view
-    if page["quality_state"] not in ALLOWED and not (changed and old and old["page"]["page_ref"] == ref):
+    if page["quality_state"] not in ALLOWED and not (changed and old and old["page"]["page_ref"] == ref and old["page"]["quality_state"] in ALLOWED):
         outcome(record, "PAGE_NOT_ALLOWED", "Stato pagina escluso")
-    elif (not old or old["page"]["page_ref"] != ref or page.get("source_mismatch") or
+    elif (not old or old["page"]["page_ref"] != ref or old["page"]["quality_state"] not in ALLOWED or page.get("source_mismatch") or
           changed and (not page.get("source_digest") or old["page"]["source_digest"] != page["source_digest"])):
-        outcome(record, "STALE", "Revisione sconosciuta o identità del PDF cambiata/non verificabile")
+        outcome(record, "STALE", "Revisione obsoleta: identità del PDF cambiata/non verificabile o revisione sconosciuta")
     else:
         try:
             target = target_for(old, key)
@@ -143,6 +146,9 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times):
                 item.update(proposal_id=r["proposal_id"], dependencies=sorted(deps))
                 r["item"] = item
                 status = classify(item, pages, times)
+                current_target = target_for(view, key)
+                if status == "active" and (not current_target or current_target.get("line") != line):
+                    status = "conflicting"
                 duplicate = next((h for h in prior[ref] if ident(h) == ident(item)), None)
                 if status == "redundant":
                     outcome(r, "REDUNDANT", "Valore già risolto dal parser")
@@ -177,7 +183,10 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times):
                     outcome(r, "CONFLICT", "Timbrature concorrenti allo stesso istante")
         seen = set()
         for peers in candidates.values():
-            for r in sorted(peers, key=lambda x: (x["proposal_id"], x["csv_line"])):
+            for r in sorted(peers, key=lambda x: (
+                x["proposal"]["target"] not in pages[x["proposal"]["page_ref"]]["targets"],
+                x["proposal_id"], x["csv_line"]
+            )):
                 if "code" in r:
                     continue
                 item = r["item"]

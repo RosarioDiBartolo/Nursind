@@ -16,7 +16,8 @@ Per ogni pagina ammessa, aprire il PDF indicato da `pdf_ref` alla pagina `page.p
 Consultare `daily_rows`, `period`, `row_dates`, `protected_events`, `candidates`,
 `engine_conflicts`, `validation` e `page.quality_reasons`. Ogni candidato conserva
 le motivazioni e le coordinate disponibili. Le date con `weekday_mismatch` sono dubbie.
-Usare solo gli identificativi in `open_targets` e consultare il loro tipo in `targets`.
+Preferire gli identificativi in `open_targets` e consultare il loro tipo in `targets`.
+Per lacune non censite usare i riferimenti di riga e le estensioni descritte sotto.
 La provenienza e la classificazione corrente delle proposte già registrate sono in `history`.
 
 ## CSV dell'agente
@@ -34,15 +35,18 @@ docs/card.json#p13,<revision>,period:<id>,2020-11,,,
 - `event` richiede data ISO, ora `HH:MM` e verso `E` o `U`. È ammessa anche la mezzanotte di fine giornata (`24:00`).
 - `date` identifica la data della riga. `period` identifica il mese e l'anno della pagina.
 - La colonna `bbox` è facoltativa. Quando presente, contiene un array JSON di quattro coordinate nelle unità del layout, in ordine x0, y0, x1, y1.
-- Solo dove `pdf_row_targets` è vero, l'intera pagina è priva di righe indirizzabili. Usare `pdf:3:date` per la data della terza riga giornaliera visibile e `pdf:3:2` per la sua seconda timbratura, numerando dall'alto e da sinistra a partire da 1. La pagina rimane aperta perché il numero di lacune è sconosciuto.
+- Per associare una timbratura sfuggita al parser a una riga esistente, usare `new-event:<row_ref>:<slot>` con un riferimento in `row_refs` e uno slot positivo distinto per timbratura. Per una riga giornaliera completamente mancante, proporre `row-date:YYYY-MM-DD` e usare `new-event:row-date:YYYY-MM-DD:<slot>` per i suoi eventi. Se più righe esistenti hanno la stessa data, usare il riferimento esplicito.
+- La colonna facoltativa `depends_on` indica il target padre (preferito) o l'identificativo di una proposta. Le righe possono apparire in qualsiasi ordine. Un evento può omettere la data quando è determinabile univocamente dal padre o dalla riga protetta.
 - Omettere i casi ancora dubbi. Una data da sola documenta la data effettiva. Per conteggiare una timbratura mancante occorre fornire anche la sua riga evento.
 
 ## Validazione, storico e consegna
 
 Il servizio rilegge gli artefatti pubblicati del lotto sotto il lock di Extract Events.
-Accetta integrazioni su `PARTIAL`, `AMBIGUOUS`, `UNRECOGNIZED` e `UNSUPPORTED`.
-Una riga non valida respinge tutto il CSV. Ripetere l'export se è cambiata la revisione.
-`validate` esegue gli stessi controlli di `ingest`; solo quest'ultimo registra il lotto di proposte in `integration/history.json`.
+Accetta nuove integrazioni solo su `PARTIAL` e `AMBIGUOUS`.
+`validate` esegue gli stessi controlli di `ingest`; solo quest'ultimo registra atomicamente le proposte accettate in `integration/history.json`.
+Il comportamento predefinito è parziale: le proposte valide sono persistite, quelle invalide sono rifiutate con una motivazione, i duplicati identici e i valori ridondanti sono ignorati. Una proposta dipendente da una proposta rifiutata non viene accettata. Con `--strict`, un rifiuto blocca la persistenza dell'intero CSV e restituisce codice 1; duplicati e ridondanze non bloccano. In modalità parziale il codice 0 indica che il batch è stato valutato, non che tutte le righe siano valide: leggere `counts`, `rejected` e `persisted` nel JSON.
+Entrambi i comandi producono `report.json`, `accepted.csv`, `rejected.csv` e `skipped.csv` in `<nome-csv>.report` (oppure `--report-dir`). Il CSV rifiutato può essere corretto e ripresentato. In modalità strict, accepted.csv indica le proposte valide, non necessariamente persistite.
+L'export memorizza le revisioni offerte all'agente in `integration/revisions.sqlite`. Se il parser è cambiato, le proposte vengono rivalutate usando il contesto esportato e l'identità del PDF: revisioni sconosciute o identità cambiata/non verificabile sono rifiutate. I problemi strutturali (CSV illeggibile, artefatti incoerenti, lock o scrittura fallita) restano bloccanti.
 
 A ogni export e a ogni nuova consegna, le proposte vengono confrontate con il parser corrente.
 `active` identifica una lacuna ancora integrabile; `redundant` significa che il parser

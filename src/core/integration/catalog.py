@@ -104,6 +104,7 @@ def page_catalog(page, evidence, events, layout):
                         direction=direction)
     row_refs = {fingerprint(line)[:24]: line for line in lines}
     return dict(page=page, period=period, daily_rows=list(rows.values()), row_dates=dates,
+                pdf_row_targets=False,
                 row_refs=row_refs, parser_trace=evidence.get("parser_trace", []),
                 date_evidence=evidence.get("row_date_evidence", []),
                 period_evidence=evidence.get("page_date", {}),

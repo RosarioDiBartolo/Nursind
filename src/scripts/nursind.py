@@ -10,6 +10,7 @@ from _bootstrap import bootstrap
 bootstrap()
 from core.drive.io_json import write_json
 from core.integration.service import snapshot, submit
+from core.integration.reporting import write_report
 
 
 def main(argv=None):
@@ -23,6 +24,8 @@ def main(argv=None):
             cmd.add_argument("--out", type=Path, help="File JSON (default: stdout)")
         else:
             cmd.add_argument("csv", type=Path)
+            cmd.add_argument("--strict", action="store_true", help="Rifiuta tutto il CSV se una proposta non è valida")
+            cmd.add_argument("--report-dir", type=Path, help="Cartella report (default: <csv>.report)")
     args = cli.parse_args(argv)
     try:
         if args.action == "export":
@@ -34,8 +37,21 @@ def main(argv=None):
             else:
                 print(json.dumps(result, ensure_ascii=True))
         else:
-            count = submit(args.artifacts, args.csv, ingest=args.action == "ingest")
-            print(json.dumps({"action": args.action, "rows": count}))
+            folder = args.report_dir or args.csv.with_suffix(".report")
+            if folder.resolve().is_relative_to(args.artifacts.resolve()):
+                raise ValueError("Scegliere una destinazione report esterna agli artefatti")
+            if args.csv.resolve() in {(folder / name).resolve() for name in
+                                     ("accepted.csv", "rejected.csv", "skipped.csv", "report.json")}:
+                raise ValueError("Il report non può sovrascrivere il CSV di input")
+            folder.mkdir(parents=True, exist_ok=True)
+            result = submit(args.artifacts, args.csv, ingest=args.action == "ingest", strict=args.strict)
+            write_report(folder, result)
+            print(json.dumps({**result, "report_dir": str(folder)}, ensure_ascii=True))
+            if result["blocked"]:
+                reasons = "; ".join(r["reason"] for r in result["results"]
+                                    if r["code"] not in {"ACCEPTED", "DUPLICATE", "REDUNDANT"})
+                print(reasons, file=sys.stderr)
+                return 1
     except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
         cli.exit(1, f"{exc}\n")
 

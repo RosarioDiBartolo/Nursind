@@ -20,7 +20,7 @@ DAY = "2020-11-12"
 
 def command(root, action, *args, ok=True):
     result = subprocess.run([sys.executable, str(CLI), "integration", action, "--artifacts",
-                             str(root), *map(str, args)], capture_output=True, text=True)
+                             str(root), *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
     assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
     return json.loads(result.stdout) if ok else result.stderr
 
@@ -54,7 +54,7 @@ def publish(root, state="PARTIAL", resolved=None, known_date=True):
 def batch(tmp, rows):
     path = tmp / "integration.csv"
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, FIELDS)
+        writer = csv.DictWriter(handle, [*FIELDS, "depends_on"])
         writer.writeheader()
         writer.writerows(rows)
     return path
@@ -84,7 +84,7 @@ def test_ingest_delivery_and_new_parser(tmp_path):
         assert not (root / "integration/history.json").exists()
     batch(tmp_path, [row])
     command(root, "ingest", path)
-    command(root, "ingest", path, ok=False)
+    assert command(root, "ingest", path)["counts"] == {"DUPLICATE": 1}
     snap = command(root, "export")
     assert snap["coverage"]["parser_ratio"] == 0 and snap["coverage"]["effective_ratio"] == 1
 
@@ -143,20 +143,14 @@ def test_protected_pages(tmp_path, state):
 
 
 @pytest.mark.parametrize("state", ["UNRECOGNIZED", "UNSUPPORTED"])
-def test_unrecognized_pdf_row(tmp_path, state):
+def test_unrecognized_pages_excluded(tmp_path, state):
     publish(tmp_path, state, known_date=False)
-    evidence_path = tmp_path / "events/page_evidence.jsonl"
-    evidence = json.loads(evidence_path.read_bytes())
-    evidence.update(rows=[], row_dates=[], punches=[])
-    evidence_path.write_text(json.dumps(evidence))
-    page, = command(tmp_path, "export")["pages"]
-    assert page["pdf_row_targets"]
-    row = dict(page_ref=REF, revision=page["revision"], target="pdf:3:date", date=DAY)
-    event = {**row, "target": "pdf:3:1", "time": "07:30", "direction": "E"}
-    command(tmp_path, "ingest", batch(tmp_path, [row, event]))
-    result = command(tmp_path, "export")
-    assert result["pages"][0]["integrated_dates"] == {"pdf:3": DAY}
-    assert result["coverage"]["effective_complete"] == 0
+    assert command(tmp_path, "export")["pages"] == []
+    result = command(tmp_path, "ingest", batch(tmp_path, [
+        dict(page_ref=REF, revision="x", target="x", date=DAY)
+    ]))
+    assert result["counts"] == {"PAGE_NOT_ALLOWED": 1}
+    assert not (tmp_path / "integration/history.json").exists()
 
 
 def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
@@ -190,17 +184,63 @@ def test_missing_daily_line_on_partial_page(tmp_path):
 
 def test_midnight_and_adjacent_day_duplicate(tmp_path):
     root = tmp_path / "artifacts"
-    publish(root, "UNSUPPORTED", known_date=False)
-    evidence_path = root / "events/page_evidence.jsonl"
-    evidence = json.loads(evidence_path.read_bytes())
-    evidence.update(rows=[], row_dates=[], punches=[])
-    evidence_path.write_text(json.dumps(evidence))
+    publish(root)
     page, = command(root, "export")["pages"]
-    row = dict(page_ref=REF, revision=page["revision"], target="pdf:1:1",
+    row_ref = next(k for k, line in page["row_refs"].items() if line == "line1")
+    row = dict(page_ref=REF, revision=page["revision"], target=f"new-event:{row_ref}:1",
                date=DAY, time="24:00", direction="U")
-    command(root, "ingest", batch(tmp_path, [row]))
-    other = {**row, "target": "pdf:2:1", "date": "2020-11-13", "time": "00:00"}
-    command(root, "ingest", batch(tmp_path, [other]), ok=False)
+    assert command(root, "ingest", batch(tmp_path, [row]))["persisted"] == 1
+    other_date = {**row, "target": "row-date:2020-11-13", "date": "2020-11-13", "time": "", "direction": ""}
+    other = {**other_date, "target": "new-event:row-date:2020-11-13:1", "time": "00:00", "direction": "U"}
+    result = command(root, "ingest", batch(tmp_path, [other_date, other]))
+    assert result["counts"] == {"ACCEPTED": 1, "CONFLICT": 1}
     extra, counts = delivery_inputs([root], tmp_path, tmp_path)
     assert extra is None and counts[root, "card", "raw"] == 1 and not counts[root, "card", "clean"]
 
+
+def test_partial_ingest_reports_and_retry(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root)
+    page, = command(root, "export")["pages"]
+    valid = proposal(page, "event")
+    bad = {**valid, "target": "invented"}
+    path = batch(tmp_path, [bad, valid, valid])
+    result = command(root, "validate", path)
+    assert result["counts"] == {"INVALID": 1, "ACCEPTED": 1, "DUPLICATE": 1}
+    assert not (root / "integration/history.json").exists()
+    result = command(root, "ingest", path)
+    assert result["persisted"] == 1 and result["rejected"] == 1
+    assert command(root, "ingest", path)["counts"] == {"INVALID": 1, "DUPLICATE": 2}
+    with (tmp_path / "integration.report/rejected.csv").open(newline="", encoding="utf-8") as handle:
+        rejected, = csv.DictReader(handle)
+    assert rejected["code"] == "INVALID" and rejected["target"] == "invented"
+    assert command(root, "validate", tmp_path / "integration.report/rejected.csv")["rejected"] == 1
+
+
+def test_dependency_conflict_order_independent(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root, known_date=False)
+    page, = command(root, "export")["pages"]
+    period = proposal(page, "period", date="2020-11")
+    other = {**period, "date": "2020-12"}
+    daily = proposal(page, "date", depends_on=period["target"])
+    event = proposal(page, "event", depends_on=daily["target"])
+    rows = [period, other, daily, event]
+    for order in (rows, list(reversed(rows))):
+        result = command(root, "ingest", batch(tmp_path, order))
+        assert result["counts"] == {"CONFLICT": 2, "DEPENDENCY_REJECTED": 2}
+        assert result["persisted"] == 0
+    assert not (root / "integration/history.json").exists()
+
+
+def test_add_missing_row_and_punch(tmp_path):
+    root = tmp_path / "artifacts"
+    publish(root)
+    page, = command(root, "export")["pages"]
+    row = dict(page_ref=REF, revision=page["revision"], target="row-date:2020-11-13",
+               date="2020-11-13")
+    event = {**row, "target": "new-event:row-date:2020-11-13:1",
+             "date": "", "time": "08:00", "direction": "E"}
+    result = command(root, "ingest", batch(tmp_path, [event, row]))
+    assert result["persisted"] == 2
+    assert command(root, "ingest", batch(tmp_path, [event, row]))["counts"] == {"DUPLICATE": 2}

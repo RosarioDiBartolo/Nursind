@@ -4,8 +4,10 @@ from contextlib import contextmanager
 
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
+from core.integration.batch import SUCCESS, evaluate
 from core.integration.catalog import ALLOWED, CLOSED, catalogue, conflict_anchor
-from core.integration.validation import event_minute, incompatible, parser_status, prepare, proposals
+from core.integration.revisions import previous, remember
+from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
 
 HISTORY = "integration/history.json"
@@ -40,7 +42,10 @@ def protected_times(pages):
 
 def classify(item, pages, times):
     ref = item["page_ref"]
-    status = parser_status(item, pages.get(ref))
+    try:
+        status = parser_status(item, pages.get(ref))
+    except (ValueError, KeyError, OverflowError):
+        return "conflicting"
     if status == "active" and item["kind"] == "event":
         if times.get(event_key(pages[ref]["page"], item), set()) - {ref}:
             return "conflicting"
@@ -69,51 +74,32 @@ def reconcile(pages, history, times):
     return entries
 
 
-def submit(root, path, *, ingest):
+def submit(root, path, *, ingest, strict=False):
+    """Evaluate every row under the publication lock and commit one accepted batch."""
     with current(root) as (pages, history):
-        active = defaultdict(list)
+        rows = list(proposals(path))
         times = protected_times(pages)
-        occupied = set()
-        for item in reconcile(pages, history, times):
-            if item["status"] == "active":
-                active[item["page_ref"]].append(item)
-                if item["kind"] == "event":
-                    occupied.add(event_key(pages[item["page_ref"]]["page"], item))
-        pending = []
-        seen = {(r["page_ref"], r["target"], r["date"], r["time"], r["direction"]) for r in history}
-        for number, row in proposals(path):
-            try:
-                item = prepare(row, pages)
-                ref = item["page_ref"]
-                identity = (ref, item["target"], item["date"], item["time"], item["direction"])
-                if identity in seen:
-                    raise ValueError("Integrazione già registrata o duplicata nel CSV")
-                status = classify(item, pages, times)
-                if status != "active":
-                    raise ValueError(f"Elemento protetto o incompatibile ({status})")
-                if any(incompatible(item, other) for other in active[ref]):
-                    raise ValueError("Duplicato o conflitto con un'altra integrazione")
-                if item["kind"] == "event":
-                    key = event_key(pages[ref]["page"], item)
-                    if key in occupied:
-                        raise ValueError("Timbratura duplicata o conflittuale")
-                    occupied.add(key)
-                active[ref].append(item)
-                seen.add(identity)
-                pending.append(item)
-            except ValueError as exc:
-                raise ValueError(f"Riga {number}: {exc}") from exc
-        if not pending:
-            raise ValueError("CSV privo di integrazioni")
-        if ingest:
+        revisions = previous(root, {row["revision"] for _, row in rows})
+        report, pending = evaluate(rows, pages, reconcile(pages, history, times),
+                                   revisions, classify, event_key, times)
+        rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
+        blocked = bool(strict and rejected)
+        persisted = 0
+        if ingest and pending and not blocked:
             timestamp = utc_now()
-            write_json(str(root / HISTORY), history + [dict(item, accepted_at=timestamp) for item in pending])
-        return len(pending)
+            write_json(str(root / HISTORY), history + [
+                dict(item, accepted_at=timestamp, source_origin="ai_integration")
+                for item in pending
+            ])
+            persisted = len(pending)
+        return dict(report, action="ingest" if ingest else "validate", strict=strict,
+                    total=len(rows), accepted=len(pending), rejected=rejected,
+                    blocked=blocked, persisted=persisted)
 
 
 def closed_by_integrations(view, active):
     targets = view["targets"]
-    if not active or targets.keys() - active or view["pdf_row_targets"] or view["validation"].get("issues"):
+    if not active or targets.keys() - active or view.get("pdf_row_targets", False) or view["validation"].get("issues"):
         return False
     explained = {"unmatched_punch_candidates", "uncertain_clock_signals"}
     events = [v for v in targets.values() if v["kind"] == "event"]
@@ -152,6 +138,7 @@ def snapshot(root):
             effective += recovered
             review.append({**view, "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
                            "effective_complete": recovered})
+        remember(root, review)
         total = len(pages)
         coverage = dict(total_pages=total, parser_complete=parser, effective_complete=effective,
                         parser_ratio=parser / total if total else None,
