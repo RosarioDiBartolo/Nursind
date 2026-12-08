@@ -83,7 +83,9 @@ incompleti e le pagine non esportabili sono riportati in manifest.json
 e nel riepilogo JSON della CLI.
 
 La review contiene AGENTS.md, manifest.json e una cartella per lotto
-(lots/lot-<id>) con integration.csv, pages/ e context/. Ogni PDF ha
+(`lots/<nome-lotto>/`) con integration.csv, pages/ e context/. I lotti annidati
+mantengono il loro percorso relativo. Le review esistenti conservano i percorsi
+già registrati nel manifest. Ogni PDF ha
 una sola pagina originale; il manifest collega il PDF al page_ref e alla
 revisione reali. Il JSON associato contiene tutte le estrazioni protette,
 i candidati, i riferimenti e lo storico della pagina. Il CSV ha già la

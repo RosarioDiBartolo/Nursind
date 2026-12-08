@@ -57,6 +57,9 @@ def test_create_and_append(tmp_path, monkeypatch):
     context = json.loads((out / p["context"]).read_bytes())
     assert context["protected_events"][0]["event_kind"] == "E"
     assert context["history"][0]["status"] == "active"
+    assert manifest["lots"][0]["csv"] == "lots/LOT/integration.csv"
+    assert p["pdf"].startswith("lots/LOT/pages/")
+    assert p["context"].startswith("lots/LOT/context/")
     csv_path = out / manifest["lots"][0]["csv"]
     with csv_path.open(newline="") as stream:
         assert next(csv.reader(stream)) == [*FIELDS, "depends_on"]
@@ -183,3 +186,20 @@ def test_context_write_error_is_distinct(tmp_path, monkeypatch, caplog):
     result = review.create_review(run, lot="LOT", out=tmp_path / "review")
     assert result["errors"][0]["code"] == "context_write_failed"
     assert "synthetic write failure" in caplog.text
+
+
+def test_lot_paths_keep_original_names(tmp_path):
+    root = tmp_path / "2_LA SPEZIA" / "artifacts"
+    manifest = {"lots": []}
+    entry = review._lot_entry(manifest, "2_LA SPEZIA", root)
+    assert entry["csv"] == "lots/2_LA SPEZIA/integration.csv"
+    nested = review._lot_entry(manifest, "group/LATINA", tmp_path / "group/LATINA/artifacts")
+    assert nested["csv"] == "lots/group/LATINA/integration.csv"
+
+
+def test_existing_review_keeps_legacy_lot_path(tmp_path):
+    root = tmp_path / "LOT" / "artifacts"
+    old = {"lot": "LOT", "artifacts": str(root), "csv": "lots/lot-abc/integration.csv"}
+    manifest = {"lots": [old]}
+    assert review._lot_entry(manifest, "LOT", root) == old
+    assert len(manifest["lots"]) == 1

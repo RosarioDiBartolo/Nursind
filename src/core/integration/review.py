@@ -189,8 +189,19 @@ def _lot_entry(manifest, lot, root):
             if Path(entry["artifacts"]).resolve() != root:
                 raise ValueError("Percorso artefatti del lotto cambiato")
             return entry
-    folder = "lots/lot-" + fingerprint(lot)[:12]
-    entry = dict(lot=lot, artifacts=str(root), csv=folder + "/integration.csv")
+    # Keep the original relative lot path, including any grouping folders.
+    # An artifacts-only run has the special key "."; use its parent lot name.
+    name = root.parent.name if lot == "." and root.name.casefold() == "artifacts" else (
+        root.name if lot == "." else lot)
+    relative = Path(name)
+    if relative.is_absolute() or relative.drive or any(
+        part in {"", ".", ".."} for part in relative.parts
+    ):
+        raise ValueError(f"Nome lotto non valido: {name}")
+    csv_path = (Path("lots") / relative / "integration.csv").as_posix()
+    if any(entry["csv"].casefold() == csv_path.casefold() for entry in manifest["lots"]):
+        raise ValueError(f"Percorso CSV già assegnato a un altro lotto: {csv_path}")
+    entry = dict(lot=lot, artifacts=str(root), csv=csv_path)
     manifest["lots"].append(entry)
     return entry
 
