@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+    plugins: [tailwindcss()],
+    // Keep Vite from discovering unrelated PostCSS configs above this project.
     css: {
         postcss: {
             plugins: []

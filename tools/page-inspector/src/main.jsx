@@ -3,6 +3,9 @@ import {createRoot} from 'react-dom/client';
 import * as pdfjs from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './style.css';
+import { AnimateUIProvider } from '@animate-ui/react/provider';
+import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
+import { PageViews } from './page-views.jsx';
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   tables:['Tabelle acquisite','#9333ea'], cells:['Celle acquisite','#0891b2'],
@@ -104,6 +107,9 @@ function App() {
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
   const [size,setSize]=useState(null);
+  const [mode,setMode]=useState('split'), [leftOpen,setLeftOpen]=useState(true), [rightOpen,setRightOpen]=useState(true);
+  const [notes,setNotes]=useState([]), [noteTarget,setNoteTarget]=useState(null), [noteStatus,setNoteStatus]=useState(''), [chosenNotes,setChosenNotes]=useState([]), [savingNote,setSavingNote]=useState(false);
+  useEffect(()=>{get('annotations').then(setNotes).catch(e=>setNoteStatus('Annotazioni non disponibili: '+e.message))},[]);
   const [refresh,setRefresh]=useState(0), [refreshStatus,setRefreshStatus]=useState('');
   const revision=useRef(null);
   const [versions,setVersions]=useState({});
@@ -177,15 +183,16 @@ function App() {
     });
     return ()=>{active=false};
   },[lot,doc,page,refresh]);
-  const pdfAvailable=data?.pdf;
+  const pdfAvailable=!!(data?.pdf||data?.pdf_remote);
+  const [pdfRetry,setPdfRetry]=useState(0);
   useEffect(()=>{
     setPdf(null);setPdfError('');
-    if(!doc||(!local&&!pdfAvailable))return;
+    if(!doc||mode==='reconstruction'||(!local&&!pdfAvailable))return;
     let active=true;
     const task=pdfjs.getDocument(local?{data:local.slice(0)}:url('pdf',{lot,doc}));
     task.promise.then(v=>active&&setPdf(v)).catch(e=>active&&setPdfError(e.message));
     return ()=>{active=false;task.destroy().catch(()=>{})};
-  },[lot,doc,local,pdfAvailable]);
+  },[lot,doc,local,pdfAvailable,mode==='reconstruction',pdfRetry]);
   useEffect(()=>{
     setRendered(false);setSize(null);
     if(!pdf||!data||!canvas.current)return;
@@ -200,7 +207,7 @@ function App() {
       return task.promise.then(()=>active&&setRendered(true));
     }).catch(e=>{if(active&&e.name!=='RenderingCancelledException')setPdfError(e.message)});
     return ()=>{active=false;task?.cancel()};
-  },[pdf,page,data?.width,data?.height,!!data]);
+  },[pdf,page,data?.width,data?.height,!!data,mode]);
   const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
   const provenance=versions[lot]?.status==='publishing'?versions[lot]:data?.parser_provenance||versions[lot];
   const running=provenance?.current, extracted=provenance?.run;
@@ -210,10 +217,9 @@ function App() {
   const basicLayers=['events','candidates','ambiguities','unmatched_rows','unsupported_events','page_date','row_dates'];
   const renderLayer=([k,[name,color]])=>{
     const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates','ambiguities'].includes(k)?!data.trace_available:false);
-    return <div className="layer" key={k}><input type="checkbox" checked={!!enabled[k]} disabled={!!unavailable} onChange={e=>setEnabled(previous=>({...previous,[k]:e.target.checked}))}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small></div>;
+    return <div className="layer" key={k}><LayerCheckbox label={name} checked={!!enabled[k]} disabled={!!unavailable} onChange={checked=>setEnabled(previous=>({...previous,[k]:checked}))}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small>{data&&actions({kind:'layer',id:k,label:name,origin:'whole layer',detail:{layer:k,overlay_count:overlays.filter(o=>o.kind===k).length}})}</div>;
   };
-  const aligned=!size||Math.abs(size.width/size.height-w/h)<.015;
-  const overlayAllowed=w&&h&&(!pdf||(rendered&&aligned));
+  const aligned=!!size&&!!w&&!!h&&Math.abs(size.width/size.height-w/h)<.015;
   const keyFor=o=>selectionKey(lot,doc,page,o);
   const isSelected=o=>selection.some(item=>item.key===keyFor(o));
   const toggleSelection=o=>{
@@ -225,6 +231,13 @@ function App() {
       ?previous.filter(item=>item.key!==key)
       :[...previous,{key,reference:referenceFor(lot,doc,page,o,stats,overlays)}]);
   };
+  const showEvidence=o=>{setSelected(o);if(o.kind!=='page'&&o.kind!=='layer')setEnabled(previous=>({...previous,[o.kind]:true}));};
+  const copyOne=async o=>{try{await copyText(JSON.stringify({schema:'nursind.inspector.references.v1',elements:[referenceFor(lot,doc,page,o,stats,overlays)]},null,2));setCopyStatus('Riferimento copiato.')}catch(e){setCopyStatus(e.message)}};
+  const saveNote=async note=>{if(!noteTarget||!note.trim()||savingNote)return;setSavingNote(true);try{const response=await fetch('/api/annotations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:note.trim(),reference:noteTarget.reference})});if(!response.ok)throw Error('HTTP '+response.status);const saved=await response.json();setNotes(previous=>[...previous,saved]);setNoteTarget(null);setNoteStatus('Nota salvata nel progetto.')}catch(e){setNoteStatus('Salvataggio non riuscito: '+e.message)}finally{setSavingNote(false)}};
+  const copyNotes=async items=>{try{await copyText(JSON.stringify({schema:'nursind.inspector.annotations.v1',annotations:items},null,2));setNoteStatus('Annotazioni copiate: '+items.length)}catch(e){setNoteStatus(e.message)}};
+  const actions=o=><EvidenceMenu onCopy={()=>copyOne(o)} onSelect={()=>toggleSelection(o)} onNote={()=>{setNoteStatus('');setNoteTarget({label:o.label,reference:referenceFor(lot,doc,page,o,stats,overlays)})}} selected={isSelected(o)}/>;
+  const selectedNotes=notes.filter(n=>chosenNotes.includes(n.id));
+  const pageNotes=notes.filter(n=>n.reference.lot===lot&&n.reference.document_id===doc&&n.reference.page_no===page);
   const clearSelection=()=>{setSelection([]);setSelected(null);setCopyStatus('')};
   const copySelection=async()=>{
     if(!selection.length)return;
@@ -248,15 +261,15 @@ function App() {
   };
   const selectDoc=d=>{setDoc(d.id);setPage(visiblePages(d)[0]);setLocal(null);setSelected(null)};
   const move=delta=>setPage(pageNumbers[Math.max(0,Math.min(pageNumbers.length-1,pageNumbers.indexOf(page)+delta))]||page);
-  return <><header><strong>NURSIND / Page Inspector</strong><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span></header>
-    <main><aside>
-      <label>Blocco / lotto</label><select value={lot} onChange={e=>setLot(e.target.value)}>{lots.map(v=><option key={v} value={v}>{v} · {versionLabel(versions[v]?.status)}</option>)}</select>
+  return <><header><button onClick={()=>setLeftOpen(v=>!v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={()=>setRightOpen(v=>!v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
+    <main style={{gridTemplateColumns:(leftOpen?'260px ':'0px ')+'minmax(0,1fr) '+(rightOpen?'330px':'0px')}}><aside hidden={!leftOpen}>
+      <label>Blocco / lotto</label><SearchPicker label="Lotto" value={lot} options={lots.map(v=>({value:v,label:v.replace(/\/artifacts$/,"").split("/").slice(1).join("/")||v,detail:versionLabel(versions[v]?.status)}))} onChange={setLot}/>
       {provenance&&<div className={'version-info '+(compatibility||'unknown')}>
         <b>{compatibility==='current'?'Eventi compatibili col parser':compatibility==='obsolete'?'Eventi obsoleti':versionLabel(compatibility)}</b>
         <small>Corrente: {shortVersion(running)}</small><small>Estratto: {shortVersion(extracted)}</small>
         <small>Run: {extracted?.status||'—'}{extracted?.finished_at?' · '+new Date(extracted.finished_at).toLocaleString('it-IT'):''}</small>
         {compatibility==='obsolete'&&<small>Rieseguire Extract Events per aggiornare gli eventi.</small>}
-        <details><summary>Provenienza tecnica</summary><pre>{JSON.stringify(provenance,null,2)}</pre></details>
+        <Disclosure title={<>Provenienza tecnica</>}><pre>{JSON.stringify(provenance,null,2)}</pre></Disclosure>
       </div>}
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e=>{setSearch(e.target.value);setLocal(null)}}/>
       <select value={filter} onChange={e=>{setFilter(e.target.value);setLocal(null)}}>
@@ -265,35 +278,23 @@ function App() {
         <optgroup label="Motivi diagnostici">{[...new Set(docs.flatMap(d=>Object.values(d.pages||{}).flatMap(reasonsOf)))].sort().map(reason=><option key={reason} value={'reason:'+reason}>{reasonLabel(reason)}</option>)}</optgroup>
       </select>
       <div className="documents">{shown.map(d=><button key={d.id} className={d.id===doc?'active':''} onClick={()=>selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.</small></button>)}</div>
-      <label>Pagina</label><select disabled={!pageNumbers.length} value={page??''} onChange={e=>setPage(+e.target.value)}>{pageNumbers.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select>
+      <label>Pagina</label><SearchPicker label="Pagina" value={page} options={pageNumbers.map(n=>({value:n,label:String(n),detail:state(current.pages[n])}))} onChange={setPage}/>
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
-      <div className="toolbar"><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button><button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
-      {error&&<p className="notice">{error}</p>}{pdfError&&<p className="notice">PDF: {pdfError}</p>}
-      {data&&!pdfAvailable&&!local&&<p className="notice">PDF originale non disponibile: layout ricostruito. Seleziona il PDF esatto per la sovrapposizione. <input type="file" accept="application/pdf" onChange={async e=>{const f=e.target.files[0];if(f)setLocal(await f.arrayBuffer())}}/>{data.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte</a>}</p>}
-      {pdf&&rendered&&!aligned&&<p className="notice">Dimensioni incompatibili: overlay disattivati.</p>}
-      {data&&(!w||!h)&&<p className="notice">Coordinate della pagina non disponibili.</p>}
-      <div className="viewport">{data&&<div className="paper" style={{width:(zoom*6.2)+'px',aspectRatio:pdf&&size?size.width+'/'+size.height:w&&h?w+'/'+h:'0.707'}}>
-        <canvas ref={canvas} style={{display:pdf?'block':'none'}}/>
-        {overlayAllowed&&<svg viewBox={'0 0 '+w+' '+h} preserveAspectRatio="none">
-          {!pdf&&overlays.filter(o=>o.kind==='words').map(o=><text key={o.id} x={o.bbox[0]} y={o.bbox[3]} fontSize={Math.max(3,o.bbox[3]-o.bbox[1])*.8} fill="#222">{o.label}</text>)}
-          {overlays.filter(o=>enabled[o.kind]).map(o=><g key={o.id} onClick={()=>toggleSelection(o)}>
-            <rect x={o.bbox[0]} y={o.bbox[1]} width={o.bbox[2]-o.bbox[0]} height={o.bbox[3]-o.bbox[1]} fill={layers[o.kind][1]} fillOpacity={isSelected(o)?'.35':'.09'} stroke={layers[o.kind][1]} strokeWidth={isSelected(o)?2:.65}/>
-            {labels&&!['words','lines'].includes(o.kind)&&<text x={o.bbox[0]} y={o.bbox[1]-1} fontSize="6" fill={layers[o.kind][1]}>{o.label}</text>}<title>{o.label}</title>
-          </g>)}
-        </svg>}
-      </div>}</div>
-    </section><aside className="right">
-      <label>Livelli essenziali</label>{Object.entries(layers).filter(([k])=>basicLayers.includes(k)).map(renderLayer)}
-      <details><summary>Livelli avanzati</summary>{Object.entries(layers).filter(([k])=>!basicLayers.includes(k)).map(renderLayer)}<div className="layer"><input type="checkbox" checked={labels} onChange={e=>setLabels(e.target.checked)}/>Mostra etichette</div></details>
-      {data && <><hr/><label>Periodo della pagina</label>
+      <div className="toolbar"><ViewMode value={mode} onChange={setMode}/><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button>{data&&actions(pageOverlay)}<button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
+      {error&&<p className="notice">{error}</p>}
+      <PageViews mode={mode} data={data} pdf={pdf} pdfAvailable={pdfAvailable} pdfError={pdfError} onRetry={()=>setPdfRetry(v=>v+1)} local={local} canvas={canvas} size={size} rendered={rendered} aligned={aligned} zoom={zoom} overlays={overlays} layers={layers} enabled={enabled} labels={labels} selected={selected} isSelected={isSelected} onInspect={showEvidence} actions={actions} onUpload={setLocal} notes={pageNotes} stats={stats}/>
+    </section><aside className="right" hidden={!rightOpen}>
+      <AccordionSection title="Livelli" defaultOpen><label>Livelli essenziali</label>{Object.entries(layers).filter(([k])=>basicLayers.includes(k)).map(renderLayer)}
+      <Disclosure title={<>Livelli avanzati</>}>{Object.entries(layers).filter(([k])=>!basicLayers.includes(k)).map(renderLayer)}<div className="layer"><LayerCheckbox label="Mostra etichette" checked={labels} onChange={setLabels}/>Mostra etichette</div></Disclosure></AccordionSection>
+      {data && <AccordionSection key={"date:"+lot+doc+page} title="Date" defaultOpen><label>Periodo della pagina</label>
         <b>{stats.page_month && stats.page_year
           ? String(stats.page_month).padStart(2,'0')+'/'+stats.page_year
           : 'Periodo non determinato'}</b>
         {stats.year_month_source && <small>Fonte: {stats.year_month_source}</small>}
         {stats.page_month && stats.page_year && !data.page_date?.anchors?.some(a=>a.bbox) &&
           <small>{data.page_date ? 'Nessuna coordinata sorgente dimostrabile sulla pagina.' : 'Evidenza geometrica non salvata: rieseguire Extract Events.'}</small>}
-        <details><summary>Date delle righe</summary><div className="eventlist">
+        <Disclosure title={<>Date delle righe</>}><div className="eventlist">
           {data.row_dates == null ? <>
             <small>Dettaglio per riga assente in questa estrazione.</small>
             {!!data.trace_days?.length && <span>Giorni nella traccia: {data.trace_days.join(', ')}</span>}
@@ -304,33 +305,33 @@ function App() {
               <small>{row.line_id || 'Riga '+row.line_no} · {row.dow}
                 {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
           ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
-        </div></details></>}
-      <hr/><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id||'—'}</small>{data&&stats.quality_state==='NOT_PROCESSED'&&<small>Questa pagina non è stata elaborata.</small>}
+        </div></Disclosure></AccordionSection>}
+      <AccordionSection key={"validation:"+lot+doc+page+state(stats)} title="Validazione" defaultOpen={state(stats)!=="COMPLETE"}><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id||'—'}</small>{data&&stats.quality_state==='NOT_PROCESSED'&&<small>Questa pagina non è stata elaborata.</small>}
       <div className="metrics">{[['Eventi',data?.events.length],['Da verificare',data?Number(stats.unmatched_punches||0)+Number(stats.uncertain_signals||0):null]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null?'—':v}</strong></div>)}</div>
-      <details><summary>Metriche di validazione</summary>
+      <Disclosure title={<>Metriche di validazione</>}>
       <div className="metrics">{[['Eventi',data?.events.length],['Non localizzati',data?.unlocated.length],['Candidati mancanti',stats.unmatched_punches],['Segnali incerti',stats.uncertain_signals],['Copertura righe',percent(stats.row_coverage)],['Copertura timbrature',percent(stats.punch_coverage)],['Supporto eventi',percent(stats.event_support)],['Copertura direzione',percent(stats.direction_coverage)],['Copertura data',percent(stats.date_coverage)]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v==null||v===''?'—':v}</strong></div>)}</div>
-      </details>
+      </Disclosure>
       {data&&<><label>Motivi della validazione</label>
         {(stats.quality_reasons||'').split(';').filter(Boolean).map(reason=><small key={reason}>{reasonLabel(reason)}</small>)}
         {stats.parse_error&&<small>Errore: {stats.parse_error}</small>}
         {!data.validation_available&&<small>Dettaglio non presente negli artefatti: rieseguire Extract Events.</small>}
-        {data.validation_metrics&&<details><summary>Conteggi di validazione</summary><div className="metrics">{[['Righe giornaliere','daily_rows'],['Candidati','punch_candidates'],['Eventi supportati','output_events'],['Eventi con data','dated_events']].map(([label,key])=>{const metric=data.validation_metrics[key];return <div key={key}><small>{label}</small><strong>{metric?.total?metric.matched+'/'+metric.total :'—'}</strong></div>})}</div></details>}
-        {!!data.validation_issues?.length&&<details open><summary>Righe ed eventi da verificare ({data.validation_issues.length})</summary><div className="eventlist">
-          {data.validation_issues.map(item=><button key={item.id} className={isSelected(item)?'active':''} onClick={()=>{setEnabled(previous=>({...previous,[item.kind]:true}));toggleSelection(item)}}>{item.label}<small>{reasonLabel(item.detail.reason)}{!item.bbox?' · coordinate non disponibili':''}</small></button>)}
-        </div></details>}
+        {data.validation_metrics&&<Disclosure title={<>Conteggi di validazione</>}><div className="metrics">{[['Righe giornaliere','daily_rows'],['Candidati','punch_candidates'],['Eventi supportati','output_events'],['Eventi con data','dated_events']].map(([label,key])=>{const metric=data.validation_metrics[key];return <div key={key}><small>{label}</small><strong>{metric?.total?metric.matched+'/'+metric.total :'—'}</strong></div>})}</div></Disclosure>}
+        {!!data.validation_issues?.length&&<Disclosure title={<>Righe ed eventi da verificare ({data.validation_issues.length})</>} defaultOpen={true}><div className="eventlist">
+          {data.validation_issues.map(item=><EvidenceRow key={item.id} active={isSelected(item)||selected?.id===item.id} onInspect={()=>showEvidence(item)} menu={actions(item)}>{item.label}<small>{reasonLabel(item.detail.reason)}{!item.bbox?' · coordinate non disponibili':''}</small></EvidenceRow>)}
+        </div></Disclosure>}
         {data.validation_available&&state(stats)==='PARTIAL'&&!data.validation_issues?.length&&!stats.quality_reasons&&<small>Validazione incompleta: consultare decisione e motivazione del parser.</small>}
       </>}
-      {data&&((data.ambiguities?.length||0)>0||Number(stats.uncertain_signals)>0)&&<details open><summary>Ambiguità orarie ({data.ambiguities?.length||0})</summary><div className="eventlist">
-        {(data.ambiguities||[]).map(item=><button key={item.id} className={isSelected(item)?'active':''} onClick={()=>{setEnabled(previous=>({...previous,ambiguities:true}));toggleSelection(item)}}><b>{item.label}</b><small>{reasonLabel(item.detail.reason)} · {stats.parser_id||'validatore'}</small><small>{item.detail.line_id||'Riga non disponibile'} · {item.origin==='source line fallback'?'Box della riga (non del segnale)':item.bbox?'Box del segnale':'Coordinate non disponibili'}</small>{item.detail.context&&<small style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.detail.context}</small>}</button>)}
+      {data&&((data.ambiguities?.length||0)>0||Number(stats.uncertain_signals)>0)&&<Disclosure title={<>Ambiguità orarie ({data.ambiguities?.length||0})</>} defaultOpen={true}><div className="eventlist">
+        {(data.ambiguities||[]).map(item=><EvidenceRow key={item.id} active={isSelected(item)||selected?.id===item.id} onInspect={()=>showEvidence(item)} menu={actions(item)}><b>{item.label}</b><small>{reasonLabel(item.detail.reason)} · {stats.parser_id||'validatore'}</small><small>{item.detail.line_id||'Riga non disponibile'} · {item.origin==='source line fallback'?'Box della riga (non del segnale)':item.bbox?'Box del segnale':'Coordinate non disponibili'}</small>{item.detail.context&&<small className="whitespace-pre-wrap break-all">{item.detail.context}</small>}</EvidenceRow>)}
         {Number(stats.uncertain_signals)>(data.ambiguities?.length||0)&&<small>Alcune evidenze non sono salvate negli artefatti: rieseguire Extract Events.</small>}
-      </div></details>}
-      {!!data?.unlocated_candidates?.length && <details><summary>Evidenze senza coordinate ({data.unlocated_candidates.length})</summary><div className="eventlist">{data.unlocated_candidates.map((item,i)=><button key={i} onClick={()=>toggleSelection({kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item})}>{item.text}<small>{item.reason}</small></button>)}</div></details>}
-      <hr/><details><summary>Eventi estratti ({data?.events.length||0})</summary><div className="eventlist">{data?.events.map((e,i)=><button key={i} className={isSelected(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i})?'active':''} onClick={()=>toggleSelection(overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw,origin:'coordinate non disponibili',detail:e})}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></button>)}</div></details>
-      <hr/><label>Riferimenti selezionati · {selection.length}</label>
+      </div></Disclosure>}
+      {!!data?.unlocated_candidates?.length && <Disclosure title={<>Evidenze senza coordinate ({data.unlocated_candidates.length})</>}><div className="eventlist">{data.unlocated_candidates.map((item,i)=>{const o={kind:'candidates',id:'candidate:'+i,label:item.text,origin:'intervallo testuale',detail:item};return <EvidenceRow key={i} active={isSelected(o)||selected?.id===o.id} onInspect={()=>showEvidence(o)} menu={actions(o)}>{item.text}<small>{item.reason}</small></EvidenceRow>})}</div></Disclosure>}
+      </AccordionSection><AccordionSection title="Eventi" defaultOpen><Disclosure title={<>Eventi estratti ({data?.events.length||0})</>} defaultOpen><div className="eventlist">{data?.events.map((e,i)=>{const o=overlays.find(o=>o.kind==='events'&&o.detail.event_id===e.event_id)||{kind:'events',id:'event:'+i,label:e.event_raw||e.event_time_hhmm,origin:'coordinate non disponibili',detail:e};return <EvidenceRow key={i} active={isSelected(o)||selected?.id===o.id} onInspect={()=>showEvidence(o)} menu={actions(o)}>{e.event_kind} {e.event_time_hhmm}<small>{e.event_ts}</small></EvidenceRow>})}</div></Disclosure>
+      </AccordionSection><AccordionSection title="Annotazioni e riferimenti" defaultOpen><div className="flex flex-wrap gap-2"><button disabled={!pageNotes.length} onClick={()=>copyNotes(pageNotes)}>Copia per ChatGPT ({pageNotes.length})</button><button disabled={!selectedNotes.length} onClick={()=>copyNotes(selectedNotes)}>Copia selezionate ({selectedNotes.length})</button><button disabled={!notes.length} onClick={()=>copyNotes(notes)}>Copia tutte ({notes.length})</button></div>{noteStatus&&<small role="status">{noteStatus}</small>}{pageNotes.map(n=><div key={n.id} className="rounded-md border border-slate-200 p-2"><div className="flex items-center gap-2"><LayerCheckbox label={"Seleziona nota "+n.number} checked={chosenNotes.includes(n.id)} onChange={checked=>setChosenNotes(previous=>checked?[...previous,n.id]:previous.filter(id=>id!==n.id))}/><b>#{n.number} · {n.reference.label}</b></div><p className="my-1 whitespace-pre-wrap">{n.note}</p><button onClick={()=>copyNotes([n])}>Copia nota</button></div>)}<label>Riferimenti selezionati · {selection.length}</label>
       <div className="selection-actions"><button className="copy-references" disabled={!selection.length} onClick={copySelection}>Copia riferimenti ({selection.length})</button><button disabled={!selection.length} onClick={clearSelection}>Svuota</button></div>
       {copyStatus&&<small role="status">{copyStatus}</small>}
       <div className="selection-list">{selection.map(({key,reference:r})=><div key={key} className="selection-item"><div><b>{r.label||r.layer}</b><small>{r.layer} · p. {r.page_no} · {r.line_id||r.event_id||r.document_id}</small><small title={r.document_id}>{r.lot} / {r.document_id}</small></div><button title="Rimuovi dalla selezione" aria-label="Rimuovi riferimento" onClick={()=>{setSelection(previous=>previous.filter(item=>item.key!==key));setCopyStatus('')}}>×</button></div>)}</div>
-      <hr/><details open={!!selected}><summary>Ultimo elemento ispezionato</summary>{selected?<><b>{selected.label}</b><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}</details>
-    </aside></main></>;
+      </AccordionSection><AccordionSection title="Elemento ispezionato" defaultOpen>{selected?<><div className="flex items-center justify-between"><b>{selected.label}</b>{actions(selected)}</div><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail,null,2)}</pre></>:<small>Seleziona un box o una timbratura.</small>}</AccordionSection>
+    </aside></main><NoteDialog target={noteTarget} onClose={()=>setNoteTarget(null)} onSave={saveNote} status={noteStatus} saving={savingNote}/></>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+createRoot(document.getElementById('root')).render(<AnimateUIProvider tempo={0.75}><App/></AnimateUIProvider>);

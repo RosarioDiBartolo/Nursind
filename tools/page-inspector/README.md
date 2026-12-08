@@ -99,3 +99,11 @@ the viewer keeps the previous page. The refresh button also reloads the lot.
 Document, page, zoom and layers remain selected where still available; old
 overlay selections for the updated lot are discarded because their IDs may have
 changed. No restart is required after subsequent Extract Events runs.
+
+## Inspector UI (Animate UI)
+
+After pulling the redesign, run `npm install` and `npm run build` in this directory, then restart Vite and the Python API. React 19, Animate UI v2, Radix UI, Motion and Tailwind 4 are used by the interface. Annotations are persisted locally in `local-annotations.json` (ignored by Git because references may contain personnel data). Existing references and parser artifacts are unchanged. Notes retain their original parser fingerprint; markers are only shown when the fingerprint still matches. The copy action exports JSON containing the original reference and note.
+
+### Remote source PDFs
+
+When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
