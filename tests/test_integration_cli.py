@@ -13,13 +13,13 @@ from core.integration.delivery import delivery_inputs
 from core.integration.validation import FIELDS
 from core.tools.consegna.service import build
 
-CLI = Path(__file__).resolve().parents[1] / "src/scripts/nursind.py"
+CLI = Path(__file__).resolve().parents[1] / "src/scripts/integration.py"
 REF = "docs/card.json#p1"
 DAY = "2020-11-12"
 
 
 def command(root, action, *args, ok=True):
-    result = subprocess.run([sys.executable, str(CLI), "integration", action, "--artifacts",
+    result = subprocess.run([sys.executable, str(CLI), action, "--artifacts",
                              str(root), *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
     assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
     return json.loads(result.stdout) if ok else result.stderr

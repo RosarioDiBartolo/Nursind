@@ -4,12 +4,12 @@ Dalla radice del repository, con l'ambiente Python attivo:
 
 ```powershell
 $lotto = "runs/Blocco 2-input/2_LA SPEZIA/artifacts"
-.\nursind integration export --artifacts $lotto --out revisione.json
-.\nursind integration validate integration.csv --artifacts $lotto
-.\nursind integration ingest integration.csv --artifacts $lotto
+python src/scripts/integration.py export --artifacts $lotto --out revisione.json
+python src/scripts/integration.py validate integration.csv --artifacts $lotto
+python src/scripts/integration.py ingest integration.csv --artifacts $lotto
 ```
 
-In alternativa il punto di ingresso multipiattaforma è `python src/scripts/nursind.py`.
+Il punto di ingresso Python è `src/scripts/integration.py`, su tutte le piattaforme.
 La directory predefinita è `artifacts` nella directory corrente. Senza `--out` la CLI stampa il JSON.
 
 Per ogni pagina ammessa, aprire il PDF indicato da `pdf_ref` alla pagina `page.page_no`.
@@ -72,7 +72,7 @@ consegna anche quando la pagina resta aperta.
 Dalla radice del repository, dopo Extract Events:
 
 ```powershell
-.\nursind integration create-review --run "runs/Blocco 2-input" --lot "2_LA SPEZIA" --limit 20 --out "reviews/test-001"
+python src/scripts/integration.py create-review --run "runs/Blocco 2-input" --lot "2_LA SPEZIA" --limit 20 --out "reviews/test-001"
 ```
 
 Omettere --lot per tutta la run; omettere --out per creare una cartella
@@ -99,11 +99,11 @@ senza hash occorre prima aggiornare gli artefatti documentali. Può essere
 necessaria l'autenticazione Google Drive già usata dalla pipeline.
 
 Per scegliere manualmente una o più pagine, passare --page con il page_ref
-esatto ottenuto da integration export (anche più volte). È possibile
+esatto ottenuto da `python src/scripts/integration.py export` (anche più volte). È possibile
 ampliare una review esistente senza sovrascrivere i CSV:
 
 ```powershell
-.\nursind integration add-page --review "reviews/test-001" --lot "2_LA SPEZIA" --page "docs/card.json#p11"
+python src/scripts/integration.py add-page --review "reviews/test-001" --lot "2_LA SPEZIA" --page "docs/card.json#p11"
 ```
 
 Usare il riferimento effettivo, non l'esempio. L'aggiunta manuale rimane

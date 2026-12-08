@@ -1,4 +1,4 @@
-"""CLI for reviewing and filling parser gaps in one lot."""
+"""Export review packages and validate or ingest integrations for parser gaps."""
 import argparse
 import csv
 import json
@@ -14,9 +14,8 @@ from core.integration.reporting import write_report
 
 
 def main(argv=None):
-    cli = argparse.ArgumentParser(prog="nursind")
-    groups = cli.add_subparsers(required=True)
-    ops = groups.add_parser("integration").add_subparsers(dest="action", required=True)
+    cli = argparse.ArgumentParser(description=__doc__)
+    ops = cli.add_subparsers(dest="action", required=True)
     for name in ("export", "validate", "ingest"):
         cmd = ops.add_parser(name)
         cmd.add_argument("--artifacts", type=Path, default=Path("artifacts"), help="Radice artefatti del lotto")
