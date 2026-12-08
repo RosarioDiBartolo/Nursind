@@ -119,3 +119,12 @@ in manifest.json -> lots per ciascun lotto, tramite i comandi esistenti.
 La CLI validate/ingest rivaluta le proposte rispetto agli artefatti
 correnti; la limitazione alle pagine del manifest è un'istruzione per
 l'agente, non un nuovo vincolo di autorizzazione del servizio di ingestione.
+
+### Monitorare il progresso della review
+
+`create-review` e `add-page` mostrano automaticamente su stderr i lotti in corso,
+la lettura del catalogo, l'analisi delle evidenze, la persistenza delle revisioni SQLite,
+il recupero dei PDF, le singole pagine esportate, gli errori e i tempi delle fasi.
+L'output JSON finale rimane su stdout. Usare `--verbose` per il logging di debug.
+Il limite delle pagine riguarda l'esportazione dei PDF: prima di selezionarle viene
+comunque costruito il catalogo completo del lotto.

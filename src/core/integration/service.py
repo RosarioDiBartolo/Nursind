@@ -1,4 +1,6 @@
 """Atomic lot-scoped ingest and read-time reconciliation of the immutable submissions."""
+import logging
+from time import perf_counter
 from collections import defaultdict
 from contextlib import contextmanager
 
@@ -10,6 +12,8 @@ from core.integration.revisions import previous, remember
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
 
+logger = logging.getLogger(__name__)
+
 HISTORY = "integration/history.json"
 
 
@@ -17,6 +21,7 @@ HISTORY = "integration/history.json"
 def current(root):
     if not (root / "events/pages.csv").is_file():
         raise ValueError(f"Artefatti eventi mancanti in {root}")
+    logger.info("Artefatti | acquisizione lock Extract Events")
     with run_lease(root / "events/.event-writer.lock"):
         pages = catalogue(root)
         path = root / HISTORY
@@ -115,7 +120,9 @@ def closed_by_integrations(view, active):
 
 
 def snapshot(root):
+    started = perf_counter()
     with current(root) as (pages, history):
+        logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
         entries = reconcile(pages, history, protected_times(pages))
         active = defaultdict(set)
         effective_dates = defaultdict(dict)
@@ -138,7 +145,9 @@ def snapshot(root):
             effective += recovered
             review.append({**view, "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
                            "effective_complete": recovered})
+        logger.info("Snapshot | %d pagine ammesse; salvataggio revisioni SQLite", len(review))
         remember(root, review)
+        logger.info("Snapshot | completato (%.1fs)", perf_counter() - started)
         total = len(pages)
         coverage = dict(total_pages=total, parser_complete=parser, effective_complete=effective,
                         parser_ratio=parser / total if total else None,

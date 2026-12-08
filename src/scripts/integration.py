@@ -9,6 +9,7 @@ from _bootstrap import bootstrap
 
 bootstrap()
 from core.drive.io_json import write_json
+from core.drive.logging_utils import setup_logging
 from core.integration.service import snapshot, submit
 from core.integration.reporting import write_report
 
@@ -35,9 +36,12 @@ def main(argv=None):
     add.add_argument("--review", type=Path, required=True)
     add.add_argument("--lot", required=True)
     add.add_argument("--page", action="append", required=True, help="page_ref esatto; ripetibile")
+    for command in (create, add):
+        command.add_argument("--verbose", action="store_true", help="Logging di debug")
     args = cli.parse_args(argv)
     try:
         if args.action in {"create-review", "add-page"}:
+            setup_logging(args.verbose)
             from core.integration.review import add_pages, create_review
 
             if args.action == "create-review":

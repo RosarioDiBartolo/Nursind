@@ -112,3 +112,15 @@ def test_manual_selection_does_not_export_other_pages(tmp_path, monkeypatch):
     assert result["added"] == 1
     manifest = json.loads((out / "manifest.json").read_bytes())
     assert [p["original_page"] for p in manifest["pages"]] == [1, 2]
+
+
+def test_review_progress_logging(tmp_path, monkeypatch, caplog):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    with caplog.at_level("INFO", logger=review.__name__):
+        result = review.create_review(run, lot="LOT", limit=1, out=tmp_path / "review")
+    assert result["added"] == 1
+    assert "Ricerca completata" in caplog.text
+    assert "contesto pronto" in caplog.text
+    assert "PDF pronto" in caplog.text
+    assert "totale 1/1" in caplog.text
+    assert "Review pubblicata" in caplog.text

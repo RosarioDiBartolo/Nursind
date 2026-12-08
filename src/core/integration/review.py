@@ -1,11 +1,13 @@
 """Portable, lot-scoped review packages built from the integration snapshot."""
 import csv
+import logging
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from uuid import uuid4
 
 from core.drive.io_json import load_json, write_json
@@ -16,6 +18,8 @@ from core.integration.validation import FIELDS
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.tools.inspector_pdf import RemotePDFCache, SourcePDFError
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = "nursind.integration.review.v1"
 CSV_FIELDS = [*FIELDS, "depends_on"]
@@ -75,6 +79,8 @@ def discover_lots(run):
     run = Path(run).resolve()
     if not run.is_dir():
         raise ValueError(f"Run inesistente: {run}")
+    started = perf_counter()
+    logger.info("Ricerca lotti nella run: %s", run)
     found = {}
     if (run / "events").is_dir() or (run / "documents").is_dir():
         found["."] = run
@@ -90,6 +96,7 @@ def discover_lots(run):
         found[root.parent.relative_to(run).as_posix()] = root.resolve()
     if not found:
         raise ValueError(f"Nessun lotto con artefatti trovato in {run}")
+    logger.info("Ricerca completata: %d lotti (%.1fs)", len(found), perf_counter() - started)
     return found
 
 
@@ -172,7 +179,10 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
         raise ValueError("--limit deve essere positivo")
     if refs and lot is None:
         raise ValueError("--page richiede --lot")
+    started = perf_counter()
     roots = select_lots(run, lot)
+    logger.info("Review: %d lotti, limite globale=%s, pagine richieste=%d",
+                len(roots), limit if limit is not None else "nessuno", len(refs))
     if any(destination.resolve().is_relative_to(root) for root in roots.values()):
         raise ValueError("La review deve essere esterna agli artifacts")
     requested = set(refs)
@@ -182,18 +192,28 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
     skipped = 0
     with TemporaryDirectory(prefix="nursind-review-pdf-") as cache:
         remote = RemotePDFCache(Path(cache))
-        for name, root in roots.items():
+        for lot_index, (name, root) in enumerate(roots.items(), 1):
             if limit is not None and exported >= limit:
                 break
+            lot_started = perf_counter()
+            lot_added = exported
+            lot_skipped = skipped
+            lot_errors = len(errors)
+            logger.info("Lotto %d/%d | %s | lettura artefatti", lot_index, len(roots), name)
             missing = [rel for rel in ("events/pages.csv", "events/events.csv",
                                       "events/page_evidence.jsonl") if not (root / rel).is_file()]
             if missing:
                 errors.append(dict(lot=name, code="incomplete_run", missing=missing))
+                logger.warning("Lotto %s saltato: artefatti mancanti (%s)", name, ", ".join(missing))
                 continue
             try:
+                snapshot_started = perf_counter()
                 exported_context = snapshot(root)
+                logger.info("Lotto %s | contesto pronto: %d pagine candidate (%.1fs)",
+                            name, len(exported_context["pages"]), perf_counter() - snapshot_started)
             except (ValueError, KeyError, OSError, RuntimeError) as exc:
                 errors.append(dict(lot=name, code="snapshot_failed", detail=str(exc)))
+                logger.warning("Lotto %s | snapshot fallito: %s", name, type(exc).__name__)
                 continue
             history = defaultdict(list)
             for item in exported_context["history"]:
@@ -204,7 +224,8 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
             previous_doc = None
             data = None
             source_error = None
-            for view in pages:
+            document_number = 0
+            for page_index, view in enumerate(pages, 1):
                 if limit is not None and exported >= limit:
                     break
                 page = view["page"]
@@ -226,13 +247,22 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
                     previous_doc = doc_key
                     data = None
                     source_error = None
+                    document_number += 1
+                    source_started = perf_counter()
+                    logger.info("Lotto %s | documento %d | recupero e verifica PDF sorgente (locale/Drive)",
+                                name, document_number)
                     try:
                         data = source_pdf(root, view, remote)
+                        logger.info("Lotto %s | documento %d | PDF pronto: %.2f MiB (%.1fs)",
+                                    name, document_number, len(data) / (1024 * 1024),
+                                    perf_counter() - source_started)
                     except SourcePDFError as exc:
                         source_error = exc.code
                     except (ValueError, OSError, KeyError) as exc:
                         source_error = type(exc).__name__
                 if source_error:
+                    logger.warning("Lotto %s | candidato %d/%d | pagina %s saltata: %s",
+                                   name, page_index, len(pages), page["page_no"], source_error)
                     errors.append(dict(lot=name, page_ref=ref, code=source_error))
                     continue
                 entry = _lot_entry(manifest, name, root)
@@ -247,6 +277,9 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
                 if pdf.exists() or context.exists():
                     raise ValueError(f"File review già presente: {page_id}")
                 # Publish only a complete PDF/context pair.
+                page_started = perf_counter()
+                logger.info("Lotto %s | candidato %d/%d | esportazione pagina %s",
+                            name, page_index, len(pages), page["page_no"])
                 try:
                     geometry = write_page(data, int(page["page_no"]), pdf)
                     write_json(str(context), {**view, "history": history[ref],
@@ -258,6 +291,8 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
                     context.unlink(missing_ok=True)
                     errors.append(dict(lot=name, page_ref=ref,
                                        code=getattr(exc, "code", "pdf_export_failed")))
+                    logger.warning("Lotto %s | esportazione fallita: %s",
+                                   name, getattr(exc, "code", "pdf_export_failed"))
                     continue
                 manifest["pages"].append(dict(
                     review_page_id=page_id, lot=name, page_ref=ref,
@@ -267,6 +302,12 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
                     context=json_rel.as_posix(), csv=entry["csv"]))
                 known.add((name, ref))
                 exported += 1
+                logger.info("Lotto %s | pagina esportata (%.2fs) | totale %d/%s | errori=%d",
+                            name, perf_counter() - page_started, exported,
+                            limit if limit is not None else "senza limite", len(errors))
+            logger.info("Lotto %s | completato: aggiunte=%d saltate=%d errori=%d (%.1fs)",
+                        name, exported - lot_added, skipped - lot_skipped,
+                        len(errors) - lot_errors, perf_counter() - lot_started)
         for ref in sorted(requested):
             errors.append(dict(lot=lot, page_ref=ref, code="page_not_found_or_not_allowed"))
     manifest["errors"].extend(errors)
@@ -274,7 +315,10 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
     # Do not advertise a lot without any successfully exported pages.
     used = {p["lot"] for p in manifest["pages"]}
     manifest["lots"] = [entry for entry in manifest["lots"] if entry["lot"] in used]
+    logger.info("Scrittura manifest: %d pagine", len(manifest["pages"]))
     write_json(str(destination / "manifest.json"), manifest)
+    logger.info("Review preparata: aggiunte=%d saltate=%d errori=%d (%.1fs)",
+                exported, skipped, len(errors), perf_counter() - started)
     return dict(review=str(destination), added=exported, skipped=skipped,
                 total_pages=len(manifest["pages"]), errors=errors)
 
@@ -285,6 +329,7 @@ def create_review(run, *, lot=None, limit=None, out=None, refs=()):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         out = run / "reviews" / ("review-" + stamp + "-" + uuid4().hex[:8])
     out = Path(out).resolve()
+    logger.info("Creazione review: %s", out)
     roots = discover_lots(run)
     if any(out.is_relative_to(root) for root in roots.values()):
         raise ValueError("La review deve essere esterna agli artifacts")
@@ -300,11 +345,13 @@ def create_review(run, *, lot=None, limit=None, out=None, refs=()):
         (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
         result = _fill(run, stage, manifest, lot=lot, limit=limit, refs=refs)
         stage.rename(out)
+    logger.info("Review pubblicata: %s", out)
     return {**result, "review": str(out)}
 
 
 def add_pages(review, *, lot, refs):
     review = Path(review).resolve()
+    logger.info("Aggiunta pagine alla review: %s", review)
     if not refs:
         raise ValueError("Indicare almeno una --page")
     manifest_path = review / "manifest.json"
@@ -341,4 +388,5 @@ def add_pages(review, *, lot, refs):
                 for target in moved:
                     target.unlink(missing_ok=True)
                 raise
+            logger.info("Review aggiornata: %s", review)
             return {**result, "review": str(review)}

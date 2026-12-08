@@ -1,6 +1,8 @@
 """Build the agent's read-only page catalogue from one published extraction."""
 import re
 import json
+import logging
+from time import perf_counter
 from collections import defaultdict
 from pathlib import Path
 
@@ -9,6 +11,8 @@ from core.events.extraction.parsers.structural_rows import probable_daily_prefix
 from core.events.extraction.versioning import MANIFEST_NAME, page_parser_run
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.tools.recupero_lacune.inventory import read_rows
+
+logger = logging.getLogger(__name__)
 
 ALLOWED = {"PARTIAL", "AMBIGUOUS"}
 CLOSED = {"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"}
@@ -116,6 +120,8 @@ def page_catalog(page, evidence, events, layout):
 
 
 def catalogue(root):
+    started = perf_counter()
+    logger.info("Catalogo | lettura pages.csv")
     directory = root / "events"
     if (directory / ".publication/pending.json").exists():
         raise ValueError("Pubblicazione parser incompleta")
@@ -127,16 +133,28 @@ def catalogue(root):
         if key in pages:
             raise ValueError(f"Pagina duplicata: {key}")
         pages[key] = page
+    logger.info("Catalogo | %d pagine censite (%.1fs); lettura events.csv", len(pages), perf_counter() - started)
     grouped = defaultdict(list)
+    event_started = perf_counter()
+    event_count = 0
     for event in read_rows(directory / "events.csv"):
+        event_count += 1
         key = f"{event['source_doc_json']}#p{event['source_page_no']}"
         if key not in pages or pages[key]["source_file_id"] != event["source_file_id"]:
             raise ValueError(f"Evento senza pagina coerente: {key}")
         grouped[key].append(event)
+    logger.info("Catalogo | %d eventi indicizzati (%.1fs); lettura evidenze e layout",
+                event_count, perf_counter() - event_started)
     result = {}
+    evidence_started = last_log = perf_counter()
     last_doc, layouts = None, {}
     with (directory / "page_evidence.jsonl").open(encoding="utf-8-sig") as stream:
-        for record in stream:
+        for index, record in enumerate(stream, 1):
+            now = perf_counter()
+            if index == 1 or index % 250 == 0 or now - last_log >= 5:
+                logger.info("Catalogo | evidenze %d/%d pagine elaborate (%.1fs)",
+                            index - 1, len(pages), now - evidence_started)
+                last_log = now
             evidence = json.loads(record)
             key = evidence["page_ref"]
             if key not in pages or key in result:
@@ -173,5 +191,6 @@ def catalogue(root):
                                            if page["page_year"] and page["page_month"] else None))
     if pages.keys() != result.keys():
         raise ValueError("Evidenze mancanti per una o più pagine")
+    logger.info("Catalogo | completato: %d pagine (%.1fs totali)", len(result), perf_counter() - started)
     return result
 
