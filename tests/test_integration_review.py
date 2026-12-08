@@ -119,8 +119,67 @@ def test_review_progress_logging(tmp_path, monkeypatch, caplog):
     with caplog.at_level("INFO", logger=review.__name__):
         result = review.create_review(run, lot="LOT", limit=1, out=tmp_path / "review")
     assert result["added"] == 1
-    assert "Ricerca completata" in caplog.text
+    assert "Lotto selezionato direttamente" in caplog.text
+    assert "Ricerca lotti nella run" not in caplog.text
     assert "contesto pronto" in caplog.text
     assert "PDF pronto" in caplog.text
     assert "totale 1/1" in caplog.text
     assert "Review pubblicata" in caplog.text
+
+
+def test_discovery_prunes_artifacts_and_reviews(tmp_path, monkeypatch):
+    run, root, _ = setup_lot(tmp_path, monkeypatch)
+    nested = run / "group" / "NESTED" / "artifacts"
+    (nested / "events").mkdir(parents=True)
+    (root / "documents" / "fake" / "artifacts" / "events").mkdir(parents=True)
+    (run / "reviews" / "fake" / "artifacts" / "events").mkdir(parents=True)
+    assert review.discover_lots(run) == {"LOT": root, "group/NESTED": nested}
+
+
+def test_single_lot_never_scans_run(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected global discovery")
+    monkeypatch.setattr(review, "discover_lots", forbidden)
+    out = tmp_path / "review"
+    assert review.create_review(run, lot="LOT", limit=1, out=out)["added"] == 1
+    assert review.add_pages(out, lot="LOT", refs=["docs/card.json#p2"])["added"] == 1
+
+
+def test_global_discovery_runs_once(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    original = review.discover_lots
+    calls = []
+    def track(path):
+        calls.append(path)
+        return original(path)
+    monkeypatch.setattr(review, "discover_lots", track)
+    assert review.create_review(run, limit=1, out=tmp_path / "review")["added"] == 1
+    assert len(calls) == 1
+
+
+def test_pdf_export_error_exposes_cause(tmp_path, monkeypatch, caplog):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    def fail(*args):
+        raise RuntimeError("synthetic PDF failure")
+    monkeypatch.setattr(review, "write_page", fail)
+    result = review.create_review(run, lot="LOT", out=tmp_path / "review")
+    error = result["errors"][0]
+    assert error["code"] == "pdf_export_failed"
+    assert error["phase"] == "pdf_export"
+    assert error["exception"] == "RuntimeError"
+    assert error["detail"] == "synthetic PDF failure"
+    assert "synthetic PDF failure" in caplog.text
+
+
+def test_context_write_error_is_distinct(tmp_path, monkeypatch, caplog):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    original = review.write_json
+    def fail(path, data):
+        if "/context/" in str(path).replace("\\", "/"):
+            raise OSError("synthetic write failure")
+        return original(path, data)
+    monkeypatch.setattr(review, "write_json", fail)
+    result = review.create_review(run, lot="LOT", out=tmp_path / "review")
+    assert result["errors"][0]["code"] == "context_write_failed"
+    assert "synthetic write failure" in caplog.text

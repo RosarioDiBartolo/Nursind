@@ -74,40 +74,68 @@ l'operatore a validare e importare le proposte.
 """
 
 
+def _is_artifacts(path):
+    return path.is_dir() and any((path / name).is_dir()
+                                 for name in ("events", "documents", "scan"))
+
+
 def discover_lots(run):
-    """Match the actual artifacts layout, including nested lots."""
+    """Discover lots once, pruning artifact and review trees."""
     run = Path(run).resolve()
     if not run.is_dir():
         raise ValueError(f"Run inesistente: {run}")
     started = perf_counter()
     logger.info("Ricerca lotti nella run: %s", run)
     found = {}
-    if (run / "events").is_dir() or (run / "documents").is_dir():
+    if _is_artifacts(run):
         found["."] = run
-    for root in sorted(run.rglob("artifacts")):
-        if not root.is_dir():
-            continue
-        rel = root.relative_to(run)
-        if any(part.startswith(".") or part == "reviews" for part in rel.parts):
-            continue
-        if not ((root / "events").is_dir() or (root / "documents").is_dir()
-                or (root / "scan").is_dir()):
-            continue
-        found[root.parent.relative_to(run).as_posix()] = root.resolve()
+    else:
+        for directory, dirs, _ in os.walk(run, topdown=True, followlinks=False):
+            folder = Path(directory)
+            if "artifacts" in dirs:
+                root = folder / "artifacts"
+                if _is_artifacts(root) and root.resolve().is_relative_to(run):
+                    found[folder.relative_to(run).as_posix()] = root.resolve()
+                dirs[:] = []
+                continue
+            dirs[:] = sorted(name for name in dirs
+                             if not name.startswith(".") and name.casefold() != "reviews"
+                             and not (folder / name).is_symlink()
+                             and not getattr(folder / name, "is_junction", lambda: False)())
     if not found:
         raise ValueError(f"Nessun lotto con artefatti trovato in {run}")
     logger.info("Ricerca completata: %d lotti (%.1fs)", len(found), perf_counter() - started)
-    return found
+    return dict(sorted(found.items()))
 
 
 def select_lots(run, lot):
-    roots = discover_lots(run)
     if lot is None:
-        return roots
+        return discover_lots(run)
+    run = Path(run).resolve()
+    if not run.is_dir():
+        raise ValueError(f"Run inesistente: {run}")
     key = lot.replace("\\", "/").rstrip("/") or "."
-    if key not in roots:
-        raise ValueError(f"Lotto non trovato: {lot}. Disponibili: {', '.join(roots)}")
-    return {key: roots[key]}
+    relative = Path(key)
+    if relative.is_absolute() or relative.drive or any(
+        p == ".." or p.startswith(".") or p.casefold() in {"artifacts", "reviews"}
+        for p in relative.parts
+    ):
+        raise ValueError(f"Lotto non valido: {lot}")
+    key = relative.as_posix()
+    root = (run if key == "." else run / relative / "artifacts").resolve()
+    if not root.is_relative_to(run) or not _is_artifacts(root):
+        raise ValueError(f"Lotto non trovato: {lot}")
+    logger.info("Lotto selezionato direttamente: %s", key)
+    return {key: root}
+
+
+def _check_destination(destination, roots):
+    path = destination.resolve()
+    # Protect any artifacts folder, including those of unselected lots.
+    if any(part.casefold() == "artifacts" for part in path.parts) or any(
+        path.is_relative_to(root) for root in roots.values()
+    ):
+        raise ValueError("La review deve essere esterna agli artifacts")
 
 
 def source_pdf(root, view, remote):
@@ -128,6 +156,7 @@ def source_pdf(root, view, remote):
         if not path.is_file():
             raise SourcePDFError("source_pdf_unavailable", 404)
     else:
+        logger.info("PDF sorgente | recupero tramite Google Drive")
         path = remote.get(payload)
     data = path.read_bytes()
     if sha256(data).hexdigest() != expected:
@@ -174,17 +203,15 @@ def _init_csv(path):
         csv.writer(stream).writerow(CSV_FIELDS)
 
 
-def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
+def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
     if limit is not None and limit < 1:
         raise ValueError("--limit deve essere positivo")
     if refs and lot is None:
         raise ValueError("--page richiede --lot")
     started = perf_counter()
-    roots = select_lots(run, lot)
     logger.info("Review: %d lotti, limite globale=%s, pagine richieste=%d",
                 len(roots), limit if limit is not None else "nessuno", len(refs))
-    if any(destination.resolve().is_relative_to(root) for root in roots.values()):
-        raise ValueError("La review deve essere esterna agli artifacts")
+    _check_destination(destination, roots)
     requested = set(refs)
     known = {(p["lot"], p["page_ref"]) for p in manifest["pages"]}
     exported = 0
@@ -280,19 +307,26 @@ def _fill(run, destination, manifest, *, lot=None, limit=None, refs=()):
                 page_started = perf_counter()
                 logger.info("Lotto %s | candidato %d/%d | esportazione pagina %s",
                             name, page_index, len(pages), page["page_no"])
+                phase = "pdf_export"
                 try:
                     geometry = write_page(data, int(page["page_no"]), pdf)
+                    phase = "context_write"
                     write_json(str(context), {**view, "history": history[ref],
                                               "review_page_id": page_id,
                                               "pdf_geometry": geometry})
+                    phase = "csv_init"
                     _init_csv(destination / entry["csv"])
-                except (ValueError, RuntimeError, SourcePDFError) as exc:
+                except (ValueError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
                     pdf.unlink(missing_ok=True)
                     context.unlink(missing_ok=True)
-                    errors.append(dict(lot=name, page_ref=ref,
-                                       code=getattr(exc, "code", "pdf_export_failed")))
-                    logger.warning("Lotto %s | esportazione fallita: %s",
-                                   name, getattr(exc, "code", "pdf_export_failed"))
+                    code = getattr(exc, "code", phase + "_failed")
+                    detail = str(exc)
+                    errors.append(dict(lot=name, page_ref=ref, code=code,
+                                       phase=phase, exception=type(exc).__name__, detail=detail))
+                    logger.warning("Lotto %s | candidato %d/%d | documento %d | pagina %s | %s: %s: %s",
+                                   name, page_index, len(pages), document_number, page["page_no"],
+                                   code, type(exc).__name__, detail)
+                    logger.debug("Dettaglio eccezione esportazione", exc_info=True)
                     continue
                 manifest["pages"].append(dict(
                     review_page_id=page_id, lot=name, page_ref=ref,
@@ -330,9 +364,8 @@ def create_review(run, *, lot=None, limit=None, out=None, refs=()):
         out = run / "reviews" / ("review-" + stamp + "-" + uuid4().hex[:8])
     out = Path(out).resolve()
     logger.info("Creazione review: %s", out)
-    roots = discover_lots(run)
-    if any(out.is_relative_to(root) for root in roots.values()):
-        raise ValueError("La review deve essere esterna agli artifacts")
+    roots = select_lots(run, lot)
+    _check_destination(out, roots)
     if out.exists():
         raise ValueError(f"Review già esistente: {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -343,7 +376,7 @@ def create_review(run, *, lot=None, limit=None, out=None, refs=()):
         stage = Path(tmp) / "package"
         stage.mkdir()
         (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
-        result = _fill(run, stage, manifest, lot=lot, limit=limit, refs=refs)
+        result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs)
         stage.rename(out)
     logger.info("Review pubblicata: %s", out)
     return {**result, "review": str(out)}
@@ -363,13 +396,13 @@ def add_pages(review, *, lot, refs):
         if manifest.get("schema") != SCHEMA:
             raise ValueError("Schema review non supportato")
         run = Path(manifest["run"]).resolve()
-        if any(review.is_relative_to(root) for root in discover_lots(run).values()):
-            raise ValueError("La review deve essere esterna agli artifacts")
+        roots = select_lots(run, lot)
+        _check_destination(review, roots)
         # Stage additions separately. Never replace a CSV that the agent may
         # already be editing; publish the manifest only after the new files.
         with TemporaryDirectory(prefix=".review-add-", dir=review.parent) as tmp:
             stage = Path(tmp)
-            result = _fill(run, stage, manifest, lot=lot, refs=refs)
+            result = _fill(roots, stage, manifest, lot=lot, refs=refs)
             moved = []
             try:
                 for path in sorted(stage.rglob("*")):

@@ -128,3 +128,8 @@ il recupero dei PDF, le singole pagine esportate, gli errori e i tempi delle fas
 L'output JSON finale rimane su stdout. Usare `--verbose` per il logging di debug.
 Il limite delle pagine riguarda l'esportazione dei PDF: prima di selezionarle viene
 comunque costruito il catalogo completo del lotto.
+
+La selezione con `--lot` accede direttamente agli artefatti del lotto; senza `--lot`
+la ricerca avviene una sola volta e non entra nelle cartelle artifacts o reviews.
+Gli errori di esportazione riportano fase, tipo e messaggio dell'eccezione nel log
+ e nel manifest. Il recupero dei PDF Drive è indicato separatamente.
