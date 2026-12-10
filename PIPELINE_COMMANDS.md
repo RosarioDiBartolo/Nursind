@@ -87,3 +87,20 @@ e i report in preparazione. Viene rimossa a fine esecuzione o in caso di errore.
 Una consegna esistente è protetta. Per conservarne due usare
 `--destinazione NomeCartella`. Per aggiornare solo i PDF e CSV delle lacune
 dalla copertura già pubblicata usare `--solo-lacune`.
+
+## Semantic mode (opt-in)
+
+Existing valid event publications can be migrated without OCR or reparsing.
+See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for generation contracts.
+
+```powershell
+& $python src/scripts/run_pipeline.py --semantic-v2 --config path/to/pipeline.json --from merge_integrations --through summarize_shifts
+& $python src/scripts/pipeline_supervisore_b2.py --semantic-v2 --block "runs/Blocco 2-input" --dry-run --through filter_midnight
+& $python src/scripts/riprendi_blocco.py --semantic-v2 --plan-only --through filter_midnight
+```
+
+Both block coordinators keep separate semantic state/report directories and
+never use legacy output replacement for canonical generations. Review remains
+an explicit external stage. Compare a V2 delivery against the V1 delivery in a
+new destination before release. Do not remove legacy readers or regenerate all
+lots merely because this branch changes a conservative source fingerprint.

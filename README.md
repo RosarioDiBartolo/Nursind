@@ -5,10 +5,17 @@ implementation modules. It is not a distributable Python package.
 
 ## Synthetic portfolio demo
 
-For an offline PDF-to-CSV/Excel demonstration with fixed expectations, an
-unmatched-punch case, verification commands and presentation materials, see
-[`src/scripts/portfolio_demo.py`](src/scripts/portfolio_demo.py). This demo uses no operational data
-or Drive credentials and is separate from NursindPayroll.
+For an offline PDF-to-CSV/Excel demonstration with fixed expectations and an
+unmatched-punch case, use [`src/scripts/portfolio_demo.py`](src/scripts/portfolio_demo.py).
+The synthetic fixture and verifier are shared with regression tests; rendering
+is optional and requires `requirements-demo.txt`. No operational data or Drive
+credentials are used.
+
+```powershell
+python src/scripts/portfolio_demo.py prepare
+python src/scripts/run_pipeline.py --config output/portfolio-demo/demo-config.json --from extract_documents
+python src/scripts/portfolio_demo.py verify
+```
 
 ## Setup
 
@@ -32,7 +39,7 @@ Copy [`pipeline.example.json`](pipeline.example.json) to `pipeline.json` for a
 complete starting point. See [`docs/pipeline_configuration.md`](docs/pipeline_configuration.md)
 for requirements and path behavior.
 
-Without `--config`, scripts load the root [`pipeline.json`](pipeline.json).
+Without `--config`, scripts load the root local `pipeline.json` (created from the example).
 An explicit relative config path is resolved from the current working directory.
 Relative output paths are resolved from the selected config file's directory.
 
@@ -160,8 +167,15 @@ Document extraction uses a persistent local task graph with disk snapshots and
 adaptive page ranges for long PDFs. See [task execution](docs/task_execution.md)
 for worker settings, checkpoint recovery and compatibility limits.
 
-## Semantic Pipeline v2 (parallel rollout)
+## Semantic Pipeline v2 (opt-in until operational parity is verified)
 
 See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
 migration, Parse Documents, Generate Review, Merge Integrations, effective
-filtering, Inspector and delivery commands. The v1 runner remains available.
+filtering, Inspector and delivery commands. One CLI supports both modes:
+
+```powershell
+python src/scripts/run_pipeline.py --semantic-v2 --from merge_integrations --through summarize_shifts
+```
+
+The default remains V1 until release parity is demonstrated. The historical
+`run_semantic_pipeline.py` command forwards to the same CLI in V2 mode.

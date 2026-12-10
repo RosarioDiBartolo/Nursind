@@ -21,3 +21,8 @@
 
 Scripts own argument parsing, configuration loading, logging, and orchestration.
 Core modules own transformations, I/O, validation, and reports.
+
+| Semantic stage selection and CLI | `src/core/pipeline/runner.py`, `src/scripts/run_pipeline.py` | `tests/test_pipeline_runner.py` |
+| Semantic generation-aware supervision | `src/core/semantic/supervision.py` | `tests/test_semantic_pipeline.py`, `tests/test_pipeline_supervisor.py` |
+| Shared Inspector annotation API | `src/core/tools/inspector_annotations.py`, `tools/page-inspector/src/inspector-annotations.js` | `tests/test_inspector_annotations.py`, `tools/page-inspector/test/annotations.test.js` |
+| Synthetic regression fixture (independent of visuals) | `src/core/tools/synthetic_run/` | `tests/test_config_paths.py` |

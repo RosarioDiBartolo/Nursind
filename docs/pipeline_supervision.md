@@ -105,3 +105,18 @@ La cartella `.publication` viene mantenuta e svuotata, evitando di rimuovere
 la directory che Windows/Drive può tenere occupata. Un errore di pulizia dopo
 il commit è un warning e viene riprovato al rilancio. File mancanti o evidenze
 incoerenti continuano a bloccare il riuso selettivo.
+
+## Modalità semantica (V2)
+
+```powershell
+.venv/Scripts/python.exe src/scripts/pipeline_supervisore_b2.py --semantic-v2 --block "runs/Blocco 2-input" --dry-run --through filter_midnight
+```
+
+La modalità V2 usa gli step Parse Documents, Merge Integrations e Filter
+Midnights effettivo. Il piano verifica le generazioni correnti; se la
+pubblicazione legacy è valida ma manca quella semantica, può usare la
+migrazione senza rieseguire il parser. Gli step di conteggio condividono le
+opzioni della V1 ma usano directory per generazione. Lo stato V1 non viene
+riutilizzato né sovrascritto. La revisione esterna resta esplicita e il rapporto
+riporta i Gap Report canonici; il vecchio CSV di revisione del supervisore è
+riservato alla V1. La modalità è opt-in fino alla verifica di equivalenza.

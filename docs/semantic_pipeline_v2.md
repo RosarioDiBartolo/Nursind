@@ -32,11 +32,12 @@ python src/scripts/filter_effective.py --artifacts $lot
 ```
 
 `extract_events.py` remains a compatibility entry point and publishes the old
-CSV/evidence files as well as parsed artifacts. The old `run_pipeline.py` and
-supervisor remain v1; use the explicit v2 runner for selected stages:
+CSV/evidence files as well as parsed artifacts. The unified `run_pipeline.py`
+selects V2 explicitly with `--semantic-v2`; `run_semantic_pipeline.py` is a
+compatibility wrapper. The same aliases, ranges and skips work in both modes:
 
 ```powershell
-python src/scripts/run_semantic_pipeline.py --config "runs/Blocco 2-input/LATINA/pipeline.json" merge_integrations filter_midnight pair_events enrich_shifts summarize_shifts
+python src/scripts/run_pipeline.py --semantic-v2 --config "runs/Blocco 2-input/LATINA/pipeline.json" --from merge_integrations --through summarize_shifts
 python src/scripts/crea_consegna.py --blocco "runs/Blocco 2-input" --destinazione Consegna-v2 --semantic-v2
 ```
 
@@ -149,3 +150,26 @@ publication report document counts and reuse, and filtering reports removed
 rows. Review and integration commands distinguish partial outcomes from full
 success. Long Inspector requests report a request-ID heartbeat, without logging
 query parameters or document contents. `--verbose` adds diagnostic detail.
+
+## Block supervision and selective resume
+
+Both coordinators accept an explicit semantic mode:
+
+```powershell
+python src/scripts/pipeline_supervisore_b2.py --semantic-v2 --block "runs/Blocco 2-input" --dry-run --through filter_midnight
+python src/scripts/riprendi_blocco.py --semantic-v2 --plan-only --through filter_midnight
+```
+
+Remove the plan-only flag only after reviewing the plan and testing on an
+isolated lot. State is stored under `.supervisor-semantic/` or
+`.pipeline-resume-semantic/`, and block reports under `Supervisione semantica/`
+or `Ripresa semantica/`. Canonical stages validate manifest identity and
+required projections; valid legacy parser outputs can be migrated without
+reparse. Derived shifts are isolated by filtered generation, and only their
+mutable outputs participate in backup/rollback. The semantic supervisor uses
+canonical gap reports instead of generating the old legacy review CSV. The
+specialized legacy block-events command remains separate; use the unified
+runner's selective parse option for individual lots.
+
+Full runtime parity, real-lot count comparison, and browser validation remain
+release gates. Legacy paths are intentionally retained until these pass.
