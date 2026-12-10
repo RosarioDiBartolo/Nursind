@@ -11,7 +11,7 @@ from core.config import load_pipeline_config
 from core.drive.io_json import load_json, write_json
 from core.drive.text_extraction_csv import load_text_extraction_rows
 from core.pipeline.fingerprints import code_digest, fingerprint
-from core.pipeline.runner import STEP_ORDER
+from core.pipeline.runner import STEP_ORDER, SEMANTIC_STEP_ORDER
 from core.pipeline.task_store import run_lease
 from core.pipeline.supervisor_census import census_scopes, scan_differences
 from core.tools.consegna.resume_outputs import replace_stage
@@ -78,16 +78,19 @@ def select_lots(block, *, only=(), start_from=None):
     return runs
 
 
-def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts'):
+def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts', semantic=False):
     block = Path(block).resolve()
     index = load_json(str(block / "indice.json"))
     scopes = census_scopes(block, index)
     runs = index["runs"]
-    stages = STAGES[:STAGES.index(through) + 1]
+    order = SEMANTIC_STEP_ORDER if semantic else STAGES
+    stages = order[:order.index(through) + 1]
     runs = select_lots(block, only=only, start_from=start_from)
-    work = block / "Supervisione"
+    work = block / ("Supervisione semantica" if semantic else "Supervisione")
     work.mkdir(exist_ok=True)
-    result = {"status": "planned" if dry_run else "running", "lots": []}
+    result = {"status": "planned" if dry_run else "running", "lots": [], "semantic": semantic}
+    if semantic:
+        from core.semantic.supervision import semantic_stage_status, inspect_semantic_stage, semantic_replacement
     with run_lease(work / "coordinator.lock"):
         for run in runs:
             config = load_pipeline_config(block / run["config"])
@@ -95,7 +98,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                 raise ValueError("Config root differs from census")
             if config.paths.pipeline_root != (block / run["artifacts"]).resolve():
                 raise ValueError("Config output differs from indexed lot")
-            state_path = config.paths.pipeline_root / ".supervisor/state.json"
+            state_path = config.paths.pipeline_root / (".supervisor-semantic/state.json" if semantic else ".supervisor/state.json")
             saved = load_json(str(state_path)) if state_path.exists() else {}
             item = {
                 "folder": run["folder"],
@@ -116,7 +119,9 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                             f"Unresolved diagnostic hold: {hold_path}: {hold.get('reason')}"
                         )
                 for step in stages:
-                    current = stage_plan(config, step, saved.get(step))
+                    semantic_step = semantic and step not in {"scan", "extract_documents"}
+                    plan = semantic_stage_status if semantic_step else stage_plan
+                    current = plan(config, step, saved.get(step))
                     if scopes and step == "scan" and not current["run"]:
                         paths = config.paths
                         if not paths.scan_filtered_index.is_file() or not paths.scan_report.is_file():
@@ -155,7 +160,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                         continue
                     if execute:
                         # Invalidate downstream checkpoints before launching; artifacts remain for diagnosis.
-                        for dependent in STAGES[STAGES.index(step) :]:
+                        for dependent in order[order.index(step) :]:
                             saved[dependent] = {"invalidated": True, "reason": "upstream_updated"}
                         saved[step] = {"running": True, "signature": current["signature"]}
                         write_json(str(state_path), saved)
@@ -197,23 +202,29 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                                 write_json(str(execution_config), payload)
                                 record["selected_file_ids"] = selected
                         write_json(str(work / "report.json"), result)
-                        with (nullcontext() if step in {'extract_documents', 'extract_events'} else replace_stage(config, step)), log_path.open("w", encoding="utf-8") as stream:
+                        if semantic_step:
+                            transaction = semantic_replacement(config, step)
+                        else:
+                            transaction = nullcontext() if step in {'extract_documents', 'extract_events'} else replace_stage(config, step)
+                        if semantic_step and step == "parse_documents" and current.get("action") == "migrate" and not dirty:
+                            command = [sys.executable, "-u", str(config.repository_root / "src/scripts/migrate_semantic.py"),
+                                       "--artifacts", str(config.paths.pipeline_root)]
+                        else:
+                            command = [sys.executable, "-u", str(config.repository_root / "src/scripts/run_pipeline.py"),
+                                       *(["--semantic-v2"] if semantic else []), step, "--config", str(execution_config)]
+                        with transaction, log_path.open("w", encoding="utf-8") as stream:
                             proc = subprocess.run(
-                                [
-                                    sys.executable,
-                                    "-u",
-                                    str(config.repository_root / "src/scripts/run_pipeline.py"),
-                                    step,
-                                    "--config",
-                                    str(execution_config),
-                                ],
+                                command,
                                 cwd=config.repository_root,
                                 stdout=stream,
                                 stderr=subprocess.STDOUT,
                             )
                             if proc.returncode:
                                 raise RuntimeError(f"{step}: exit={proc.returncode}; log={log_path}")
-                    check = inspect_stage(config, step, defer_gaps=True) if defer_gaps else inspect_stage(config, step)
+                    if semantic_step:
+                        check = inspect_semantic_stage(config, step, defer_gaps=defer_gaps)
+                    else:
+                        check = inspect_stage(config, step, defer_gaps=True) if defer_gaps else inspect_stage(config, step)
                     if scopes and step == "scan":
                         differences = scan_differences(config.paths, scopes[config.drive_root_id])
                         check["issues"].extend(differences)
@@ -226,7 +237,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                         log.warning("%s | %s | %s", run["folder"], step, warning)
                     if check["problems"]:
                         raise RuntimeError(f"{step}: " + "; ".join(check["problems"]))
-                    current = stage_plan(config, step, None)
+                    current = plan(config, step, None)
                     saved[step] = {"signature": current["signature"], "outputs": current["outputs"]}
                     write_json(str(state_path), saved)
                     dirty |= execute
@@ -259,6 +270,6 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                 else "completed"
             )
         write_json(str(work / ("plan.json" if dry_run else "report.json")), result)
-        if defer_gaps and not dry_run and result["status"] != "interrupted":
+        if defer_gaps and not semantic and not dry_run and result["status"] != "interrupted":
             export_review(block, runs, result, work / "lacune_da_rivedere.csv")
     return result

@@ -8,7 +8,7 @@ import time
 from core.config import load_pipeline_config
 from core.documents.runtime import run_extraction
 from core.drive.io_json import load_json, write_json
-from core.pipeline.runner import STEP_ORDER
+from core.pipeline.runner import STEP_ORDER, SEMANTIC_STEP_ORDER
 from core.pipeline.steps import STEP_ACTIONS, build_extract_documents_options
 from core.pipeline.task_store import run_lease
 from core.tools.consegna.scopes import GROUPS
@@ -29,16 +29,22 @@ def source_lots(block):
             yield group, lot, config
 
 
-def resume_block(block, *, plan_only=False, extract_workers=None, through="summarize_shifts"):
+def resume_block(block, *, plan_only=False, extract_workers=None, through="summarize_shifts", semantic=False):
     block = Path(block).resolve()
-    work = block / "Ripresa selettiva"
+    work = block / ("Ripresa semantica" if semantic else "Ripresa selettiva")
     work.mkdir(exist_ok=True)
     final = {"block": str(block), "policy": "reuse_local_scan_and_usable_canonical_documents",
              "status": "planned" if plan_only else "running", "lots": [], "started": time.time()}
-    stages = STEP_ORDER[:STEP_ORDER.index(through) + 1]
+    order = SEMANTIC_STEP_ORDER if semantic else STEP_ORDER
+    stages = order[:order.index(through) + 1]
+    final["semantic"] = semantic
+    if semantic:
+        from core.semantic.supervision import semantic_stage_status, semantic_replacement, inspect_semantic_stage
+        from core.semantic.pipeline import run as run_semantic
+        from core.semantic.parsing import publish_parsed
     with run_lease(work / "coordinator.lock"):
         for group, lot, config in source_lots(block):
-            state_path = config.paths.pipeline_root / ".pipeline-resume/state.json"
+            state_path = config.paths.pipeline_root / (".pipeline-resume-semantic/state.json" if semantic else ".pipeline-resume/state.json")
             saved = load_json(str(state_path)) if state_path.is_file() else {}
             item = {"group": group, "lot": lot, "output": str(config.paths.pipeline_root),
                     "stages": [], "status": "planned" if plan_only else "running"}
@@ -80,7 +86,11 @@ def resume_block(block, *, plan_only=False, extract_workers=None, through="summa
                 for step in stages:
                     if step in {"scan", "extract_documents"}:
                         continue
-                    current = stage_status(config, step, audit, saved.get(step))
+                    def plan(state):
+                        if semantic:
+                            return semantic_stage_status(config, step, state, audit=audit)
+                        return stage_status(config, step, audit, state)
+                    current = plan(saved.get(step))
                     execute = dirty or current["run"]
                     item["stages"].append({"stage": step, **current, "run": execute,
                                            "reason": "upstream_updated" if dirty else current["reason"]})
@@ -88,9 +98,20 @@ def resume_block(block, *, plan_only=False, extract_workers=None, through="summa
                         logger.info("RUN %s / %s: %s", group, lot or "principale", step)
                         saved[step] = {"signature": current["signature"], "running": True}
                         write_json(str(state_path), saved)
-                        with replace_stage(config, step):
-                            STEP_ACTIONS[step](config, False)
-                            current = stage_status(config, step, audit, {})
+                        transaction = semantic_replacement(config, step) if semantic else replace_stage(config, step)
+                        with transaction:
+                            if semantic:
+                                if step == "parse_documents" and current.get("action") == "migrate" and not dirty:
+                                    publish_parsed(config.paths.pipeline_root)
+                                else:
+                                    run_semantic(config, [step])
+                                check = inspect_semantic_stage(config, step, defer_gaps=True)
+                                item["stages"][-1]["check"] = check
+                                if check["problems"]:
+                                    raise RuntimeError(f"{step}: " + "; ".join(check["problems"]))
+                            else:
+                                STEP_ACTIONS[step](config, False)
+                            current = plan({})
                             if current["run"]:
                                 raise RuntimeError(f"Stage outputs are incomplete: {step}: {current['reason']}")
                     else:

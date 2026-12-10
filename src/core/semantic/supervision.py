@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 from core.drive.io_json import load_json
-from core.pipeline.fingerprints import code_digest, fingerprint
+from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
 from core.pipeline.supervisor_checks import inspect_stage
 from core.semantic.downstream import current_effective, current_filtered
 from core.semantic.merge import history_revision
@@ -124,7 +124,7 @@ def inspect_semantic_stage(config, step, *, defer_gaps=False):
     if step == "parse_documents":
         info, folder, _ = _projection(root, "parsed")
         check = inspect_stage(config, "extract_events", defer_gaps=defer_gaps)
-        if (folder / "events.csv").read_bytes() != config.paths.events_csv.read_bytes():
+        if file_digest(folder / "events.csv") != file_digest(config.paths.events_csv):
             check["problems"].append("Parsed projection differs from parser events")
         check["generation"] = info["generation"]
         check["gap_report"] = str(folder / "gap_report.jsonl")
