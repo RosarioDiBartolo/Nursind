@@ -1,12 +1,16 @@
 """Optional, UI-only browser adapter. No private endpoints or quota workarounds."""
 import asyncio
+import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
 
+from core.integration.automation.chrome_connection import connected_tabs, local_endpoint
 from core.integration.automation.downloads import publish_csv
+
+logger = logging.getLogger(__name__)
 
 PROMPT = Path(__file__).with_name("prompt.md").read_text(encoding="utf-8").strip()
 QUOTA = re.compile(r"usage limit|rate limit|quota (?:exceeded|exhausted)|"
@@ -29,35 +33,70 @@ def project_url(url):
             and parsed.path.startswith("/g/") and parsed.path.rstrip("/").endswith("/project"))
 
 
-async def check_quota(page):
+VERIFICATION = re.compile(r"^\s*(?:just a moment|verify (?:that )?you are human|"
+                          r"verifica (?:che tu sia umano|di essere umano)|"
+                          r"checking your browser|security verification)"
+                          r"[.!…\s]*$", re.I)
+
+
+async def check_service(page):
+    # Detect a visible verification/login challenge; never solve or dismiss it.
+    location = urlparse(page.url)
+    if (VERIFICATION.fullmatch(await page.title())
+            or location.hostname != "chatgpt.com"
+            or location.path.startswith("/auth/")):
+        raise ServicePaused("Accesso o verifica richiesti: completa manualmente nel browser")
+    frames = page.locator('iframe[title*="captcha" i], iframe[title*="challenge" i], '
+                          'iframe[title*="security verification" i]')
+    for frame in await frames.all():
+        if await frame.is_visible():
+            raise ServicePaused("CAPTCHA: completa manualmente nel browser")
+    for notice in await page.get_by_text(VERIFICATION, exact=False).all():
+        if await notice.is_visible():
+            raise ServicePaused("Verifica richiesta: completa manualmente nel browser")
     for alert in await page.get_by_role("alert").all():
         if await alert.is_visible() and QUOTA.search(await alert.inner_text()):
             raise ServicePaused("Limite o errore temporaneo del servizio")
 
 
 async def dispatch(page, project, row, timeout_ms=120000):
+    try:
+        return await _dispatch(page, project, row, timeout_ms)
+    except ServicePaused:
+        raise
+    except Exception:
+        await check_service(page)
+        raise
+
+
+async def _dispatch(page, project, row, timeout_ms):
     await page.goto(project, wait_until="domcontentloaded")
     composer = page.locator("#prompt-textarea")
+    await check_service(page)
     await composer.wait_for(state="visible", timeout=timeout_ms)
-    await check_quota(page)
+    await check_service(page)
     upload = page.locator('input[type="file"]').first
     await upload.set_input_files(row["zip_path"], timeout=timeout_ms)
     await composer.fill(PROMPT)
     await page.get_by_text(Path(row["zip_path"]).name, exact=True).first.wait_for(
         state="visible", timeout=timeout_ms)
     send = page.get_by_test_id("send-button")
-    await check_quota(page)
+    await check_service(page)
     # Playwright waits for the button to be enabled after the upload.
     await send.click(timeout=timeout_ms)
-    await page.wait_for_url(lambda url: chat_url(str(url)), timeout=timeout_ms)
+    try:
+        await page.wait_for_url(lambda url: chat_url(str(url)), timeout=timeout_ms)
+    except Exception:
+        await check_service(page)
+        raise
     user = page.locator('[data-message-author-role="user"]').last
     await user.wait_for(state="visible", timeout=timeout_ms)
     if PROMPT.splitlines()[0] not in await user.inner_text():
         raise RuntimeError("Invio non verificabile")
-    await check_quota(page)
+    await check_service(page)
     # Confirm the turn was accepted, not just a newly allocated conversation.
     for _ in range(60):
-        await check_quota(page)
+        await check_service(page)
         if (await page.get_by_test_id("stop-button").count()
                 or await page.locator('[data-message-author-role="assistant"]').count()):
             return page.url
@@ -66,13 +105,24 @@ async def dispatch(page, project, row, timeout_ms=120000):
 
 
 async def check(page, row, *, download_enabled=False):
+    try:
+        return await _check(page, row, download_enabled=download_enabled)
+    except ServicePaused:
+        raise
+    except Exception:
+        await check_service(page)
+        raise
+
+
+async def _check(page, row, *, download_enabled=False):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
     if page.url != row["chat_url"]:
         await page.goto(row["chat_url"], wait_until="domcontentloaded")
+    await check_service(page)
     user = page.locator('[data-message-author-role="user"]').last
     await user.wait_for(state="visible", timeout=60000)
-    await check_quota(page)
+    await check_service(page)
     name = Path(row["csv_path"]).name
     assistant = page.locator('[data-message-author-role="assistant"]').last
     if not await assistant.count():
@@ -100,27 +150,27 @@ async def check(page, row, *, download_enabled=False):
 
 
 @asynccontextmanager
-async def browser_pool(profile, project, slots):
-    """Dedicated profile, shared login, bounded number of tabs."""
+async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None):
+    """Connect to Chrome already running, using its current login session."""
     if not project_url(project):
         raise ValueError("Fornire l'URL del progetto ChatGPT esistente")
+    address = local_endpoint(endpoint, user_data_dir)
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
-        raise RuntimeError("Installare playwright e il browser Chromium") from exc
+        raise RuntimeError("Installare playwright >=1.60") from exc
     async with async_playwright() as driver:
-        context = await driver.chromium.launch_persistent_context(
-            str(profile), headless=False, accept_downloads=True)
-        try:
-            pages = list(context.pages)
-            # This profile is reserved exclusively for this workflow.
-            for extra in pages[slots:]:
-                await extra.close()
-            pages = pages[:slots]
-            while len(pages) < slots:
-                pages.append(await context.new_page())
-            await pages[0].goto(project, wait_until="domcontentloaded")
-            await pages[0].locator("#prompt-textarea").wait_for(state="visible", timeout=300000)
-            yield pages
-        finally:
-            await context.close()
+        async with connected_tabs(driver, address, slots) as tabs:
+            page = tabs.pages[0]
+            await page.goto(project, wait_until="domcontentloaded")
+            await page.bring_to_front()
+            await check_service(page)
+            logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
+            try:
+                await page.locator("#prompt-textarea").wait_for(state="visible", timeout=60000)
+            except Exception as exc:
+                await check_service(page)
+                raise ServicePaused("Composer non disponibile: verifica accesso e progetto "
+                                    "manualmente nella scheda aperta") from exc
+            await check_service(page)
+            yield tabs

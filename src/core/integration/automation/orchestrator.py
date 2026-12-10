@@ -75,10 +75,14 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                     if result == "RUNNING" and not reuse_tabs:
                         await hold(page, row["batch_id"])
                 wake.set()
-        except browser.ServicePaused:
+        except browser.ServicePaused as exc:
             paused.set()
             wake.set()
-            logger.warning("Review automation | servizio sospeso; nessun nuovo invio")
+            logger.warning("Review automation | servizio sospeso: %s", exc)
+            # Other tabs must not continue submitting after a service challenge.
+            for task in tasks:
+                if task is not asyncio.current_task() and not task.done():
+                    task.cancel()
 
     async def monitor(tasks):
         previous = 0
@@ -99,7 +103,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
         # leaving the coordinator waiting for a stopped task.
         done, _ = await asyncio.wait([*tasks, monitor_task], return_when=asyncio.FIRST_EXCEPTION)
         for task in done:
-            task.result()
+            if not task.cancelled():
+                task.result()
     finally:
         for task in [*tasks, monitor_task]:
             if not task.done():

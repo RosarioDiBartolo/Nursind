@@ -116,3 +116,79 @@ def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
     else:
         assert sorted(backend.sent) == ["batch_1", "batch_2"]
         assert journal.summary()["counts"] == {"COLLECTED": 2}
+
+
+def test_cdp_discovery_is_local(tmp_path):
+    from core.integration.automation.chrome_connection import local_endpoint
+
+    (tmp_path / "DevToolsActivePort").write_text("9222\n/devtools/browser/abc-123\n")
+    assert local_endpoint(user_data_dir=tmp_path) == "ws://127.0.0.1:9222/devtools/browser/abc-123"
+    assert local_endpoint("http://127.0.0.1:9222") == "http://127.0.0.1:9222"
+    with pytest.raises(ValueError):
+        local_endpoint("http://example.org:9222")
+    with pytest.raises(ValueError):
+        local_endpoint("ws://127.0.0.1:9222/devtools/page/abc")
+    with pytest.raises(RuntimeError):
+        local_endpoint(user_data_dir=tmp_path / "missing")
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_cdp_preserves_personal_tabs(retain):
+    from types import SimpleNamespace
+    from core.integration.automation.chrome_connection import connected_tabs
+
+    class Page:
+        def __init__(self, url):
+            self.url = url
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def close(self):
+            self.closed = True
+
+    personal = Page("https://example.org")
+    owned = []
+
+    async def new_page():
+        page = Page("about:blank")
+        owned.append(page)
+        return page
+
+    context = SimpleNamespace(pages=[personal], new_page=new_page)
+    disconnected = []
+
+    async def close():
+        disconnected.append(True)
+
+    async def connect(endpoint, **kwargs):
+        assert kwargs["no_defaults"] is True
+        return SimpleNamespace(contexts=[context], close=close)
+
+    driver = SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+
+    async def scenario():
+        async with connected_tabs(driver, "http://127.0.0.1:9222", 2) as tabs:
+            assert tabs.pages == owned
+            tabs.pages[0].url = "https://chatgpt.com/c/example"
+            tabs.retain = retain
+
+    asyncio.run(scenario())
+    assert not personal.closed
+    assert owned[0].closed is not retain
+    assert owned[1].closed
+    assert disconnected == [True]
+
+
+def test_verification_stops_worker():
+    from core.integration.automation.browser import ServicePaused, check_service
+
+    class Challenge:
+        url = "https://chatgpt.com/"
+
+        async def title(self):
+            return "Just a moment..."
+
+    with pytest.raises(ServicePaused):
+        asyncio.run(check_service(Challenge()))

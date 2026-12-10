@@ -24,7 +24,11 @@ def main(argv=None):
     add_json_option(cli)
     cli.add_argument("--verbose", action="store_true")
     cli.add_argument("--project-url")
-    cli.add_argument("--profile", type=Path, default=Path.home() / ".nursind" / "review-browser")
+    cli.add_argument("--cdp-endpoint", help="Local Chrome CDP endpoint; default: auto-discovery")
+    cli.add_argument("--chrome-user-data-dir", type=Path,
+                     help="Optional Chrome user data directory for endpoint discovery")
+    cli.add_argument("--browser-check", action="store_true",
+                     help="Connect and verify the project only; never submit or ingest")
     cli.add_argument("--downloads", type=Path, default=Path.home() / "Downloads")
     cli.add_argument("--tabs", type=int, default=3)
     cli.add_argument("--max-inflight", type=int)
@@ -51,6 +55,9 @@ def main(argv=None):
         cli.error("--max-inflight deve essere positivo")
     if args.limit is not None and args.limit < 1:
         cli.error("--limit deve essere positivo")
+    if args.browser_check and (not args.authorized_browser or args.status
+                               or args.queue_only or args.attach):
+        cli.error("--browser-check richiede --authorized-browser e nessun altro modo operativo")
     if args.authorized_download and not args.authorized_browser:
         cli.error("--authorized-download richiede --authorized-browser")
     try:
@@ -67,20 +74,33 @@ def main(argv=None):
                     if not browser.chat_url(url):
                         raise ValueError("URL chat non valido")
                     queue.attach(name, url)
-                if args.authorized_browser and not (args.status or args.queue_only):
+                if args.authorized_browser and not (args.status or args.queue_only or args.attach):
                     if not args.project_url:
                         cli.error("--project-url obbligatorio per il backend browser")
                     async def run():
-                        async with browser.browser_pool(args.profile, args.project_url,
-                                                        args.tabs) as pages:
-                            return await operate(queue, pages, project=args.project_url,
+                        async with browser.browser_pool(args.project_url,
+                                1 if args.browser_check else args.tabs,
+                                endpoint=args.cdp_endpoint,
+                                user_data_dir=args.chrome_user_data_dir) as tabs:
+                            if args.browser_check:
+                                return False
+                            paused = await operate(queue, tabs.pages, project=args.project_url,
                                 downloads=args.downloads, delay=args.initial_delay,
                                 interval=args.interval, max_wait=args.max_wait,
                                 max_inflight=limit, reuse_tabs=args.reuse_tabs,
                                 download_enabled=args.authorized_download, progress=progress,
                                 dispatch_limit=args.limit)
-                    with run_lease(args.profile.parent / ".browser.lock"):
+                            tabs.retain = paused or any(
+                                row["state"] in ("RUNNING", "READY", "UNCERTAIN")
+                                for row in queue.rows())
+                            return paused
+                    with run_lease(Path.home() / ".nursind" / ".browser.lock"):
                         asyncio.run(run())
+                    if args.browser_check:
+                        progress.finish(details="connessione Chrome e composer verificati")
+                        print_result({"browser_connected": True}, "Chrome CDP | verifica riuscita",
+                                     full_json=args.json)
+                        return 0
                 result = finish_lot(queue, args.run, lot,
                     ingest=not (args.no_ingest or args.queue_only or args.status or args.attach
                                 or args.limit is not None))

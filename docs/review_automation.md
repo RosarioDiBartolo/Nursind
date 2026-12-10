@@ -46,16 +46,32 @@ extraction of output; the ordinary manual download + local import mode does
 not need browser automation. The browser flags are not permission to bypass
 terms or quotas. Do not submit personnel documents without authorization.
 
-The browser adapter uses an isolated persistent profile (one login session),
-not your personal Chrome profile. The profile is stored outside the repository.
+The browser adapter attaches to an existing, operator-approved Chrome session.
+It does not launch a separate Chromium or change the browser's usual download
+preferences. On Chrome 144+, enable remote debugging in
+`chrome://inspect/#remote-debugging` and approve Chrome's connection dialog.
+The default endpoint is discovered from Chrome's `DevToolsActivePort` file.
+Only local endpoints are accepted. Never expose the debugging port to a network.
+Existing personal tabs are not navigated or closed by the coordinator. It only
+creates its own tabs. If a challenge or manual download is needed, those tabs
+remain open; close them yourself when done before restarting a new run.
+
 Set up an existing project for the chosen lot and supply its URL. The browser
 adapter and live selectors have not been verified against production.
 
 ```powershell
-python -m pip install playwright
-python -m playwright install chromium
+python -m pip install --upgrade "playwright>=1.60"
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --browser-check
 python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --tabs 1 --limit 1 --no-ingest
 ```
+
+The check command never uploads a batch or ingests. If auto-discovery fails,
+provide `--cdp-endpoint http://127.0.0.1:PORT` using Chrome's actual debugging
+port, or `--chrome-user-data-dir` pointing to the existing profile's user-data
+directory. Login or CAPTCHA challenges must be handled manually; the coordinator
+stops new work when a visible challenge is detected. No challenge-solving or
+stealth mechanisms are used. After resolving a challenge, inspect any uncertain
+batch and use `--attach` if an actual conversation was created.
 
 Only where the provider explicitly authorizes automated download, add
 `--authorized-download`. Otherwise download the file using the normal UI,
