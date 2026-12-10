@@ -29,45 +29,36 @@ def run_filter(config,verbose):
 
 
 def run_pair(config,verbose):
-    from core.shifts.pairing.options import PairEmployeeEventsOptions
+    from core.pipeline.steps import build_pair_options
     from core.shifts.pairing.runtime import run_from_options
     from core.pipeline.task_store import run_lease
     paths = config.paths
-    settings = config.step('pair_events')
     # Separate output tree prevents stale v1 or previous v2 shift files mixing.
     with run_lease(paths.events_dir/'.event-writer.lock'):
         filtered = current_filtered(paths.pipeline_root)
         out = paths.pipeline_root/'semantic_shifts'/filtered.name/'shifts'
-        return run_from_options(PairEmployeeEventsOptions(input_dir=str(filtered),output_dir=str(out),
-                report_json=str(out/'pair_employee_events.report.json'),max_gap_hours=float(settings.get('max_gap_hours',16)),
-                keep_inferred_column=bool(settings.get('keep_inferred_column',False)),verbose=verbose))
+        return run_from_options(build_pair_options(config, verbose, input_dir=filtered,
+                output_dir=out, report_json=out/'pair_employee_events.report.json'))
 
 
 def run_enrich(config,verbose):
-    from core.shifts.enrichment.options import TurniEnrichmentOptions
+    from core.pipeline.steps import build_enrichment_options
     from core.shifts.enrichment.service import run_from_options
     paths = config.paths
-    settings = config.step('enrich_shifts')
     filtered = current_filtered(paths.pipeline_root)
     base = paths.pipeline_root/'semantic_shifts'/filtered.name
-    return run_from_options(TurniEnrichmentOptions(input_dir=str(base/'shifts'),output_dir=str(base/'enrichment'),
-        report_json=str(base/'enrichment/turni_enrichment.stats.json'),min_hours=float(settings.get('min_hours',6)),
-        include_holidays=bool(settings.get('include_holidays',True)),verbose=verbose))
+    return run_from_options(build_enrichment_options(config, verbose, input_dir=base/'shifts',
+        output_dir=base/'enrichment', report_json=base/'enrichment/turni_enrichment.stats.json'))
 
 
 def run_summary(config,verbose):
-    from core.config_values import optional_int
-    from core.shifts.summary.options import TurniEmployeeSummaryOptions
+    from core.pipeline.steps import build_summary_options
     from core.shifts.summary.service import run_from_options
-    settings = config.step('summarize_shifts')
     filtered = current_filtered(config.paths.pipeline_root)
     base = config.paths.pipeline_root/'semantic_shifts'/filtered.name
-    fmt = settings.get('format','csv')
-    return run_from_options(TurniEmployeeSummaryOptions(enriched_dir=str(base/'enrichment'),
-        out=str(base/'aggregation'/('turni_employee_summary.'+fmt)),
-        report_json=str(base/'aggregation/turni_employee_summary.report.json'),
-        year_start=optional_int(settings.get('year_start')),year_end=optional_int(settings.get('year_end')),
-        output_format=fmt,min_hours=settings.get('min_hours'),verbose=verbose))
+    return run_from_options(build_summary_options(config, verbose, enriched_dir=base/'enrichment',
+        output_path=base/'aggregation/turni_employee_summary.csv',
+        report_json=base/'aggregation/turni_employee_summary.report.json'))
 
 
 def run(config, steps=None, verbose=False, *, start=None, end=None, skip=None):

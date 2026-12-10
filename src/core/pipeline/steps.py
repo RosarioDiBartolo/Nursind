@@ -105,64 +105,75 @@ def run_filter_midnight_step(config: PipelineConfig, verbose: bool) -> None:
     )
 
 
-def run_pair_events_step(config: PipelineConfig, verbose: bool) -> None:
+def build_pair_options(config: PipelineConfig, verbose: bool, *, input_dir, output_dir, report_json):
     from core.shifts.pairing.options import PairEmployeeEventsOptions
+
+    settings = config.step("pair_events")
+    return PairEmployeeEventsOptions(
+        input_dir=str(input_dir),
+        output_dir=str(output_dir),
+        report_json=str(report_json),
+        max_gap_hours=float(settings.get("max_gap_hours", 16.0)),
+        keep_inferred_column=bool(settings.get("keep_inferred_column", False)),
+        verbose=verbose,
+    )
+
+
+def run_pair_events_step(config: PipelineConfig, verbose: bool) -> None:
     from core.shifts.pairing.runtime import run_from_options as run_pair_events
 
     paths = config.paths
-    settings = config.step("pair_events")
-    run_pair_events(
-        PairEmployeeEventsOptions(
-            input_dir=str(paths.events_dir),
-            output_dir=str(paths.shifts_dir),
-            report_json=str(paths.pairing_report),
-            max_gap_hours=float(settings.get("max_gap_hours", 16.0)),
-            keep_inferred_column=bool(settings.get("keep_inferred_column", False)),
-            verbose=verbose,
-        )
+    run_pair_events(build_pair_options(config, verbose, input_dir=paths.events_dir,
+                                      output_dir=paths.shifts_dir, report_json=paths.pairing_report))
+
+
+def build_enrichment_options(config: PipelineConfig, verbose: bool, *, input_dir, output_dir, report_json):
+    from core.shifts.enrichment.options import TurniEnrichmentOptions
+
+    settings = config.step("enrich_shifts")
+    return TurniEnrichmentOptions(
+        input_dir=str(input_dir),
+        output_dir=str(output_dir),
+        min_hours=float(settings.get("min_hours", 6.0)),
+        include_holidays=bool(settings.get("include_holidays", True)),
+        report_json=str(report_json),
+        verbose=verbose,
     )
 
 
 def run_enrich_shifts_step(config: PipelineConfig, verbose: bool) -> None:
-    from core.shifts.enrichment.options import TurniEnrichmentOptions
     from core.shifts.enrichment.service import run_from_options as run_enrich_shifts
 
     paths = config.paths
-    settings = config.step("enrich_shifts")
-    run_enrich_shifts(
-        TurniEnrichmentOptions(
-            input_dir=str(paths.shifts_dir),
-            output_dir=str(paths.enrichment_dir),
-            min_hours=float(settings.get("min_hours", 6.0)),
-            include_holidays=bool(settings.get("include_holidays", True)),
-            report_json=str(paths.enrichment_report),
-            verbose=verbose,
-        )
+    run_enrich_shifts(build_enrichment_options(config, verbose, input_dir=paths.shifts_dir,
+                                              output_dir=paths.enrichment_dir, report_json=paths.enrichment_report))
+
+
+def build_summary_options(config: PipelineConfig, verbose: bool, *, enriched_dir, output_path, report_json):
+    from core.shifts.summary.options import TurniEmployeeSummaryOptions
+
+    settings = config.step("summarize_shifts")
+    output_format = str(settings.get("format", "csv"))
+    if output_format == "json":
+        output_path = output_path.with_suffix(".json")
+    return TurniEmployeeSummaryOptions(
+        enriched_dir=str(enriched_dir),
+        out=str(output_path),
+        report_json=str(report_json),
+        year_start=optional_int(settings.get("year_start")),
+        year_end=optional_int(settings.get("year_end")),
+        output_format=output_format,
+        min_hours=settings.get("min_hours"),
+        verbose=verbose,
     )
 
 
 def run_summarize_shifts_step(config: PipelineConfig, verbose: bool) -> None:
-    from core.shifts.summary.options import TurniEmployeeSummaryOptions
     from core.shifts.summary.service import run_from_options as run_summarize_shifts
 
     paths = config.paths
-    settings = config.step("summarize_shifts")
-    output_format = str(settings.get("format", "csv"))
-    output_path = paths.summary_csv
-    if output_format == "json":
-        output_path = output_path.with_suffix(".json")
-    run_summarize_shifts(
-        TurniEmployeeSummaryOptions(
-            enriched_dir=str(paths.enrichment_dir),
-            out=str(output_path),
-            report_json=str(paths.summary_report),
-            year_start=optional_int(settings.get("year_start")),
-            year_end=optional_int(settings.get("year_end")),
-            output_format=output_format,
-            min_hours=settings.get("min_hours"),
-            verbose=verbose,
-        )
-    )
+    run_summarize_shifts(build_summary_options(config, verbose, enriched_dir=paths.enrichment_dir,
+                                             output_path=paths.summary_csv, report_json=paths.summary_report))
 
 
 STEP_ACTIONS: dict[str, PipelineStepAction] = {
