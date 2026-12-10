@@ -111,6 +111,12 @@ of a stop button alone does not establish that generation has completed.
 When expressly authorized, `--authorized-download --limit 0 --no-ingest`
 rechecks existing READY conversations without sending new prompts. It uses
 only a unique visible enabled `Scarica file` / `Download file` button after
-recognizing the expected CSV link, and verifies the suggested filename and
+recognizing the expected CSV link, and checks the exact filename in the configured local download directory and
 CSV structure before publishing. If the button is absent or ambiguous, the
 batch remains READY for manual download. Do not retry an uncertain click blindly.
+
+The direct download adapter does not depend on Playwright download events. Set
+`--downloads` to Chrome's actual download directory (default `~/Downloads`).
+It waits up to 60 seconds for the exact CSV name, ignores numbered duplicates,
+and requires two unchanged file observations two seconds apart and no matching
+`.crdownload`. A missing or invalid file is not blindly downloaded again.

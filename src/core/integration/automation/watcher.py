@@ -8,11 +8,11 @@ from core.integration.automation.browser import ServicePaused
 logger = logging.getLogger(__name__)
 
 
-async def watch_batch(queue, backend, page, row, *, interval, max_wait, download_enabled):
+async def watch_batch(queue, backend, page, row, *, interval, max_wait, download_enabled, downloads=None):
     key = row["batch_id"]
     logger.info("Review watcher | %s | controllo conversazione", row["name"])
     try:
-        result = await backend.check(page, row, download_enabled=download_enabled)
+        result = await backend.check(page, row, download_enabled=download_enabled, downloads=downloads)
     except ServicePaused:
         queue.mark(key, "RUNNING", next_check=time.time() + interval, error="service_paused")
         raise

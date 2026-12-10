@@ -95,7 +95,7 @@ def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
             await asyncio.sleep(0)
             return "https://chatgpt.com/c/" + row["name"]
 
-        async def check(self, page, row, *, download_enabled):
+        async def check(self, page, row, *, download_enabled, downloads=None):
             name = row["name"]
             self.checks[name] = self.checks.get(name, 0) + 1
             if self.checks[name] == 1:
@@ -367,7 +367,7 @@ def test_watch_only_never_dispatches(journal):
         async def dispatch(self, *args, **kwargs):
             pytest.fail("watch-only dispatched a batch")
 
-        async def check(self, page, row, *, download_enabled):
+        async def check(self, page, row, *, download_enabled, downloads=None):
             return "READY"
 
     with progress_operation("watch-only") as progress:
@@ -417,7 +417,7 @@ def test_ready_batch_rechecked_only_in_download_mode(journal):
         async def dispatch(self, *args, **kwargs):
             pytest.fail("watch-only dispatched a batch")
 
-        async def check(self, page, row, *, download_enabled):
+        async def check(self, page, row, *, download_enabled, downloads=None):
             assert download_enabled
             self.checks += 1
             return "READY"  # ambiguous/missing direct button: no repeated clicks
@@ -431,3 +431,50 @@ def test_ready_batch_rechecked_only_in_download_mode(journal):
                 backend=backend, dispatch_limit=0), timeout=8))
     assert backend.checks == 1
     assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}
+
+
+def test_local_download_waits_for_complete_exact_file(journal, tmp_path):
+    from core.integration.automation.downloads import wait_for_local_csv
+
+    row = journal.rows()[0]
+    directory = tmp_path / "downloads"
+    directory.mkdir()
+    source = directory / Path(row["csv_path"]).name
+    partial = source.with_name(source.name + ".crdownload")
+    partial.write_text("page_ref,revision,target\n")
+    # A numbered duplicate must not be used.
+    (directory / "batch_1 (1).csv").write_text("page_ref,revision,target\n")
+
+    async def scenario():
+        task = asyncio.create_task(wait_for_local_csv(
+            directory, row["csv_path"], row["zip_path"], timeout=2, interval=0.01))
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        partial.write_text("page_ref,revision,target\nbatch_1,r1,event:x\n")
+        partial.rename(source)
+        assert await task == 1
+
+    asyncio.run(scenario())
+    assert Path(row["csv_path"]).read_bytes() == source.read_bytes()
+
+
+def test_local_download_timeout_does_not_accept_other_file(journal, tmp_path):
+    from core.integration.automation.downloads import wait_for_local_csv
+
+    row = journal.rows()[0]
+    (tmp_path / "batch_1 (1).csv").write_text("page_ref,revision,target\n")
+    with pytest.raises(TimeoutError):
+        asyncio.run(wait_for_local_csv(tmp_path, row["csv_path"], row["zip_path"],
+                                       timeout=0.03, interval=0.01))
+    assert not Path(row["csv_path"]).exists()
+
+
+def test_local_download_invalid_csv_is_not_published(journal, tmp_path):
+    from core.integration.automation.downloads import wait_for_local_csv
+
+    row = journal.rows()[0]
+    (tmp_path / "batch_1.csv").write_text("wrong,header\n")
+    with pytest.raises(ValueError):
+        asyncio.run(wait_for_local_csv(tmp_path, row["csv_path"], row["zip_path"],
+                                       timeout=1, interval=0.01))
+    assert not Path(row["csv_path"]).exists()

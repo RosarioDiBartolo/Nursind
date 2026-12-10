@@ -1,4 +1,5 @@
 """Validate and publish browser downloads without replacing existing submissions."""
+import asyncio
 import csv
 import io
 import json
@@ -69,6 +70,40 @@ def publish_csv(source, destination, zip_path):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+async def wait_for_local_csv(downloads, destination, zip_path, *, timeout=60, interval=2):
+    """Wait for an exact-name, stable local file and publish without overwriting.
+
+    Chrome normally renames .crdownload only after completion. Two unchanged
+    observations also guard against an ordinary file still being written.
+    Never accept numbered copies or other filenames automatically.
+    """
+    if timeout <= 0 or interval <= 0:
+        raise ValueError("Intervalli download non validi")
+    destination = Path(destination)
+    source = Path(downloads) / destination.name
+    partial = source.with_name(source.name + ".crdownload")
+    deadline = asyncio.get_running_loop().time() + timeout
+    previous = None
+    while True:
+        if source.is_symlink() or partial.is_symlink():
+            raise ValueError("Download non sicuro")
+        current = None
+        if not partial.exists():
+            try:
+                stat = source.stat()
+                if source.is_file():
+                    current = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+            except FileNotFoundError:
+                pass
+        if current is not None and current == previous:
+            return await asyncio.to_thread(publish_csv, source, destination, zip_path)
+        previous = current
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError("CSV locale non disponibile o non stabile; verifica manuale")
+        await asyncio.sleep(min(interval, remaining))
 
 
 def reconcile(queue, downloads=None, *, pending_only=False):

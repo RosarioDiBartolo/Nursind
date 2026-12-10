@@ -4,11 +4,10 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
 
 from core.integration.automation.chrome_connection import connected_tabs, local_endpoint
-from core.integration.automation.downloads import publish_csv
+from core.integration.automation.downloads import wait_for_local_csv
 
 logger = logging.getLogger(__name__)
 
@@ -199,9 +198,9 @@ async def confirm_turn(page, row, *, timeout_ms):
         await asyncio.sleep(1)
 
 
-async def check(page, row, *, download_enabled=False):
+async def check(page, row, *, download_enabled=False, downloads=None):
     try:
-        return await _check(page, row, download_enabled=download_enabled)
+        return await _check(page, row, download_enabled=download_enabled, downloads=downloads)
     except ServicePaused:
         raise
     except Exception:
@@ -260,7 +259,7 @@ async def generation_visible(page):
     return False
 
 
-async def _check(page, row, *, download_enabled=False):
+async def _check(page, row, *, download_enabled=False, downloads=None):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
     if page.url != row["chat_url"]:
@@ -285,23 +284,24 @@ async def _check(page, row, *, download_enabled=False):
     if not download_enabled:
         # Operator can use the normal browser download; local watcher imports it.
         return "READY"
-    button = await find_download_button(page)
-    if button is None:
-        return "READY"
-    await check_service(page)
-    logger.info("Review watcher | %s | click diretto Scarica file", row["name"])
-    with TemporaryDirectory(prefix="nursind-review-") as directory:
-        async with page.expect_download(timeout=30000) as event:
-            await button.click(timeout=15000)
-        download = await event.value
-        if download.suggested_filename != name:
-            raise ValueError("Nome del download inatteso")
-        temporary = Path(directory) / name
-        await download.save_as(temporary)
-        if await download.failure():
-            raise OSError("Download non completato")
-        count = await asyncio.to_thread(publish_csv, temporary, row["csv_path"], row["zip_path"])
-        logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)
+    if downloads is None:
+        raise ValueError("Cartella download non configurata")
+    directory = Path(downloads)
+    if not directory.is_dir():
+        raise ValueError("Cartella download inesistente")
+    source = directory / name
+    # A previous or manual download may already be available. Never click twice
+    # merely because Chrome did not emit a Playwright download event.
+    if not source.exists() and not source.with_name(name + ".crdownload").exists():
+        button = await find_download_button(page)
+        if button is None:
+            return "READY"
+        await check_service(page)
+        logger.info("Review watcher | %s | click diretto Scarica file", row["name"])
+        await button.click(timeout=15000)
+    logger.info("Review watcher | %s | attesa CSV nella cartella download", row["name"])
+    count = await wait_for_local_csv(directory, row["csv_path"], row["zip_path"])
+    logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)
     return "COLLECTED"
 
 

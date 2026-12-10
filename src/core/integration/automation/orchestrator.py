@@ -37,7 +37,7 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
             except TimeoutError:
                 pass
             result = await watch_batch(queue, backend, page, row, interval=interval,
-                                       max_wait=max_wait, download_enabled=download_enabled)
+                                       max_wait=max_wait, download_enabled=download_enabled, downloads=downloads)
             if result != "RUNNING":
                 return
 
@@ -71,7 +71,7 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                         await hold(page, row["batch_id"])
                 else:
                     result = await watch_batch(queue, backend, page, row, interval=interval,
-                                               max_wait=max_wait, download_enabled=download_enabled)
+                                               max_wait=max_wait, download_enabled=download_enabled, downloads=downloads)
                     if result == "RUNNING" and not reuse_tabs:
                         await hold(page, row["batch_id"])
                 wake.set()
