@@ -214,7 +214,6 @@ def process_many_enriched_files(
     rows: list[dict[str, Any]] = []
 
     for file_index, enriched_file in enumerate(track_progress(normalized_files, total=len(normalized_files), stage="Summarize Shifts | file"), start=1):
-        employee_name = _employee_from_path(enriched_file)
         logger.debug("Employee %s/%s", file_index, len(normalized_files))
 
         item = process_one_enriched_file(

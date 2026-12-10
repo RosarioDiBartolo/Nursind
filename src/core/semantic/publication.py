@@ -125,6 +125,6 @@ def _publish(root, stage, documents, metadata, report=None):
 
 
 def publish(root, stage, documents, metadata, report=None):
-    with progress_operation(f'{stage} | pubblicazione generazione') as progress:
+    with progress_operation(f'{stage} | pubblicazione generazione'):
         result = _publish(root, stage, documents, metadata, report)
         return result

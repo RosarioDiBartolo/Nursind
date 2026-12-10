@@ -459,7 +459,6 @@ def _likely_legitimate_no_events(row: dict[str, Any]) -> bool:
     if row.get("issue_bucket") != "zero_event_page":
         return False
     absence_hits = int(row.get("absence_keyword_hits") or 0)
-    zero_run_length = int(row.get("zero_run_length") or 0)
     return absence_hits >= 5 and not row.get("event_candidate_line_count")
 
 
