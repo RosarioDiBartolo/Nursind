@@ -28,6 +28,7 @@ def main(argv=None):
     cli.add_argument("--downloads", type=Path, default=Path.home() / "Downloads")
     cli.add_argument("--tabs", type=int, default=3)
     cli.add_argument("--max-inflight", type=int)
+    cli.add_argument("--limit", type=int, help="Maximum new dispatch attempts in this execution")
     cli.add_argument("--initial-delay", type=int, default=180)
     cli.add_argument("--interval", type=int, default=60)
     cli.add_argument("--max-wait", type=int, default=1800)
@@ -48,6 +49,8 @@ def main(argv=None):
     limit = args.max_inflight if args.max_inflight is not None else args.tabs
     if limit < 1:
         cli.error("--max-inflight deve essere positivo")
+    if args.limit is not None and args.limit < 1:
+        cli.error("--limit deve essere positivo")
     if args.authorized_download and not args.authorized_browser:
         cli.error("--authorized-download richiede --authorized-browser")
     try:
@@ -74,11 +77,13 @@ def main(argv=None):
                                 downloads=args.downloads, delay=args.initial_delay,
                                 interval=args.interval, max_wait=args.max_wait,
                                 max_inflight=limit, reuse_tabs=args.reuse_tabs,
-                                download_enabled=args.authorized_download, progress=progress)
+                                download_enabled=args.authorized_download, progress=progress,
+                                dispatch_limit=args.limit)
                     with run_lease(args.profile.parent / ".browser.lock"):
                         asyncio.run(run())
                 result = finish_lot(queue, args.run, lot,
-                    ingest=not (args.no_ingest or args.queue_only or args.status or args.attach))
+                    ingest=not (args.no_ingest or args.queue_only or args.status or args.attach
+                                or args.limit is not None))
                 complete = bool(result["total"]) and result["counts"].get("COLLECTED", 0) == result["total"]
                 errors = any(result.get(key, {}).get("errors") for key in ("validation", "ingestion"))
                 rejected = any(result.get(key, {}).get("rejected") for key in ("validation", "ingestion"))

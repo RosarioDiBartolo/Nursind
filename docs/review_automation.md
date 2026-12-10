@@ -54,7 +54,7 @@ adapter and live selectors have not been verified against production.
 ```powershell
 python -m pip install playwright
 python -m playwright install chromium
-python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --tabs 3 --no-ingest
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --tabs 1 --limit 1 --no-ingest
 ```
 
 Only where the provider explicitly authorizes automated download, add
@@ -64,7 +64,10 @@ generation behavior. The default is three tabs; maximum ten. Do not enable
 `--reuse-tabs` unless a controlled pilot has confirmed that the service
 preserves running generations after navigation and such usage is permitted.
 `--max-inflight` bounds outstanding submissions separately from tab count.
-The default is the number of tabs. A service-limit alert suspends new sends;
+The default is the number of tabs. For a pilot, `--limit 1` caps new dispatch
+attempts across all workers, keeps existing revisions eligible for checking,
+and disables ingestion for that execution. A bounded pilot on an incomplete
+lot can return exit code 1 (partial). A service-limit alert suspends new sends;
 resume manually after the service restores availability. No automatic retries
 of uncertain requests. Initial check delay defaults to 180 seconds, subsequent
 interval to 60 seconds, and maximum review wait to 1800 seconds.

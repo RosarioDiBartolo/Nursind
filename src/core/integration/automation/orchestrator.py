@@ -13,10 +13,14 @@ logger = logging.getLogger(__name__)
 
 
 async def operate(queue, pages, *, project, downloads, delay, interval, max_wait,
-                  max_inflight, reuse_tabs, download_enabled, progress, backend=browser):
+                  max_inflight, reuse_tabs, download_enabled, progress, backend=browser,
+                  dispatch_limit=None):
     """One coroutine per tab; no model calls for scheduling or waiting."""
     paused = asyncio.Event()
     wake = asyncio.Event()
+    dispatched = 0
+    if dispatch_limit is not None and dispatch_limit < 1:
+        raise ValueError("dispatch_limit must be positive")
 
     async def hold(page, key):
         # In conservative mode the tab retains the generation until completion.
@@ -38,10 +42,12 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                 return
 
     async def worker(page):
+        nonlocal dispatched
         try:
             while not paused.is_set():
                 # All synchronous DB operations run on the coordinator event loop.
-                job = queue.claim(max_inflight=max_inflight)
+                job = queue.claim(max_inflight=max_inflight,
+                                  dispatch=dispatch_limit is None or dispatched < dispatch_limit)
                 if job is None:
                     rows = queue.rows()
                     active = any(r["state"] in ("RUNNING", "CHECKING", "DISPATCHING")
@@ -58,6 +64,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                     continue
                 action, row = job
                 if action == "dispatch":
+                    # Count the claim before awaiting: failures may have sent a turn.
+                    dispatched += 1
                     ok = await dispatch_batch(queue, backend, page, project, row, delay)
                     if ok and not reuse_tabs:
                         await hold(page, row["batch_id"])

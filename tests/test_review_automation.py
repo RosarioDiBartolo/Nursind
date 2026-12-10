@@ -84,7 +84,8 @@ def test_resume_does_not_duplicate(journal, tmp_path):
 
 
 @pytest.mark.parametrize("reuse", [False, True])
-def test_two_workers_dispatch_and_collect(journal, reuse):
+@pytest.mark.parametrize("dispatch_limit", [None, 1])
+def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
     class Backend:
         sent = []
         checks = {}
@@ -107,6 +108,11 @@ def test_two_workers_dispatch_and_collect(journal, reuse):
         asyncio.run(asyncio.wait_for(operate(journal, [object(), object()],
             project="synthetic", downloads=None, delay=0, interval=0.01,
             max_wait=60, max_inflight=2, reuse_tabs=reuse, download_enabled=True,
-            progress=progress, backend=backend), timeout=8))
-    assert sorted(backend.sent) == ["batch_1", "batch_2"]
-    assert journal.summary()["counts"] == {"COLLECTED": 2}
+            progress=progress, backend=backend, dispatch_limit=dispatch_limit), timeout=8))
+    if dispatch_limit == 1:
+        assert backend.sent == ["batch_1"]
+        assert journal.summary()["counts"] == {"COLLECTED": 1, "PENDING": 1}
+        assert journal.rows()[1]["attempts"] == 0
+    else:
+        assert sorted(backend.sent) == ["batch_1", "batch_2"]
+        assert journal.summary()["counts"] == {"COLLECTED": 2}
