@@ -32,6 +32,8 @@ def main(argv=None):
     parser.add_argument('--from', dest='start', help='Primo step incluso')
     parser.add_argument('--through', dest='end', help='Ultimo step incluso')
     parser.add_argument('--skip', action='append', default=[])
+    parser.add_argument('--resume', action='store_true', help='Riusa le fasi V2 verificabili; ricalcola le altre')
+    parser.add_argument('--verify-retirement', action='store_true', help='Verifica integrità e individua artefatti V1 da archiviare; sola lettura')
     parser.add_argument('--dry-run', action='store_true', help='Mostra piano senza scrivere artefatti')
     parser.add_argument('--only-incomplete-pages', action='store_true')
     parser.add_argument('--verbose', '-v', action='store_true')
@@ -44,6 +46,13 @@ def main(argv=None):
         selected.append(args.steps_csv)
 
     try:
+        if args.verify_retirement:
+            if args.config or selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages:
+                raise ValueError('--verify-retirement richiede --run senza selezione di step')
+            from core.semantic.retirement import check_retirement
+            return run_lots(args, check_retirement, description='Verifica dismissione V1')
+        if args.config and args.resume:
+            raise ValueError('--resume richiede --run (V2)')
         selector = select_pipeline_steps if args.config else select_steps
         steps = selector(steps=selected, start=args.start, end=args.end, skip=args.skip)
         expected = ['extract_events'] if args.config else ['parse_documents']
@@ -72,8 +81,12 @@ def main(argv=None):
         def execute(config, verbose):
             config = prepare(config)
             if args.dry_run:
-                return dict(steps=steps, planned=True, output=str(config.paths.pipeline_root))
-            return run(config, steps, verbose)
+                result = dict(steps=steps, planned=True, output=str(config.paths.pipeline_root))
+                if args.resume:
+                    from core.semantic.resume import plan
+                    result['plan'] = plan(config, steps)
+                return result
+            return run(config, steps, verbose, resume=args.resume)
 
         return run_lots(args, execute, configured=True, description='Pipeline V2')
     except (PipelineError, ValueError, OSError, RuntimeError) as exc:

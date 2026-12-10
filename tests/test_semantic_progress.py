@@ -245,3 +245,40 @@ def test_delivery_run_uses_semantic_sources(monkeypatch, capsys, tmp_path):
     crea_consegna.main(['--blocco', str(tmp_path), '--verifica', '--json'])
     assert calls == [True, False]
     assert json.loads(capsys.readouterr().out)['semantic'] is False
+
+
+def test_retirement_requires_sealed_verified_generations_and_preserves_legacy(tmp_path):
+    from core.semantic.parse_runtime import recover_publication
+    from core.semantic.merge import merge_integrations
+    from core.semantic.downstream import filter_effective
+    from core.semantic.retirement import check_retirement
+    root = tmp_path / 'LOT' / 'artifacts'
+    publish(root)
+    recover_publication(root)
+    merge_integrations(root)
+    filter_effective(root)
+    result = check_retirement(root)
+    assert result['verified']
+    assert any(item['path'] == str(root / 'events') for item in result['archive_candidates'])
+    assert (root / 'events/events.csv').is_file()
+    from core.semantic.source import current_parsed, source_receipt
+    receipt = source_receipt(root, current_parsed(root))
+    receipt.unlink()
+    with pytest.raises(ValueError, match='adopt-existing'):
+        check_retirement(root)
+
+
+def test_resume_dry_plan_does_not_create_artifacts(tmp_path):
+    scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
+    lot = tmp_path / 'LOT'
+    lot.mkdir()
+    (lot / 'pipeline.json').write_text(json.dumps({
+        'pipeline': {'base_output_dir': 'artifacts'}, 'drive': {'root_id': 'test'}}))
+    result = subprocess.run([sys.executable, str(scripts / 'run_pipeline.py'),
+        '--run', str(tmp_path), '--resume', '--dry-run', '--json', '--through', 'parse_documents'],
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(result.stdout)['lots']['LOT']['plan']
+    assert [item['step'] for item in plan] == ['scan', 'extract_documents', 'parse_documents']
+    assert all(item['action'] == 'run' for item in plan)
+    assert not (lot / 'artifacts').exists()

@@ -165,3 +165,17 @@ The effective manifest records a merge algorithm version and a semantic input id
 ## Adoption of already migrated lots
 
 Run `python src/scripts/parse_documents.py --run $run --adopt-existing` before retiring old artifacts. This verifies every current parsed generation and its original parser revision, then stores a provenance receipt under `parsed/sources/` without changing the generation ID or accepted integrations. Subsequent Parse Documents uses a private checkpoint/work directory under `parsed/.parser-work/`; its temporary CSV projections are removed after the canonical publication succeeds. The Inspector reads the canonical projections and document diagnostics. Do not remove a pending workspace or an unadopted source.
+
+
+### Dismissione operativa V1 e ripresa V2
+
+Dopo la migrazione, adottare le generazioni esistenti senza rifare il parsing:
+
+```powershell
+python src/scripts/parse_documents.py --run "runs/Blocco 2-input" --adopt-existing
+python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --verify-retirement --json
+```
+
+Il controllo è in sola lettura: richiede ricevuta sorgente, generazioni parsed/effective/filtered correnti e checksum validi. Elenca cartelle V1 candidate alla **archiviazione manuale**, non autorizza cancellazioni automatiche. Fermare tutti i processi prima di spostarle; conservare report storici e hold diagnostici. `Supervisione/` a livello di blocco va esaminata separatamente. Non toccare `documents/`, `integration/`, `review/`, `parsed/`, `effective/`, `filtered/` o `semantic_shifts/`.
+
+Il runner ordinario V2 è `run_pipeline.py --run ...`. Con `--resume` verifica il censimento locale e i documenti e riusa il parsing soltanto quando generazione sigillata, input, configurazione, anno e versioni dei motori corrispondono. Il fingerprint globale del codice non impedisce il riuso esplicitamente richiesto (può includere cambiamenti di sola orchestrazione); per riparsare deliberatamente non usare `--resume`. Merge e filtro possiedono già riuso per generazione; le elaborazioni turni sono rieseguite. `--dry-run --resume --json` mostra il piano indicativo senza scrivere. Il vecchio coordinatore V1 e la modalità `--config` sono mantenuti solo per run storiche non migrate, non per i lotti V2. Non eseguire i coordinatori V1 sui lotti adottati.

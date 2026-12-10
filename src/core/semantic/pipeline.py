@@ -73,15 +73,23 @@ def select_steps(*, steps=None, start=None, end=None, skip=None):
                                  })
 
 
-def run(config, steps=None, verbose=False):
+def run(config, steps=None, verbose=False, *, resume=False):
+    from core.semantic.resume import decision
     from core.pipeline.steps import run_scan_step,run_extract_documents_step
     actions = dict(zip(STEPS,(run_scan_step,run_extract_documents_step,run_parse,run_merge,
                               run_filter,run_pair,run_enrich,run_summary)))
     selected = select_steps(steps=steps) if steps is None or steps else []
+    outcomes = []
     with progress_operation(f"Pipeline v2 | {config.paths.pipeline_root}", total=len(selected)) as pipeline:
         for name in STEPS:
             if name in selected:
                 with progress_operation(f"Pipeline v2 | {name}") as stage:
+                    action, reason = decision(config, name) if resume else ('run', 'explicit execution')
+                    outcomes.append({'step': name, 'action': action, 'reason': reason})
+                    if action == 'reuse':
+                        stage.finish(details=f"riuso verificato | {reason}")
+                        pipeline.advance()
+                        continue
                     report = actions[name](config,verbose)
                     if isinstance(report, dict) and isinstance(report.get('stats'), dict):
                         stats = report['stats']
@@ -90,4 +98,4 @@ def run(config, steps=None, verbose=False):
                                      details=f"contatori={counts}")
                 pipeline.advance()
         pipeline.finish(details=f"step eseguiti={pipeline.done}/{len(selected)} | output={config.paths.pipeline_root}")
-        return {'steps': [name for name in STEPS if name in selected], 'output': str(config.paths.pipeline_root)}
+        return {'steps': [name for name in STEPS if name in selected], 'outcomes': outcomes, 'output': str(config.paths.pipeline_root)}
