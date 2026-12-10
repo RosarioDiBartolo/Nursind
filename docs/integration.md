@@ -112,7 +112,7 @@ LATINA/
 Il nome progressivo è distinto dall'identificativo tecnico nel batch.json.
 Un batch pubblicato non viene sovrascritto; quelli interrotti prima del commit
 marker non sono distribuibili e il loro numero non viene riutilizzato.
-Il workspace di esportazione è temporaneo. I PDF originali a pagina singola e
+I PDF originali a pagina singola e
 i contesti sono conservati nello ZIP, non in copie permanenti separate.
 Il recupero PDF usa l'identità documentale e verifica SHA-256; nessun PDF
 ricostruito viene usato come sorgente.
@@ -150,3 +150,7 @@ le risposte AI vanno sempre acquisite con review.py collect.
 ### Performance collect
 
 Per ogni lotto, collect apre il catalogo e l'indice degli eventi protetti al primo CSV da elaborare e li riusa per i successivi. Mantiene il lock degli artefatti fino alla fine del lotto; ogni CSV valido viene comunque registrato atomicamente nel suo tentativo e le nuove integrazioni diventano visibili ai batch successivi solo dopo il commit dello storico. `--validate-only` non modifica lo storico e valuta ogni CSV rispetto allo storico persistito. Se tutti i batch sono già elaborati, il catalogo non viene caricato.
+
+### Performance generate
+
+Generate carica e verifica i documenti canonici una volta per lotto, riusa lo snapshot per i contesti e filtra le pagine prima di recuperare i PDF. Apre ogni PDF sorgente una volta per gruppo documentale e produce i batch progressivamente: le coppie PDF/JSON sono scritte direttamente nello ZIP, senza workspace di esportazione o rilettura dei contesti. Il limite di memoria dei payload esportati è un batch più una pagina; il catalogo resta in memoria durante il lotto. La cache temporanea dei PDF remoti resta necessaria per il recupero verificato. Il formato e l'autorizzazione dei batch non cambiano.

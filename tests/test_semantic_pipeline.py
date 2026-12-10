@@ -15,8 +15,7 @@ REF = 'docs/card.json#p1'
 DAY = '2020-11-12'
 
 
-def publish(root, resolved=False, located=True, *, card='card', employee='Test'):
-    ref = f'docs/{card}.json#p1'
+def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1):
     layout = {'page_no':1,'width':100,'height':200,'rotation_ccw':0,
               'words':[{'word_index':10,'text':'12','x0':2,'y0':20,'x1':10,'y1':25},
                        {'word_index':20,'text':'E07:30','x0':20,'y0':20,'x1':40,'y1':25},
@@ -26,25 +25,30 @@ def publish(root, resolved=False, located=True, *, card='card', employee='Test')
     source = {'source_file_id':card,'source_doc_json':f'docs/{card}.json','source_file_name':f'{card}.pdf','source_employee':employee}
     doc = root/'documents/docs'/f'{card}.json'
     doc.parent.mkdir(parents=True,exist_ok=True)
-    doc.write_text(json.dumps({'layout':{'pages':[layout]},'extraction':{'source_sha256':'test-digest'}}))
-    def event(kind,time,word):
-        return {**source,'event_id':f'{ref}:{word}','event_ts':DAY+' '+time+':00','event_kind':kind,
-                'event_time_hhmm':time,'source_page_no':1,'source_line_id':'l1',
-                'source_event_ref':f'{ref}:line=l1:w{word}','parser_id':'explicit_punches'}
-    events = [event('E','07:30',1)] + ([event('U','14:00',2)] if resolved else [])
-    evidence = {'rows':[{'line_id':'l1','text':layout['lines'][0]['text'],'status':'matched'}],
-                'row_dates':[{'line_id':'l1','date':DAY,'day':12}],
-                'row_date_evidence':[{'line_id':'l1','date':DAY,'word_indices':[10]}],
-                'punches':[{'line_id':'l1','word_index':2,'page_word_index':30,'time':'14:00','direction':'U',
-                            'status':'matched' if resolved else 'unresolved','reason':'unmatched'}],
-                'uncertain':[],'validation':{'issues':[]}}
-    if located:
-        evidence['layout_revision'] = fingerprint(layout)
-    page = {**source,'page_ref':ref,'page_no':1,'page_year':2020,'page_month':11,
-            'quality_state':'COMPLETE' if resolved else 'PARTIAL','events_extracted':len(events),
-            'quality_reasons':'unmatched_punch_candidates' if not resolved else '', '_evidence':evidence}
+    layouts = [dict(layout, page_no=n) for n in range(1, page_count + 1)]
+    doc.write_text(json.dumps({'layout':{'pages':layouts},'extraction':{'source_sha256':'test-digest'}}))
     with EventOutputWriter(root/'events','events.csv','pages.csv',versioned=True) as writer:
-        writer.append(events,[page]); writer.set_manifest({'run_id':'r','parser_version':'1','code_fingerprint':'code'})
+        for number, current_layout in enumerate(layouts, 1):
+            ref = f'docs/{card}.json#p{number}'
+            def event(kind,time,word):
+                return {**source,'event_id':f'{ref}:{word}','event_ts':DAY+' '+time+':00','event_kind':kind,
+                        'event_time_hhmm':time,'source_page_no':number,'source_line_id':'l1',
+                        'source_event_ref':f'{ref}:line=l1:w{word}','parser_id':'explicit_punches'}
+            events = [event('E','07:30',1)] + ([event('U','14:00',2)] if resolved else [])
+            evidence = {'rows':[{'line_id':'l1','text':layout['lines'][0]['text'],'status':'matched'}],
+                        'row_dates':[{'line_id':'l1','date':DAY,'day':12}],
+                        'row_date_evidence':[{'line_id':'l1','date':DAY,'word_indices':[10]}],
+                        'punches':[{'line_id':'l1','word_index':2,'page_word_index':30,'time':'14:00','direction':'U',
+                                    'status':'matched' if resolved else 'unresolved','reason':'unmatched'}],
+                        'uncertain':[],'validation':{'issues':[]}}
+            if located:
+                evidence['layout_revision'] = fingerprint(current_layout)
+            page = {**source,'page_ref':ref,'page_no':number,'page_year':2020,'page_month':11,
+                    'quality_state':'COMPLETE' if resolved else 'PARTIAL','events_extracted':len(events),
+                    'quality_reasons':'unmatched_punch_candidates' if not resolved else '', '_evidence':evidence}
+            writer.append(events,[page])
+        writer.set_manifest({'run_id':'r','parser_version':'1','code_fingerprint':'code'})
+
 
 
 def test_parse_merge_regression_and_supersession(tmp_path):

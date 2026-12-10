@@ -2,12 +2,11 @@
 import csv
 import json
 import re
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from core.drive.fs_utils import atomic_output
 from core.drive.io_json import load_json, write_json
@@ -58,7 +57,8 @@ def _identity(run, lot, name, pages):
     return fingerprint([str(run), lot, name, [(p["page_ref"], p["revision"]) for p in pages]])
 
 
-def _publish_batch(folder, run, workspace, source, entry, pages):
+def _publish_batch(folder, run, entry, chunk):
+    pages = [page for page, _, _ in chunk]
     lot = entry["lot"]
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", lot).strip("_-")[:48] or "lot"
     numbers = [int(p.name.rsplit("_", 1)[-1]) for p in folder.glob("batch_*")
@@ -68,8 +68,9 @@ def _publish_batch(folder, run, workspace, source, entry, pages):
     package = folder / name
     package.mkdir()
     csv_name = name + ".csv"
-    manifest = {**source, "lots": [{**entry, "csv": csv_name}],
-                "pages": [{**p, "csv": csv_name} for p in pages], "errors": []}
+    manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(), updated_at=utc_now(),
+                    lots=[{**entry, "csv": csv_name}],
+                    pages=[{**p, "csv": csv_name} for p in pages], errors=[])
     metadata = dict(batch_id=_identity(run, lot, name, pages), name=name, lot=lot,
                     number=number, csv=csv_name, pages=len(pages), created_at=utc_now())
     write_json(str(package / "manifest.json"), manifest)
@@ -81,9 +82,9 @@ def _publish_batch(folder, run, workspace, source, entry, pages):
             archive.writestr("batch.json", json.dumps(metadata, ensure_ascii=False))
             archive.writestr("AGENTS.md", INSTRUCTIONS.replace("integration.csv", csv_name) +
                              "\nRestituisci il CSV con lo stesso nome, anche se vuoto.\n")
-            for page in pages:
-                for key in ("pdf", "context"):
-                    archive.write(workspace / page[key], page[key])
+            for page, pdf, context in chunk:
+                archive.writestr(page["pdf"], pdf, compress_type=ZIP_STORED)
+                archive.writestr(page["context"], json.dumps(context, ensure_ascii=False))
     write_json(str(package / "batch.json"), metadata)
     return {**metadata, "zip": str(package / (name + ".zip"))}
 
@@ -162,25 +163,22 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
             if remaining == 0:
                 break
             folder = _batches(root)
-            with run_lease(folder / ".lock"), TemporaryDirectory(prefix="nursind-review-") as tmp:
-                workspace = Path(tmp).resolve()
+            with run_lease(folder / ".lock"):
                 progress.phase(f"Generate Review | {name} | assegnazioni")
-                source, omitted = export_pages(run, name, root, workspace, limit=remaining,
-                    refs=refs, excluded=set(_assigned(run, root, name, folder)))
-                errors.extend(source["errors"])
-                skipped += omitted
-                if source["pages"]:
-                    entry, = source["lots"]
-                    weighted = [(p, _weight(p, load_json(str(workspace / p["context"]))))
-                                for p in source["pages"]]
-                    chunks = list(_chunks(weighted, max_pages, budget))
-                    progress.phase(f"Generate Review | {name} | ZIP", total=len(chunks))
-                    for chunk in chunks:
-                        batches.append(_publish_batch(folder, run, workspace, source, entry, chunk))
-                        progress.advance()
-                write_json(str(folder / "generation-report.json"),
-                           dict(lot=name, errors=source["errors"], skipped=omitted,
-                                batches=[b for b in batches if b["lot"] == name]))
+                report = dict(lot=name, errors=[], skipped=0, batches=[])
+                entry = dict(lot=name, artifacts=str(root), integration_contract=CONTRACT)
+                with closing(export_pages(name, root, report, limit=remaining,
+                             refs=refs, excluded=set(_assigned(run, root, name, folder)))) as pages:
+                    weighted = ((item, _weight(item[0], item[2])) for item in pages)
+                    for chunk in _chunks(weighted, max_pages, budget):
+                        with progress_operation(f"Generate Review | {name} | ZIP ({len(chunk)} pagine)") as batch_progress:
+                            batch = _publish_batch(folder, run, entry, chunk)
+                            batch_progress.finish(details=f"batch={batch['name']} | pagine={batch['pages']}")
+                        batches.append(batch)
+                        report["batches"].append(batch)
+                errors.extend(report["errors"])
+                skipped += report["skipped"]
+                write_json(str(folder / "generation-report.json"), report)
         progress.finish(status="partial" if errors else "success",
                         details=f"batch={len(batches)} | errori={len(errors)} | run={run}")
     return dict(batches=batches, added=len(batches), pages=sum(b["pages"] for b in batches),

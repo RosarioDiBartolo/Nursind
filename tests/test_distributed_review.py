@@ -16,14 +16,16 @@ from core.semantic.publication import read_documents
 from test_semantic_pipeline import publish, publish_parsed, REF, DAY
 
 
-def setup_lot(run, lot):
-    fitz = pytest.importorskip("fitz")
+def setup_lot(run, lot, *, page_count=1):
+    import fitz
     root = run / lot / "artifacts"
-    publish(root)
+    publish(root, page_count=page_count)
     pdf = root.parent / "source.pdf"
     with fitz.open() as doc:
-        page = doc.new_page(width=100, height=200)
-        page.insert_text((5, 25), "12 E07:30 U14:00")
+        for number in range(1, page_count + 1):
+            page = doc.new_page(width=100, height=200)
+            page.insert_text((5, 25), "12 E07:30 U14:00", fontsize=9)
+            page.insert_text((5, 45), f"page {number}", fontsize=9)
         doc.save(str(pdf))
     path = root / "documents/docs/card.json"
     payload = json.loads(path.read_text())
@@ -31,7 +33,7 @@ def setup_lot(run, lot):
     payload["extraction"]["source_sha256"] = sha256(pdf.read_bytes()).hexdigest()
     path.write_text(json.dumps(payload))
     publish_parsed(root)
-    view, = snapshot(root)["pages"]
+    view = next(v for v in snapshot(root)["pages"] if v["page"]["page_ref"] == REF)
     target = next(k for k, v in view["targets"].items() if v["kind"] == "event")
     row = dict(page_ref=REF, revision=view["revision"], target=target,
                date=DAY, time="14:00", direction="U", word_indices="[30]")

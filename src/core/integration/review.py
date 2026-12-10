@@ -2,12 +2,13 @@
 import logging
 import os
 from collections import defaultdict
+from itertools import groupby
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from core.drive.io_json import load_json, write_json
+from core.drive.io_json import load_json
 from core.events.extraction.versioning import utc_now
 from core.integration.catalog import allowed_page
 from core.integration.service import snapshot
@@ -145,15 +146,6 @@ def select_lots(run, lot=None):
     return {key: root}
 
 
-def _check_destination(destination, roots):
-    path = destination.resolve()
-    # Protect any artifacts folder, including those of unselected lots.
-    if any(part.casefold() == "artifacts" for part in path.parts) or any(
-        path.is_relative_to(root) for root in roots.values()
-    ):
-        raise ValueError("La review deve essere esterna agli artifacts")
-
-
 def source_pdf(root, view, remote):
     """Resolve the exact PDF, never a filename-only match or reconstruction."""
     page = view["page"]
@@ -180,146 +172,138 @@ def source_pdf(root, view, remote):
     return data
 
 
-def write_page(data, number, path):
+def open_pdf(data):
     try:
         import fitz
     except ImportError as exc:
         raise ValueError("PyMuPDF (fitz) necessario per esportare le pagine PDF") from exc
-
-    with fitz.open(stream=data, filetype="pdf") as original:
-        if number < 1 or number > len(original):
-            raise SourcePDFError("page_out_of_range", 409)
-        page = original[number - 1]
-        geometry = dict(width=page.rect.width, height=page.rect.height,
-                        rotation=page.rotation)
-        with fitz.open() as single:
-            single.insert_pdf(original, from_page=number - 1, to_page=number - 1,
-                              links=False, annots=False)
-            single.save(str(path), garbage=4, deflate=True)
-    return geometry
+    return fitz.open(stream=data, filetype="pdf")
 
 
-def export_pages(run, lot, root, destination, *, limit=None, refs=(), excluded=()):
-    """Export a fresh, temporary single-lot snapshot for ZIP publication."""
-    from core.semantic.publication import manifest as semantic_manifest, input_revision, read_page
+def write_page(original, number):
+    import fitz
 
-    _check_destination(destination, {lot: root})
-    manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(), lots=[], pages=[], errors=[])
-    errors = manifest["errors"]
+    if number < 1 or number > len(original):
+        raise SourcePDFError("page_out_of_range", 409)
+    page = original[number - 1]
+    geometry = dict(width=page.rect.width, height=page.rect.height,
+                    rotation=page.rotation)
+    with fitz.open() as single:
+        single.insert_pdf(original, from_page=number - 1, to_page=number - 1,
+                          links=False, annots=False)
+        return single.tobytes(garbage=4, deflate=True), geometry
+
+
+def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
+    """Yield verified page/context pairs, retaining only the current batch in memory."""
+    errors = report["errors"]
     missing = [rel for rel in ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl")
                if not (root / rel).is_file()]
     if missing:
         errors.append(dict(lot=lot, code="incomplete_run", missing=missing))
         logger.warning("Lotto %s saltato: artefatti mancanti (%s)", lot, ", ".join(missing))
-        return manifest, 0
+        return
     started = perf_counter()
-    if current_operation():
-        current_operation().phase(f"Generate Review | {lot} | lettura artefatti")
+    progress = current_operation()
+    if progress:
+        progress.phase(f"Generate Review | {lot} | lettura artefatti")
+    canonical = {}
     try:
-        info = semantic_manifest(root, "parsed")
-        if info["parser_revision"] != input_revision(root):
-            raise ValueError("Parsed Documents non aggiornato")
-        exported = snapshot(root)
-        if exported.get("parsed_generation") != info["generation"]:
-            raise ValueError("Generazione parsed cambiata durante la review")
+        exported = snapshot(root, review_pages=canonical)
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
         errors.append(dict(lot=lot, code="snapshot_failed", detail=str(exc)))
         logger.warning("Lotto %s | snapshot fallito: %s", lot, type(exc).__name__)
-        return manifest, 0
+        return
 
-    logger.info("Lotto %s | contesto pronto: %d pagine candidate", lot, len(exported["pages"]))
     history = defaultdict(list)
     for item in exported["history"]:
         history[item["page_ref"]].append(item)
-    pages = sorted(exported["pages"], key=lambda view: (
-        view["page"]["source_doc_json"], int(view["page"]["page_no"])))
     requested = set(refs)
-    skipped = 0
-    previous_doc = None
-    data = None
-    source_error = None
-    if current_operation():
-        current_operation().phase(f"Generate Review | {lot} | candidati", total=len(pages))
-    with TemporaryDirectory(prefix="nursind-review-pdf-") as cache:
-        remote = RemotePDFCache(Path(cache))
-        for index, view in enumerate(pages, 1):
-            if limit is not None and len(manifest["pages"]) >= limit:
-                break
-            if current_operation():
-                if index > 1:
-                    current_operation().advance()
-                current_operation().set_activity(f"candidato {index}/{len(pages)}")
-            page = view["page"]
-            ref = page["page_ref"]
-            if refs and ref not in requested:
-                continue
-            requested.discard(ref)
-            if not allowed_page(page):
-                errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
-                continue
-            if (view.get("effective_complete") and not refs) or (lot, ref, view["revision"]) in excluded:
-                skipped += 1
-                continue
-            doc_key = (page["source_doc_json"], page.get("source_digest"))
-            if doc_key != previous_doc:
-                previous_doc = doc_key
-                source_error = None
-                source_started = perf_counter()
-                try:
-                    data = source_pdf(root, view, remote)
-                    logger.info("Lotto %s | PDF pronto: %.2f MiB (%.1fs)",
-                                lot, len(data) / (1024 * 1024), perf_counter() - source_started)
-                except SourcePDFError as exc:
-                    source_error = exc.code
-                except (ValueError, OSError, KeyError) as exc:
-                    source_error = type(exc).__name__
-            if source_error:
-                errors.append(dict(lot=lot, page_ref=ref, code=source_error))
-                logger.warning("Lotto %s | pagina %s saltata: %s", lot, page["page_no"], source_error)
-                continue
-
-            page_id = "p-" + fingerprint([lot, ref])[:24]
-            pdf_rel = Path("pages") / (page_id + ".pdf")
-            json_rel = Path("context") / (page_id + ".json")
-            pdf, context = destination / pdf_rel, destination / json_rel
-            pdf.parent.mkdir(parents=True, exist_ok=True)
-            context.parent.mkdir(parents=True, exist_ok=True)
-            if pdf.exists() or context.exists():
-                raise ValueError(f"Pagina review duplicata: {page_id}")
-            phase = "pdf_export"
-            try:
-                geometry = write_page(data, int(page["page_no"]), pdf)
-                phase = "context_write"
-                canonical = read_page(root, "parsed", page["source_doc_json"], ref, info)
-                if canonical["integration_context"]["revision"] != view["revision"]:
-                    raise ValueError("Revisione canonica diversa dal contesto della review")
-                write_json(str(context), {**view, "semantic_entities": canonical["entities"],
-                    "gap_report": canonical["gaps"], "layout_geometry": canonical["geometry"],
-                    "native_references": review_references(view), "integration_contract": CONTRACT,
-                    "history": history[ref], "review_page_id": page_id, "pdf_geometry": geometry})
-            except (ValueError, KeyError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
-                pdf.unlink(missing_ok=True)
-                context.unlink(missing_ok=True)
-                errors.append(dict(lot=lot, page_ref=ref, code=getattr(exc, "code", phase + "_failed"),
-                                   phase=phase, exception=type(exc).__name__, detail=str(exc)))
-                logger.warning("Lotto %s | pagina %s | %s: %s", lot, page["page_no"], phase, exc)
-                continue
-
-            manifest["pages"].append(dict(
-                review_page_id=page_id, lot=lot, page_ref=ref, original_page=int(page["page_no"]),
-                exported_page=1, source_digest=page["source_digest"], revision=view["revision"],
-                status=page["quality_state"], pdf=pdf_rel.as_posix(), context=json_rel.as_posix(),
-                csv="integration.csv"))
-            logger.info("Lotto %s | pagina esportata | totale %d/%s | errori=%d",
-                        lot, len(manifest["pages"]), limit or "senza limite", len(errors))
-    if pages and current_operation() and current_operation().done < len(pages):
-        current_operation().advance()
+    candidates = []
+    for view in exported["pages"]:
+        page = view["page"]
+        ref = page["page_ref"]
+        if refs and ref not in requested:
+            continue
+        requested.discard(ref)
+        if not allowed_page(page):
+            errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
+        elif (view.get("effective_complete") and not refs) or (lot, ref, view["revision"]) in excluded:
+            report["skipped"] += 1
+        elif page.get("source_mismatch"):
+            errors.append(dict(lot=lot, page_ref=ref, code="source_pdf_hash_mismatch"))
+        else:
+            candidates.append(view)
     for ref in sorted(requested):
         errors.append(dict(lot=lot, page_ref=ref, code="page_not_found_or_not_allowed"))
-    if manifest["pages"]:
-        manifest["lots"].append(dict(lot=lot, artifacts=str(root), csv="integration.csv",
-                                     integration_contract=CONTRACT))
-    manifest["updated_at"] = utc_now()
+
+    def key(view):
+        page = view["page"]
+        return page["source_doc_json"], page.get("source_digest") or ""
+
+    candidates.sort(key=lambda view: (*key(view), int(view["page"]["page_no"])))
+    canonical = {v["page"]["page_ref"]: canonical[v["page"]["page_ref"]] for v in candidates}
+    del exported
+    logger.info("Lotto %s | candidate=%d | saltate=%d", lot, len(candidates), report["skipped"])
+    if progress:
+        progress.phase(f"Generate Review | {lot} | esportazione", total=len(candidates))
+    if not candidates:
+        return
+    count = 0
+    with TemporaryDirectory(prefix="nursind-review-pdf-") as cache:
+        remote = RemotePDFCache(Path(cache))
+        for _, group in groupby(candidates, key=key):
+            views = list(group)
+            if progress:
+                progress.set_activity("recupero e verifica PDF sorgente")
+            source_started = perf_counter()
+            try:
+                source_bytes = source_pdf(root, views[0], remote)
+                original = open_pdf(source_bytes)
+                logger.info("Lotto %s | PDF pronto: %.2f MiB (%.1fs)", lot,
+                            len(source_bytes) / (1024 * 1024), perf_counter() - source_started)
+            except (SourcePDFError, ValueError, OSError, KeyError, RuntimeError) as exc:
+                code = getattr(exc, "code", "pdf_export_failed" if isinstance(exc, RuntimeError) else type(exc).__name__)
+                for view in views:
+                    errors.append(dict(lot=lot, page_ref=view["page"]["page_ref"], code=code))
+                    if progress:
+                        progress.advance()
+                logger.warning("Lotto %s | PDF non disponibile: %s | pagine=%d", lot, code, len(views))
+                continue
+
+            with original:
+                for view in views:
+                    page = view["page"]
+                    ref = page["page_ref"]
+                    phase = "pdf_export"
+                    try:
+                        data, geometry = write_page(original, int(page["page_no"]))
+                        phase = "context_write"
+                        semantic = canonical[ref]
+                        if semantic["integration_context"]["revision"] != view["revision"]:
+                            raise ValueError("Revisione canonica diversa dal contesto della review")
+                        page_id = "p-" + fingerprint([lot, ref])[:24]
+                        context = {**view, "semantic_entities": semantic["entities"],
+                            "gap_report": semantic["gaps"], "layout_geometry": semantic["geometry"],
+                            "native_references": review_references(view), "integration_contract": CONTRACT,
+                            "history": history[ref], "review_page_id": page_id, "pdf_geometry": geometry}
+                        entry = dict(review_page_id=page_id, lot=lot, page_ref=ref,
+                            original_page=int(page["page_no"]), exported_page=1,
+                            source_digest=page["source_digest"], revision=view["revision"],
+                            status=page["quality_state"], pdf=f"pages/{page_id}.pdf",
+                            context=f"context/{page_id}.json", csv="integration.csv")
+                    except (ValueError, KeyError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
+                        errors.append(dict(lot=lot, page_ref=ref, code=getattr(exc, "code", phase + "_failed"),
+                                           phase=phase, exception=type(exc).__name__, detail=str(exc)))
+                        logger.warning("Lotto %s | pagina %s | %s: %s", lot, page["page_no"], phase, exc)
+                        continue
+                    finally:
+                        if progress:
+                            progress.advance()
+                    count += 1
+                    yield entry, data, context
+                    if limit is not None and count >= limit:
+                        logger.info("Lotto %s | limite raggiunto=%d (%.1fs)", lot, count, perf_counter() - started)
+                        return
     logger.info("Lotto %s | aggiunte=%d saltate=%d errori=%d (%.1fs)", lot,
-                len(manifest["pages"]), skipped, len(errors), perf_counter() - started)
-    return manifest, skipped
+                count, report["skipped"], len(errors), perf_counter() - started)

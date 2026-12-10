@@ -19,7 +19,7 @@ HISTORY = "integration/history.json"
 
 
 @contextmanager
-def current(root):
+def current(root, *, review_pages=None):
     if not (root / "events/pages.csv").is_file():
         raise ValueError(f"Artefatti eventi mancanti in {root}")
     logger.info("Artefatti | acquisizione lock Extract Events")
@@ -29,7 +29,9 @@ def current(root):
             info = manifest(root, "parsed")
             if info["parser_revision"] != input_revision(root):
                 raise ValueError("Parsed Documents is stale: run migration or Parse Documents")
-            pages = canonical_views(read_documents(root, "parsed", info))
+            pages = canonical_views(read_documents(root, "parsed", info), review_pages=review_pages)
+        elif review_pages is not None:
+            raise ValueError("Parsed Documents mancanti: eseguire migrate_semantic.py o parse_documents.py")
         else:
             pages = catalogue(root)
         path = root / HISTORY
@@ -37,7 +39,7 @@ def current(root):
         yield pages, history
 
 
-def canonical_views(documents):
+def canonical_views(documents, *, review_pages=None):
     """Read the frozen integration context from the canonical parser publication."""
     result = {}
     for doc in documents:
@@ -47,6 +49,8 @@ def canonical_views(documents):
             if ref in result or view["page"]["page_ref"] != ref:
                 raise ValueError(f"Inconsistent canonical page: {ref}")
             result[ref] = view
+            if review_pages is not None and allowed_page(view['page']):
+                review_pages[ref] = {k: page[k] for k in ('entities', 'gaps', 'geometry', 'integration_context')}
     return result
 
 
@@ -182,18 +186,16 @@ def closed_by_integrations(view, active):
     return set(view["page"]["quality_reasons"].split(";")) <= explained
 
 
-def snapshot(root):
+def snapshot(root, *, review_pages=None):
     started = perf_counter()
-    with current(root) as (pages, history):
+    with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
         entries = reconcile(pages, history, protected_times(pages))
-        active = defaultdict(set)
         effective_dates = defaultdict(dict)
         by_page = defaultdict(list)
         for item in entries:
             by_page[item["page_ref"]].append(item)
             if item["status"] == "active":
-                active[item["page_ref"]].add(item["target"])
                 if item["kind"] in {"date", "period"}:
                     effective_dates[item["page_ref"]][item["line"] or "period"] = item["date"]
         parser = effective = 0
