@@ -1,0 +1,77 @@
+# Review automation (single lot)
+
+This optional local coordinator does not alter parsing or integration history.
+It uses the canonical review batch inventory and collect service. It never
+publishes operational files to GitHub. Start the pilot with a fresh lot, not LATINA.
+
+## Local queue and downloads (no browser dependency)
+
+From the repository root, with the environment active:
+
+```powershell
+$run = "runs/Blocco 2-input"
+$lot = "BENEVENTO"
+python src/scripts/review_orchestrator.py --run $run --lot $lot --queue-only
+python src/scripts/review_orchestrator.py --run $run --lot $lot --status
+python src/scripts/review_orchestrator.py --run $run --lot $lot --no-ingest
+```
+
+The queue lives at `review/queue.sqlite`. A returned CSV is saved beside its
+ZIP under `review/batches/<batch>/<batch>.csv`. Download matching uses exact
+filenames, ZIP template header and authorized page/revision references. Existing
+submissions are never overwritten. The CLI collect service remains responsible
+for individual proposal validation, dependencies, and accepted history.
+A header-only result is valid as a submission.
+
+Associate a known conversation (especially after an interrupted send):
+
+```powershell
+python src/scripts/review_orchestrator.py --run $run --lot $lot --attach batch_BENEVENTO_1 "https://chatgpt.com/c/CONVERSATION_ID"
+```
+
+Uncertain dispatches are never automatically resent. Inspect the conversation
+and attach the actual URL. Do not remove the queue to force a retry. The default
+invocation imports local downloads and invokes validation then collect only if
+all published batches have a checked CSV. `--no-ingest` disables collection
+into history. `--status --json` exposes the full queue; ordinary output is brief.
+Collect remains idempotent and reports rejected proposals separately.
+
+## Optional browser adapter
+
+The experimental adapter uses only visible browser controls, not private
+endpoints, cookies, or service-limit workarounds. **Use automated submission
+or download only if explicitly permitted by the service and your data
+processing authorization.** ChatGPT consumer terms restrict programmatic
+extraction of output; the ordinary manual download + local import mode does
+not need browser automation. The browser flags are not permission to bypass
+terms or quotas. Do not submit personnel documents without authorization.
+
+The browser adapter uses an isolated persistent profile (one login session),
+not your personal Chrome profile. The profile is stored outside the repository.
+Set up an existing project for the chosen lot and supply its URL. The browser
+adapter and live selectors have not been verified against production.
+
+```powershell
+python -m pip install playwright
+python -m playwright install chromium
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --tabs 3 --no-ingest
+```
+
+Only where the provider explicitly authorizes automated download, add
+`--authorized-download`. Otherwise download the file using the normal UI,
+then run the local import command. Start with one tab to verify the UI and
+generation behavior. The default is three tabs; maximum ten. Do not enable
+`--reuse-tabs` unless a controlled pilot has confirmed that the service
+preserves running generations after navigation and such usage is permitted.
+`--max-inflight` bounds outstanding submissions separately from tab count.
+The default is the number of tabs. A service-limit alert suspends new sends;
+resume manually after the service restores availability. No automatic retries
+of uncertain requests. Initial check delay defaults to 180 seconds, subsequent
+interval to 60 seconds, and maximum review wait to 1800 seconds.
+
+The UI is subject to change; selector failures are recorded as uncertain rather
+than triggering duplicate sends. Run the deterministic queue tests offline:
+
+```powershell
+python -m pytest tests/test_review_automation.py
+```
