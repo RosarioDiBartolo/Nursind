@@ -16,6 +16,7 @@ def test_primary_scripts_start_and_expose_config_flag() -> None:
         "enrich_shifts.py",
         "summarize_shifts.py",
         "run_pipeline.py",
+        "run_semantic_pipeline.py",
     )
 
     for script in scripts:

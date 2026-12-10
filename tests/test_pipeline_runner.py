@@ -49,3 +49,13 @@ def test_run_pipeline_steps_calls_selected_actions_in_order() -> None:
         ("summarize_shifts", True),
     ]
 
+
+
+def test_semantic_selection_supports_aliases_ranges_and_skips():
+    assert select_pipeline_steps(steps=["all"], start="events", end="summary",
+                                 skip=["filter_effective,pairing"], semantic=True) == [
+        "parse_documents", "merge_integrations", "enrich_shifts", "summarize_shifts"]
+    assert select_pipeline_steps(steps=["summary,scan", "extract_events"], semantic=True) == [
+        "scan", "parse_documents", "summarize_shifts"]
+    with pytest.raises(ConfigurationError, match="Unknown pipeline step"):
+        select_pipeline_steps(steps=["merge_integrations"])

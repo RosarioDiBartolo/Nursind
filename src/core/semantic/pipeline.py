@@ -4,8 +4,7 @@ from core.semantic.parsing import publish_parsed
 from core.semantic.merge import merge_integrations
 from core.semantic.downstream import filter_effective, current_filtered
 
-STEPS = ('scan','extract_documents','parse_documents','merge_integrations','filter_midnight',
-         'pair_events','enrich_shifts','summarize_shifts')
+from core.pipeline.runner import SEMANTIC_STEP_ORDER as STEPS, select_pipeline_steps
 
 
 def run_parse(config,verbose):
@@ -71,15 +70,11 @@ def run_summary(config,verbose):
         output_format=fmt,min_hours=settings.get('min_hours'),verbose=verbose))
 
 
-def run(config, steps, verbose=False):
+def run(config, steps=None, verbose=False, *, start=None, end=None, skip=None):
     from core.pipeline.steps import run_scan_step,run_extract_documents_step
     actions = dict(zip(STEPS,(run_scan_step,run_extract_documents_step,run_parse,run_merge,
                               run_filter,run_pair,run_enrich,run_summary)))
-    selected = set(steps or STEPS)
-    if 'extract_events' in selected:
-        selected.remove('extract_events'); selected.add('parse_documents')
-    if selected-set(STEPS):
-        raise ValueError('Unknown steps: '+', '.join(sorted(selected-set(STEPS))))
+    selected = select_pipeline_steps(steps=steps, start=start, end=end, skip=skip, semantic=True)
     with progress_operation(f"Pipeline v2 | {config.paths.pipeline_root}", total=len(selected)) as pipeline:
         for name in STEPS:
             if name in selected:
@@ -92,3 +87,4 @@ def run(config, steps, verbose=False):
                                      details=f"contatori={counts}")
                 pipeline.advance()
         pipeline.finish(details=f"step eseguiti={pipeline.done}/{len(selected)} | output={config.paths.pipeline_root}")
+    return selected
