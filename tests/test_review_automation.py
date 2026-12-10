@@ -192,3 +192,56 @@ def test_verification_stops_worker():
 
     with pytest.raises(ServicePaused):
         asyncio.run(check_service(Challenge()))
+
+
+@pytest.mark.parametrize("selector_index", [0, 1, 7, 9])
+def test_composer_fallback(monkeypatch, selector_index):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    class Field:
+        async def is_visible(self):
+            return True
+
+        async def is_editable(self):
+            return True
+
+    field = Field()
+    selected = browser.COMPOSER_SELECTORS[selector_index]
+
+    class Page:
+        def locator(self, selector):
+            async def all_matches():
+                return [field] if selector == selected else []
+            return SimpleNamespace(all=all_matches)
+
+    async def no_challenge(page):
+        pass
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    assert asyncio.run(browser.find_composer(Page(), timeout_ms=0)) is field
+
+
+def test_composer_refuses_ambiguous_fields(monkeypatch):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    class Field:
+        async def is_visible(self):
+            return True
+
+        async def is_editable(self):
+            return True
+
+    class Page:
+        def locator(self, selector):
+            async def all_matches():
+                return [Field(), Field()] if selector == browser.COMPOSER_SELECTORS[0] else [Field()]
+            return SimpleNamespace(all=all_matches)
+
+    async def no_challenge(page):
+        pass
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    with pytest.raises(browser.ServicePaused):
+        asyncio.run(browser.find_composer(Page(), timeout_ms=0))

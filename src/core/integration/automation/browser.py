@@ -59,6 +59,51 @@ async def check_service(page):
             raise ServicePaused("Limite o errore temporaneo del servizio")
 
 
+# Prefer the known composer, then visible editable controls with composer hints.
+# Never select an arbitrary search box or edit a read-only conversation.
+COMPOSER_SELECTORS = (
+    '#prompt-textarea',
+    '[contenteditable="true"][data-placeholder*="Nuova chat" i]',
+    '[contenteditable="true"][data-placeholder*="New chat" i]',
+    '[contenteditable="true"][aria-label*="Nuova chat" i]',
+    '[contenteditable="true"][aria-label*="New chat" i]',
+    'textarea[placeholder*="Nuova chat" i]',
+    'textarea[placeholder*="New chat" i]',
+    'main [contenteditable="true"][role="textbox"]',
+    'main [contenteditable="true"]',
+    'main textarea',
+    'form [contenteditable="true"]',
+    'form textarea',
+)
+
+
+async def find_composer(page, timeout_ms=60000):
+    """Locate a unique visible editable composer; report only structural counts."""
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    counts = {}
+    while True:
+        await check_service(page)
+        for selector in COMPOSER_SELECTORS:
+            matches = page.locator(selector)
+            editable = []
+            for item in await matches.all():
+                if await item.is_visible() and await item.is_editable():
+                    editable.append(item)
+            counts[selector] = len(editable)
+            if len(editable) == 1:
+                logger.info("Chrome CDP | composer individuato | selettore=%s", selector)
+                return editable[0]
+            if len(editable) > 1:
+                # A higher-priority selector is ambiguous: do not guess.
+                break
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            logger.warning("Chrome CDP | composer non individuato | candidati editabili=%s", counts)
+            raise ServicePaused("Composer non disponibile o ambiguo: verifica il campo "
+                                "di scrittura nella scheda aperta")
+        await asyncio.sleep(min(1, remaining))
+
+
 async def dispatch(page, project, row, timeout_ms=120000):
     try:
         return await _dispatch(page, project, row, timeout_ms)
@@ -71,10 +116,7 @@ async def dispatch(page, project, row, timeout_ms=120000):
 
 async def _dispatch(page, project, row, timeout_ms):
     await page.goto(project, wait_until="domcontentloaded")
-    composer = page.locator("#prompt-textarea")
-    await check_service(page)
-    await composer.wait_for(state="visible", timeout=timeout_ms)
-    await check_service(page)
+    composer = await find_composer(page, timeout_ms=timeout_ms)
     upload = page.locator('input[type="file"]').first
     await upload.set_input_files(row["zip_path"], timeout=timeout_ms)
     await composer.fill(PROMPT)
@@ -166,11 +208,5 @@ async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None):
             await page.bring_to_front()
             await check_service(page)
             logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
-            try:
-                await page.locator("#prompt-textarea").wait_for(state="visible", timeout=60000)
-            except Exception as exc:
-                await check_service(page)
-                raise ServicePaused("Composer non disponibile: verifica accesso e progetto "
-                                    "manualmente nella scheda aperta") from exc
-            await check_service(page)
+            await find_composer(page, timeout_ms=60000)
             yield tabs
