@@ -7,6 +7,7 @@ import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
 import { PageViews } from './page-views.jsx';
 import {referenceFor,copyText} from './inspector-shared.js';
+import {listAnnotations,saveAnnotation} from './inspector-annotations.js';
 import {semanticLayers,semanticEnabled,semanticOverlays,pdfRotation,verifyLocalPdf} from './semantic-view.js';
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {...semanticLayers,words:['Parole','#64748b'], lines:['Righe','#2563eb'],
@@ -49,7 +50,7 @@ function App() {
   const [semanticMode,setSemanticMode]=useState('legacy'), [originFilter,setOriginFilter]=useState('all'), [localVerified,setLocalVerified]=useState(false);
   const [mode,setMode]=useState('split'), [leftOpen,setLeftOpen]=useState(true), [rightOpen,setRightOpen]=useState(true);
   const [notes,setNotes]=useState([]), [noteTarget,setNoteTarget]=useState(null), [noteStatus,setNoteStatus]=useState(''), [chosenNotes,setChosenNotes]=useState([]), [savingNote,setSavingNote]=useState(false);
-  useEffect(()=>{get('annotations').then(setNotes).catch(e=>setNoteStatus('Annotazioni non disponibili: '+e.message))},[]);
+  useEffect(()=>{listAnnotations().then(setNotes).catch(e=>setNoteStatus('Annotazioni non disponibili: '+e.message))},[]);
   const [refresh,setRefresh]=useState(0), [refreshStatus,setRefreshStatus]=useState('');
   const revision=useRef(null);
   const [versions,setVersions]=useState({});
@@ -175,7 +176,7 @@ function App() {
   };
   const showEvidence=o=>{setSelected(o);if(o.kind!=='page'&&o.kind!=='layer')setEnabled(previous=>({...previous,[o.kind]:true}));};
   const copyOne=async o=>{try{await copyText(JSON.stringify({schema:'nursind.inspector.references.v1',elements:[referenceFor(lot,doc,page,o,stats,overlays)]},null,2));setCopyStatus('Riferimento copiato.')}catch(e){setCopyStatus(e.message)}};
-  const saveNote=async note=>{if(!noteTarget||!note.trim()||savingNote)return;setSavingNote(true);try{const response=await fetch('/api/annotations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:note.trim(),reference:noteTarget.reference})});if(!response.ok)throw Error('HTTP '+response.status);const saved=await response.json();setNotes(previous=>[...previous,saved]);setNoteTarget(null);setNoteStatus('Nota salvata nel progetto.')}catch(e){setNoteStatus('Salvataggio non riuscito: '+e.message)}finally{setSavingNote(false)}};
+  const saveNote=async note=>{if(!noteTarget||!note.trim()||savingNote)return;setSavingNote(true);try{const saved=await saveAnnotation(note.trim(),noteTarget.reference);setNotes(previous=>[...previous,saved]);setNoteTarget(null);setNoteStatus('Nota salvata nel progetto.')}catch(e){setNoteStatus('Salvataggio non riuscito: '+e.message)}finally{setSavingNote(false)}};
   const copyNotes=async items=>{try{await copyText(JSON.stringify({schema:'nursind.inspector.annotations.v1',annotations:items},null,2));setNoteStatus('Annotazioni copiate: '+items.length)}catch(e){setNoteStatus(e.message)}};
   const actions=o=><EvidenceMenu onCopy={()=>copyOne(o)} onSelect={()=>toggleSelection(o)} onNote={()=>{setNoteStatus('');setNoteTarget({label:o.label,reference:referenceFor(lot,doc,page,o,stats,overlays)})}} selected={isSelected(o)}/>;
   const selectedNotes=notes.filter(n=>chosenNotes.includes(n.id));

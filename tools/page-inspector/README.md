@@ -107,3 +107,15 @@ After pulling the redesign, run `npm install` and `npm run build` in this direct
 ### Remote source PDFs
 
 When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
+
+## Shared annotation storage (Inspector v2)
+Both interfaces now use the same local `/api/annotations` service. In v2,
+page review status and notes remain local drafts until **Salva revisione nel
+progetto** is clicked. Entity notes can be saved from the selected entity dialog.
+Use **Importa revisioni locali** to copy browser drafts from earlier v2 sessions;
+this keeps their original revision reference, does not claim a current parser
+fingerprint, and does not delete the browser copy. Repeating an import is
+idempotent. Saved page notes can be copied as the same annotation JSON contract
+used by the previous Inspector. No parser artifacts are modified.
+The old interface remains available until browser/PDF and feature parity checks
+have passed.

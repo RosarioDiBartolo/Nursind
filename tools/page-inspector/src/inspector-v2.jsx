@@ -5,6 +5,7 @@ import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {cached,apiUrl,invalidateLot} from './inspector-cache';
 import {layers as legacyLayers,state,referenceFor,copyText} from './inspector-shared';
 import {Overlay} from './page-views.jsx';
+import {listAnnotations,saveAnnotation,legacyReviewRecords} from './inspector-annotations.js';
 import {semanticLayers,semanticEnabled,semanticOverlays,pdfRotation,verifyLocalPdf} from './semantic-view.js';
 const layers={...legacyLayers,...semanticLayers};
 import './inspector-v2.css';
@@ -109,6 +110,37 @@ function App(){
  const source=JSON.stringify([lot,doc,page,revision]);
  const [annotations,setAnnotations]=useState(()=>{try{return JSON.parse(localStorage.getItem('nursind-inspector-v2-review')||'{}')}catch{return {}}});
  const annotation=annotations[source]||{};
+ const [savedNotes,setSavedNotes]=useState([]),[saving,setSaving]=useState(false),[elementNote,setElementNote]=useState('');
+ const savingRef=useRef(false);
+ useEffect(()=>{let live=true;listAnnotations().then(items=>{if(live)setSavedNotes(items)}).catch(e=>{if(live)setMessage('Annotazioni non disponibili: '+e.message)});return()=>{live=false}},[lot,doc,page,revision]);
+ useEffect(()=>{setElementNote('')},[selected,source]);
+ const pageNotes=savedNotes.filter(n=>n.reference?.lot===lot&&n.reference?.document_id===doc&&n.reference?.page_no===page);
+ const legacyRecords=legacyReviewRecords(annotations);
+ async function persistNotes(records, messageOnSuccess){
+   if(savingRef.current||!records.length)return;
+   savingRef.current=true;setSaving(true);
+   let count=0;
+   try{
+     for(const record of records){
+       const saved=await saveAnnotation(record.note,record.reference,{idempotent:true});
+       setSavedNotes(old=>old.some(n=>n.id===saved.id)?old:[...old,saved]);
+       count++;
+     }
+     setMessage(messageOnSuccess+' ('+count+')');
+   }catch(e){setMessage('Salvataggio parziale: '+count+'/'+records.length+' · '+e.message)}
+   finally{savingRef.current=false;setSaving(false)}
+ }
+ const pageReference=()=>referenceFor(lot,doc,page,{kind:'page',id:'page',label:'Pagina '+page,detail:{}},data?.diagnostic||{},data?.overlays||[]);
+ function publishPageReview(){
+   if(!data||(!annotation.note?.trim()&&!annotation.status))return;
+   const reference={...pageReference(),review_revision:revision,review_status:annotation.status||''};
+   persistNotes([{note:annotation.note?.trim()||'Revisione pagina: '+annotation.status,reference}],'Revisione salvata nel progetto');
+ }
+ function publishElementNote(){
+   if(!data||!selected||!elementNote.trim())return;
+   const reference=referenceFor(lot,doc,page,selected,data.diagnostic||{},overlays);
+   persistNotes([{note:elementNote.trim(),reference}],'Nota salvata nel progetto');
+ }
  function annotate(patch){const next={...annotations,[source]:{...annotation,...patch}};try{localStorage.setItem('nursind-inspector-v2-review',JSON.stringify(next));setAnnotations(next)}catch(e){setMessage('Salvataggio non riuscito: '+e.message)}}
  const copy=async(o)=>{try{await copyText(JSON.stringify({schema:'nursind.inspector.references.v1',elements:[referenceFor(lot,doc,page,o||{kind:'page',id:'page',label:'Pagina '+page,detail:{}},data?.diagnostic||{},data?.overlays||[])]},null,2));setMessage('Riferimento copiato')}catch(e){setMessage(e.message)}};
  const syncScroll=(a,b)=>{if(!sync||scrollLock.current||!a||!b)return;scrollLock.current=true;b.scrollTop=a.scrollTop/Math.max(1,a.scrollHeight-a.clientHeight)*Math.max(0,b.scrollHeight-b.clientHeight);b.scrollLeft=a.scrollLeft/Math.max(1,a.scrollWidth-a.clientWidth)*Math.max(0,b.scrollWidth-b.clientWidth);requestAnimationFrame(()=>scrollLock.current=false)};
@@ -130,8 +162,12 @@ function App(){
  <section className="pane"><h3>Ricostruzione</h3><div className="scroll" ref={left} onScroll={()=>syncScroll(left.current,right.current)}><div className="sheet" style={{width:zoom+'%'}}><Reconstruction data={data} overlays={overlays} enabled={enabled} selected={selected} onSelect={setSelected}/></div></div></section>
  <section className="pane"><h3>PDF originale</h3><div className="scroll" ref={right} onScroll={()=>syncScroll(right.current,left.current)}><div className="sheet" style={{width:zoom+'%'}}>{pdf?<PdfCanvas key={pdfKey+page} pdf={pdf} page={page} data={data} overlays={overlays} enabled={enabled} selected={selected} onSelect={setSelected} allowOverlay={!!data?.source_sha256&&(!local||localVerified)&&(semanticMode==='legacy'||!!data?.semantic?.[semanticMode]?.layout_matches)}/>:<div className="missing">{pdfResult?.key===pdfKey&&pdfResult.error||(!data?'Caricamento…':(data.pdf||data.pdf_remote)?'Caricamento PDF…':'PDF non disponibile')}<input type="file" accept="application/pdf" onChange={e=>uploadPdf(e.target.files[0]||null)}/>{data?.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte Drive</a>}</div>}</div></div></section>
  </div>
- <footer><details><summary>Revisione manuale (locale, separata dal parser)</summary><select value={annotation.status||''} onChange={e=>annotate({status:e.target.value})}><option value="">Non revisionata</option>{['COMPLETE','PARTIAL','UNRECOGNIZED','EMPTY_VALID'].map(s=><option key={s}>{s}</option>)}</select><textarea value={annotation.note||''} placeholder="Nota pagina" onChange={e=>annotate({note:e.target.value})}/></details>{message&&<span role="status">{message}</span>}</footer>
- {selected&&<dialog open className="event-dialog"><button onClick={()=>setSelected(null)}>Chiudi</button><h3>{selected.label}</h3><button onClick={()=>copy(selected)}>Copia riferimento</button><pre>{JSON.stringify(selected.detail,null,2)}</pre></dialog>}
+ <footer><details><summary>Revisione manuale e annotazioni (separate dal parser)</summary><select value={annotation.status||''} onChange={e=>annotate({status:e.target.value})}><option value="">Non revisionata</option>{['COMPLETE','PARTIAL','UNRECOGNIZED','EMPTY_VALID'].map(s=><option key={s}>{s}</option>)}</select><textarea value={annotation.note||''} placeholder="Nota pagina (bozza locale)" onChange={e=>annotate({note:e.target.value})}/>
+ <button disabled={saving||!data||(!annotation.note?.trim()&&!annotation.status)} onClick={publishPageReview}>Salva revisione nel progetto</button>
+ <button disabled={saving||!legacyRecords.length} onClick={()=>persistNotes(legacyRecords,'Importazione completata; bozze originali conservate')}>Importa revisioni locali ({legacyRecords.length})</button>
+ <button disabled={!pageNotes.length} onClick={()=>copyText(JSON.stringify({schema:'nursind.inspector.annotations.v1',annotations:pageNotes},null,2)).catch(e=>setMessage(e.message))}>Copia note pagina ({pageNotes.length})</button>
+ <div style={{maxHeight:160,overflow:'auto'}}>{pageNotes.map(n=><p key={n.id}>#{n.number} · {n.reference.review_status||n.reference.label||n.reference.layer} · {n.note}{n.reference.parser_fingerprint&&n.reference.parser_fingerprint!==data?.diagnostic?.parser_fingerprint?' (versione precedente)':''}</p>)}</div></details>{message&&<span role="status">{message}</span>}</footer>
+ {selected&&<dialog open className="event-dialog"><button onClick={()=>setSelected(null)}>Chiudi</button><h3>{selected.label}</h3><button onClick={()=>copy(selected)}>Copia riferimento</button><textarea value={elementNote} placeholder="Nota sull’entità" onChange={e=>setElementNote(e.target.value)}/><button disabled={saving||!data||!elementNote.trim()} onClick={publishElementNote}>Salva nota</button><pre>{JSON.stringify(selected.detail,null,2)}</pre></dialog>}
  </>}
  </div>
 }

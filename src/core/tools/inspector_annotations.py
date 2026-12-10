@@ -24,8 +24,15 @@ class AnnotationStore:
             raise ValueError("Invalid note")
         if not isinstance(reference, dict) or not all(reference.get(k) for k in ("lot", "document_id", "page_no", "layer")):
             raise ValueError("Invalid reference")
+        idempotent = payload.get("idempotent", False)
+        if not isinstance(idempotent, bool):
+            raise ValueError("Invalid idempotent flag")
         with self.lock:
             items = self.list()
+            if idempotent:
+                for existing in items:
+                    if existing["note"] == note.strip() and existing["reference"] == reference:
+                        return existing
             entry = {"id": uuid4().hex, "number": max((n["number"] for n in items), default=0)+1,
                      "created_at": datetime.now(timezone.utc).isoformat(),
                      "note": note.strip(), "reference": reference}
