@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
-from core.integration.automation.chrome_connection import connected_tabs, local_endpoint
+from core.integration.automation.chrome_connection import (
+    connected_tabs, foreground, local_endpoint, normal_click,
+)
 from core.integration.automation.downloads import wait_for_local_csv
 
 logger = logging.getLogger(__name__)
@@ -150,16 +152,20 @@ async def _dispatch(page, project, row, timeout_ms, *, on_url=None):
     composer = await find_composer(page, timeout_ms=timeout_ms)
     upload = page.locator('input[type="file"]').first
     logger.info("Review dispatch | %s | caricamento ZIP", row["name"])
-    await upload.set_input_files(row["zip_path"], timeout=timeout_ms)
-    await composer.fill(PROMPT)
+    async with foreground(page, row["name"], "preparazione invio"):
+        await check_service(page)
+        await upload.set_input_files(row["zip_path"], timeout=timeout_ms)
+        await composer.fill(PROMPT)
     logger.info("Review dispatch | %s | prompt inserito; verifica allegato", row["name"])
     await page.get_by_text(Path(row["zip_path"]).name, exact=True).first.wait_for(
         state="visible", timeout=timeout_ms)
     logger.info("Review dispatch | %s | allegato visibile; attesa pulsante attivo", row["name"])
-    send = await wait_send_button(page, timeout_ms)
-    await check_service(page)
-    # Normal Playwright click also checks actionability. Never force a click.
-    await send.click(timeout=timeout_ms)
+    await wait_send_button(page, timeout_ms)
+    async with foreground(page, row["name"], "invio"):
+        # Resolve again after acquiring focus; the UI may have changed.
+        send = await wait_send_button(page, min(timeout_ms, 15000))
+        await check_service(page)
+        await normal_click(send, row["name"], "invio", timeout=timeout_ms)
     logger.info("Review dispatch | %s | click invio; attesa URL chat", row["name"])
     try:
         await page.wait_for_url(lambda url: chat_url(str(url)), timeout=timeout_ms)
@@ -250,7 +256,14 @@ def local_download_started(source):
 
 
 async def click_download_control(page, row, source, *, preview_delay=2):
-    """Handle a possible two-stage preview/download interaction, at most twice."""
+    """Keep both preview clicks in the same foreground tab."""
+    if local_download_started(source):
+        return True
+    async with foreground(page, row["name"], "download"):
+        return await _click_download_control(page, row, source, preview_delay=preview_delay)
+
+
+async def _click_download_control(page, row, source, *, preview_delay):
     if local_download_started(source):
         return True
     button = await find_download_button(page)
@@ -258,7 +271,7 @@ async def click_download_control(page, row, source, *, preview_delay=2):
         return False
     await check_service(page)
     logger.info("Review watcher | %s | Scarica file | click 1/2", row["name"])
-    await button.click(timeout=15000)
+    await normal_click(button, row["name"], "download 1/2", timeout=15000)
     # A direct download needs no second click. Allow the preview to render
     # and Chrome to create the target file or its matching partial first.
     await asyncio.sleep(preview_delay)
@@ -277,7 +290,7 @@ async def click_download_control(page, row, source, *, preview_delay=2):
     if local_download_started(source):
         return True
     logger.info("Review watcher | %s | Scarica file | click 2/2", row["name"])
-    await button.click(timeout=15000)
+    await normal_click(button, row["name"], "download 2/2", timeout=15000)
     return True
 
 

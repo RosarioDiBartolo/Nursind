@@ -127,3 +127,10 @@ the unique enabled button and checking for the expected local file or its
 matching partial before the second click. Delayed downloads without a matching
 partial may still produce a numbered duplicate; numbered copies are not
 imported automatically. There is no third click or automatic retry.
+
+Concurrent workers share an exclusive foreground interaction lock for prompt
+preparation, send clicks and the two-stage download clicks. Generation and
+filesystem waits remain concurrent. Keep Chrome accessible and avoid switching
+tabs while a managed click is underway. Actionability errors are categorized
+without printing raw DOM or document text. Uncertain downloads still require
+manual inspection before reattaching or collecting; no force-click is used.

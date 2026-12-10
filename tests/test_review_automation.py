@@ -512,6 +512,50 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
 
     monkeypatch.setattr(browser, "find_download_button", find_button)
     monkeypatch.setattr(browser, "check_service", no_challenge)
-    page = SimpleNamespace(url=row["chat_url"])
+    async def bring_to_front():
+        pass
+
+    page = SimpleNamespace(url=row["chat_url"], bring_to_front=bring_to_front)
     assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
     assert len(clicks) == expected_clicks
+
+
+def test_foreground_interactions_are_serialized():
+    from core.integration.automation import chrome_connection
+    from types import SimpleNamespace
+
+    events = []
+
+    async def interact(name):
+        async def bring_to_front():
+            events.append(("focus", name))
+
+        page = SimpleNamespace(bring_to_front=bring_to_front)
+        async with chrome_connection.foreground(page, name, "test"):
+            events.append(("start", name))
+            await asyncio.sleep(0)
+            events.append(("end", name))
+
+    async def scenario():
+        token = chrome_connection._focus_lock.set(asyncio.Lock())
+        try:
+            await asyncio.gather(interact("a"), interact("b"))
+        finally:
+            chrome_connection._focus_lock.reset(token)
+
+    asyncio.run(scenario())
+    assert events == [("focus", "a"), ("start", "a"), ("end", "a"),
+                      ("focus", "b"), ("start", "b"), ("end", "b")]
+
+
+def test_click_timeout_diagnostics_do_not_log_raw_dom(caplog):
+    from core.integration.automation.chrome_connection import normal_click
+
+    class Control:
+        async def click(self, **kwargs):
+            raise TimeoutError("private document text intercepts pointer events")
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100))
+    assert "elemento sovrapposto" in caplog.text
+    assert "private document text" not in caplog.text

@@ -1,14 +1,53 @@
 """Attach to an explicitly enabled, local Chrome DevTools session."""
+import asyncio
 import logging
 import os
 import re
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+_focus_lock = ContextVar("review_browser_focus_lock", default=None)
+
+
+@asynccontextmanager
+async def foreground(page, batch, action):
+    """Serialize foreground UI interactions, not generation or polling."""
+    lock = _focus_lock.get()
+    async with (lock if lock is not None else nullcontext()):
+        await page.bring_to_front()
+        logger.info("Chrome CDP | %s | scheda in primo piano | %s", batch, action)
+        yield
+
+
+async def normal_click(control, batch, action, *, timeout):
+    """Preserve normal actionability checks; log only safe diagnostic categories."""
+    try:
+        await control.click(timeout=timeout)
+    except Exception as exc:
+        # Playwright call logs may include raw DOM and document text. Never
+        # print the exception itself; classify known actionability failures.
+        message = str(exc).lower()
+        reasons = (
+            ("intercepts pointer events", "elemento sovrapposto"),
+            ("not stable", "elemento instabile"),
+            ("not visible", "elemento non visibile"),
+            ("not enabled", "elemento disabilitato"),
+            ("detached", "elemento rimosso dal DOM"),
+            ("outside of the viewport", "elemento fuori viewport"),
+            ("waiting for scheduled navigations", "attesa navigazione"),
+            ("waiting for locator", "attesa selettore"),
+        )
+        reason = next((label for phrase, label in reasons if phrase in message),
+                      "causa non determinata")
+        logger.warning("Chrome CDP | %s | %s | %s | %s", batch, action,
+                       type(exc).__name__, reason)
+        raise
+    logger.info("Chrome CDP | %s | %s | click completato", batch, action)
 
 
 def default_user_data_dir():
@@ -84,7 +123,11 @@ async def connected_tabs(driver, endpoint, slots):
         for _ in range(slots):
             tabs.pages.append(await context.new_page())
         logger.info("Chrome CDP | connesso | schede gestite=%d", len(tabs.pages))
-        yield tabs
+        token = _focus_lock.set(asyncio.Lock())
+        try:
+            yield tabs
+        finally:
+            _focus_lock.reset(token)
     finally:
         try:
             await tabs.close_owned()
