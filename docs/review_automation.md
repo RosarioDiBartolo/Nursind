@@ -138,3 +138,9 @@ manual inspection before reattaching or collecting; no force-click is used.
 Each download click is preceded by a normal mouse hover and a 500 ms pause
 within the foreground lock. Hover and click failures are logged separately;
 no forced clicks are used.
+
+Before looking for the first download button, the adapter hovers the exact
+file-card preview control (`Apri l'anteprima di <filename>`), waits 500 ms,
+and then resolves the unique enabled download button. A preview control alone
+can also establish CSV availability. If the file card or button is missing,
+use the normal manual download workflow; no forced click is used.

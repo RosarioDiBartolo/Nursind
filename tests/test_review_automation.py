@@ -507,7 +507,16 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
             elif first_result == "complete" or len(clicks) == 2:
                 source.write_text("page_ref,revision,target\n")
 
+    class Preview:
+        async def hover(self, **kwargs):
+            interactions.append("preview_hover")
+
+    async def find_preview(page, name):
+        assert name == source.name
+        return Preview() if not clicks else None
+
     async def find_button(page):
+        assert interactions[0] == "preview_hover"
         if first_result == "missing_button" and clicks:
             return None
         return Button()
@@ -516,6 +525,7 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
         pass
 
     monkeypatch.setattr(browser, "find_download_button", find_button)
+    monkeypatch.setattr(browser, "find_csv_preview", find_preview)
     monkeypatch.setattr(browser, "check_service", no_challenge)
     async def bring_to_front():
         pass
@@ -523,7 +533,9 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
     page = SimpleNamespace(url=row["chat_url"], bring_to_front=bring_to_front)
     assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
     assert len(clicks) == expected_clicks
-    assert interactions == ["hover", "click"] * expected_clicks
+    assert interactions == (
+        ["preview_hover"] + ["hover", "click"] * expected_clicks
+        if expected_clicks else [])
 
 
 def test_foreground_interactions_are_serialized():
@@ -580,3 +592,27 @@ def test_hover_timeout_prevents_click(caplog):
     with pytest.raises(TimeoutError):
         asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100, hover=True))
     assert "fase=hover" in caplog.text
+
+
+def test_preview_matches_exact_csv_name():
+    from core.integration.automation.browser import find_csv_preview
+    from types import SimpleNamespace
+
+    class Button:
+        async def is_visible(self):
+            return True
+
+    expected = Button()
+    other = Button()
+
+    class Page:
+        def get_by_role(self, role, name):
+            assert role == "button"
+            async def all_matches():
+                return [button for label, button in [
+                    ("Apri l'anteprima di batch_BENEVENTO_10.csv", expected),
+                    ("Apri l'anteprima di batch_BENEVENTO_100.csv", other),
+                ] if name.fullmatch(label)]
+            return SimpleNamespace(all=all_matches)
+
+    assert asyncio.run(find_csv_preview(Page(), "batch_BENEVENTO_10.csv")) is expected

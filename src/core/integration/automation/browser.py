@@ -236,6 +236,30 @@ async def find_csv_link(page, name):
     return None
 
 
+async def find_csv_preview(page, name):
+    """The file-card overlay reveals the download action on mouse hover."""
+    label = re.compile(
+        r"^(?:Apri l['’]anteprima di|Open preview of|Open preview for)\s+"
+        + re.escape(name) + r"$", re.I)
+    visible = [item for item in await page.get_by_role("button", name=label).all()
+               if await item.is_visible()]
+    if len(visible) > 1:
+        raise RuntimeError("Più anteprime CSV visibili: verifica manuale")
+    return visible[0] if visible else None
+
+
+async def reveal_download_button(page, row, name):
+    preview = await find_csv_preview(page, name)
+    if preview is None:
+        logger.info("Review watcher | %s | anteprima CSV non visibile", row["name"])
+        return None
+    await check_service(page)
+    logger.info("Review watcher | %s | hover anteprima CSV", row["name"])
+    await preview.hover(timeout=15000)
+    await asyncio.sleep(0.5)
+    return await find_download_button(page)
+
+
 async def find_download_button(page):
     """Select the direct download action only when it is unambiguous."""
     label = re.compile(r"^(?:Scarica file|Download file)$", re.I)
@@ -266,10 +290,12 @@ async def click_download_control(page, row, source, *, preview_delay=2):
 async def _click_download_control(page, row, source, *, preview_delay):
     if local_download_started(source):
         return True
-    button = await find_download_button(page)
+    button = await reveal_download_button(page, row, source.name)
     if button is None:
         return False
     await check_service(page)
+    if local_download_started(source):
+        return True
     logger.info("Review watcher | %s | Scarica file | click 1/2", row["name"])
     await normal_click(button, row["name"], "download 1/2", timeout=15000, hover=True)
     # A direct download needs no second click. Allow the preview to render
@@ -282,6 +308,8 @@ async def _click_download_control(page, row, source, *, preview_delay):
     if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
         raise RuntimeError("Conversazione cambiata dopo il primo click")
     button = await find_download_button(page)
+    if button is None:
+        button = await reveal_download_button(page, row, source.name)
     if button is None:
         # The first click may already have initiated a delayed download.
         # Wait for the file; do not click any ambiguous control.
@@ -320,6 +348,8 @@ async def _check(page, row, *, download_enabled=False, downloads=None):
     # The registered conversation and exact filename identify the expected output.
     # Do not gate on obsolete assistant/user DOM attributes.
     link = await find_csv_link(page, name)
+    if link is None:
+        link = await find_csv_preview(page, name)
     generating = await generation_visible(page)
     if generating:
         logger.info("Review watcher | %s | generazione visibile; CSV presente=%s",
