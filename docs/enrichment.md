@@ -1,7 +1,7 @@
 # Shift Enrichment
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\enrich_shifts.py
+.\.venv\Scripts\python.exe src\scripts\enrich_shifts.py --run "runs/Blocco 2-input"
 ```
 
 Reads `shifts/*.pairs.csv`, fixes overnight exits, computes duration, and

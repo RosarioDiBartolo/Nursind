@@ -1,7 +1,7 @@
 # Shift Aggregation
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\summarize_shifts.py
+.\.venv\Scripts\python.exe src\scripts\summarize_shifts.py --run "runs/Blocco 2-input"
 ```
 
 Reads enriched employee CSV files and writes the canonical yearly summary

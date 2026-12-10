@@ -4,12 +4,12 @@ The semantic flow is the canonical operational CLI. The original structural engi
 remain intact until operational regression testing has been completed. Do not
 use v2 for a released delivery before comparing it with the existing pipeline.
 
-## Existing run (no OCR or reparse)
+## Recover an existing publication (no OCR or reparse)
 
 ```powershell
 $run = "runs/Blocco 2-input"
 $lot = "LATINA"
-python src/scripts/migrate_semantic.py --run $run --lot $lot
+python src/scripts/parse_documents.py --recover-publication --run $run --lot $lot
 python src/scripts/merge_integrations.py --run $run --lot $lot
 python src/scripts/filter_events.py --run $run --lot $lot
 ```
@@ -32,8 +32,7 @@ python src/scripts/merge_integrations.py --run $run --lot $lot
 python src/scripts/filter_events.py --run $run --lot $lot
 ```
 
-`extract_events.py` remains a compatibility entry point and publishes the old
-CSV/evidence files as well as parsed artifacts. The legacy supervisor still uses explicit --config mode; use --run for V2:
+Parse Documents still publishes internal event CSV/evidence files before publishing parsed artifacts. The recovery flag replaces the old standalone migration command. The legacy supervisor still uses explicit --config mode; use --run for V2:
 
 ```powershell
 python src/scripts/run_pipeline.py --run $run --lot $lot --from merge_integrations --through summarize_shifts

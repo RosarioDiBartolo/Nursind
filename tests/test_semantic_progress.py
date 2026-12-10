@@ -54,22 +54,25 @@ def test_cli_summary_and_opt_in_json(tmp_path):
     root = tmp_path / "LOT" / "artifacts"
     publish(root)
     scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
-    for name in ('migrate_semantic','merge_integrations','filter_events'):
-        result = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT'],
+    for name in ('parse_documents','merge_integrations','filter_events'):
+        command = [sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT']
+        if name == 'parse_documents':
+            command.append('--recover-publication')
+        result = subprocess.run(command,
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
-        stage = {'migrate_semantic':'parsed', 'merge_integrations':'effective',
+        stage = {'parse_documents':'parsed', 'merge_integrations':'effective',
                  'filter_events':'filtered'}[name]
         manifest = json.loads((root/stage/'run_manifest.json').read_text())
         assert manifest['generation'] in result.stdout
         assert 'manifest=' in result.stdout
         assert 'document_hashes' not in result.stdout
         assert len(result.stdout.splitlines()) == 1
-        verbose = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT', '--verbose'],
+        verbose = subprocess.run([*command, '--verbose'],
                                  capture_output=True, text=True, timeout=30)
         assert verbose.returncode == 0, verbose.stderr
         assert verbose.stdout == result.stdout
-        machine = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT', '--json'],
+        machine = subprocess.run([*command, '--json'],
                                  capture_output=True, text=True, timeout=30)
         assert machine.returncode == 0, machine.stderr
         assert json.loads(machine.stdout) == {"lots": {"LOT": manifest}, "errors": {}}
@@ -144,7 +147,7 @@ def test_semantic_cli_all_lots_and_partial_failure(tmp_path):
     def run(script, *args):
         return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
                                '--json', *args], capture_output=True, text=True, timeout=30)
-    migrated = run('migrate_semantic.py')
+    migrated = run('parse_documents.py', '--recover-publication')
     assert migrated.returncode == 0, migrated.stderr
     assert set(json.loads(migrated.stdout)['lots']) == {'LATINA', 'group/VERONA'}
     (tmp_path / 'group/VERONA/artifacts/parsed/run_manifest.json').unlink()
@@ -169,7 +172,7 @@ def test_configured_semantic_runner_and_output_scope(tmp_path):
     def run(script, *args):
         return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
                                '--lot', 'LATINA', *args], capture_output=True, text=True, timeout=30)
-    assert run('migrate_semantic.py').returncode == 0
+    assert run('parse_documents.py', '--recover-publication').returncode == 0
     result = run('run_pipeline.py', '--steps', 'merge_integrations,filter_events')
     assert result.returncode == 0, result.stderr
     assert (root / 'filtered/run_manifest.json').is_file()

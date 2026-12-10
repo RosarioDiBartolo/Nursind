@@ -16,7 +16,7 @@ from core.semantic.generation_storage import PROTOCOL, RECEIPT, generation_ident
 def manifest(root, stage):
     path = root / stage / 'run_manifest.json'
     if not path.is_file():
-        action = {'parsed': 'migrate_semantic.py or parse_documents.py',
+        action = {'parsed': 'parse_documents.py (or --recover-publication)',
                   'effective': 'merge_integrations.py', 'filtered': 'filter_events.py'}.get(stage, stage)
         raise FileNotFoundError(f'Missing published {stage} manifest: {path}. Run {action} successfully first.')
     return load_json(str(path))

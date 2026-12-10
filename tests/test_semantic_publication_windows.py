@@ -96,7 +96,7 @@ def test_publication_lock_and_missing_dependency(tmp_path):
         with pytest.raises(RuntimeError, match='Another extraction coordinator'):
             publish_parsed(tmp_path)
     assert not (tmp_path / 'parsed/run_manifest.json').exists()
-    with pytest.raises(FileNotFoundError, match='migrate_semantic.py'):
+    with pytest.raises(FileNotFoundError, match='parse_documents.py'):
         merge_integrations(tmp_path)
     with pytest.raises(FileNotFoundError, match='merge_integrations.py'):
         filter_effective(tmp_path)

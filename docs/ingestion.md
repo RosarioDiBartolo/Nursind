@@ -1,8 +1,8 @@
 # Ingestion
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\scan.py
-.\.venv\Scripts\python.exe src\scripts\extract_documents.py
+.\.venv\Scripts\python.exe src\scripts\scan.py --run "runs/Blocco 2-input"
+.\.venv\Scripts\python.exe src\scripts\extract_documents.py --run "runs/Blocco 2-input"
 ```
 
 Both scripts read root `pipeline.json`. Scan writes included/filtered indexes
@@ -189,7 +189,7 @@ Per aggiornare esclusivamente `lacune_file.csv` e `lacune_file.pdf` nelle
 consegne esistenti, senza estrazione, OCR, filtro o conteggi:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\crea_consegna.py --solo-lacune
+.\.venv\Scripts\python.exe src\scripts\crea_consegna.py --blocco "runs/Blocco 1" --solo-lacune
 ```
 
 La modalità legge `Consegna/<gruppo>/copertura_file.csv`, mantenendo gli altri

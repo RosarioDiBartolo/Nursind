@@ -30,7 +30,9 @@ lot; use collect for distributed batches.
 python src/scripts/run_pipeline.py --run $run --through parse_documents
 python src/scripts/run_pipeline.py --run $run --from merge_integrations --through summarize_shifts
 python src/scripts/run_pipeline.py --run $run --steps merge_integrations,filter_events --dry-run
-python src/scripts/run_pipeline.py --run $run --lot $lot --steps parse_documents --only-incomplete-pages
+python src/scripts/parse_documents.py --run $run --lot $lot --only-incomplete-pages
+# Only after an interrupted semantic publication, reuse existing event artifacts:
+python src/scripts/parse_documents.py --run $run --lot $lot --recover-publication
 ```
 
 The runner does not silently run external review or guarantee that all gaps

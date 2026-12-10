@@ -24,7 +24,7 @@ def test_primary_scripts_expose_run_scope() -> None:
 
 def test_legacy_scripts_expose_explicit_config_scope() -> None:
     root = Path(__file__).resolve().parents[1]
-    for script in ("extract_events.py", "filter_midnight.py", "run_pipeline.py"):
+    for script in ("run_pipeline.py",):
         result = subprocess.run(
             [sys.executable, str(root / "src" / "scripts" / script), "--help"],
             cwd=root, capture_output=True, text=True, check=False,

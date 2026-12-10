@@ -1,7 +1,7 @@
 # Shift deviation reports
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --from extract_events --through summarize_shifts
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through summarize_shifts
 .\.venv\Scripts\python.exe src\scripts\tools\deviation_export.py
 ```
 

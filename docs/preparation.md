@@ -1,9 +1,7 @@
 # Event Preparation
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\extract_events.py
-.\.venv\Scripts\python.exe src\scripts\filter_midnight.py
-.\.venv\Scripts\python.exe src\scripts\pair_events.py
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through pair_events
 ```
 
 Event extraction writes `events.csv` and `pages.csv`. Cleanup writes
@@ -70,7 +68,7 @@ their timestamp semantics.
 After a parser correction, reuse canonical JSON documents:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --from extract_events --through summarize_shifts
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through summarize_shifts
 ```
 
 

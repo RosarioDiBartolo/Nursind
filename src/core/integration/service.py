@@ -31,7 +31,7 @@ def current(root, *, review_pages=None):
                 raise ValueError("Parsed Documents is stale: run migration or Parse Documents")
             pages = canonical_views(read_documents(root, "parsed", info), review_pages=review_pages)
         elif review_pages is not None:
-            raise ValueError("Parsed Documents mancanti: eseguire migrate_semantic.py o parse_documents.py")
+            raise ValueError("Parsed Documents mancanti: eseguire parse_documents.py (oppure --recover-publication)")
         else:
             pages = catalogue(root)
         path = root / HISTORY
