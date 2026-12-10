@@ -105,33 +105,30 @@ def discover_lots(run):
     started = perf_counter()
     logger.info("Ricerca lotti nella run: %s", run)
     found = {}
-    if _is_artifacts(run):
-        found["."] = run
-    else:
-        for directory, dirs, _ in os.walk(run, topdown=True, followlinks=False):
-            folder = Path(directory)
-            if "artifacts" in dirs:
-                root = folder / "artifacts"
-                if _is_artifacts(root) and root.resolve().is_relative_to(run):
-                    found[folder.relative_to(run).as_posix()] = root.resolve()
+    for directory, dirs, files in os.walk(run, topdown=True, followlinks=False):
+        folder = Path(directory)
+        root = folder / "artifacts"
+        if _is_artifacts(root) or "pipeline.json" in files:
+            if folder != run and root.resolve() == root:
+                found[folder.relative_to(run).as_posix()] = root
                 dirs[:] = []
                 continue
-            dirs[:] = sorted(name for name in dirs
-                             if not name.startswith(".") and name.casefold() not in {"review", "reviews"}
-                             and not (folder / name).is_symlink()
-                             and not getattr(folder / name, "is_junction", lambda: False)())
+        dirs[:] = sorted(name for name in dirs
+                         if not name.startswith(".") and name.casefold() not in {"artifacts", "review", "reviews"}
+                         and not (folder / name).is_symlink()
+                         and not getattr(folder / name, "is_junction", lambda: False)())
     if not found:
         raise ValueError(f"Nessun lotto con artefatti trovato in {run}")
     logger.info("Ricerca completata: %d lotti (%.1fs)", len(found), perf_counter() - started)
     return dict(sorted(found.items()))
 
 
-def select_lots(run, lot):
+def select_lots(run, lot=None):
+    run = Path(run).resolve()
+    if not run.is_dir() or any(p.casefold() == "artifacts" for p in run.parts):
+        raise ValueError(f"Indicare una directory run valida, non artifacts: {run}")
     if lot is None:
         return discover_lots(run)
-    run = Path(run).resolve()
-    if not run.is_dir():
-        raise ValueError(f"Run inesistente: {run}")
     key = lot.replace("\\", "/").rstrip("/") or "."
     relative = Path(key)
     if relative.is_absolute() or relative.drive or any(
@@ -140,8 +137,9 @@ def select_lots(run, lot):
     ):
         raise ValueError(f"Lotto non valido: {lot}")
     key = relative.as_posix()
-    root = (run if key == "." else run / relative / "artifacts").resolve()
-    if not root.is_relative_to(run) or not _is_artifacts(root):
+    folder = run / relative
+    root = folder / "artifacts"
+    if key == "." or root.resolve() != root or not (_is_artifacts(root) or (folder / "pipeline.json").is_file()):
         raise ValueError(f"Lotto non trovato: {lot}")
     logger.info("Lotto selezionato direttamente: %s", key)
     return {key: root}

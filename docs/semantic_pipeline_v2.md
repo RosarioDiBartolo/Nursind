@@ -7,10 +7,11 @@ use v2 for a released delivery before comparing it with the existing pipeline.
 ## Existing run (no OCR or reparse)
 
 ```powershell
-$lot = "runs/Blocco 2-input/LATINA/artifacts"
-python src/scripts/migrate_semantic.py --artifacts $lot
-python src/scripts/merge_integrations.py --artifacts $lot
-python src/scripts/filter_effective.py --artifacts $lot
+$run = "runs/Blocco 2-input"
+$lot = "LATINA"
+python src/scripts/migrate_semantic.py --run $run --lot $lot
+python src/scripts/merge_integrations.py --run $run --lot $lot
+python src/scripts/filter_effective.py --run $run --lot $lot
 ```
 
 Migration reads the published events, pages, evidence and available document
@@ -23,12 +24,12 @@ matches. Existing incomplete legacy metadata remains unknown.
 ## New parse and review
 
 ```powershell
-python src/scripts/parse_documents.py --config "runs/Blocco 2-input/LATINA/pipeline.json"
-python src/scripts/review.py generate --run "runs/Blocco 2-input" --lot LATINA
+python src/scripts/parse_documents.py --run $run --lot $lot
+python src/scripts/review.py generate --run $run --lot $lot
 # Save the returned CSV next to its ZIP under LATINA/review/batches/batch_LATINA_N/.
-python src/scripts/review.py collect --run "runs/Blocco 2-input" --lot LATINA
-python src/scripts/merge_integrations.py --artifacts $lot
-python src/scripts/filter_effective.py --artifacts $lot
+python src/scripts/review.py collect --run $run --lot $lot
+python src/scripts/merge_integrations.py --run $run --lot $lot
+python src/scripts/filter_effective.py --run $run --lot $lot
 ```
 
 `extract_events.py` remains a compatibility entry point and publishes the old
@@ -36,7 +37,7 @@ CSV/evidence files as well as parsed artifacts. The old `run_pipeline.py` and
 supervisor remain v1; use the explicit v2 runner for selected stages:
 
 ```powershell
-python src/scripts/run_semantic_pipeline.py --config "runs/Blocco 2-input/LATINA/pipeline.json" merge_integrations filter_midnight pair_events enrich_shifts summarize_shifts
+python src/scripts/run_semantic_pipeline.py --run $run --lot $lot merge_integrations filter_midnight pair_events enrich_shifts summarize_shifts
 python src/scripts/crea_consegna.py --blocco "runs/Blocco 2-input" --destinazione Consegna-v2 --semantic-v2
 ```
 
@@ -51,6 +52,16 @@ current review revision. Existing review packages and CSVs remain immutable.
 V2 enables review of UNRECOGNIZED/UNSUPPORTED pages as well as PARTIAL/AMBIGUOUS;
 closed pages remain protected. A page-level gap alone does not establish a valid
 shift or make a page complete.
+
+All semantic stage commands use --run and optionally --lot. Without --lot,
+they process all discovered lots independently; failures are reported without
+stopping other lots and the exit code is nonzero if any lot failed.
+Configured stages load <run>/<lot>/pipeline.json and require its output to
+match <run>/<lot>/artifacts. Direct integration export/validate/ingest requires
+--lot because the input/output is a single lot. Semantic stage JSON output is
+{"lots": {<lot>: <result>}, "errors": {<lot>: <message>}}; manifests on disk
+are unchanged. The old --artifacts/--config flags are removed from these
+semantic CLI entry points. The separate v1 runner is unchanged.
 
 ## Canonical artifacts
 

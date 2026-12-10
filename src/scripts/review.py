@@ -2,14 +2,13 @@
 import argparse
 import csv
 import sys
-from pathlib import Path
 
 from _bootstrap import bootstrap
 bootstrap()
 from core.drive.logging_utils import setup_logging
 from core.integration.distributed import collect, generate, status
 from core.pipeline.progress import progress_operation
-from core.semantic.cli import add_json_option, print_result
+from core.semantic.cli import add_scope, add_json_option, print_result
 
 
 def main(argv=None):
@@ -17,8 +16,7 @@ def main(argv=None):
     ops = cli.add_subparsers(dest="action", required=True)
     for name in ("generate", "status", "collect"):
         cmd = ops.add_parser(name)
-        cmd.add_argument("--run", type=Path, required=True)
-        cmd.add_argument("--lot")
+        add_scope(cmd)
         cmd.add_argument("--verbose", action="store_true")
         add_json_option(cmd)
         if name == "generate":

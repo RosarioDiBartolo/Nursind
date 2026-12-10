@@ -51,32 +51,33 @@ def test_failure_partial_cancel_and_nested_status(caplog):
 
 
 def test_cli_summary_and_opt_in_json(tmp_path):
-    publish(tmp_path)
+    root = tmp_path / "LOT" / "artifacts"
+    publish(root)
     scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
     for name in ('migrate_semantic','merge_integrations','filter_effective'):
-        result = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--artifacts', str(tmp_path)],
+        result = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT'],
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
         stage = {'migrate_semantic':'parsed', 'merge_integrations':'effective',
                  'filter_effective':'filtered'}[name]
-        manifest = json.loads((tmp_path/stage/'run_manifest.json').read_text())
+        manifest = json.loads((root/stage/'run_manifest.json').read_text())
         assert manifest['generation'] in result.stdout
         assert 'manifest=' in result.stdout
         assert 'document_hashes' not in result.stdout
         assert len(result.stdout.splitlines()) == 1
-        verbose = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--artifacts', str(tmp_path), '--verbose'],
+        verbose = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT', '--verbose'],
                                  capture_output=True, text=True, timeout=30)
         assert verbose.returncode == 0, verbose.stderr
         assert verbose.stdout == result.stdout
-        machine = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--artifacts', str(tmp_path), '--json'],
+        machine = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT', '--json'],
                                  capture_output=True, text=True, timeout=30)
         assert machine.returncode == 0, machine.stderr
-        assert json.loads(machine.stdout) == manifest
+        assert json.loads(machine.stdout) == {"lots": {"LOT": manifest}, "errors": {}}
         assert 'INFO' in machine.stderr
         assert 'INFO' in result.stderr
         assert 'stato=success' in result.stderr
         assert 'output=' in result.stderr
-    result = subprocess.run([sys.executable, str(scripts/'merge_integrations.py'), '--artifacts', str(tmp_path/'missing')],
+    result = subprocess.run([sys.executable, str(scripts/'merge_integrations.py'), '--run', str(tmp_path), '--lot', 'missing'],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode != 0
     assert 'stato=failed' in result.stderr
@@ -85,16 +86,16 @@ def test_cli_summary_and_opt_in_json(tmp_path):
 def test_integration_export_and_validation_output(tmp_path):
     import csv
     from core.integration.validation import FIELDS
-    root = tmp_path / 'artifacts'
+    root = tmp_path / 'LOT' / 'artifacts'
     publish(root)
     script = Path(__file__).resolve().parents[1] / 'src/scripts/integration.py'
     def run(*args):
         return subprocess.run([sys.executable, str(script), *args],
                               capture_output=True, text=True, timeout=30)
-    args = ('export', '--artifacts', str(root))
+    args = ('export', '--run', str(tmp_path), '--lot', 'LOT')
     result = run(*args)
     assert result.returncode == 0, result.stderr
-    saved = tmp_path/'artifacts.integration-export.json'
+    saved = root.parent/'artifacts.integration-export.json'
     assert str(saved) in result.stdout
     assert len(result.stdout.splitlines()) == 1
     full = run(*args, '--json')
@@ -106,7 +107,7 @@ def test_integration_export_and_validation_output(tmp_path):
         writer = csv.DictWriter(stream, FIELDS)
         writer.writeheader()
         writer.writerow(dict(page_ref='missing', target='invalid', revision='missing'))
-    args = ('validate', str(proposal), '--artifacts', str(root))
+    args = ('validate', str(proposal), '--run', str(tmp_path), '--lot', 'LOT')
     result = run(*args)
     assert result.returncode == 0, result.stderr
     assert 'rifiutate=1' in result.stdout
@@ -134,3 +135,58 @@ def test_review_cli_does_not_dump_error_records(monkeypatch, capsys, tmp_path):
     assert capsys.readouterr().out == summary
     assert review.main([*args, '--json']) == 1
     assert json.loads(capsys.readouterr().out) == result
+
+
+def test_semantic_cli_all_lots_and_partial_failure(tmp_path):
+    scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
+    for name in ('LATINA', 'group/VERONA'):
+        publish(tmp_path / name / 'artifacts')
+    def run(script, *args):
+        return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
+                               '--json', *args], capture_output=True, text=True, timeout=30)
+    migrated = run('migrate_semantic.py')
+    assert migrated.returncode == 0, migrated.stderr
+    assert set(json.loads(migrated.stdout)['lots']) == {'LATINA', 'group/VERONA'}
+    (tmp_path / 'group/VERONA/artifacts/parsed/run_manifest.json').unlink()
+    merged = run('merge_integrations.py')
+    assert merged.returncode == 1
+    result = json.loads(merged.stdout)
+    assert set(result['lots']) == {'LATINA'}
+    assert set(result['errors']) == {'group/VERONA'}
+    assert 'stato=partial' in merged.stderr
+    assert run('filter_effective.py', '--lot', 'LATINA').returncode == 0
+    assert run('filter_effective.py', '--lot', '../escape').returncode != 0
+
+
+def test_configured_semantic_runner_and_output_scope(tmp_path):
+    scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
+    lot = tmp_path / 'LATINA'
+    root = lot / 'artifacts'
+    publish(root)
+    config = lot / 'pipeline.json'
+    config.write_text(json.dumps({'pipeline': {'base_output_dir': 'artifacts'},
+                                  'drive': {'root_id': 'test'}}))
+    def run(script, *args):
+        return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
+                               '--lot', 'LATINA', *args], capture_output=True, text=True, timeout=30)
+    assert run('migrate_semantic.py').returncode == 0
+    result = run('run_semantic_pipeline.py', 'merge_integrations', 'filter_midnight')
+    assert result.returncode == 0, result.stderr
+    assert (root / 'filtered/run_manifest.json').is_file()
+    config.write_text(json.dumps({'pipeline': {'base_output_dir': '../wrong'},
+                                  'drive': {'root_id': 'test'}}))
+    result = run('run_semantic_pipeline.py', 'merge_integrations', '--json')
+    assert result.returncode == 1
+    assert 'base_output_dir' in json.loads(result.stdout)['errors']['LATINA']
+    assert not (tmp_path / 'wrong').exists()
+
+
+def test_configured_lot_discovered_before_scan(tmp_path):
+    from core.integration.review import select_lots
+    lot = tmp_path / 'NEW'
+    lot.mkdir()
+    (lot / 'pipeline.json').write_text('{}')
+    assert select_lots(tmp_path) == {'NEW': lot / 'artifacts'}
+    assert select_lots(tmp_path, 'NEW') == {'NEW': lot / 'artifacts'}
+    with pytest.raises(ValueError):
+        select_lots(tmp_path, '../NEW')

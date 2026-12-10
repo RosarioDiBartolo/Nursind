@@ -19,8 +19,8 @@ DAY = "2020-11-12"
 
 
 def command(root, action, *args, ok=True):
-    result = subprocess.run([sys.executable, str(CLI), action, "--json", "--artifacts",
-                             str(root), *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, str(CLI), action, "--json", "--run",
+                             str(root.parent.parent), "--lot", root.parent.name, *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
     assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
     return json.loads(result.stdout) if ok else result.stderr
 
@@ -120,7 +120,7 @@ def test_ingest_delivery_and_new_parser(tmp_path):
 
 
 def test_dates_and_stale_csv(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root, known_date=False)
     page, = command(root, "export")["pages"]
     rows = [proposal(page, "period", date="2020-11"), proposal(page, "date")]
@@ -137,7 +137,7 @@ def test_dates_and_stale_csv(tmp_path):
 
 @pytest.mark.parametrize("state", ["COMPLETE", "NON_ATTENDANCE", "EMPTY_VALID", "EXTRACTION_ERROR", "PARSER_ERROR"])
 def test_protected_pages(tmp_path, state):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root, state)
     assert command(root, "export")["pages"] == []
     result = command(root, "ingest", batch(tmp_path, [dict(page_ref=REF, revision="x", target="x")]))
@@ -148,7 +148,7 @@ def test_protected_pages(tmp_path, state):
 
 @pytest.mark.parametrize("state", ["UNRECOGNIZED", "UNSUPPORTED"])
 def test_unrecognized_pages_excluded(tmp_path, state):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root, state, known_date=False)
     assert command(root, "export")["pages"] == []
     result = command(root, "ingest", batch(tmp_path, [
@@ -159,7 +159,7 @@ def test_unrecognized_pages_excluded(tmp_path, state):
 
 
 def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root, "AMBIGUOUS")
     evidence_path = root / "events/page_evidence.jsonl"
     evidence = json.loads(evidence_path.read_bytes())
@@ -182,7 +182,7 @@ def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
 
 
 def test_missing_daily_line_on_partial_page(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root)
     directory = root / "documents/docs"
     directory.mkdir(parents=True)
@@ -200,7 +200,7 @@ def test_missing_daily_line_on_partial_page(tmp_path):
 
 
 def test_midnight_and_adjacent_day_duplicate(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root)
     page, = command(root, "export")["pages"]
     row_ref = next(k for k, line in page["row_refs"].items() if line == "line1")
@@ -216,7 +216,7 @@ def test_midnight_and_adjacent_day_duplicate(tmp_path):
 
 
 def test_partial_ingest_reports_and_retry(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root)
     page, = command(root, "export")["pages"]
     valid = proposal(page, "event")
@@ -235,7 +235,7 @@ def test_partial_ingest_reports_and_retry(tmp_path):
 
 
 def test_dependency_conflict_order_independent(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root, known_date=False)
     page, = command(root, "export")["pages"]
     period = proposal(page, "period", date="2020-11")
@@ -251,7 +251,7 @@ def test_dependency_conflict_order_independent(tmp_path):
 
 
 def test_add_missing_row_and_punch(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root)
     page, = command(root, "export")["pages"]
     row = dict(page_ref=REF, revision=page["revision"], target="row-date:2020-11-13",
@@ -264,7 +264,7 @@ def test_add_missing_row_and_punch(tmp_path):
 
 
 def test_reports_cannot_be_written_inside_artifacts(tmp_path):
-    root = tmp_path / "artifacts"
+    root = tmp_path / "Lotto/artifacts"
     publish(root)
     page, = command(root, "export")["pages"]
     path = batch(tmp_path, [proposal(page, "event")])

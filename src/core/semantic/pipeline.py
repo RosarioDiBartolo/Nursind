@@ -19,6 +19,7 @@ def run_parse(config,verbose):
         counts = {k:v for k,v in stats.items() if isinstance(v, int)}
         progress.finish(status='partial' if stats.get('files_error') or stats.get('pages_error') or stats.get('review_pages') else None,
                         details=f"documenti={len(result['document_hashes'])} | contatori parser={counts} | output={config.paths.pipeline_root / 'parsed/run_manifest.json'}")
+        return result
 
 
 def run_merge(config,verbose):
@@ -92,3 +93,4 @@ def run(config, steps, verbose=False):
                                      details=f"contatori={counts}")
                 pipeline.advance()
         pipeline.finish(details=f"step eseguiti={pipeline.done}/{len(selected)} | output={config.paths.pipeline_root}")
+        return {'steps': [name for name in STEPS if name in selected], 'output': str(config.paths.pipeline_root)}

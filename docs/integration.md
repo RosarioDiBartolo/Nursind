@@ -3,14 +3,15 @@
 Dalla radice del repository, con l'ambiente Python attivo:
 
 ```powershell
-$lotto = "runs/Blocco 2-input/2_LA SPEZIA/artifacts"
-python src/scripts/integration.py export --artifacts $lotto --out revisione.json
-python src/scripts/integration.py validate integration.csv --artifacts $lotto
-python src/scripts/integration.py ingest integration.csv --artifacts $lotto
+$run = "runs/Blocco 2-input"
+$lotto = "2_LA SPEZIA"
+python src/scripts/integration.py export --run $run --lot $lotto --out revisione.json
+python src/scripts/integration.py validate integration.csv --run $run --lot $lotto
+python src/scripts/integration.py ingest integration.csv --run $run --lot $lotto
 ```
 
 Il punto di ingresso Python è `src/scripts/integration.py`, su tutte le piattaforme.
-La directory predefinita è `artifacts` nella directory corrente. Senza `--out` o `--json`, export salva `<artifacts>.integration-export.json` accanto alla directory artifacts e stampa un riepilogo. Usare `--json` per il JSON completo su stdout (anche insieme a `--out`).
+Per export, validate e ingest diretti indicare sempre --run e --lot; un CSV manuale appartiene a un solo lotto. Senza `--out` o `--json`, export salva `<artifacts>.integration-export.json` accanto alla directory artifacts e stampa un riepilogo. Usare `--json` per il JSON completo su stdout (anche insieme a `--out`).
 
 Per ogni pagina ammessa, aprire il PDF indicato da `pdf_ref` alla pagina `page.page_no`.
 Consultare `daily_rows`, `period`, `row_dates`, `protected_events`, `candidates`,
@@ -73,7 +74,6 @@ Il flusso AI usa esclusivamente i batch locali del lotto, con Parsed Documents a
 
 ```powershell
 $run = "runs/Blocco 2-input"
-$lot = "$run/LATINA/artifacts"
 python src/scripts/review.py generate --run $run --lot LATINA --max-pages 30 --budget 30
 Get-ChildItem "$run/LATINA/review/batches" -Recurse -Filter "*.zip"
 
@@ -81,8 +81,8 @@ Get-ChildItem "$run/LATINA/review/batches" -Recurse -Filter "*.zip"
 python src/scripts/review.py status --run $run --lot LATINA
 python src/scripts/review.py collect --run $run --lot LATINA --validate-only
 python src/scripts/review.py collect --run $run --lot LATINA
-python src/scripts/merge_integrations.py --artifacts $lot
-python src/scripts/filter_effective.py --artifacts $lot
+python src/scripts/merge_integrations.py --run $run --lot LATINA
+python src/scripts/filter_effective.py --run $run --lot LATINA
 
 # Nuova tornata sulle lacune residue: stesso comando, nuovi numeri.
 python src/scripts/review.py generate --run $run --lot LATINA

@@ -10,7 +10,8 @@ bootstrap()
 from core.drive.io_json import write_json
 from core.drive.logging_utils import setup_logging
 from core.pipeline.progress import progress_operation
-from core.semantic.cli import add_json_option, print_result
+from core.semantic.cli import add_scope, add_json_option, print_result
+from core.integration.review import select_lots
 from core.integration.service import snapshot, submit
 from core.integration.reporting import write_report
 
@@ -20,7 +21,7 @@ def main(argv=None):
     ops = cli.add_subparsers(dest="action", required=True)
     for name in ("export", "validate", "ingest"):
         cmd = ops.add_parser(name)
-        cmd.add_argument("--artifacts", type=Path, default=Path("artifacts"), help="Radice artefatti del lotto")
+        add_scope(cmd, require_lot=True)
         if name == "export":
             cmd.add_argument("--out", type=Path, help="File JSON (default: <artifacts>.integration-export.json; --json: stdout)")
         else:
@@ -35,20 +36,20 @@ def main(argv=None):
     setup_logging(args.verbose)
     try:
         with progress_operation(f"Integration | {args.action}") as progress:
-            return _execute(args, progress)
+            root, = select_lots(args.run, args.lot).values()
+            return _execute(args, progress, root)
     except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
         cli.exit(1, f"{exc}\n")
 
 
-def _execute(args, progress):
+def _execute(args, progress, root):
     if args.action == "export":
-        result = snapshot(args.artifacts)
+        result = snapshot(root)
         output = args.out
         if output is None and not args.json:
-            root = args.artifacts.resolve()
             output = root.parent / (root.name + ".integration-export.json")
         if output is not None:
-            if output.resolve().is_relative_to(args.artifacts.resolve()):
+            if output.resolve().is_relative_to(root.resolve()):
                 raise ValueError("Scegliere una destinazione esterna agli artefatti")
             write_json(str(output), result)
         progress.finish(details=f"pagine={len(result['pages'])} | output={output or 'stdout'}")
@@ -56,13 +57,13 @@ def _execute(args, progress):
                      full_json=args.json)
     else:
         folder = args.report_dir or args.csv.with_suffix(".report")
-        if folder.resolve().is_relative_to(args.artifacts.resolve()):
+        if folder.resolve().is_relative_to(root.resolve()):
             raise ValueError("Scegliere una destinazione report esterna agli artefatti")
         if args.csv.resolve() in {(folder / name).resolve() for name in
                                  ("accepted.csv", "rejected.csv", "skipped.csv", "report.json")}:
             raise ValueError("Il report non può sovrascrivere il CSV di input")
         folder.mkdir(parents=True, exist_ok=True)
-        result = submit(args.artifacts, args.csv, ingest=args.action == "ingest", strict=args.strict, origin=args.origin)
+        result = submit(root, args.csv, ingest=args.action == "ingest", strict=args.strict, origin=args.origin)
         write_report(folder, result)
         print_result({**result, "report_dir": str(folder)},
                      f"{args.action} | totale={result['total']} | accettate={result['accepted']}"

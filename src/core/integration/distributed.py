@@ -21,13 +21,6 @@ from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 
 
-def _lots(run, lot):
-    run = Path(run).resolve()
-    if not run.is_dir() or any(p.casefold() == "artifacts" for p in run.parts):
-        raise ValueError("Indicare la directory della run, non gli artifacts")
-    return run, select_lots(run, lot)
-
-
 def _batches(root):
     folder = root.parent / "review" / "batches"
     if folder.resolve() != folder:
@@ -159,7 +152,8 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
         raise ValueError("Dimensione, limite e budget devono essere positivi")
     if refs and lot is None:
         raise ValueError("--page richiede --lot")
-    run, roots = _lots(run, lot)
+    run = Path(run).resolve()
+    roots = select_lots(run, lot)
     batches, errors, skipped = [], [], 0
     with progress_operation(f"Generate Review | {run} | {lot or 'tutti'}") as progress:
         for name, root in roots.items():
@@ -193,7 +187,8 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
 
 
 def collect(run, *, lot=None, ingest=True, strict=False):
-    run, roots = _lots(run, lot)
+    run = Path(run).resolve()
+    roots = select_lots(run, lot)
     results, errors = [], []
     with progress_operation(f"Collect Review | {run} | {lot or 'tutti'}") as progress:
         for name, root in roots.items():
@@ -252,7 +247,8 @@ def collect(run, *, lot=None, ingest=True, strict=False):
 
 
 def status(run, *, lot=None):
-    run, roots = _lots(run, lot)
+    run = Path(run).resolve()
+    roots = select_lots(run, lot)
     batches = []
     for name, root in roots.items():
         folder = _batches(root)
