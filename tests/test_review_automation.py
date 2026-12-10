@@ -84,9 +84,9 @@ def test_resume_does_not_duplicate(journal, tmp_path):
     assert len(journal.rows()) == 2
 
 
-@pytest.mark.parametrize("reuse", [False, True])
+@pytest.mark.parametrize("dispatch_workers", [1, 2])
 @pytest.mark.parametrize("dispatch_limit", [None, 1])
-def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
+def test_two_workers_dispatch_and_collect(journal, dispatch_workers, dispatch_limit):
     class Backend:
         sent = []
         checks = {}
@@ -106,9 +106,9 @@ def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
 
     backend = Backend()
     with progress_operation("synthetic orchestration") as progress:
-        asyncio.run(asyncio.wait_for(operate(journal, [object(), object()],
+        asyncio.run(asyncio.wait_for(operate(journal, [object() for _ in range(dispatch_workers + 1)],
             project="synthetic", downloads=None, delay=0, interval=0.01,
-            max_wait=60, max_inflight=2, reuse_tabs=reuse, download_enabled=True,
+            max_wait=60, max_inflight=2, dispatch_workers=dispatch_workers, download_enabled=True,
             progress=progress, backend=backend, dispatch_limit=dispatch_limit), timeout=8))
     if dispatch_limit == 1:
         assert backend.sent == ["batch_1"]
@@ -374,7 +374,7 @@ def test_watch_only_never_dispatches(journal):
     with progress_operation("watch-only") as progress:
         asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
             downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-            reuse_tabs=False, download_enabled=False, progress=progress,
+            download_enabled=False, progress=progress,
             backend=Backend(), dispatch_limit=0), timeout=8))
     assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}
 
@@ -423,21 +423,24 @@ def test_ready_batch_rechecked_only_in_download_mode(journal, tmp_path):
 
         async def check(self, page, row):
             self.checks += 1
+            if self.checks > 1:
+                Path(row["csv_path"]).write_text("page_ref,revision,target\n")
+                return "COLLECTED"
             return "READY"
 
         @asynccontextmanager
         async def download_tab(self, anchor, row, source):
-            yield False  # ambiguous/missing direct button: no repeated clicks
+            yield False  # next attempt requires a fresh watcher check
 
     backend = Backend()
     for enabled in (False, True):
         with progress_operation("ready recovery") as progress:
             asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
                 downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-                reuse_tabs=False, download_enabled=enabled, progress=progress,
+                download_enabled=enabled, progress=progress,
                 backend=backend, dispatch_limit=0), timeout=8))
-    assert backend.checks == 1
-    assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}
+    assert backend.checks == 2
+    assert journal.summary()["counts"] == {"COLLECTED": 1, "PENDING": 1}
 
 
 def test_local_download_waits_for_complete_exact_file(journal, tmp_path):
@@ -612,7 +615,7 @@ def test_preview_matches_exact_csv_name():
     assert asyncio.run(find_csv_preview(Page(), "batch_BENEVENTO_10.csv")) is expected
 
 
-def test_retry_downloads_only_checks_existing_failed_chat(journal):
+def test_monitor_only_checks_all_existing_chats(journal):
     failed, unrelated = journal.rows()
     journal.submitted(failed["batch_id"], "https://chatgpt.com/c/failed", 0)
     journal.mark(failed["batch_id"], "UNCERTAIN", error="check:TimeoutError")
@@ -633,20 +636,22 @@ def test_retry_downloads_only_checks_existing_failed_chat(journal):
     with progress_operation("retry downloads") as progress:
         asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
             downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-            reuse_tabs=False, download_enabled=True, progress=progress,
-            backend=backend, retry_downloads=True), timeout=8))
-    assert backend.checked == [failed["name"]]
-    assert journal.summary()["counts"] == {"COLLECTED": 1, "RUNNING": 1}
+            download_enabled=True, progress=progress,
+            backend=backend, dispatch_limit=0), timeout=8))
+    assert backend.checked == [failed["name"], unrelated["name"]]
+    assert journal.summary()["counts"] == {"COLLECTED": 2}
     assert journal.rows()[0]["chat_url"] == "https://chatgpt.com/c/failed"
 
 
-def test_retry_downloads_preserves_unsent_and_dispatch_errors(journal):
+def test_monitor_recovers_known_url_but_not_unknown_dispatch(journal):
     first, second = journal.rows()
     journal.mark(first["batch_id"], "UNCERTAIN", error="check:TimeoutError")
     journal.submitted(second["batch_id"], "https://chatgpt.com/c/second", 0)
     journal.mark(second["batch_id"], "UNCERTAIN", error="interrupted_dispatch")
-    assert journal.resume_failed_downloads() == set()
-    assert journal.summary()["counts"] == {"UNCERTAIN": 2}
+    claimed = journal.claim(dispatch=False, download_enabled=True)
+    assert claimed[1]["batch_id"] == second["batch_id"]
+    assert journal.claim(dispatch=False, download_enabled=True) is None
+    assert journal.summary()["counts"] == {"UNCERTAIN": 1, "CHECKING": 1}
 
 
 def test_keyboard_activation_refuses_disabled_control():
@@ -691,34 +696,35 @@ def test_download_manager_slow_transfer_does_not_block_watcher(journal, tmp_path
             yield True
 
     async def transfer(directory, destination, archive):
-        if Path(destination).stem == "batch_1":
+        if Path(destination).stem == "batch_1" and not first_started.is_set():
             first_started.set()
             await second_done.wait()
             raise TimeoutError
         Path(destination).write_text("page_ref,revision,target\n")
-        await asyncio.sleep(0.05)
-        assert journal.summary()["counts"] == {"DOWNLOADING": 2}
-        second_done.set()
+        if Path(destination).stem == "batch_2":
+            await asyncio.sleep(0.05)
+            assert journal.summary()["counts"] == {"DOWNLOADING": 2}
+            second_done.set()
         return 0
 
     monkeypatch.setattr(download_manager, "wait_for_local_csv", transfer)
     with progress_operation("download pilot", interval=0.01) as progress:
         asyncio.run(asyncio.wait_for(operate(journal, [anchor], project="synthetic",
             downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-            reuse_tabs=False, download_enabled=True, progress=progress,
+            download_enabled=True, progress=progress,
             backend=Backend(), dispatch_limit=0), timeout=6))
-    assert checked == ["batch_1", "batch_2"]
-    assert journal.summary()["counts"] == {"UNCERTAIN": 1, "COLLECTED": 1}
-    assert journal.rows()[0]["error"] == "download:TimeoutError"
+    assert checked == ["batch_1", "batch_2", "batch_1"]
+    assert journal.summary()["counts"] == {"COLLECTED": 2}
+    assert journal.rows()[0]["error"] is None
     assert "heartbeat" in caplog.text and "attesa file stabile" in caplog.text
-    assert "stato=partial | acquisiti=1 | falliti=1" in caplog.text
+    assert "stato=success | acquisiti=2 | falliti=1" in caplog.text
 
 
 def test_interrupted_download_recovery_and_reservations(journal, tmp_path):
     first, second = journal.rows()
     journal.submitted(first["batch_id"], "https://chatgpt.com/c/one", 0)
     journal.mark(first["batch_id"], "DOWNLOAD_QUEUED")
-    assert journal.claim(max_inflight=1) is None
+    assert journal.claim(max_inflight=1)[1]["batch_id"] == second["batch_id"]
     journal.submitted(second["batch_id"], "https://chatgpt.com/c/two", 0)
     journal.mark(second["batch_id"], "DOWNLOADING")
     (tmp_path / "batch_2.csv").write_text("page_ref,revision,target\n")
@@ -727,8 +733,11 @@ def test_interrupted_download_recovery_and_reservations(journal, tmp_path):
     journal.recover()
     assert journal.summary()["counts"] == {"READY": 1, "UNCERTAIN": 1}
     assert journal.rows()[1]["error"] == "download:interrupted"
-    assert journal.resume_ready() == 1
-    assert journal.resume_failed_downloads() == {second["batch_id"]}
+    first_check = journal.claim(dispatch=False, download_enabled=True)
+    second_check = journal.claim(dispatch=False, download_enabled=True)
+    assert {first_check[1]["batch_id"], second_check[1]["batch_id"]} == {
+        first["batch_id"], second["batch_id"]}
+    assert journal.claim(dispatch=False, download_enabled=True) is None
 
 
 def test_download_tab_isolated_and_closed(monkeypatch, tmp_path):
@@ -758,11 +767,14 @@ def test_download_tab_isolated_and_closed(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
-def test_download_drains_before_exit_and_resumes_dispatch(journal, tmp_path):
+def test_download_drains_before_exit_and_releases_generation_slot(journal, tmp_path):
+    second_sent = asyncio.Event()
+
     class Backend:
         async def dispatch(self, page, project, row, *, on_url):
             if row["name"] == "batch_2":
-                assert journal.rows()[0]["state"] == "COLLECTED"
+                assert journal.rows()[0]["state"] in ("DOWNLOAD_QUEUED", "DOWNLOADING")
+                second_sent.set()
             return "https://chatgpt.com/c/" + row["name"]
 
         async def check(self, page, row):
@@ -770,14 +782,16 @@ def test_download_drains_before_exit_and_resumes_dispatch(journal, tmp_path):
 
         @asynccontextmanager
         async def download_tab(self, anchor, row, source):
+            if row["name"] == "batch_1":
+                await second_sent.wait()
             source.write_text("page_ref,revision,target\n")
             yield True
             assert Path(row["csv_path"]).is_file()
 
     with progress_operation("download drain") as progress:
-        asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+        asyncio.run(asyncio.wait_for(operate(journal, [object(), object()], project="synthetic",
             downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-            reuse_tabs=False, download_enabled=True, progress=progress,
+            download_enabled=True, progress=progress,
             backend=Backend()), timeout=15))
     assert journal.summary()["counts"] == {"COLLECTED": 2}
     assert [r["attempts"] for r in journal.rows()] == [1, 1]
@@ -800,8 +814,8 @@ def test_download_challenge_stops_dispatch(journal, tmp_path):
     with progress_operation("download pause") as progress:
         assert asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
             downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
-            reuse_tabs=False, download_enabled=True, progress=progress,
-            backend=Backend()), timeout=5))
+            download_enabled=True, progress=progress,
+            backend=Backend(), dispatch_limit=0), timeout=5))
     assert journal.summary()["counts"] == {"UNCERTAIN": 1, "PENDING": 1}
     assert journal.rows()[0]["error"] == "download:interrupted"
 
@@ -839,3 +853,142 @@ def test_viewer_waits_for_late_button(monkeypatch, tmp_path):
     row = dict(name="batch_15", chat_url=page.url)
     assert asyncio.run(browser.click_download_control(page, row, tmp_path / "batch_15.csv"))
     button.click.assert_awaited_once()
+
+
+def test_unlimited_sender_does_not_wait_for_any_review(journal):
+    all_sent = asyncio.Event()
+    sender, watcher = object(), object()
+
+    class Backend:
+        sent = []
+
+        async def dispatch(self, page, project, row, *, on_url):
+            assert page is sender
+            self.sent.append(row["name"])
+            if len(self.sent) == 2:
+                all_sent.set()
+            return "https://chatgpt.com/c/" + row["name"]
+
+        async def check(self, page, row):
+            await all_sent.wait()
+            assert len(self.sent) == 2
+            Path(row["csv_path"]).write_text("page_ref,revision,target\n")
+            return "COLLECTED"
+
+    backend = Backend()
+    with progress_operation("unlimited dispatch") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [sender, watcher],
+            project="synthetic", downloads=None, delay=0, interval=0.01,
+            max_wait=60, max_inflight=0, download_enabled=False,
+            progress=progress, backend=backend), timeout=5))
+    assert backend.sent == ["batch_1", "batch_2"]
+    assert journal.summary()["counts"] == {"COLLECTED": 2}
+    assert [r["attempts"] for r in journal.rows()] == [1, 1]
+
+
+def test_watcher_retries_errors_and_old_running_chat(journal):
+    import time
+
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
+    with journal.db:
+        journal.db.execute("UPDATE batches SET submitted_at=? WHERE batch_id=?",
+                           (time.time() - 100, row["batch_id"]))
+
+    class Backend:
+        calls = 0
+
+        async def dispatch(self, *args, **kwargs):
+            pytest.fail("A known URL must never be resubmitted")
+
+        async def check(self, page, row):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError
+            if self.calls == 2:
+                assert row["retry_count"] == 1
+                return "RUNNING"
+            assert row["retry_count"] == 2
+            Path(row["csv_path"]).write_text("page_ref,revision,target\n")
+            return "COLLECTED"
+
+    backend = Backend()
+    with progress_operation("automatic retries") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [object()],
+            project="synthetic", downloads=None, delay=0, interval=0.01,
+            max_wait=1, max_inflight=0, download_enabled=False,
+            progress=progress, backend=backend, dispatch_limit=0), timeout=5))
+    assert backend.calls == 3
+    assert journal.rows()[0]["state"] == "COLLECTED"
+    assert journal.rows()[0]["attempts"] == 1
+    assert journal.rows()[0]["retry_count"] == 0
+
+
+def test_local_conflict_is_preserved_and_watch_resumes_after_removal(journal, tmp_path):
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
+    source = tmp_path / "batch_1.csv"
+    source.write_text("invalid\n")
+    reconcile(journal, tmp_path)
+    assert source.read_text() == "invalid\n"
+    assert journal.claim(dispatch=False, download_enabled=True) is None
+    source.unlink()
+    reconcile(journal, tmp_path)
+    assert journal.claim(dispatch=False, download_enabled=True)[1]["batch_id"] == row["batch_id"]
+
+
+def test_read_only_status_does_not_recover_active_dispatch(journal):
+    row = journal.claim()[1]
+    snapshot = Queue.read_summary(journal.path)
+    assert snapshot["counts"] == {"DISPATCHING": 1, "PENDING": 1}
+    assert journal.rows()[0]["batch_id"] == row["batch_id"]
+    assert journal.rows()[0]["state"] == "DISPATCHING"
+
+
+def test_backoff_is_persisted_and_excludes_not_due_chat(journal):
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
+    assert journal.schedule_retry(row["batch_id"], error="check:TimeoutError", interval=60) == 60
+    assert journal.schedule_retry(row["batch_id"], error="check:TimeoutError", interval=60) == 120
+    stored = journal.rows()[0]
+    assert stored["retry_count"] == 2
+    assert journal.claim(dispatch=False, now=stored["next_check_at"] - 1) is None
+    assert journal.claim(dispatch=False, now=stored["next_check_at"])[1]["batch_id"] == row["batch_id"]
+
+
+def test_service_pause_stops_dispatchers_and_watchers(journal):
+    from core.integration.automation.browser import ServicePaused
+
+    class Backend:
+        calls = []
+
+        async def dispatch(self, page, project, row, *, on_url):
+            self.calls.append(row["name"])
+            raise ServicePaused("verification")
+
+        async def check(self, page, row):
+            pytest.fail("No checks through a service challenge")
+
+    backend = Backend()
+    with progress_operation("service pause") as progress:
+        assert asyncio.run(asyncio.wait_for(operate(journal, [object(), object()],
+            project="synthetic", downloads=None, delay=0, interval=0.01,
+            max_wait=60, max_inflight=0, download_enabled=False,
+            progress=progress, backend=backend), timeout=5))
+    assert backend.calls == ["batch_1"]
+    assert journal.summary()["counts"] == {"UNCERTAIN": 1, "PENDING": 1}
+
+
+def test_existing_queue_schema_migrates_without_losing_state(journal):
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/existing", 0)
+    with journal.db:
+        journal.db.execute("ALTER TABLE batches DROP COLUMN retry_count")
+    other = Queue(journal.path)
+    try:
+        stored = other.rows()[0]
+        assert stored["chat_url"] == "https://chatgpt.com/c/existing"
+        assert stored["state"] == "RUNNING"
+        assert stored["retry_count"] == 0
+    finally:
+        other.close()

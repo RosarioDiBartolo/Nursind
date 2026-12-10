@@ -11,9 +11,11 @@ logger = logging.getLogger(__name__)
 
 
 class DownloadManager:
-    workers = 2
-
-    def __init__(self, queue, backend, anchor, downloads, wake):
+    def __init__(self, queue, backend, anchor, downloads, wake, *, workers=2, interval=60):
+        if workers < 1 or interval <= 0:
+            raise ValueError("Invalid download worker count or retry interval")
+        self.workers = workers
+        self.interval = interval
         self.queue = queue
         self.backend = backend
         self.anchor = anchor
@@ -69,15 +71,19 @@ class DownloadManager:
         except ServicePaused:
             raise
         except Exception as exc:
-            self.queue.mark(key, "UNCERTAIN", error=f"download:{type(exc).__name__}")
+            delay = self.queue.schedule_retry(key, error=f"download:{type(exc).__name__}",
+                                              interval=self.interval)
             self.failed += 1
-            logger.warning("Review download | %s | fallito | fase=%s | %s",
-                           row["name"], phase, type(exc).__name__)
+            logger.warning("Review download | %s | fallito | fase=%s | %s | retry=%.1fs",
+                           row["name"], phase, type(exc).__name__, delay)
             return
         if not started:
-            self.queue.mark(key, "READY")
+            delay = self.queue.schedule_retry(key, state="READY",
+                                              error="download:manual_required",
+                                              interval=self.interval)
             self.manual += 1
-            logger.warning("Review download | %s | download manuale richiesto", row["name"])
+            logger.warning("Review download | %s | controllo da ripetere o download manuale | "
+                           "retry=%.1fs", row["name"], delay)
             return
         self.queue.mark(key, "COLLECTED")
         self.collected += 1
@@ -85,7 +91,9 @@ class DownloadManager:
                     row["name"], count, row["csv_path"])
 
     def summary(self, status):
-        if status == "success" and (self.failed or self.manual or self.pending):
+        if status == "success" and (self.pending or any(
+                row["state"] != "COLLECTED" and (row["error"] or "").startswith("download:")
+                for row in self.queue.rows())):
             status = "partial"
         logger.info("Review download | fine | stato=%s | acquisiti=%d | falliti=%d | "
                     "manuali=%d | pendenti=%d | durata=%.1fs | db=%s", status,

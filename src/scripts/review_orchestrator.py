@@ -30,14 +30,16 @@ def main(argv=None):
     cli.add_argument("--browser-check", action="store_true",
                      help="Connect and verify the project only; never submit or ingest")
     cli.add_argument("--downloads", type=Path, default=Path.home() / "Downloads")
-    cli.add_argument("--tabs", type=int, default=3)
-    cli.add_argument("--max-inflight", type=int)
+    cli.add_argument("--dispatch-workers", type=int, default=1)
+    cli.add_argument("--watch-workers", type=int, default=1)
+    cli.add_argument("--download-workers", type=int, default=2)
+    cli.add_argument("--max-inflight", type=int, default=0,
+                     help="Maximum outstanding generations; 0 means no local cap")
     cli.add_argument("--limit", type=int, help="Maximum new dispatch attempts; 0 monitors existing chats only")
     cli.add_argument("--initial-delay", type=int, default=180)
     cli.add_argument("--interval", type=int, default=60)
-    cli.add_argument("--max-wait", type=int, default=1800)
-    cli.add_argument("--reuse-tabs", action="store_true",
-                     help="Only after confirming the service preserves running generations")
+    cli.add_argument("--max-wait", type=int, default=1800,
+                     help="Review age after which checks use progressive retry backoff")
     cli.add_argument("--authorized-browser", action="store_true",
                      help="Enable browser automation only where expressly permitted by the service")
     cli.add_argument("--authorized-download", action="store_true",
@@ -48,15 +50,16 @@ def main(argv=None):
     cli.add_argument("--retry-unsent", metavar="BATCH",
                      help="Operator confirms no turn was sent; reset one uncertain batch only")
     cli.add_argument("--retry-downloads", action="store_true",
-                     help="Retry existing failed or ready CSV downloads only; never submit or ingest")
+                     help="Monitor all existing uncollected chats; never submit or ingest")
     cli.add_argument("--no-ingest", action="store_true")
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
-    if not 1 <= args.tabs <= 10 or min(args.initial_delay, args.interval, args.max_wait) <= 0:
-        cli.error("Schede 1–10; intervalli positivi")
-    limit = args.max_inflight if args.max_inflight is not None else args.tabs
-    if limit < 1:
-        cli.error("--max-inflight deve essere positivo")
+    if (min(args.dispatch_workers, args.watch_workers, args.download_workers) < 1
+            or args.dispatch_workers + args.watch_workers > 10 or args.download_workers > 10
+            or min(args.initial_delay, args.interval, args.max_wait) <= 0):
+        cli.error("Worker positivi, massimo 10 schede invio/controllo e 10 download; intervalli positivi")
+    if args.max_inflight < 0:
+        cli.error("--max-inflight deve essere non negativo (0 = nessun limite locale)")
     if args.limit is not None and args.limit < 0:
         cli.error("--limit deve essere non negativo")
     if args.retry_unsent and (args.authorized_browser or args.browser_check or args.status
@@ -78,6 +81,12 @@ def main(argv=None):
     try:
         lot, root = next(iter(select_lots(args.run, args.lot).items()))
         directory = root.parent / "review"
+        if args.status:
+            result = Queue.read_summary(directory / "queue.sqlite")
+            summary = " | ".join(f"{k}={v}" for k, v in result["counts"].items())
+            print_result(result, f"review automation | {summary} | db={result['database']}",
+                         full_json=args.json)
+            return 0
         directory.mkdir(parents=True, exist_ok=True)
         with run_lease(directory / ".orchestrator.lock"), closing(Queue(directory / "queue.sqlite")) as queue:
             with progress_operation(f"Review Automation | {args.run} | {lot}") as progress:
@@ -99,8 +108,9 @@ def main(argv=None):
                     if not args.project_url:
                         cli.error("--project-url obbligatorio per il backend browser")
                     async def run():
+                        slots = args.watch_workers + (args.dispatch_workers if args.limit != 0 else 0)
                         async with browser.browser_pool(args.project_url,
-                                1 if args.browser_check else args.tabs,
+                                1 if args.browser_check else slots,
                                 endpoint=args.cdp_endpoint,
                                 user_data_dir=args.chrome_user_data_dir) as tabs:
                             if args.browser_check:
@@ -108,9 +118,10 @@ def main(argv=None):
                             paused = await operate(queue, tabs.pages, project=args.project_url,
                                 downloads=args.downloads, delay=args.initial_delay,
                                 interval=args.interval, max_wait=args.max_wait,
-                                max_inflight=limit, reuse_tabs=args.reuse_tabs,
+                                max_inflight=args.max_inflight,
                                 download_enabled=args.authorized_download, progress=progress,
-                                dispatch_limit=args.limit, retry_downloads=args.retry_downloads)
+                                dispatch_limit=args.limit, dispatch_workers=args.dispatch_workers,
+                                download_workers=args.download_workers)
                             tabs.retain = paused or any(
                                 row["state"] in ("RUNNING", "READY", "UNCERTAIN")
                                 for row in queue.rows())

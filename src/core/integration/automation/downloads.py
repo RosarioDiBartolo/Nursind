@@ -143,11 +143,19 @@ def reconcile(queue, downloads=None, *, pending_only=False):
         else:
             if row["state"] == "COLLECTED":
                 queue.mark(row["batch_id"], "UNCERTAIN", error="submission_missing")
+            elif row["chat_url"] and (row["error"] or "").startswith("local_csv:"):
+                # The operator moved the conflicting file; the known chat can
+                # now be checked again without overwriting anything.
+                queue.mark(row["batch_id"], "UNCERTAIN", error="local_csv_cleared")
             continue
         try:
             publish_csv(source, destination, row["zip_path"])
         except (ValueError, OSError, csv.Error, KeyError) as exc:
-            queue.mark(row["batch_id"], "UNCERTAIN", error=f"local_csv:{type(exc).__name__}")
+            error = f"local_csv:{type(exc).__name__}"
+            if row["state"] != "UNCERTAIN" or row["error"] != error:
+                queue.mark(row["batch_id"], "UNCERTAIN", error=error)
+                logger.warning("Review download | %s | CSV locale in conflitto; "
+                               "preservato per verifica manuale", row["name"])
         else:
             if row["state"] != "COLLECTED":
                 queue.mark(row["batch_id"], "COLLECTED")

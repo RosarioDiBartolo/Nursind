@@ -1,12 +1,13 @@
 # Review automation (single lot)
 
-This optional local coordinator does not alter parsing or integration history.
-It uses the canonical review batch inventory and collect service. It never
-publishes operational files to GitHub. Start the pilot with a fresh lot, not LATINA.
+This optional local coordinator uses the canonical review batch inventory and
+collect service. It does not change parsing or publish personnel documents to
+GitHub. The durable queue is stored at `review/queue.sqlite`.
+Existing queues migrate in place; URLs, attempts and CSVs are preserved.
 
-## Local queue and downloads (no browser dependency)
+## Local queue, status and manual downloads
 
-From the repository root, with the environment active:
+From the repository root with the environment active:
 
 ```powershell
 $run = "runs/Blocco 2-input"
@@ -16,142 +17,142 @@ python src/scripts/review_orchestrator.py --run $run --lot $lot --status
 python src/scripts/review_orchestrator.py --run $run --lot $lot --no-ingest
 ```
 
-The queue lives at `review/queue.sqlite`. A returned CSV is saved beside its
-ZIP under `review/batches/<batch>/<batch>.csv`. Download matching uses exact
-filenames, ZIP template header and authorized page/revision references. Existing
-submissions are never overwritten. The CLI collect service remains responsible
-for individual proposal validation, dependencies, and accepted history.
-A header-only result is valid as a submission.
+Status reads the existing SQLite database in read-only mode, without the
+coordinator lease, recovery or file reconciliation. It can be run while a
+coordinator is active. Add `--json` for per-batch states, errors, checks,
+submission attempts, retry counts and next check times. Initialize the queue
+first if it does not exist. Queue-only and local import still acquire the
+exclusive writer lease.
 
-Associate a known conversation (especially after an interrupted send):
+A CSV is published beside its ZIP under `review/batches/<batch>/<batch>.csv`.
+Matching uses the exact filename, ZIP template header and authorized
+page/revision references. Existing submissions are never overwritten; a
+header-only result is valid. The collect service remains responsible for
+individual proposal validation, dependencies and accepted history.
+Validation and ingestion run only after all published batches are collected,
+unless disabled by `--no-ingest` or a bounded/monitor-only invocation.
+
+Unknown dispatch outcomes are never automatically resent. Inspect the
+conversation and attach its URL if known:
 
 ```powershell
 python src/scripts/review_orchestrator.py --run $run --lot $lot --attach batch_BENEVENTO_1 "https://chatgpt.com/c/CONVERSATION_ID"
-```
-
-Uncertain dispatches are never automatically resent. Inspect the conversation
-and attach the actual URL. If the operator verifies that nothing was sent and
-no conversation was created, close the unsent draft and reset only that batch:
-
-```powershell
 python src/scripts/review_orchestrator.py --run $run --lot $lot --retry-unsent BATCH_NAME
 ```
 
-This command accepts only an UNCERTAIN batch without a registered URL. It never
-submits or ingests. Do not remove the queue to force a retry. The default
-invocation imports local downloads and invokes validation then collect only if
-all published batches have a checked CSV. `--no-ingest` disables collection
-into history. `--status --json` exposes the full queue; ordinary output is brief.
-Collect remains idempotent and reports rejected proposals separately.
+Use the second command only after verifying that no message was sent and no
+conversation was created, and after closing any unsent draft. It accepts
+only an UNCERTAIN batch without a registered URL. Never delete the database
+to force a retry.
 
-## Optional browser adapter
+## Optional authorized browser adapter
 
-The experimental adapter uses only visible browser controls, not private
-endpoints, cookies, or service-limit workarounds. **Use automated submission
-or download only if explicitly permitted by the service and your data
-processing authorization.** ChatGPT consumer terms restrict programmatic
-extraction of output; the ordinary manual download + local import mode does
-not need browser automation. The browser flags are not permission to bypass
-terms or quotas. Do not submit personnel documents without authorization.
+The experimental adapter uses visible browser controls, not private endpoints,
+cookies or service-limit workarounds. **Use automated submission or download
+only when expressly permitted by the service and your data-processing
+authorization.** ChatGPT consumer terms restrict programmatic extraction of
+output; normal manual download and local import do not require browser
+automation. Authorization flags do not bypass terms or quotas. Do not submit
+personnel documents without authorization.
 
-The browser adapter attaches to an existing, operator-approved Chrome session.
-It does not launch a separate Chromium or change the browser's usual download
-preferences. On Chrome 144+, enable remote debugging in
+The adapter attaches to an existing, operator-approved Chrome session via
+local CDP. It does not launch separate Chromium, change download preferences,
+or navigate or close personal tabs. Chrome 144+: enable remote debugging in
 `chrome://inspect/#remote-debugging` and approve Chrome's connection dialog.
-The default endpoint is discovered from Chrome's `DevToolsActivePort` file.
-Only local endpoints are accepted. Never expose the debugging port to a network.
-Existing personal tabs are not navigated or closed by the coordinator. It only
-creates its own tabs. If a challenge or manual download is needed, those tabs
-remain open; close them yourself when done before restarting a new run.
+Default discovery uses the local DevToolsActivePort file. Alternatively supply
+`--cdp-endpoint http://127.0.0.1:PORT` or
+`--chrome-user-data-dir`. Never expose the debugging port to a network.
 
-Set up an existing project for the chosen lot and supply its URL. The browser
-adapter and live selectors have not been verified against production.
+Before enabling a full run, verify the live selectors and confirm in a
+controlled, permitted pilot that a generation survives navigation away from
+the conversation. The sender now reuses its own tab immediately after
+confirmation by default.
 
 ```powershell
+$project = "https://chatgpt.com/g/PROJECT_ID/project"
 python -m pip install --upgrade "playwright>=1.60"
-python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --browser-check
-python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url "https://chatgpt.com/g/PROJECT_ID/project" --authorized-browser --tabs 1 --limit 1 --no-ingest
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url $project --authorized-browser --browser-check
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url $project --authorized-browser --max-inflight 1 --limit 1 --no-ingest
 ```
 
-The check command never uploads a batch or ingests. If auto-discovery fails,
-provide `--cdp-endpoint http://127.0.0.1:PORT` using Chrome's actual debugging
-port, or `--chrome-user-data-dir` pointing to the existing profile's user-data
-directory. Login or CAPTCHA challenges must be handled manually; the coordinator
-stops new work when a visible challenge is detected. No challenge-solving or
-stealth mechanisms are used. After resolving a challenge, inspect any uncertain
-batch and use `--attach` if an actual conversation was created.
+Only where the provider explicitly authorizes automated downloading, add
+`--authorized-download`. Otherwise use manual download and local import.
 
-Only where the provider explicitly authorizes automated download, add
-`--authorized-download`. Otherwise download the file using the normal UI,
-then run the local import command. Start with one tab to verify the UI and
-generation behavior. The default is three tabs; maximum ten. Do not enable
-`--reuse-tabs` unless a controlled pilot has confirmed that the service
-preserves running generations after navigation and such usage is permitted.
-`--max-inflight` bounds outstanding submissions separately from tab count.
-The default is the number of tabs. For a pilot, `--limit 1` caps new dispatch
-attempts across all workers, keeps existing revisions eligible for checking,
-and disables ingestion for that execution. A bounded pilot on an incomplete
-lot can return exit code 1 (partial). A service-limit alert suspends new sends;
-resume manually after the service restores availability. No automatic retries
-of uncertain requests. Initial check delay defaults to 180 seconds, subsequent
-interval to 60 seconds, and maximum review wait to 1800 seconds.
+## Independent roles and controls
 
-The UI is subject to change; selector failures are recorded as uncertain rather
-than triggering duplicate sends. Run the deterministic queue tests offline:
+- Dispatcher: one dedicated reusable tab by default. Claims PENDING batches
+  without registered URLs, uploads ZIP and prompt, confirms the message and
+  persists the chat URL. No wait for the review to finish. Once the sending
+  phase ends, its tab joins the watcher pool.
+- Watcher: one independent tab by default. Checks all due registered chats
+  without a collected CSV, including uncertain prior checks/downloads or
+  sends with a known URL. Never resubmits a prompt. In manual-download mode,
+  READY awaits the operator instead of repeatedly polling the same link.
+- Download manager: two independent consumers by default, using isolated
+  temporary tabs and exact-name local file publication. Does not occupy a
+  sender or watcher tab while waiting for the local transfer.
+
+`--dispatch-workers 1 --watch-workers 1 --download-workers 2` are the defaults.
+Workers are positive integers; the sender and watcher tab total is at most
+ten, with up to ten additional download tabs. Monitor-only runs open only
+watcher tabs. `--max-inflight 0` means no local generation cap, not permission
+to exceed provider limits. A positive cap limits outstanding generation
+slots; ready/queued/active transfers do not consume them. Unknown sends
+count conservatively against a finite cap. `--limit N` limits new send
+attempts across all dispatchers and disables ingestion; zero monitors only.
+The old shared-tab and optional tab-reuse switches are removed.
+
+```powershell
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url $project --authorized-browser --authorized-download --dispatch-workers 1 --watch-workers 1 --download-workers 2 --max-inflight 0
+python src/scripts/review_orchestrator.py --run $run --lot $lot --project-url $project --authorized-browser --authorized-download --limit 0 --no-ingest
+```
+
+The second command monitors all known unfinished chats, not just recent
+failures. The retained operator shorthand `--retry-downloads` is equivalent
+to monitor-only with authorized downloads and no ingestion.
+
+## Retry and safety behavior
+
+The first check is scheduled after 180 seconds by default. Regular checks
+are 60 seconds apart. Transient errors, failed downloads, missing controls
+and reviews older than `--max-wait` (default 1800 seconds) receive persisted
+exponential backoff from the normal interval, capped at five minutes (or
+the interval itself if greater). The age threshold no longer abandons the
+chat. Watchers remain alive for scheduled retries until collection, manual
+blocking conflicts, operator stop or a service pause. Restarting recovers
+interrupted sends/checks/transfers without losing known URLs. New sends are
+never used as a retry for an existing conversation.
+
+A CAPTCHA, login verification or service-limit alert pauses all workers.
+Complete the challenge manually and restart only when the service permits.
+No challenge solving, stealth, or automatic limit recovery is implemented.
+Tabs containing a challenge or unfinished generation may remain open.
+
+Before each new download attempt, recheck the registered conversation and
+the expected filename. The unique visible CSV link or preview may be opened
+once per attempt. Select only a visible, enabled, unique download control
+inside the matching named viewer. If a click starts a direct download, no
+second click is needed. A newly opened chat has up to 12 seconds to hydrate;
+a viewer has up to 10 seconds for a unique enabled action. An ambiguous
+control never authorizes a click. A later retry is a fresh check, not an
+immediate repeated click. Foreground UI interactions remain serialized;
+generation, polling, and local file waits are concurrent.
+
+Local transfers use exact filenames; numbered duplicates are ignored.
+A partial .crdownload or an existing exact-name file prevents another
+download click. Two unchanged observations two seconds apart are required
+before publication; the wait is at most 60 seconds. Local CSV conflicts
+are preserved and marked for manual attention rather than overwritten or
+automatically deleted. Move an invalid file out of the expected location
+after inspection; the registered conversation becomes eligible again.
+An interrupted download that finishes locally can be reconciled without
+another click.
+
+Run the deterministic regression suite offline:
 
 ```powershell
 python -m pytest tests/test_review_automation.py
 ```
 
-Use `--limit 0 --no-ingest` with the authorized browser mode to monitor existing
-RUNNING conversations only, without starting a new batch. Visible links matching
-the expected CSV filename transition to READY in manual-download mode. Absence
-of a stop button alone does not establish that generation has completed.
-
-When expressly authorized, `--authorized-download --limit 0 --no-ingest`
-rechecks existing READY conversations without sending new prompts. It uses
-the exact CSV link or preview control to open the file. In the viewer it
-selects only a visible, enabled, unique Scarica / Download (or Scarica file /
-Download file) button inside the tab panel named exactly like that CSV.
-Newly opened chats get up to 12 seconds to render a unique CSV control before
-the normal polling interval applies. A changed conversation stops the check.
-An already open matching panel is reused. The adapter allows 10 seconds for
-its download action to become unique and enabled. If unavailable, the batch
-stays READY for manual download. These checks never repeat a click.
-
-If opening the link starts a direct download, no additional click is needed.
-The adapter checks for the panel or a local file for up to 10 seconds, then
-releases the foreground lock and waits up to 60 seconds for the exact name
-in Chrome's download directory (configure with `--downloads`, default
-`~/Downloads`). A missing panel never triggers a second click on the link.
-Two unchanged observations two seconds apart and no matching `.crdownload`
-are required. Numbered copies are ignored. Timeout logs distinguish an absent
-file from a partial or unstable file. No automatic retry of ambiguous clicks.
-
-With `--authorized-download`, watchers enqueue recognized CSVs and immediately
-return to scheduling. Two independent consumers use up to two temporary tabs
-in the same Chrome session in addition to `--tabs`. They reopen only registered
-conversations, verify the expected CSV again, and keep the tab alive through
-publication. Existing local downloads need no extra tab. A service challenge
-pauses work and leaves the affected tab available for manual verification.
-
-`DOWNLOAD_QUEUED` and `DOWNLOADING` count against `--max-inflight` for new
-submissions. Checks of existing conversations can still proceed. The coordinator
-drains both consumers before collection. After interruption, queued jobs return
-to `READY`, active transfers become `UNCERTAIN` with `download:interrupted`,
-and local reconciliation can recover finished files without another click.
-Inspect any remaining uncertain transfer before using `--retry-downloads`.
-
-Concurrent workers serialize foreground interactions. Generation and local
-file waits remain concurrent. Keep Chrome accessible during interactions.
-On Windows, publication uses a same-directory rename that refuses to replace
-an existing CSV. Other systems use a hard link.
-
-For an explicit operator recovery, `--retry-downloads` requires authorized
-browser and download flags and implies `--limit 0 --no-ingest`. It selects only
-existing READY chats, uncertain checks/downloads with a registered URL, and
-interrupted recovery checks. Previously generic `check:*` errors are eligible
-but still require the matching CSV to be visible before any download action.
-It preserves URLs and submission timestamps and never submits new prompts.
-Inspect any ambiguous earlier attempt before opting into recovery.
-Local CSV conflicts are not retried.
+The production browser adapter and navigation behavior require a permitted
+local pilot; passing mocked tests does not establish service authorization.
