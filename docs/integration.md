@@ -147,3 +147,78 @@ python src/scripts/integration.py ingest --review "runs/Blocco 2-input/reviews" 
 ```
 
 The manifest is operator-controlled; only exact page_ref/revision pairs assigned to the selected lot are accepted. Keep a trusted copy of the manifest; this is a scope check, not a cryptographic signature or a sandbox for an untrusted process. Without --review, the existing explicit CSV/artifacts mode is retained for operator use. Strict mode is atomic per lot, not across the whole workspace. Reports default to reviews/ingest-reports/validate or ingest, with per-lot subdirectories identified by the report. Correct rejected rows in the original lot CSV and rerun; already accepted rows are ignored. When a parsed manifest exists, validation and review use its published integration context and refuse stale parsed generations. Legacy lots without parsed retain their old catalogue. Existing target IDs are unchanged.
+
+
+## Review distribuita (ZIP per chat)
+
+Usare la CLI dedicata dalla radice del repository:
+
+```powershell
+$run = "runs/Blocco 2-input"
+$reviewRoot = Join-Path $run "reviews/distributed"
+
+# Creare una review semantica nuova e suddividerla per lotto e carico.
+python src/scripts/review.py generate --run $run --lot LATINA --max-pages 30 --budget 30
+
+# In alternativa: suddividere una review gia esportata, senza riesportare PDF.
+# Sostituire il percorso con quello che contiene manifest.json.
+python src/scripts/review.py split --run $run --review "$run/reviews" --max-pages 30 --budget 30
+
+# ZIP da distribuire (uno per chat).
+Get-ChildItem "$reviewRoot/batches" -Recurse -Filter "*.zip"
+
+# Copiare nella cartella comune i CSV restituiti, senza rinominarli.
+New-Item -ItemType Directory -Force "$reviewRoot/submissions" | Out-Null
+
+python src/scripts/review.py status --run $run
+python src/scripts/review.py collect --run $run --validate-only
+python src/scripts/review.py collect --run $run
+
+# Aggiornare la semantica per ogni lotto interessato.
+$lot = "$run/LATINA/artifacts"
+python src/scripts/merge_integrations.py --artifacts $lot
+python src/scripts/filter_effective.py --artifacts $lot
+
+# Solo quando si e pronti a una nuova tornata sulle lacune residue:
+python src/scripts/review.py retry --run $run --lot LATINA
+```
+
+Generate e retry creano una nuova review con contesto aggiornato; usare split
+per riprendere la stessa review senza duplicare le assegnazioni gia create.
+Non lanciare una nuova tornata sullo stesso lotto mentre le chat precedenti
+stanno ancora lavorando. Retry rilegge le lacune attraverso lo snapshot
+corrente: non forza la chiusura di pagine generiche ancora aperte. Le pagine
+non esportabili restano nel manifest della review e sono segnalate dalla CLI.
+
+Il limite max-pages e un massimo rigido di pagine per batch; budget e una
+stima del carico basata sullo stato e sul numero di target aperti, non una
+stima di token. Le pagine sono ordinate per documento e numero originale;
+un documento lungo puo essere diviso. Non vengono mischiati lotti diversi.
+Omettere --lot per tutti i lotti. --limit limita le pagine esportate nella
+nuova review. Per uno ZIP gia esportato, non serve rigenerare OCR o parser.
+
+Ogni ZIP contiene manifest, batch.json, istruzioni, PDF, contesti e un CSV
+vuoto con nome univoco. Chiedere alla chat di restituire quel CSV con lo
+stesso nome esatto, anche se vuoto. Non accettare manifest riscritti dalle
+chat: collect usa esclusivamente il manifest locale controllato dall'operatore.
+I nomi sconosciuti sono segnalati; --inbox permette di indicare una cartella
+alternativa contenente solo i CSV da importare.
+
+Collect invoca il normale submit_workspace, con autorizzazione della coppia
+page_ref/revision e contratto ancorato quando richiesto. Le proposte valide
+sono persistite atomicamente per submission nello storico ufficiale
+integration/history.json del lotto; i CSV delle chat non sono lo storico.
+Le proposte rifiutate non bloccano le altre. Il report per ogni tentativo
+contiene accepted.csv, rejected.csv, skipped.csv e report.json; i byte del
+CSV e i report sono conservati in batches/<batch-id>/attempts/.
+Le ricevute per digest e modalita evitano di reimportare lo stesso CSV;
+un CSV corretto con lo stesso nome e contenuto diverso viene rivalutato.
+Un errore strutturale puo essere ritentato. Non sovrascrivere i manifest
+locali. I duplicati sono comunque riconosciuti dal servizio di ingestione.
+
+Status distingue PENDING, VALIDATED, INGESTED, PARTIAL ed ERROR. INGESTED
+significa che la submission e stata elaborata senza rifiuti, non che tutte
+le pagine sono semanticamente complete. Non e un monitoraggio delle chat.
+I report distinguono il numero di proposte persistite e rifiutate.
+Usare --json per il risultato strutturato. Il registro e locale, fuori
+dagli artifacts; non pubblicare ZIP, CSV, contesti o report su GitHub.
