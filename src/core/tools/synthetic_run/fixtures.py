@@ -10,7 +10,7 @@ from core.drive.io_json import write_json
 from core.paths import build_pipeline_paths
 
 
-def prepare_demo(repository: Path, name: str) -> Path:
+def prepare_synthetic_run(repository: Path, name: str) -> Path:
     root = build_pipeline_paths(
         repository_root=repository, output_dir_stem=Path("output") / name
     ).pipeline_root

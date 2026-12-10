@@ -8,11 +8,11 @@ from PIL import Image, ImageDraw, ImageFont
 import pypdfium2 as pdfium
 
 from core.config import PipelineConfig
-from core.tools.portfolio_demo.verification import verify_demo
+from core.tools.synthetic_run.verification import verify_synthetic_run
 
 
 def create_visuals(config: PipelineConfig) -> None:
-    verify_demo(config)
+    verify_synthetic_run(config)
     p = config.paths
     out = p.pipeline_root / "visuals"
     out.mkdir(exist_ok=True)

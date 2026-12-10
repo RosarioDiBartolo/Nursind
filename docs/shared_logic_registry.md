@@ -103,8 +103,8 @@ the production pipeline runner; it adds no alternative processing pipeline.
 
 | Module | Responsibility |
 |---|---|
-| `core.tools.portfolio_demo.fixtures` | Generate synthetic PDF and isolated local index/configuration |
-| `core.tools.portfolio_demo.verification` | Compare real artifacts against fixed independent expectations and record hashes |
+| `core.tools.synthetic_run.fixtures` | Generate synthetic PDF and isolated local index/configuration |
+| `core.tools.synthetic_run.verification` | Compare real artifacts against fixed independent expectations and record hashes |
 | `core.tools.portfolio_demo.visuals` | Render evidence cards from verified artifacts and the generated PDF |
 
 ## OCR recovery and checkpoint publication

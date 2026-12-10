@@ -123,18 +123,18 @@ def test_self_contained_demo_writes_verified_results_in_config_directory(tmp_pat
     from concurrent.futures import ThreadPoolExecutor
     from core.documents import task_runtime
     from core.pipeline.runner import run_pipeline_steps
-    from core.tools.portfolio_demo.fixtures import prepare_demo
-    from core.tools.portfolio_demo.verification import verify_demo
+    from core.tools.synthetic_run.fixtures import prepare_synthetic_run
+    from core.tools.synthetic_run.verification import verify_synthetic_run
 
     # Exercise real extraction/parsing/counting; process startup is covered separately.
     monkeypatch.setattr(task_runtime, "ProcessPoolExecutor", ThreadPoolExecutor)
-    config_path = prepare_demo(tmp_path, "portfolio-demo-config-layout")
+    config_path = prepare_synthetic_run(tmp_path, "portfolio-demo-config-layout")
     payload = json.loads(config_path.read_text(encoding="utf-8"))
     payload["pipeline"]["name"] = "Display label changed"
     config_path.write_text(json.dumps(payload), encoding="utf-8")
     config = load_pipeline_config(config_path)
     assert config.paths.pipeline_root == config_path.parent
     run_pipeline_steps(config, start="extract_documents")
-    assert verify_demo(config)["passed"]
+    assert verify_synthetic_run(config)["passed"]
     assert config.paths.summary_csv.exists()
     assert not (config_path.parent / "Display label changed").exists()

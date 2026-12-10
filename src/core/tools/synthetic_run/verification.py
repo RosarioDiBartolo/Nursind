@@ -21,7 +21,7 @@ EXPECTED_SHIFTS = [
 ]
 
 
-def verify_demo(config: PipelineConfig) -> dict:
+def verify_synthetic_run(config: PipelineConfig) -> dict:
     p = config.paths
     checks = []
 
@@ -47,7 +47,7 @@ def verify_demo(config: PipelineConfig) -> dict:
         .all()
         .all(),
     )
-    check("Expected monthly parser", set(events.parser_id) == {"workflow_monthly"})
+    check("Expected structural column parser", set(events.parser_id) == {"column_punches"})
     pages = pd.read_csv(p.pages_csv)
     check(
         "One dated events page",

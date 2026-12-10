@@ -1,1 +1,1 @@
-"""Offline synthetic demonstration; production transformations are reused."""
+"""Optional portfolio visualization; synthetic fixture and verification are shared separately."""
