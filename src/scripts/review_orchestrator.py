@@ -45,6 +45,8 @@ def main(argv=None):
     cli.add_argument("--queue-only", action="store_true")
     cli.add_argument("--status", action="store_true")
     cli.add_argument("--attach", nargs=2, metavar=("BATCH", "CHAT_URL"))
+    cli.add_argument("--retry-unsent", metavar="BATCH",
+                     help="Operator confirms no turn was sent; reset one uncertain batch only")
     cli.add_argument("--no-ingest", action="store_true")
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
@@ -55,6 +57,9 @@ def main(argv=None):
         cli.error("--max-inflight deve essere positivo")
     if args.limit is not None and args.limit < 1:
         cli.error("--limit deve essere positivo")
+    if args.retry_unsent and (args.authorized_browser or args.browser_check or args.status
+                              or args.queue_only or args.attach):
+        cli.error("--retry-unsent va eseguito separatamente dopo verifica manuale")
     if args.browser_check and (not args.authorized_browser or args.status
                                or args.queue_only or args.attach):
         cli.error("--browser-check richiede --authorized-browser e nessun altro modo operativo")
@@ -69,6 +74,12 @@ def main(argv=None):
                 queue.sync(args.run, lot)
                 queue.recover()
                 reconcile(queue, args.downloads)
+                if args.retry_unsent:
+                    queue.retry_unsent(args.retry_unsent)
+                    progress.finish(details=f"batch={args.retry_unsent} | ripristinato PENDING")
+                    print_result({"batch": args.retry_unsent, "state": "PENDING"},
+                                 f"{args.retry_unsent} | PENDING", full_json=args.json)
+                    return 0
                 if args.attach:
                     name, url = args.attach
                     if not browser.chat_url(url):

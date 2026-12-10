@@ -104,6 +104,38 @@ async def find_composer(page, timeout_ms=60000):
         await asyncio.sleep(min(1, remaining))
 
 
+SEND_SELECTORS = (
+    'button[type="submit"][aria-label="Invia"]',
+    'button[type="submit"][aria-label="Send"]',
+    'button[type="submit"][aria-label="Send message"]',
+    'button[data-testid="send-button"]',
+)
+
+
+async def wait_send_button(page, timeout_ms=120000):
+    """Wait for a unique visible and enabled normal submit control."""
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    counts = {}
+    while True:
+        await check_service(page)
+        for selector in SEND_SELECTORS:
+            visible = [item for item in await page.locator(selector).all()
+                       if await item.is_visible()]
+            counts[selector] = len(visible)
+            if len(visible) > 1:
+                break
+            if len(visible) == 1:
+                if await visible[0].is_enabled():
+                    logger.info("Chrome CDP | pulsante invio attivo | selettore=%s", selector)
+                    return visible[0]
+                break
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            logger.warning("Chrome CDP | invio non disponibile | pulsanti visibili=%s", counts)
+            raise ServicePaused("Pulsante di invio non disponibile, disabilitato o ambiguo")
+        await asyncio.sleep(min(1, remaining))
+
+
 async def dispatch(page, project, row, timeout_ms=120000):
     try:
         return await _dispatch(page, project, row, timeout_ms)
@@ -118,19 +150,24 @@ async def _dispatch(page, project, row, timeout_ms):
     await page.goto(project, wait_until="domcontentloaded")
     composer = await find_composer(page, timeout_ms=timeout_ms)
     upload = page.locator('input[type="file"]').first
+    logger.info("Review dispatch | %s | caricamento ZIP", row["name"])
     await upload.set_input_files(row["zip_path"], timeout=timeout_ms)
     await composer.fill(PROMPT)
+    logger.info("Review dispatch | %s | prompt inserito; verifica allegato", row["name"])
     await page.get_by_text(Path(row["zip_path"]).name, exact=True).first.wait_for(
         state="visible", timeout=timeout_ms)
-    send = page.get_by_test_id("send-button")
+    logger.info("Review dispatch | %s | allegato visibile; attesa pulsante attivo", row["name"])
+    send = await wait_send_button(page, timeout_ms)
     await check_service(page)
-    # Playwright waits for the button to be enabled after the upload.
+    # Normal Playwright click also checks actionability. Never force a click.
     await send.click(timeout=timeout_ms)
+    logger.info("Review dispatch | %s | click invio; attesa URL chat", row["name"])
     try:
         await page.wait_for_url(lambda url: chat_url(str(url)), timeout=timeout_ms)
     except Exception:
         await check_service(page)
         raise
+    logger.info("Review dispatch | %s | URL chat rilevato; verifica messaggio", row["name"])
     user = page.locator('[data-message-author-role="user"]').last
     await user.wait_for(state="visible", timeout=timeout_ms)
     if PROMPT.splitlines()[0] not in await user.inner_text():

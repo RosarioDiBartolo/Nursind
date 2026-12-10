@@ -245,3 +245,49 @@ def test_composer_refuses_ambiguous_fields(monkeypatch):
     monkeypatch.setattr(browser, "check_service", no_challenge)
     with pytest.raises(browser.ServicePaused):
         asyncio.run(browser.find_composer(Page(), timeout_ms=0))
+
+
+def test_retry_unsent_requires_uncertain_without_url(journal):
+    row = journal.claim()[1]
+    journal.recover()
+    journal.retry_unsent(row["name"])
+    assert journal.rows()[0]["state"] == "PENDING"
+    assert journal.rows()[0]["attempts"] == 1
+    with pytest.raises(ValueError):
+        journal.retry_unsent(row["name"])
+    journal.claim()
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 60)
+    journal.mark(row["batch_id"], "UNCERTAIN")
+    with pytest.raises(ValueError):
+        journal.retry_unsent(row["name"])
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_send_requires_enabled_button(monkeypatch, enabled):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    class Button:
+        async def is_visible(self):
+            return True
+
+        async def is_enabled(self):
+            return enabled
+
+    button = Button()
+
+    class Page:
+        def locator(self, selector):
+            async def all_matches():
+                return [button] if selector == 'button[type="submit"][aria-label="Invia"]' else []
+            return SimpleNamespace(all=all_matches)
+
+    async def no_challenge(page):
+        pass
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    if enabled:
+        assert asyncio.run(browser.wait_send_button(Page(), 0)) is button
+    else:
+        with pytest.raises(browser.ServicePaused):
+            asyncio.run(browser.wait_send_button(Page(), 0))

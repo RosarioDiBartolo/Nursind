@@ -30,7 +30,15 @@ python src/scripts/review_orchestrator.py --run $run --lot $lot --attach batch_B
 ```
 
 Uncertain dispatches are never automatically resent. Inspect the conversation
-and attach the actual URL. Do not remove the queue to force a retry. The default
+and attach the actual URL. If the operator verifies that nothing was sent and
+no conversation was created, close the unsent draft and reset only that batch:
+
+```powershell
+python src/scripts/review_orchestrator.py --run $run --lot $lot --retry-unsent BATCH_NAME
+```
+
+This command accepts only an UNCERTAIN batch without a registered URL. It never
+submits or ingests. Do not remove the queue to force a retry. The default
 invocation imports local downloads and invokes validation then collect only if
 all published batches have a checked CSV. `--no-ingest` disables collection
 into history. `--status --json` exposes the full queue; ordinary output is brief.

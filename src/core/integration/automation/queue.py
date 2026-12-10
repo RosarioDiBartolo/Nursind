@@ -74,6 +74,15 @@ class Queue:
             raise ValueError("Conversazione già associata a questo batch")
         self.submitted(row["batch_id"], url, 0)
 
+    def retry_unsent(self, name):
+        """Operator explicitly verified that no conversation was submitted."""
+        with self.db:
+            changed = self.db.execute("""UPDATE batches SET state='PENDING',
+                next_check_at=NULL,error=NULL WHERE name=? AND state='UNCERTAIN'
+                AND chat_url IS NULL""", (name,)).rowcount
+            if changed != 1:
+                raise ValueError("Retry ammesso solo per batch UNCERTAIN senza URL")
+
     def claim(self, *, dispatch=True, max_inflight=10, now=None):
         now = time.time() if now is None else now
         with self.db:
