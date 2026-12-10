@@ -61,10 +61,11 @@ def test_generate_reads_canonical_and_opens_pdf_once_across_batches(tmp_path, mo
     import json
     from zipfile import ZipFile
     import fitz
-    from core.semantic import publication
+    from core.semantic import publication, source
     from core.integration import distributed
 
     setup_lot(tmp_path, "LOT", page_count=5)
+    source.adopt_existing(tmp_path / "LOT/artifacts")
     counts = dict(canonical=0, revision=0, pdf=0, source=0, page=0, published=0)
 
     def count(module, name, key):
@@ -75,7 +76,7 @@ def test_generate_reads_canonical_and_opens_pdf_once_across_batches(tmp_path, mo
         monkeypatch.setattr(module, name, counted)
 
     count(publication, "_read_document", "canonical")
-    count(publication, "input_revision", "revision")
+    count(source, "current_parsed", "revision")
     count(review, "open_pdf", "pdf")
     count(review, "source_pdf", "source")
     count(review, "write_page", "page")

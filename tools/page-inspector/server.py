@@ -23,8 +23,8 @@ from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
 from core.semantic.inspection import available_generations, page_projection
-from core.semantic.publication import generation, read_page
-from core.semantic.source import parser_manifest, pending_path
+from core.semantic.publication import generation, read_page, manifest
+from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.pipeline.fingerprints import file_digest
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
@@ -114,17 +114,26 @@ class Catalog:
     def revision(self, lot):
         base = self.lots[lot]
         def pending():
-            return (pending_path(base).exists() or (base / ".publication/pending.json").exists()
-                    or (base / "events/.publication/pending.json").exists())
+            return pending_path(base).exists() or (base / ".publication/pending.json").exists()
         if pending():
             raise PublicationChanged()
-        paths = ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
-                 "effective/run_manifest.json", "integration/history.json",
-                 # Only used by the one-time migration path and old unparsed lots.
-                 "events/pages.csv", "events/events.csv", "events/page_evidence.jsonl",
-                 "events/" + MANIFEST_NAME)
-        version = tuple(file_version(base / path) for path in paths)
-        if pending():
+        pointer = base / "parsed/run_manifest.json"
+        before = file_version(pointer)
+        paths = [base / path for path in ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
+                 "effective/run_manifest.json", "integration/history.json")]
+        receipt = source_receipt(base, manifest(base, "parsed")) if before is not None else None
+        sealed = receipt is not None and receipt.is_file()
+        if sealed:
+            paths.append(receipt)
+        else:
+            if (base / "events/.publication/pending.json").exists():
+                raise PublicationChanged()
+            paths.extend(base / path for path in ("events/pages.csv", "events/events.csv",
+                         "events/page_evidence.jsonl", "events/" + MANIFEST_NAME))
+        version = tuple(file_version(path) for path in paths)
+        if pending() or file_version(pointer) != before or (not sealed and
+                ((base / "events/.publication/pending.json").exists() or
+                 (receipt is not None and receipt.is_file()))):
             raise PublicationChanged()
         return version
 

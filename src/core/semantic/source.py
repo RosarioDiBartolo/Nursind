@@ -31,14 +31,14 @@ def parser_work(root):
     return root / 'parsed/.parser-work'
 
 
-def _receipt(root, info):
+def source_receipt(root, info):
     # generation() validates the identifier before it becomes part of a path.
     generation(root, 'parsed', info)
     return root / 'parsed/sources' / (info['generation'] + '.json')
 
 
 def _source_record(root, info):
-    path = _receipt(root, info)
+    path = source_receipt(root, info)
     if not path.is_file():
         return None
     record = load_json(str(path))
@@ -65,7 +65,7 @@ def seal_source(root, info, directory):
         raise StaleParsed('Parser publication changed or is incomplete; cannot seal Parsed Documents')
     if raw is not None:
         json.loads(raw.encode('utf-8'))
-    path = _receipt(root, info)
+    path = source_receipt(root, info)
     record = dict(generation=info['generation'], file_digests=digests, manifest_text=raw)
     if path.is_file():
         if load_json(str(path)) != record:
@@ -117,5 +117,5 @@ def adopt_existing(root):
                 progress.phase('Adopt Parsed Documents | verifica e registrazione sorgente')
                 with run_lease(root / 'events/.event-writer.lock'):
                     seal_source(root, info, root / 'events')
-            progress.finish(details=f"documenti={len(info['document_hashes'])} | generazione invariata={info['generation']} | output={_receipt(root, info)}")
+            progress.finish(details=f"documenti={len(info['document_hashes'])} | generazione invariata={info['generation']} | output={source_receipt(root, info)}")
             return info

@@ -176,9 +176,15 @@ def test_native_parse_documents_preserves_logical_parent(tmp_path):
     assert len({e['parent_id'] for e in events})==1
     assert all(e['anchor']['method']=='tokens' for e in events)
     assert page['geometry']['layout_revision']==fingerprint(layout)
-    assert (generation(root,'parsed')/'events.csv').read_bytes()==(root/'events/events.csv').read_bytes()
+    from core.pipeline.fingerprints import file_digest
+    from core.semantic.source import current_parsed
+    info = current_parsed(root)
+    source = json.loads((root/'parsed/sources'/f"{info['generation']}.json").read_text())
+    projected = generation(root,'parsed')/'events.csv'
+    assert file_digest(projected) == source['file_digests']['events.csv']
     merge_integrations(root)
-    assert (generation(root,'effective')/'events.csv').read_bytes()==(root/'events/events.csv').read_bytes()
+    assert (generation(root,'effective')/'events.csv').read_bytes() == projected.read_bytes()
+    assert not (root/'events').exists()
 
 
 def test_semantic_integration_uses_published_context(tmp_path, monkeypatch):

@@ -217,7 +217,7 @@ def test_catalog_uses_adopted_semantic_projections_without_events(tmp_path):
     shutil.rmtree(base / "events")
     after = catalog.page("lot", "card.json", 1)
     assert after == before
-    assert catalog.parser_version("lot")["run"] == before["parser_provenance"]["run"] or after["parser_provenance"]["run"]["run_id"] == catalog.parser_version("lot")["run"]["run_id"]
+    assert after["parser_provenance"]["run"]["run_id"] == catalog.parser_version("lot")["run"]["run_id"]
     assert not (base / "events").exists()
     pending_path(base).write_text('{"phase":"ready"}')
     with pytest.raises(server.PublicationChanged):

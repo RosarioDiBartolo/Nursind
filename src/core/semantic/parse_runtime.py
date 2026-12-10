@@ -11,7 +11,7 @@ from core.drive.io_json import load_json, write_json
 from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 from core.semantic.parsing import publish_from_directory
-from core.semantic.publication import generation, read_documents
+from core.semantic.publication import generation, read_documents, manifest
 from core.semantic.source import (
     current_parsed, parser_lock, parser_manifest, parser_work, pending_path,
     seal_source, verify_parsed,
@@ -104,13 +104,11 @@ def recover_publication(root):
                 result = _finish(root, parser_work(root), progress)
             else:
                 # Explicit recovery for pre-adoption migrations only.
-                try:
-                    info = current_parsed(root)
-                except (FileNotFoundError, ValueError):
-                    info = None
+                info = manifest(root, 'parsed') if (root / 'parsed/run_manifest.json').is_file() else None
                 if info and (root / 'parsed/sources' / (info['generation'] + '.json')).is_file():
-                    verify_parsed(root, info)
-                    result = info
+                    # A corrupt sealed source must fail, never silently publish an old V1 generation.
+                    result = current_parsed(root)
+                    verify_parsed(root, result)
                 else:
                     progress.phase('Recover Parsed Documents | pubblicazione precedente')
                     result = publish_from_directory(root, root / 'events')
