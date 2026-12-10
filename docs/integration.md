@@ -138,3 +138,12 @@ La selezione con `--lot` accede direttamente agli artefatti del lotto; senza `--
 la ricerca avviene una sola volta e non entra nelle cartelle artifacts o reviews.
 Gli errori di esportazione riportano fase, tipo e messaggio dell'eccezione nel log
  e nel manifest. Il recupero dei PDF Drive è indicato separatamente.
+
+## Workspace-wide validation and ingest
+
+```powershell
+python src/scripts/integration.py validate --review "runs/Blocco 2-input/reviews"
+python src/scripts/integration.py ingest --review "runs/Blocco 2-input/reviews" --lot LATINA
+```
+
+The manifest is operator-controlled; only exact page_ref/revision pairs assigned to the selected lot are accepted. Keep a trusted copy of the manifest; this is a scope check, not a cryptographic signature or a sandbox for an untrusted process. Without --review, the existing explicit CSV/artifacts mode is retained for operator use. Strict mode is atomic per lot, not across the whole workspace. Reports default to reviews/ingest-reports/validate or ingest, with per-lot subdirectories identified by the report. Correct rejected rows in the original lot CSV and rerun; already accepted rows are ignored. When a parsed manifest exists, validation and review use its published integration context and refuse stale parsed generations. Legacy lots without parsed retain their old catalogue. Existing target IDs are unchanged.
