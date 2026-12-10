@@ -23,6 +23,8 @@ from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
 from core.semantic.inspection import available_generations, page_projection
+from core.semantic.publication import generation, read_page
+from core.semantic.source import parser_manifest, pending_path
 from core.pipeline.fingerprints import file_digest
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
@@ -97,7 +99,7 @@ class Catalog:
         if pdf_root:
             for path in Path(pdf_root).resolve().rglob("*.pdf"):
                 self.pdf_names[path.name.casefold()].append(path)
-        # Index canonical documents even before extract_events has run.
+        # Index canonical documents even before Parse Documents has run.
         for path in root.rglob("documents"):
             if not (path / "docs").is_dir():
                 continue
@@ -111,23 +113,44 @@ class Catalog:
 
     def revision(self, lot):
         base = self.lots[lot]
-        if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
+        def pending():
+            return (pending_path(base).exists() or (base / ".publication/pending.json").exists()
+                    or (base / "events/.publication/pending.json").exists())
+        if pending():
             raise PublicationChanged()
-        paths = ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl",
-                 "events/" + MANIFEST_NAME, "documents/docs", "parsed/run_manifest.json",
-                 "effective/run_manifest.json", "integration/history.json")
+        paths = ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
+                 "effective/run_manifest.json", "integration/history.json",
+                 # Only used by the one-time migration path and old unparsed lots.
+                 "events/pages.csv", "events/events.csv", "events/page_evidence.jsonl",
+                 "events/" + MANIFEST_NAME)
         version = tuple(file_version(base / path) for path in paths)
-        if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
+        if pending():
             raise PublicationChanged()
         return version
 
-    def parser_version(self, lot, current=None):
+    def parser_version(self, lot, current=None, version=None):
         current = current or current_parser()
-        base = self.lots[lot] / "events"
-        path = base / MANIFEST_NAME
-        manifest = read_json(path) if path.is_file() else None
-        return {"current": current, "run": manifest,
-                "status": version_status(manifest, current, has_output=(base / "pages.csv").is_file())}
+        base = self.lots[lot]
+        info = self.semantic_generations(lot, version or self.revision(lot))
+        if info["parsed"]:
+            run = parser_manifest(base, info["parsed"])
+            return {"current": current, "run": run,
+                    "status": version_status(run, current, has_output=True)}
+        if info["status"] == "stale":
+            return {"current": current, "run": None, "status": "stale"}
+        path = base / "events" / MANIFEST_NAME
+        run = read_json(path) if path.is_file() else None
+        return {"current": current, "run": run,
+                "status": version_status(run, current, has_output=(base / "events/pages.csv").is_file())}
+
+    def projection_directory(self, lot, version):
+        base = self.lots[lot]
+        info = self.semantic_generations(lot, version)
+        if info["parsed"]:
+            return generation(base, "parsed", info["parsed"])
+        # Before the first semantic publication the diagnostic-only view is
+        # still useful. Never mix a stale semantic generation with these files.
+        return base / "events" if info["status"] == "not_published" else None
 
     def consistent(self, lot, read):
         # A revision identifies all artifacts in a lot, not just one CSV.
@@ -162,7 +185,8 @@ class Catalog:
         base = self.lots[lot]
         docs = {}
         skipped = 0
-        for row in csv_rows(base / "events/pages.csv"):
+        directory = self.projection_directory(lot, version)
+        for row in csv_rows(directory / "pages.csv") if directory is not None else ():
             key = basename(row.get("source_doc_json"))
             if not key:
                 continue
@@ -214,9 +238,10 @@ class Catalog:
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
         started = perf_counter()
+        info = self.semantic_generations(lot, version)
         path = self.lots[lot] / "events/page_evidence.jsonl"
         result = {}
-        if path.is_file():
+        if info["status"] == "not_published" and path.is_file():
             with path.open(encoding="utf-8") as stream:
                 for line in stream:
                     row = json.loads(line)
@@ -229,7 +254,8 @@ class Catalog:
     def events(self, lot, version):
         started = perf_counter()
         result = defaultdict(list)
-        for row in csv_rows(self.lots[lot] / "events/events.csv"):
+        directory = self.projection_directory(lot, version)
+        for row in csv_rows(directory / "events.csv") if directory is not None else ():
             result[(basename(row.get("source_doc_json")), int(row["source_page_no"]))].append(row)
         logger.debug("events_cache_load | lot=%s | pages=%d | events=%d | duration_ms=%.1f",
                      lot_id(lot), len(result), sum(map(len, result.values())),
@@ -248,7 +274,7 @@ class Catalog:
         if number not in doc["pages"]:
             raise ArtifactUnavailable()
         diagnostic = dict(doc["pages"][number])
-        provenance = self.parser_version(lot)
+        provenance = self.parser_version(lot, version=version)
         if diagnostic.get("quality_state") == "NOT_PROCESSED":
             provenance = {**provenance, "status": "not_processed", "run": None}
         elif provenance["run"]:
@@ -261,7 +287,13 @@ class Catalog:
                           parser_run_id=run.get("run_id"))
         page = next((p for p in payload.get("layout", {}).get("pages", [])
                      if int(p["page_no"]) == number), {})
-        trace = self.evidence(lot, version).get(diagnostic.get("page_ref"), {})
+        generations = self.semantic_generations(lot, version)
+        parsed = generations["parsed"]
+        document_id, page_ref = diagnostic.get("source_doc_json"), diagnostic.get("page_ref")
+        if parsed and document_id in parsed["document_hashes"] and page_ref:
+            trace = read_page(self.lots[lot], "parsed", document_id, page_ref, parsed)["diagnostics"]
+        else:
+            trace = self.evidence(lot, version).get(page_ref, {})
         events = self.events(lot, version).get((key, number), [])
         overlays = []
         def add(kind, label, coords, detail, origin):
@@ -360,7 +392,7 @@ class Catalog:
                 dict(id=f"validation:{i}", kind=kind, label=label, bbox=None,
                      detail=detail, origin=origin))
         semantic = page_projection(self.lots[lot], diagnostic.get("source_doc_json"), diagnostic.get("page_ref"),
-                                   page, self.semantic_generations(lot, version))
+                                   page, generations)
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
                     semantic=semantic, rotation_ccw=page.get("rotation_ccw", 0),
                     source_sha256=payload.get("extraction", {}).get("source_sha256"),
@@ -505,13 +537,13 @@ def make_handler(catalog):
                 current = current_parser()
                 result = catalog.consistent(q["lot"], lambda version: {
                     "revision": [version, current["code_fingerprint"], current["calendar_year"]],
-                    "parser_provenance": catalog.parser_version(q["lot"], current)})
+                    "parser_provenance": catalog.parser_version(q["lot"], current, version)})
             elif route == "/api/versions":
                 current = current_parser()
                 result = {}
                 for lot in catalog.lots:
                     try:
-                        result[lot] = catalog.consistent(lot, lambda _: catalog.parser_version(lot, current))
+                        result[lot] = catalog.consistent(lot, lambda version: catalog.parser_version(lot, current, version))
                     except PublicationChanged:
                         result[lot] = {"status": "publishing"}
             elif route == "/api/documents":

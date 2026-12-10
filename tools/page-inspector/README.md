@@ -107,3 +107,7 @@ After pulling the redesign, run `npm install` and `npm run build` in this direct
 ### Remote source PDFs
 
 When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
+
+## Canonical parser source
+
+For adopted V2 lots the server reads pages and events from the current `parsed` generation, diagnostics from its document JSON, and parser provenance from the generation's source receipt. The evidence view is a visualization of that canonical data, not a second parser publication. An interrupted or stale generation is never substituted silently with raw V1 events.

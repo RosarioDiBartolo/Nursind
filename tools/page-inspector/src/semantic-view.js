@@ -6,7 +6,7 @@ export const semanticLayers = {
 };
 export const semanticEnabled=Object.fromEntries(Object.keys(semanticLayers).map(k=>[k,true]));
 export function semanticOverlays(data,mode,origin){
-  if(mode==='legacy')return data?.overlays||[];
+  if(mode==='evidence')return data?.overlays||[];
   const items=data?.semantic?.[mode]?.items||[];
   return [...(data?.overlays||[]).filter(o=>o.kind==='words'),
     ...items.filter(o=>origin==='all'||o.origin===origin||o.origin==='gap')];

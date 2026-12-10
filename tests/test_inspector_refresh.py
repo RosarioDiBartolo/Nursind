@@ -197,3 +197,28 @@ def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
         httpd.shutdown()
         worker.join(timeout=5)
         httpd.server_close()
+
+
+def test_catalog_uses_adopted_semantic_projections_without_events(tmp_path):
+    import shutil
+    from core.semantic.parsing import publish_parsed
+    from core.semantic.source import adopt_existing, pending_path
+    from core.semantic.merge import merge_integrations
+    from test_semantic_pipeline import publish as fixture
+    base = tmp_path / "lot"
+    fixture(base)
+    info = publish_parsed(base)
+    adopt_existing(base)
+    merge_integrations(base)
+    catalog = server.Catalog(tmp_path)
+    before = catalog.page("lot", "card.json", 1)
+    assert before["semantic"]["parsed"]["generation"] == info["generation"]
+    assert before["trace_available"] and before["events"]
+    shutil.rmtree(base / "events")
+    after = catalog.page("lot", "card.json", 1)
+    assert after == before
+    assert catalog.parser_version("lot")["run"] == before["parser_provenance"]["run"] or after["parser_provenance"]["run"]["run_id"] == catalog.parser_version("lot")["run"]["run_id"]
+    assert not (base / "events").exists()
+    pending_path(base).write_text('{"phase":"ready"}')
+    with pytest.raises(server.PublicationChanged):
+        catalog.page("lot", "card.json", 1)
