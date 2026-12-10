@@ -271,7 +271,7 @@ async def _click_download_control(page, row, source, *, preview_delay):
         return False
     await check_service(page)
     logger.info("Review watcher | %s | Scarica file | click 1/2", row["name"])
-    await normal_click(button, row["name"], "download 1/2", timeout=15000)
+    await normal_click(button, row["name"], "download 1/2", timeout=15000, hover=True)
     # A direct download needs no second click. Allow the preview to render
     # and Chrome to create the target file or its matching partial first.
     await asyncio.sleep(preview_delay)
@@ -290,7 +290,7 @@ async def _click_download_control(page, row, source, *, preview_delay):
     if local_download_started(source):
         return True
     logger.info("Review watcher | %s | Scarica file | click 2/2", row["name"])
-    await normal_click(button, row["name"], "download 2/2", timeout=15000)
+    await normal_click(button, row["name"], "download 2/2", timeout=15000, hover=True)
     return True
 
 

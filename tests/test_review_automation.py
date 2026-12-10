@@ -493,9 +493,14 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
         source.write_text("page_ref,revision,target\n")
     row = {"name": "batch_1", "chat_url": "https://chatgpt.com/c/first"}
     clicks = []
+    interactions = []
 
     class Button:
+        async def hover(self, **kwargs):
+            interactions.append("hover")
+
         async def click(self, **kwargs):
+            interactions.append("click")
             clicks.append(True)
             if first_result == "partial":
                 source.with_name(source.name + ".crdownload").touch()
@@ -518,6 +523,7 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
     page = SimpleNamespace(url=row["chat_url"], bring_to_front=bring_to_front)
     assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
     assert len(clicks) == expected_clicks
+    assert interactions == ["hover", "click"] * expected_clicks
 
 
 def test_foreground_interactions_are_serialized():
@@ -559,3 +565,18 @@ def test_click_timeout_diagnostics_do_not_log_raw_dom(caplog):
         asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100))
     assert "elemento sovrapposto" in caplog.text
     assert "private document text" not in caplog.text
+
+
+def test_hover_timeout_prevents_click(caplog):
+    from core.integration.automation.chrome_connection import normal_click
+
+    class Control:
+        async def hover(self, **kwargs):
+            raise TimeoutError("not visible")
+
+        async def click(self, **kwargs):
+            pytest.fail("click after failed hover")
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100, hover=True))
+    assert "fase=hover" in caplog.text

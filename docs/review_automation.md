@@ -134,3 +134,7 @@ filesystem waits remain concurrent. Keep Chrome accessible and avoid switching
 tabs while a managed click is underway. Actionability errors are categorized
 without printing raw DOM or document text. Uncertain downloads still require
 manual inspection before reattaching or collecting; no force-click is used.
+
+Each download click is preceded by a normal mouse hover and a 500 ms pause
+within the foreground lock. Hover and click failures are logged separately;
+no forced clicks are used.

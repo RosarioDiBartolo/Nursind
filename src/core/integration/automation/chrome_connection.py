@@ -24,9 +24,15 @@ async def foreground(page, batch, action):
         yield
 
 
-async def normal_click(control, batch, action, *, timeout):
-    """Preserve normal actionability checks; log only safe diagnostic categories."""
+async def normal_click(control, batch, action, *, timeout, hover=False):
+    """Preserve normal actionability checks; optionally reveal hover-only controls."""
+    stage = "hover" if hover else "click"
     try:
+        if hover:
+            await control.hover(timeout=timeout)
+            logger.info("Chrome CDP | %s | %s | hover completato", batch, action)
+            await asyncio.sleep(0.5)
+            stage = "click"
         await control.click(timeout=timeout)
     except Exception as exc:
         # Playwright call logs may include raw DOM and document text. Never
@@ -44,8 +50,8 @@ async def normal_click(control, batch, action, *, timeout):
         )
         reason = next((label for phrase, label in reasons if phrase in message),
                       "causa non determinata")
-        logger.warning("Chrome CDP | %s | %s | %s | %s", batch, action,
-                       type(exc).__name__, reason)
+        logger.warning("Chrome CDP | %s | %s | fase=%s | %s | %s", batch, action,
+                       stage, type(exc).__name__, reason)
         raise
     logger.info("Chrome CDP | %s | %s | click completato", batch, action)
 
