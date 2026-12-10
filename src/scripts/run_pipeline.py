@@ -47,7 +47,7 @@ def main(argv=None):
 
     try:
         if args.verify_retirement:
-            if args.config or selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages:
+            if args.config or selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages or args.dry_run:
                 raise ValueError('--verify-retirement richiede --run senza selezione di step')
             from core.semantic.retirement import check_retirement
             return run_lots(args, check_retirement, description='Verifica dismissione V1')
@@ -70,6 +70,8 @@ def main(argv=None):
                 raise ValueError('--lot richiede --run')
             logger.warning('Modalità V1 riservata ai coordinatori legacy; usare --run per V2')
             config = prepare(load_pipeline_config(args.config))
+            if (config.paths.pipeline_root / 'parsed/run_manifest.json').exists():
+                raise ValueError('Lotto V2: usare --run e --lot; la modalità V1 non può modificare artefatti migrati')
             with progress_operation('Pipeline V1 | ' + str(args.config)):
                 if not args.dry_run and steps:
                     run_pipeline_steps(config, steps=steps, verbose=args.verbose)

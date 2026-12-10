@@ -139,22 +139,14 @@ Those extensions can reuse the journal and DAG executor without changing parsers
 
 ## Verification
 
-For a selective rerun of the original Blocco 1 lots:
+For migrated lots, use the canonical V2 runner:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\riprendi_blocco.py --blocco "runs/Blocco 1" --plan-only
-.\.venv\Scripts\python.exe src\scripts\riprendi_blocco.py --blocco "runs/Blocco 1" --extract-workers 2
+python src/scripts/run_pipeline.py --run "runs/Blocco 1" --resume --dry-run --json
+python src/scripts/run_pipeline.py --run "runs/Blocco 1" --resume
 ```
 
-This uses the existing local scan scope (it does not discover newly added remote
-files when a valid scan index exists). Only missing, invalid or partial canonical
-documents enter extraction; usable documents are reused even if they predate the
-task journal. Failed recovery retains the prior usable document and is reported.
-Other steps run when their outputs are missing, older than inputs/implementation,
-or changed since the last selective run. Checkpoints and a global report are
-under `Ripresa selettiva/`; per-lot state and previous derived generations are
-under `.pipeline-resume/`. Warnings about unresolved pages remain explicit.
-This command runs the ordinary pipeline, not final cross-lot delivery creation.
+The V2 runner does not use the historical `Ripresa selettiva/` or `.pipeline-resume/` state. The original task journal and document checkpoints remain valid. See [V2 supervision](pipeline_supervision.md) for reuse limits. Do not remove historical reports without review.
 
 Focused tests exercise graph dependency invalidation, cycle detection, independent
 failures, exclusive output locking, atomic publication, partial page recovery,

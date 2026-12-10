@@ -108,27 +108,15 @@ is explicitly marked. “Aggiornato (codice)” compares code and calendar year,
 not current input files or a subsequently edited pipeline configuration.
 
 
-### Run Extract Events across Blocco 2
-
-From the repository root, using the existing block `indice.json`:
+### Run Parse Documents across Blocco 2
 
 ```powershell
-python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --dry-run
-python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only
-python src/scripts/pipeline_supervisore_b2.py --block "runs/Blocco 2-input" --events-only --only CROTONE CALTANISSETTA
+python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --steps parse_documents --resume --dry-run --json
+python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --steps parse_documents --resume
+python src/scripts/parse_documents.py --run "runs/Blocco 2-input" --lot CROTONE CALTANISSETTA --only-incomplete-pages
 ```
 
-Use the actual directory containing `indice.json`. The runner processes one
-lot per subprocess, with the existing page checkpoints. It skips lots with
-matching code, parsing settings and document-content fingerprints. It retries
-missing or incompatible publications and file/parser failures. Stable semantic
-review gaps do not cause repeated work. `--retry-incomplete` revisits them;
-`--force` republishes even current lots but does not bypass valid checkpoints.
-It continues after a failed lot, stops on Ctrl+C, and writes per-lot logs and
-`Supervisione/events-report.json` (or `events-plan.json` for dry runs).
-It never runs scan, OCR, document extraction or midnight filtering. The batch
-invalidates downstream supervisor state without removing existing derived files.
-
+The V2 runner uses canonical publications. Select explicit parsing without `--resume` to republish, reusing compatible page checkpoints. Review gaps remain separate from technical failures. See [V2 supervision](pipeline_supervision.md).
 
 ### Explain incomplete page validation
 

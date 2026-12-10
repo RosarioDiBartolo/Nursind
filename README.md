@@ -140,4 +140,4 @@ for worker settings, checkpoint recovery and compatibility limits.
 
 See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
 migration, Parse Documents, Generate Review, Merge Integrations, effective
-filtering, Inspector and delivery commands. The legacy supervisor and publication remain internal dependencies.
+filtering, Inspector and delivery commands. V2 is the operational path. The historical supervisor entry points are removed; existing V2 generations can be adopted without reparsing, then checked for legacy artifact retirement.

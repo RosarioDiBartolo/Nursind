@@ -38,8 +38,7 @@ python src/scripts/parse_documents.py --run $run --lot $lot --recover-publicatio
 The runner does not silently run external review or guarantee that all gaps
 are closed. Use `--verbose` for debug logging and `--json` for structured output.
 Selected stages execute in canonical order; existing stage-level caches and
-checkpoints remain in use. The legacy `--config` mode is reserved for the
-old supervisor. Do not remove the internal events publication yet.
+checkpoints remain in use. Use `--resume` for conservative V2 reuse and `--verify-retirement --json` after adoption to inspect legacy artifact candidates. The old supervisor entry points have been retired; `--config` is reserved for historical non-migrated configurations and cannot execute on published V2 lots.
 
 Optional legacy tools:
 

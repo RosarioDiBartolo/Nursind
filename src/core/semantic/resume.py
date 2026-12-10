@@ -33,7 +33,7 @@ def decision(config, step):
             current = current_parser()
             if (prior.get('status') == 'complete'
                     and not prior.get('mixed_parser_versions')
-                    and all(prior.get(k) == current[k] for k in ('parser_version', 'engines', 'calendar_year'))
+                    and all(prior.get(k) == current[k] for k in ('parser_version', 'engines', 'calendar_year', 'code_fingerprint'))
                     and prior.get('config') == parser_config(settings.get('max_unmatched_examples_per_file', 5))):
                 files = find_text_extraction_csvs(p.documents_dir)
                 if files:
@@ -41,7 +41,7 @@ def decision(config, step):
                                                  str(p.documents_dir))
                     if prior.get('input_fingerprint') == digest:
                         verify_parsed(p.pipeline_root, info)
-                        return 'reuse', 'sealed parser generation matches document inputs and engine versions'
+                        return 'reuse', 'sealed parser generation matches document inputs, configuration and parser fingerprint'
         elif step in ('merge_integrations', 'filter_events'):
             return 'run', 'canonical stage verifies and reuses matching generations internally'
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
