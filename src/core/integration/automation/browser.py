@@ -406,7 +406,8 @@ async def download_tab(anchor, row, source):
 
 
 @asynccontextmanager
-async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None):
+async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None,
+                       foreground_enabled=False):
     """Connect to Chrome already running, using its current login session."""
     if not project_url(project):
         raise ValueError("Fornire l'URL del progetto ChatGPT esistente")
@@ -416,11 +417,12 @@ async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None):
     except ImportError as exc:
         raise RuntimeError("Installare playwright >=1.60") from exc
     async with async_playwright() as driver:
-        async with connected_tabs(driver, address, slots) as tabs:
+        async with connected_tabs(driver, address, slots,
+                                  foreground_enabled=foreground_enabled) as tabs:
             page = tabs.pages[0]
             await page.goto(project, wait_until="domcontentloaded")
-            await page.bring_to_front()
-            await check_service(page)
-            logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
-            await find_composer(page, timeout_ms=60000)
+            async with foreground(page, "progetto", "verifica iniziale"):
+                await check_service(page)
+                logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
+                await find_composer(page, timeout_ms=60000)
             yield tabs

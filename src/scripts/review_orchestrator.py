@@ -23,6 +23,8 @@ def main(argv=None):
     add_scope(cli, require_lot=True)
     add_json_option(cli)
     cli.add_argument("--verbose", action="store_true")
+    cli.add_argument("--foreground", action="store_true",
+                     help="Explicitly activate tabs and serialize UI interactions; default: no forced focus")
     cli.add_argument("--project-url")
     cli.add_argument("--cdp-endpoint", help="Local Chrome CDP endpoint; default: auto-discovery")
     cli.add_argument("--chrome-user-data-dir", type=Path,
@@ -112,7 +114,8 @@ def main(argv=None):
                         async with browser.browser_pool(args.project_url,
                                 1 if args.browser_check else slots,
                                 endpoint=args.cdp_endpoint,
-                                user_data_dir=args.chrome_user_data_dir) as tabs:
+                                user_data_dir=args.chrome_user_data_dir,
+                                foreground_enabled=args.foreground) as tabs:
                             if args.browser_check:
                                 return False
                             paused = await operate(queue, tabs.pages, project=args.project_url,

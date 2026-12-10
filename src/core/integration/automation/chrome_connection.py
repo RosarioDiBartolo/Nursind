@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import sys
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,9 +16,12 @@ _focus_lock = ContextVar("review_browser_focus_lock", default=None)
 
 @asynccontextmanager
 async def foreground(page, batch, action):
-    """Serialize foreground UI interactions, not generation or polling."""
+    """Activate and serialize tabs only in explicitly requested foreground mode."""
     lock = _focus_lock.get()
-    async with (lock if lock is not None else nullcontext()):
+    if lock is None:
+        yield
+        return
+    async with lock:
         await page.bring_to_front()
         logger.info("Chrome CDP | %s | scheda in primo piano | %s", batch, action)
         yield
@@ -113,7 +116,7 @@ class ManagedTabs:
 
 
 @asynccontextmanager
-async def connected_tabs(driver, endpoint, slots):
+async def connected_tabs(driver, endpoint, slots, *, foreground_enabled=False):
     """Create only our own tabs. Never navigate or close pre-existing tabs."""
     if not 1 <= slots <= 10:
         raise ValueError("Numero schede ammesso: 1–10")
@@ -134,8 +137,9 @@ async def connected_tabs(driver, endpoint, slots):
         context = browser.contexts[0]
         for _ in range(slots):
             tabs.pages.append(await context.new_page())
-        logger.info("Chrome CDP | connesso | schede gestite=%d", len(tabs.pages))
-        token = _focus_lock.set(asyncio.Lock())
+        logger.info("Chrome CDP | connesso | schede gestite=%d | primo piano=%s",
+                    len(tabs.pages), "attivo" if foreground_enabled else "disattivato")
+        token = _focus_lock.set(asyncio.Lock() if foreground_enabled else None)
         try:
             yield tabs
         finally:

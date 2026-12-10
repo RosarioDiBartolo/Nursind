@@ -135,8 +135,14 @@ inside the matching named viewer. If a click starts a direct download, no
 second click is needed. A newly opened chat has up to 12 seconds to hydrate;
 a viewer has up to 10 seconds for a unique enabled action. An ambiguous
 control never authorizes a click. A later retry is a fresh check, not an
-immediate repeated click. Foreground UI interactions remain serialized;
-generation, polling, and local file waits are concurrent.
+immediate repeated click. By default Playwright uses normal UI interactions
+without explicitly bringing each tab to the foreground or serializing separate
+tabs. Chrome itself may still activate newly created tabs or show dialogs.
+Use `--foreground` if a permitted local pilot demonstrates that background
+controls do not work reliably; this restores explicit tab activation and
+serialized foreground UI interactions. Do not retry an uncertain send merely
+because focus was unavailable. No automatic replay of ambiguous clicks.
+Generation, polling, and local file waits remain concurrent.
 
 Local transfers use exact filenames; numbered duplicates are ignored.
 A partial .crdownload or an existing exact-name file prevents another

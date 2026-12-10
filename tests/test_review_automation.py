@@ -992,3 +992,61 @@ def test_existing_queue_schema_migrates_without_losing_state(journal):
         assert stored["retry_count"] == 0
     finally:
         other.close()
+
+
+def test_background_interactions_do_not_force_focus_or_serialize():
+    from core.integration.automation import chrome_connection
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        first = SimpleNamespace(bring_to_front=AsyncMock())
+        second = SimpleNamespace(bring_to_front=AsyncMock())
+
+        async def interact_first():
+            async with chrome_connection.foreground(first, "a", "test"):
+                entered.set()
+                await release.wait()
+
+        async def interact_second():
+            await entered.wait()
+            async with chrome_connection.foreground(second, "b", "test"):
+                release.set()
+
+        token = chrome_connection._focus_lock.set(None)
+        try:
+            await asyncio.wait_for(asyncio.gather(interact_first(), interact_second()), timeout=2)
+            first.bring_to_front.assert_not_awaited()
+            second.bring_to_front.assert_not_awaited()
+        finally:
+            chrome_connection._focus_lock.reset(token)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_connected_tabs_propagate_focus_mode(enabled):
+    from core.integration.automation import chrome_connection
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    page = SimpleNamespace(url="about:blank", is_closed=Mock(return_value=False),
+                           close=AsyncMock(), bring_to_front=AsyncMock())
+    context = SimpleNamespace(new_page=AsyncMock(return_value=page))
+    browser = SimpleNamespace(contexts=[context], close=AsyncMock())
+    driver = SimpleNamespace(chromium=SimpleNamespace(
+        connect_over_cdp=AsyncMock(return_value=browser)))
+
+    async def scenario():
+        original = chrome_connection._focus_lock.get()
+        async with chrome_connection.connected_tabs(
+                driver, "http://127.0.0.1:9222", 1, foreground_enabled=enabled):
+            assert (chrome_connection._focus_lock.get() is not None) is enabled
+            async with chrome_connection.foreground(page, "batch", "test"):
+                pass
+        assert chrome_connection._focus_lock.get() is original
+
+    asyncio.run(scenario())
+    assert page.bring_to_front.await_count == int(enabled)
