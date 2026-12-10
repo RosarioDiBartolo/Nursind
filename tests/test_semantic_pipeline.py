@@ -15,21 +15,22 @@ REF = 'docs/card.json#p1'
 DAY = '2020-11-12'
 
 
-def publish(root, resolved=False, located=True):
+def publish(root, resolved=False, located=True, *, card='card', employee='Test'):
+    ref = f'docs/{card}.json#p1'
     layout = {'page_no':1,'width':100,'height':200,'rotation_ccw':0,
               'words':[{'word_index':10,'text':'12','x0':2,'y0':20,'x1':10,'y1':25},
                        {'word_index':20,'text':'E07:30','x0':20,'y0':20,'x1':40,'y1':25},
                        {'word_index':30,'text':'U14:00','x0':50,'y0':20,'x1':70,'y1':25}],
               'lines':[{'line_id':'l1','word_indices':[10,20,30],'text':'12 E07:30 U14:00',
                         'x0':2,'y0':20,'x1':70,'y1':25}]}
-    source = {'source_file_id':'card','source_doc_json':'docs/card.json','source_file_name':'card.pdf','source_employee':'Test'}
-    doc = root/'documents/docs/card.json'
+    source = {'source_file_id':card,'source_doc_json':f'docs/{card}.json','source_file_name':f'{card}.pdf','source_employee':employee}
+    doc = root/'documents/docs'/f'{card}.json'
     doc.parent.mkdir(parents=True,exist_ok=True)
     doc.write_text(json.dumps({'layout':{'pages':[layout]},'extraction':{'source_sha256':'test-digest'}}))
     def event(kind,time,word):
-        return {**source,'event_id':f'{REF}:{word}','event_ts':DAY+' '+time+':00','event_kind':kind,
+        return {**source,'event_id':f'{ref}:{word}','event_ts':DAY+' '+time+':00','event_kind':kind,
                 'event_time_hhmm':time,'source_page_no':1,'source_line_id':'l1',
-                'source_event_ref':f'docs/card.json#p1:line=l1:w{word}','parser_id':'explicit_punches'}
+                'source_event_ref':f'{ref}:line=l1:w{word}','parser_id':'explicit_punches'}
     events = [event('E','07:30',1)] + ([event('U','14:00',2)] if resolved else [])
     evidence = {'rows':[{'line_id':'l1','text':layout['lines'][0]['text'],'status':'matched'}],
                 'row_dates':[{'line_id':'l1','date':DAY,'day':12}],
@@ -39,7 +40,7 @@ def publish(root, resolved=False, located=True):
                 'uncertain':[],'validation':{'issues':[]}}
     if located:
         evidence['layout_revision'] = fingerprint(layout)
-    page = {**source,'page_ref':REF,'page_no':1,'page_year':2020,'page_month':11,
+    page = {**source,'page_ref':ref,'page_no':1,'page_year':2020,'page_month':11,
             'quality_state':'COMPLETE' if resolved else 'PARTIAL','events_extracted':len(events),
             'quality_reasons':'unmatched_punch_candidates' if not resolved else '', '_evidence':evidence}
     with EventOutputWriter(root/'events','events.csv','pages.csv',versioned=True) as writer:
@@ -215,3 +216,75 @@ def test_gap_alias_and_spatial_recovery(tmp_path):
     assert target not in resolve_page(view, [], [item])[0]
     item['revision']='old'
     assert anchor_for(page,item).method=='none'
+
+
+def test_incremental_merge_reuses_documents_and_verifies_noop(tmp_path, monkeypatch):
+    from core.semantic import merge, publication
+    root = tmp_path / 'root'
+    other = tmp_path / 'other'
+    publish(root)
+    publish(other, card='other', employee='Other')
+    parsed = publish_parsed(root)
+    publish_parsed(other)
+    docs = list(read_documents(root, 'parsed')) + list(read_documents(other, 'parsed'))
+    parsed = publication.publish(root, 'parsed', docs, {'parser_revision': parsed['parser_revision']})
+    initial = merge_integrations(root)
+    views = {v['page']['page_ref']: v for v in snapshot(root)['pages']}
+
+    def add(ref):
+        view = views[ref]
+        target = next(k for k, v in view['targets'].items() if v['kind']=='event')
+        path = root / 'proposal.csv'
+        with path.open('w', newline='') as stream:
+            writer = csv.DictWriter(stream, FIELDS)
+            writer.writeheader()
+            writer.writerow(dict(page_ref=ref, revision=view['revision'], target=target,
+                                 date=DAY, time='14:00', direction='U'))
+        assert submit(root, path, ingest=True)['persisted'] == 1
+
+    materialized = []
+    original = merge._materialize
+    def counted(page, item):
+        materialized.append(page['page_ref'])
+        return original(page, item)
+    monkeypatch.setattr(merge, '_materialize', counted)
+    add(REF)
+    first = merge_integrations(root)
+    assert materialized == [REF]
+    assert first['document_hashes']['docs/other.json'] == initial['document_hashes']['docs/other.json']
+    add('docs/other.json#p1')
+    second = merge_integrations(root)
+    assert materialized == [REF, 'docs/other.json#p1']
+    assert second['document_hashes']['docs/card.json'] == first['document_hashes']['docs/card.json']
+    old_file = generation(root, 'effective', first)/'docs'/(fingerprint('docs/card.json')+'.json')
+    new_file = generation(root, 'effective', second)/'docs'/old_file.name
+    assert old_file.read_bytes() == new_file.read_bytes()
+    history = json.loads((root/'integration/history.json').read_text())
+    full, report, inputs, _, _ = merge.merge_documents(
+        list(read_documents(root, 'parsed')), history, parsed=parsed)
+    assert {d['document_id']: fingerprint(d) for d in full} == second['document_hashes']
+    assert inputs == second['merge_inputs']
+    assert json.loads((generation(root, 'effective')/'merge_report.json').read_text()) == report
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Unchanged merge must not decode canonical documents')
+    monkeypatch.setattr(merge, 'read_documents', forbidden)
+    assert merge_integrations(root) == second
+    new_file.write_text('corrupted')
+    with pytest.raises(ValueError, match='Corrupt completed'):
+        merge_integrations(root)
+
+
+def test_merge_refuses_corrupt_reused_document(tmp_path):
+    from core.semantic import publication
+    publish(tmp_path)
+    publish_parsed(tmp_path)
+    merged = merge_integrations(tmp_path)
+    folder = generation(tmp_path, 'effective')
+    path = folder / 'docs' / (fingerprint('docs/card.json')+'.json')
+    # The receipt is trusted; a corrupted output cannot be reused or hidden
+    # by an unchanged history fast path.
+    path.write_text('invalid')
+    with pytest.raises(ValueError, match='Corrupt completed'):
+        merge_integrations(tmp_path)
+    assert publication.manifest(tmp_path, 'effective') == merged

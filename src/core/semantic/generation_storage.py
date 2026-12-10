@@ -23,6 +23,22 @@ def _checksums(target, expected, stage):
         sorted(expected), total=len(expected), stage=f'{stage} | verifica integrità file')}
 
 
+def receipt_files(target, info, expected):
+    """Read the completion receipt and check its exact scope before reuse."""
+    record = load_json(str(target / RECEIPT))
+    files = record.get('files', {})
+    if record.get('generation') != info['generation'] or set(files) != set(expected):
+        raise ValueError(f'Corrupt completed semantic generation: {target}')
+    return files
+
+
+def verify_generation(target, info, expected):
+    files = receipt_files(target, info, expected)
+    if files != _checksums(target, expected, info['stage']):
+        raise ValueError(f'Corrupt completed semantic generation: {target}')
+    return files
+
+
 def publish_generation(root, stage, info, expected, build):
     """Serialize writers; only the manifest makes a verified generation visible.
 
@@ -38,20 +54,20 @@ def publish_generation(root, stage, info, expected, build):
     with run_lease(base / '.generation-writer.lock'):
         reused = receipt.is_file()
         if reused:
-            record = load_json(str(receipt))
-            if (record.get('generation') != info['generation'] or
-                    record.get('files') != _checksums(target, expected, stage)):
-                raise ValueError(f'Corrupt completed semantic generation: {target}')
+            verify_generation(target, info, expected)
         else:
             if pointer.is_file() and load_json(str(pointer)).get('generation') == info['generation']:
                 raise ValueError(f'Published semantic generation missing completion receipt: {target}')
             if target.exists():
                 logger.warning('%s | recupero generazione non pubblicata: %s', stage, target.name)
             target.mkdir(parents=True, exist_ok=True)
-            build(target)
+            copied = build(target) or {}
             files = _checksums(target, expected, stage)
+            if any(files.get(name) != digest for name, digest in copied.items()):
+                raise ValueError(f'Corrupt reused semantic file in {target}')
             current_operation().phase(f'{stage} | registrazione generazione completa')
             write_json(str(receipt), {'generation': info['generation'], 'files': files})
         current_operation().phase(f'{stage} | pubblicazione manifest atomico')
-        write_json(str(pointer), info)
+        if not pointer.is_file() or load_json(str(pointer)) != info:
+            write_json(str(pointer), info)
     return reused

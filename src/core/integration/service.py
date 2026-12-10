@@ -126,31 +126,43 @@ def _check_dependencies(entries, views):
                 break
 
 
-def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None, anchored_contract=False, batch_id=None):
-    """Evaluate every row under the publication lock and commit one accepted batch."""
-    if origin not in {"ai_integration", "manual_integration"}:
-        raise ValueError("Invalid integration origin")
+@contextmanager
+def submission_session(root):
+    """Reuse the catalogue and protected event index under one lot writer lease."""
     with current(root) as (pages, history):
-        rows = list(proposals(path))
         times = protected_times(pages)
-        revisions = previous(root, {row["revision"] for _, row in rows})
-        report, pending = evaluate(rows, pages, reconcile(pages, history, times),
-                                   revisions, classify, event_key, times, authorized=authorized,
-                                   anchored_contract=anchored_contract)
-        rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
-        blocked = bool(strict and rejected)
-        persisted = 0
-        if ingest and pending and not blocked:
-            timestamp = utc_now()
-            write_json(str(root / HISTORY), history + [
-                dict(item, accepted_at=timestamp, source_origin=origin,
-                     **({"batch_id": batch_id} if batch_id else {}))
-                for item in pending
-            ])
-            persisted = len(pending)
-        return dict(report, action="ingest" if ingest else "validate", strict=strict,
-                    total=len(rows), accepted=len(pending), rejected=rejected,
-                    blocked=blocked, persisted=persisted)
+
+        def submit_batch(path, *, ingest, strict=False, origin="ai_integration",
+                         authorized=None, anchored_contract=False, batch_id=None):
+            if origin not in {"ai_integration", "manual_integration"}:
+                raise ValueError("Invalid integration origin")
+            rows = list(proposals(path))
+            revisions = previous(root, {row["revision"] for _, row in rows})
+            report, pending = evaluate(rows, pages, reconcile(pages, history, times),
+                                       revisions, classify, event_key, times, authorized=authorized,
+                                       anchored_contract=anchored_contract)
+            rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
+            blocked = bool(strict and rejected)
+            persisted = 0
+            if ingest and pending and not blocked:
+                timestamp = utc_now()
+                accepted = [dict(item, accepted_at=timestamp, source_origin=origin,
+                                 **({"batch_id": batch_id} if batch_id else {})) for item in pending]
+                write_json(str(root / HISTORY), history + accepted)
+                # Subsequent batches see only successfully persisted history.
+                history.extend(accepted)
+                persisted = len(accepted)
+            return dict(report, action="ingest" if ingest else "validate", strict=strict,
+                        total=len(rows), accepted=len(pending), rejected=rejected,
+                        blocked=blocked, persisted=persisted)
+
+        yield submit_batch
+
+
+def submit(root, path, **options):
+    """Single CSV and distributed collect share the same transaction logic."""
+    with submission_session(root) as submit_batch:
+        return submit_batch(path, **options)
 
 
 def closed_by_integrations(view, active):

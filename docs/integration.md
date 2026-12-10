@@ -146,3 +146,7 @@ retry, generate_review.py e --review sono rimossi. Rigenerare i vecchi batch;
 gli artefatti operativi e lo storico delle integrazioni non devono essere eliminati.
 La CLI integration.py rimane per le operazioni dirette dell'operatore, mentre
 le risposte AI vanno sempre acquisite con review.py collect.
+
+### Performance collect
+
+Per ogni lotto, collect apre il catalogo e l'indice degli eventi protetti al primo CSV da elaborare e li riusa per i successivi. Mantiene il lock degli artefatti fino alla fine del lotto; ogni CSV valido viene comunque registrato atomicamente nel suo tentativo e le nuove integrazioni diventano visibili ai batch successivi solo dopo il commit dello storico. `--validate-only` non modifica lo storico e valuta ogni CSV rispetto allo storico persistito. Se tutti i batch sono già elaborati, il catalogo non viene caricato.

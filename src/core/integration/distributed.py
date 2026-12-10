@@ -2,6 +2,7 @@
 import csv
 import json
 import re
+from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +15,7 @@ from core.events.extraction.versioning import utc_now
 from core.integration.contract import CONTRACT
 from core.integration.reporting import write_report
 from core.integration.review import SCHEMA, CSV_FIELDS, INSTRUCTIONS, export_pages, select_lots
-from core.integration.service import submit
+from core.integration.service import submission_session
 from core.integration.validation import SPATIAL_FIELDS
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
@@ -195,7 +196,8 @@ def collect(run, *, lot=None, ingest=True, strict=False):
             folder = _batches(root)
             if not folder.is_dir():
                 continue
-            with run_lease(folder / ".lock"):
+            with run_lease(folder / ".lock"), ExitStack() as stack:
+                submit_batch = None
                 packages = _packages(folder)
                 progress.phase(f"Collect Review | {name}", total=len(packages))
                 for package in packages:
@@ -219,7 +221,9 @@ def collect(run, *, lot=None, ingest=True, strict=False):
                         record = dict(batch_id=meta["batch_id"], digest=digest, ingest=ingest,
                                       strict=strict, updated_at=utc_now())
                         try:
-                            result = submit(root, archived, ingest=ingest, strict=strict,
+                            if submit_batch is None:
+                                submit_batch = stack.enter_context(submission_session(root))
+                            result = submit_batch(archived, ingest=ingest, strict=strict,
                                             authorized=authorized, anchored_contract=True,
                                             batch_id=meta["batch_id"])
                             write_report(attempt, result)

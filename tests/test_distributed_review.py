@@ -155,3 +155,56 @@ def test_manifest_tampering_is_rejected(tmp_path):
 def test_effort_budget_and_hard_cap():
     assert list(_chunks([("a", 3), ("b", 3), ("c", 1)], 3, 5)) == [["a"], ["b", "c"]]
     assert list(_chunks([("a", 1), ("b", 1)], 1, 10)) == [["a"], ["b"]]
+
+
+def test_collect_loads_lot_once_and_sees_prior_batch(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from core.integration import service
+    root, row = setup_lot(tmp_path, "LATINA")
+    first, = generate(tmp_path)["batches"]
+    write_csv(csv_path(first), [])
+    assert collect(tmp_path)["persisted"] == 0
+    second, = generate(tmp_path)["batches"]
+    write_csv(csv_path(first), [row])
+    write_csv(csv_path(second), [row])
+
+    reads = []
+    original = service.current
+    @contextmanager
+    def counted(root):
+        reads.append(root)
+        with original(root) as state:
+            yield state
+    monkeypatch.setattr(service, "current", counted)
+    result = collect(tmp_path)
+    assert reads == [root]
+    assert result["total"] == 2 and result["persisted"] == 1
+    assert result["rejected"] == 0 and not result["errors"]
+    assert len(json.loads((root / "integration/history.json").read_text())) == 1
+    assert collect(tmp_path)["skipped"] == 2
+    assert reads == [root]
+
+
+def test_collect_failed_history_write_does_not_pollute_session(tmp_path, monkeypatch):
+    from core.integration import service
+    root, row = setup_lot(tmp_path, "LATINA")
+    first, = generate(tmp_path)["batches"]
+    write_csv(csv_path(first), [])
+    collect(tmp_path)
+    second, = generate(tmp_path)["batches"]
+    for batch in (first, second):
+        write_csv(csv_path(batch), [row])
+    original = service.write_json
+    calls = []
+    def fail_first(path, data):
+        if Path(path).name == "history.json":
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError("simulated failed history write")
+        return original(path, data)
+    monkeypatch.setattr(service, "write_json", fail_first)
+    result = collect(tmp_path)
+    assert len(calls) == 2
+    assert len(result["errors"]) == 1 and result["persisted"] == 1
+    history = json.loads((root / "integration/history.json").read_text())
+    assert len(history) == 1 and history[0]["batch_id"] == second["batch_id"]

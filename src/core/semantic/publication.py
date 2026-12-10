@@ -10,7 +10,7 @@ from core.pipeline.progress import progress_operation, current_operation
 from core.events.extraction.writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from core.pipeline.fingerprints import fingerprint, file_digest
 from core.semantic.models import validate_document
-from core.semantic.generation_storage import PROTOCOL, RECEIPT, generation_identity, publish_generation
+from core.semantic.generation_storage import PROTOCOL, RECEIPT, generation_identity, publish_generation, receipt_files
 
 
 def manifest(root, stage):
@@ -66,40 +66,61 @@ def input_revision(root):
     return fingerprint({n:file_digest(folder/n) if (folder/n).exists() else None for n in names})
 
 
-def _publish(root, stage, documents, metadata, report=None):
+def expected_files(info):
+    files = ['docs/' + fingerprint(key) + '.json' for key in info['document_hashes']]
+    files.extend(['events.csv', 'pages.csv', 'gap_report.jsonl', 'gap_summary.json'])
+    if info['stage'] == 'effective':
+        files.append('merge_report.json')
+    return files
+
+
+def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
     docs = sorted(documents, key=lambda d: d['document_id'])
-    for doc in track_progress(docs, total=len(docs), stage=f'{stage} | validazione documenti'):
-        validate_document(doc)
-    hashes = {doc['document_id']:fingerprint(doc) for doc in track_progress(docs, total=len(docs), stage=f'{stage} | hash documenti')}
-    if len(hashes)!=len(docs):
-        raise ValueError('Duplicate document identity')
+    reuse = reuse or {}
+    hashes = {}
+    for doc in track_progress(docs, total=len(docs), stage=f'{stage} | validazione e hash documenti'):
+        key = doc['document_id']
+        if key in hashes:
+            raise ValueError('Duplicate document identity')
+        if key in reuse:
+            hashes[key] = reuse[key]
+        else:
+            validate_document(doc)
+            hashes[key] = fingerprint(doc)
     ident = generation_identity([stage, hashes, metadata, report])
     base = root / stage
     reused = 0
     info = {'schema_version':1,'stage':stage,'generation':ident,
             'document_hashes':hashes,**metadata,'publication_protocol':PROTOCOL}
-    expected = ['docs/'+fingerprint(key)+'.json' for key in hashes]
-    expected.extend(['events.csv','pages.csv','gap_report.jsonl','gap_summary.json'])
-    if report is not None:
+    expected = expected_files(info)
+    if report is not None and 'merge_report.json' not in expected:
         expected.append('merge_report.json')
 
     def build(out):
         nonlocal reused
         # Read the previous pointer under the stage writer lease.
         previous = manifest(root, stage) if (base/'run_manifest.json').exists() else None
+        previous_folder, checksums = None, {}
+        if previous and previous.get('publication_protocol') == PROTOCOL:
+            previous_folder = generation(root, stage, previous)
+            checksums = receipt_files(previous_folder, previous, expected_files(previous))
+        if reuse and (not previous_folder or any(previous['document_hashes'].get(k) != h
+                                                for k, h in reuse.items())):
+            raise ValueError('Previous generation changed during incremental merge')
         (out/'docs').mkdir(parents=True, exist_ok=True)
         events, pages, gaps = [], [], []
+        copied = {}
         for doc in track_progress(docs, total=len(docs), stage=f'{stage} | scrittura documenti'):
             key = doc['document_id']
             name = fingerprint(key)+'.json'
             path = out/'docs'/name
-            if previous and previous.get('document_hashes',{}).get(key)==hashes[key]:
-                old_path = generation(root,stage,previous)/'docs'/name
-                if old_path.is_file() and fingerprint(load_json(str(old_path)))==hashes[key]:
-                    copyfile(old_path,path)
-                    reused += 1
-                else:
-                    write_json(str(path),doc)
+            relative = 'docs/' + name
+            if previous_folder and previous['document_hashes'].get(key) == hashes[key]:
+                # Copy immutable bytes; the destination is checked against the
+                # source receipt during the normal final checksum pass.
+                copyfile(previous_folder / relative, path)
+                copied[relative] = checksums[relative]
+                reused += 1
             else:
                 write_json(str(path),doc)
             for page in doc['pages']:
@@ -118,13 +139,14 @@ def _publish(root, stage, documents, metadata, report=None):
         write_json(str(out/'gap_summary.json'),dict(Counter(g['status'] for g in gaps)))
         if report is not None:
             write_json(str(out/'merge_report.json'),report)
+        return copied
     if publish_generation(root, stage, info, expected, build):
         reused = len(docs)
     current_operation().finish(details=f"documenti={len(docs)} | riusati={reused} | nuovi={len(docs)-reused} | output={base / 'run_manifest.json'}")
     return info
 
 
-def publish(root, stage, documents, metadata, report=None):
+def publish(root, stage, documents, metadata, report=None, *, reuse=None):
     with progress_operation(f'{stage} | pubblicazione generazione') as progress:
-        result = _publish(root, stage, documents, metadata, report)
+        result = _publish(root, stage, documents, metadata, report, reuse=reuse)
         return result

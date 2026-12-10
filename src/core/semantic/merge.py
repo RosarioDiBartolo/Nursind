@@ -1,12 +1,13 @@
 """Deterministic materialization of accepted integrations, never editing parser entities."""
 from collections import defaultdict, Counter
-from copy import deepcopy
+import json
+from hashlib import sha256
 from datetime import date
 
 from core.drive.io_json import load_json
 from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
-from core.integration.service import HISTORY, reconcile, protected_times, closed_by_integrations, canonical_views
+from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
 from core.integration.validation import event_minute
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
@@ -14,7 +15,11 @@ from core.pipeline.task_store import run_lease
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
 from dataclasses import asdict, replace
-from core.semantic.publication import input_revision, manifest, read_documents, publish
+from core.semantic.publication import input_revision, manifest, read_documents, publish, generation, expected_files
+from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
+
+# Bump when materialization or gap reconciliation semantics change.
+MERGE_ALGORITHM = 1
 
 
 def history_revision(root):
@@ -62,58 +67,145 @@ def _materialize(page, item):
         add('event',eid,value,row,anchor)
 
 
-def merge_documents(documents, history):
-    with progress_operation('Merge Integrations | copia modello parser'):
-        docs = deepcopy(documents)
-    pages = {p['page_ref']:p for d in docs for p in d['pages']}
-    views = canonical_views(docs)
-    entries = reconcile(views,history,protected_times(views))
-    by_page = defaultdict(list)
-    for item in entries:
-        by_page[item['page_ref']].append(item)
-    for ref,page in track_progress(pages.items(), total=len(pages), stage='Merge Integrations | materializzazione pagine'):
-        items = by_page[ref]
-        active = [i for i in items if i['status']=='active']
+def _merge_page(page, view, items):
+    """Copy only mutable portions; parser entities/layout remain read-only."""
+    page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
+    active = [i for i in items if i['status']=='active']
+    if items:
+        page['entities'] = list(page['entities'])
+        page['gaps'] = [dict(gap) for gap in page['gaps']]
         for item in sorted(active,key=lambda i:({'period':0,'date':1,'event':2}[i['kind']],i['target'])):
             _materialize(page,item)
         known_targets = {g.get('integration_target') for g in page['gaps']}
         for item in items:
             if item['target'] in known_targets or item['status']=='active':
                 continue
-            page['gaps'].append(asdict(Gap(entity_id(ref,'gap',item['target']),ref,
-                'unresolved_'+item['kind'],None,ref,'historical_integration',SpatialAnchor(),
-                item['revision'],False,integration_target=item['target'])))
+            page['gaps'].append(asdict(Gap(entity_id(page['page_ref'],'gap',item['target']),
+                page['page_ref'], 'unresolved_'+item['kind'],None,page['page_ref'],
+                'historical_integration',SpatialAnchor(),item['revision'],False,
+                integration_target=item['target'])))
             known_targets.add(item['target'])
-        if active or items:
-            _, recovered = resolve_page(views[ref], page['gaps'], items, page)
-            if recovered:
-                page['quality']['effective_complete'] = True
-        page['quality']['integration_anchors'] = dict(Counter(
-            spatial_status(e['anchor']) for e in page['entities']
-            if e['provenance']['origin'] != 'parser'))
-        page['quality']['active_integrations'] = len(active)
-        page['page_record']['events_extracted'] = sum(e['type']=='event' for e in page['entities'])
+        _, recovered = resolve_page(view, page['gaps'], items, page)
+        if recovered:
+            page['quality']['effective_complete'] = True
+    page['quality']['integration_anchors'] = dict(Counter(
+        spatial_status(e['anchor']) for e in page['entities'] if e['provenance']['origin'] != 'parser'))
+    page['quality']['active_integrations'] = len(active)
+    page['page_record']['events_extracted'] = sum(e['type']=='event' for e in page['entities'])
+    return page
+
+
+def _by_page(entries):
+    grouped = defaultdict(list)
+    for item in entries:
+        grouped[item['page_ref']].append(item)
+    return grouped
+
+
+def _verified_json(folder, relative, checksums):
+    data = (folder / relative).read_bytes()
+    if sha256(data).hexdigest() != checksums[relative]:
+        raise ValueError(f'Corrupt reused semantic file: {folder / relative}')
+    return json.loads(data)
+
+
+def merge_documents(documents, history, *, parsed, previous=None, previous_folder=None,
+                    previous_report=None, checksums=None):
+    """Reconcile globally; reuse documents and pages with identical semantic inputs."""
+    views = canonical_views(documents)
+    entries = reconcile(views, history, protected_times(views))
+    by_page = _by_page(entries)
+    old_by_page = _by_page(previous_report['history']) if previous_report else {}
+    previous_inputs = previous.get('merge_inputs', {}) if previous else {}
+    same_parser = bool(previous and previous['parsed_generation'] == parsed['generation'])
+    docs, inputs, reuse = [], {}, {}
+    affected = 0
+    for doc in track_progress(documents, total=len(documents), stage='Merge Integrations | documenti interessati'):
+        key = doc['document_id']
+        relevant = [item for p in doc['pages'] for item in by_page[p['page_ref']]]
+        identity = fingerprint([MERGE_ALGORITHM, parsed['document_hashes'][key], relevant])
+        inputs[key] = identity
+        identical = previous_inputs.get(key) == identity
+        if identical:
+            reuse[key] = previous['document_hashes'][key]
+        # An unchanged historical page can be reused even if another page
+        # in the same document received new integrations.
+        reused_pages = {p['page_ref'] for p in doc['pages']
+                        if by_page[p['page_ref']] and (identical or (
+                            same_parser and key in previous_inputs and
+                            by_page[p['page_ref']] == old_by_page.get(p['page_ref'], [])))}
+        old_pages = {}
+        if reused_pages:
+            relative = 'docs/' + fingerprint(key) + '.json'
+            effective = _verified_json(previous_folder, relative, checksums)
+            if effective['document_id'] != key:
+                raise ValueError('Reused document identity mismatch')
+            old_pages = {p['page_ref']: p for p in effective['pages']}
+        pages = []
+        for page in doc['pages']:
+            ref = page['page_ref']
+            if ref in reused_pages:
+                pages.append(old_pages[ref])
+            else:
+                items = by_page[ref]
+                affected += bool(items or old_by_page.get(ref))
+                pages.append(_merge_page(page, views[ref], items))
+        docs.append({**doc, 'pages': pages})
+    pages = [p for d in docs for p in d['pages']]
     report = {'counts':dict(Counter(i['status'] for i in entries)), 'history':entries,
-              'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages.values()),
-              'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages.values() for e in p['entities'] if e['provenance']['origin'] != 'parser')),
-              'gap_states':dict(Counter(g['status'] for p in pages.values() for g in p['gaps']))}
-    return docs,report
+              'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages),
+              'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages for e in p['entities'] if e['provenance']['origin'] != 'parser')),
+              'gap_states':dict(Counter(g['status'] for p in pages for g in p['gaps']))}
+    return docs, report, inputs, reuse, affected
 
 
 def _merge_integrations(root):
-    current_operation().phase('Merge Integrations | acquisizione lock artefatti')
+    progress = current_operation()
+    progress.phase('Merge Integrations | acquisizione lock artefatti')
     with run_lease(root/'events/.event-writer.lock'):
-        current_operation().phase('Merge Integrations | verifica revisione e lettura storico')
+        progress.phase('Merge Integrations | verifica revisione e lettura storico')
         parsed = manifest(root,'parsed')
         if parsed['parser_revision'] != input_revision(root):
             raise ValueError('Parsed Documents is stale: run migration or Parse Documents')
         path = root/HISTORY
         history = load_json(str(path)) if path.exists() else []
-        docs,report = merge_documents(list(read_documents(root,'parsed',parsed)),history)
-        current_operation().finish(status='partial' if report['counts'].get('conflicting') else 'success', details=f"pagine={report['total_pages']} | integrazioni={report['counts']}")
-        result = publish(root,'effective',docs,{'parsed_generation':parsed['generation'],
-                       'parser_revision':parsed['parser_revision'],'history_revision':fingerprint(history)},report)
-        current_operation().details += f" | output={root / 'effective/run_manifest.json'}"
+        metadata = {'parsed_generation':parsed['generation'], 'parser_revision':parsed['parser_revision'],
+                    'history_revision':fingerprint(history), 'merge_algorithm':MERGE_ALGORITHM}
+        previous = manifest(root,'effective') if (root/'effective/run_manifest.json').is_file() else None
+        previous_folder, previous_report, checksums = None, None, None
+        if (previous and previous.get('publication_protocol') == PROTOCOL
+                and previous.get('merge_algorithm') == MERGE_ALGORITHM):
+            previous_folder = generation(root,'effective',previous)
+            checksums = receipt_files(previous_folder, previous, expected_files(previous))
+            previous_report = _verified_json(previous_folder, 'merge_report.json', checksums)
+            # Bind the reused input map and document hashes to the published ID.
+            old_metadata = {k: previous[k] for k in (*metadata, 'merge_inputs')}
+            if generation_identity(['effective', previous['document_hashes'], old_metadata, previous_report]) != previous['generation']:
+                raise ValueError('Corrupt effective generation manifest')
+            if all(previous.get(k)==v for k,v in metadata.items()):
+                # Still validate source and effective receipts; never trust a
+                # matching manifest alone to hide damaged immutable artifacts.
+                if parsed.get('publication_protocol') == PROTOCOL:
+                    parsed_metadata = {k:v for k,v in parsed.items() if k not in
+                        {'schema_version','stage','generation','document_hashes','publication_protocol'}}
+                    if generation_identity(['parsed', parsed['document_hashes'], parsed_metadata, None]) != parsed['generation']:
+                        raise ValueError('Corrupt parsed generation manifest')
+                    verify_generation(generation(root,'parsed',parsed), parsed, expected_files(parsed))
+                else:
+                    list(read_documents(root,'parsed',parsed))
+                def forbidden(_):
+                    raise ValueError('Published effective generation missing completion receipt')
+                publish_generation(root,'effective',previous,expected_files(previous),forbidden)
+                progress.finish(status='partial' if previous_report['counts'].get('conflicting') else 'success',
+                    details=f"generazione invariata | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")
+                return previous
+        docs, report, inputs, reuse, affected = merge_documents(
+            list(read_documents(root,'parsed',parsed)), history, parsed=parsed,
+            previous=previous if previous_folder else None, previous_folder=previous_folder,
+            previous_report=previous_report, checksums=checksums)
+        result = publish(root,'effective',docs,{**metadata,'merge_inputs':inputs},report,reuse=reuse)
+        progress.finish(status='partial' if report['counts'].get('conflicting') else 'success',
+            details=f"pagine={report['total_pages']} | pagine integrate ricalcolate={affected} | documenti riusati={len(reuse)} | integrazioni={report['counts']} | lacune={report['gap_states']} | output={root/'effective/run_manifest.json'}")
         return result
 
 
