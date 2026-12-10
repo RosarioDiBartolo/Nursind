@@ -13,6 +13,7 @@ from core.events.extraction.versioning import utc_now
 from core.integration.catalog import allowed_page
 from core.integration.service import snapshot
 from core.integration.validation import FIELDS, SPATIAL_FIELDS
+from core.integration.contract import CONTRACT, review_references
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.pipeline.progress import progress_operation, current_operation
@@ -60,7 +61,23 @@ nelle unità del layout del parser. Se disponibile, bbox è un array JSON
 [x0,y0,x1,y1] e deve essere racchiuso tra virgolette nel CSV.
 Se presenti nell'intestazione, word_indices (array JSON di ID parole della pagina)
 line_ids (array JSON di ID righe) e point (array JSON [x,y] normalizzato 0..1)
-sono alternativi e facoltativi. Preferire token, righe o bbox verificabili; non inventare coordinate.
+sono alternativi. Preferire token, righe o bbox verificabili; non inventare coordinate.
+Se il lotto nel manifest ha integration_contract semantic-anchored-v1:
+- Usa open_gap_ids e gap_targets per le lacune note: il target CSV può essere
+  direttamente gap:<identificativo completo>.
+- Per una riga esistente usa daily_row:<identificativo completo> per la data,
+  oppure new-event:daily_row:<identificativo completo>:<slot> per una timbratura.
+  I riferimenti nativi sono riportati in native_references nel contesto.
+- Per righe realmente assenti usa ancora row-date:YYYY-MM-DD e il relativo
+  new-event:row-date:YYYY-MM-DD:<slot>, con depends_on quando necessario.
+- Ogni nuova informazione deve avere una posizione verificabile: scegli un
+  solo campo tra word_indices, line_ids, bbox e point. Il punto è normalizzato
+  nel layout upright, non nelle coordinate PDF ruotate.
+- Il validator può ereditare la posizione solo per una data di riga fisica
+  già nota o una timbratura candidata con evidenza localizzata e non ambigua.
+  Una nuova timbratura non rilevata richiede il suo proprio ancoraggio.
+  Se non puoi localizzare il dato, non proporlo.
+- Non usare una lacuna page_review come target: non è una singola entità.
 Gli ancoraggi ereditati indicano una posizione approssimata, non la prova del valore.
 Non inventare dati, non stimare orari da turni teorici o totali, non dedurre
 una timbratura illeggibile. Ogni evento deve appartenere alla sua riga
@@ -205,6 +222,8 @@ def _lot_entry(manifest, lot, root):
     if any(entry["csv"].casefold() == csv_path.casefold() for entry in manifest["lots"]):
         raise ValueError(f"Percorso CSV già assegnato a un altro lotto: {csv_path}")
     entry = dict(lot=lot, artifacts=str(root), csv=csv_path)
+    if (root / "parsed/run_manifest.json").is_file():
+        entry["integration_contract"] = CONTRACT
     manifest["lots"].append(entry)
     return entry
 
@@ -352,7 +371,9 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=(), requir
                         if canonical["integration_context"]["revision"] != view["revision"]:
                             raise ValueError("Revisione canonica diversa dal contesto della review")
                         semantic = {"semantic_entities": canonical["entities"], "gap_report": canonical["gaps"],
-                                    "layout_geometry": canonical["geometry"]}
+                                    "layout_geometry": canonical["geometry"],
+                                    "native_references": review_references(view),
+                                    "integration_contract": entry.get("integration_contract")}
                     write_json(str(context), {**view, **semantic, "history": history[ref],
                                               "review_page_id": page_id,
                                               "pdf_geometry": geometry})

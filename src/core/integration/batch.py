@@ -68,8 +68,25 @@ def resolved_parent(view, key):
     return None
 
 
-def evaluate(rows, pages, history, revisions, classify, event_key, times, *, authorized=None):
-    records = [setup(n, raw, pages, revisions) for n, raw in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte")]
+def evaluate(rows, pages, history, revisions, classify, event_key, times, *, authorized=None, anchored_contract=False):
+    from core.integration.contract import canonical_reference, require_anchor
+    records = []
+    for n, original in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte"):
+        raw = dict(original)
+        view = pages.get(raw["page_ref"])
+        if anchored_contract and view and raw["revision"] == view.get("revision"):
+            try:
+                raw["target"] = canonical_reference(view, raw["target"])
+                if raw["depends_on"]:
+                    raw["depends_on"] = canonical_reference(view, raw["depends_on"])
+            except ValueError as exc:
+                raw["_error"] = str(exc)
+        record = setup(n, raw, pages, revisions)
+        record["proposal_id"] = fingerprint(original)
+        record["original_proposal"] = original
+        if anchored_contract and view and raw["revision"] != view.get("revision") and "code" not in record:
+            outcome(record, "STALE", "Il nuovo contratto richiede una review della revisione corrente")
+        records.append(record)
     if authorized is not None:
         for record in records:
             raw = record["proposal"]
@@ -170,6 +187,8 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, aut
                       kind == "event" and event_key(view["page"], item) in occupied):
                     outcome(r, "CONFLICT", "Incompatibile con una integrazione attiva")
                 else:
+                    if anchored_contract:
+                        require_anchor(view, item)
                     candidates[ref].append(r)
                     if kind == "event":
                         simultaneous[event_key(view["page"], item)].append(r)
@@ -205,5 +224,7 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, aut
                     prior[item["page_ref"]].append(item)
     result = [{k: r[k] for k in ("proposal_id", "csv_line", "document", "page", "code", "reason", "proposal")}
               for r in records]
+    for output, record in zip(result, records):
+        output["proposal"] = record["original_proposal"]
     return dict(results=result, counts=dict(Counter(r["code"] for r in result))), pending
 

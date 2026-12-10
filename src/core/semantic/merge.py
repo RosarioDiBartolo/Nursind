@@ -13,7 +13,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from core.semantic.publication import input_revision, manifest, read_documents, publish
 
 
@@ -45,9 +45,12 @@ def _materialize(page, item):
         add('period','page',{'year':y,'month':m},location=anchor)
         return
     line = item['line']
-    row = add('daily_row',line,{'line':line,'evidence':{}},location=anchor if item['kind']=='date' else SpatialAnchor())
+    # For new supporting entities the source event locates the row, not
+    # the exact printed date. Never alter already published parser entities.
+    inherited = replace(anchor, method='inherited_event') if anchor.boxes or anchor.point else SpatialAnchor()
+    row = add('daily_row',line,{'line':line,'evidence':{}},location=anchor if item['kind']=='date' else inherited)
     add('date',[line,item['date']],{'date':item['date'],'line_id':line},row,
-        anchor if item['kind']=='date' else SpatialAnchor())
+        anchor if item['kind']=='date' else inherited)
     if item['kind']=='event':
         record = page['page_record']
         eid = f"{ref}:integration:{item['target']}"

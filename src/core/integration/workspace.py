@@ -6,6 +6,7 @@ from pathlib import Path
 from core.drive.io_json import load_json, write_json
 from core.integration.review import SCHEMA, select_lots
 from core.integration.service import submit
+from core.integration.contract import CONTRACT
 from core.integration.reporting import write_report
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
@@ -59,13 +60,16 @@ def submit_workspace(review, *, lot=None, ingest, strict=False, origin="ai_integ
             output = folder / fingerprint(name)
             if output.resolve().is_relative_to(root):
                 raise ValueError("Reports must be outside artifacts")
-            plans.append((name, root, path, authorized, output))
+            contract = entry.get("integration_contract")
+            if contract not in (None, CONTRACT):
+                raise ValueError("Unsupported integration contract")
+            plans.append((name, root, path, authorized, output, contract == CONTRACT))
         protected = {review / "manifest.json", review / "AGENTS.md"}
         for entry in entries.values():
             protected.add(_inside(review, entry["csv"]))
         for page in manifest["pages"]:
             protected.update(_inside(review, page[k]) for k in ("pdf", "context"))
-        for _, _, _, _, output in plans:
+        for _, _, _, _, output, _ in plans:
             for name in ("accepted.csv", "rejected.csv", "skipped.csv", "report.json"):
                 if (output / name).resolve() in protected:
                     raise ValueError("Report would overwrite workspace input")
@@ -74,10 +78,11 @@ def submit_workspace(review, *, lot=None, ingest, strict=False, origin="ai_integ
         folder.mkdir(parents=True, exist_ok=True)
         results, errors = [], []
         counts = Counter()
-        for name, root, path, authorized, output in plans:
+        for name, root, path, authorized, output, anchored in plans:
             try:
                 output.mkdir(parents=True, exist_ok=True)
-                result = submit(root, path, ingest=ingest, strict=strict, origin=origin, authorized=authorized)
+                result = submit(root, path, ingest=ingest, strict=strict, origin=origin, authorized=authorized,
+                                anchored_contract=anchored)
             except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
                 errors.append({"lot": name, "phase": "submit", "error": str(exc)})
                 continue

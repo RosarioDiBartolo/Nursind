@@ -126,7 +126,7 @@ def _check_dependencies(entries, views):
                 break
 
 
-def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None):
+def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None, anchored_contract=False):
     """Evaluate every row under the publication lock and commit one accepted batch."""
     if origin not in {"ai_integration", "manual_integration"}:
         raise ValueError("Invalid integration origin")
@@ -135,7 +135,8 @@ def submit(root, path, *, ingest, strict=False, origin="ai_integration", authori
         times = protected_times(pages)
         revisions = previous(root, {row["revision"] for _, row in rows})
         report, pending = evaluate(rows, pages, reconcile(pages, history, times),
-                                   revisions, classify, event_key, times, authorized=authorized)
+                                   revisions, classify, event_key, times, authorized=authorized,
+                                   anchored_contract=anchored_contract)
         rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
         blocked = bool(strict and rejected)
         persisted = 0
