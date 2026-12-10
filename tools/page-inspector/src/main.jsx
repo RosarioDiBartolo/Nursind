@@ -6,6 +6,7 @@ import './style.css';
 import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
 import { PageViews } from './page-views.jsx';
+import {referenceFor,copyText} from './inspector-shared.js';
 import {semanticLayers,semanticEnabled,semanticOverlays,pdfRotation,verifyLocalPdf} from './semantic-view.js';
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const layers = {...semanticLayers,words:['Parole','#64748b'], lines:['Righe','#2563eb'],
@@ -35,69 +36,6 @@ const reasonLabel = reason => reasonLabels[reason] || ({incompatible_source_anch
 const reasonsOf = row => (row.quality_reasons||'').split(';').map(s=>s.trim()).filter(Boolean);
 const percent = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : (Number(value)*100).toFixed(1)+'%';
 const versionLabel = s => ({mixed:'Versioni miste',current:'Aggiornato (codice)',obsolete:'Obsoleto',incomplete:'Incompleto',legacy:'Legacy',not_processed:'Non elaborato',publishing:'Pubblicazione in corso'})[s] || 'Non disponibile';
-function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays=[]) {
-  const d=overlay.detail||{};
-  const lineId=d.source_line_id ?? d.line_id ?? null;
-  const line=allOverlays.find(o=>o.kind==='lines'&&o.detail.line_id===lineId);
-  const words=allOverlays.filter(o=>o.kind==='words'&&lineId&&o.detail.line_id===lineId);
-  const box=line?.bbox||overlay.bbox;
-  const alignedLeft=box?allOverlays.filter(o=>{
-    if(o.kind!=='lines'||o.detail.line_id===lineId||!o.bbox||o.bbox[2]>box[0])return false;
-    const b=o.bbox;
-    const overlap=Math.min(box[3],b[3])-Math.max(box[1],b[1]);
-    return overlap>=.6*Math.min(box[3]-box[1],b[3]-b[1]);
-  }).map(o=>({line_id:o.detail.line_id,text:o.label,bbox:o.bbox})):[];
-  return {
-    lot,
-    document_json: diagnostic.source_doc_json || lot+'/documents/docs/'+doc,
-    document_id: doc,
-    page_no: page,
-    page_ref: diagnostic.page_ref || null,
-    layer: overlay.kind,
-    overlay_id: overlay.id,
-    label: overlay.label,
-    origin: overlay.origin,
-    line_id: lineId,
-    word_index: d.word_index ?? null,
-    page_word_index: d.page_word_index ?? null,
-    char_start: d.char_start ?? null,
-    char_end: d.char_end ?? null,
-    event_id: d.event_id ?? null,
-    source_event_ref: d.source_event_ref ?? null,
-    bbox: overlay.bbox ?? null,
-    parser_id: d.parser_id ?? diagnostic.parser_id ?? null,
-    parser_version: diagnostic.parser_version ?? null,
-    parser_fingerprint: diagnostic.parser_fingerprint ?? null,
-    parser_run_id: diagnostic.parser_run_id ?? null,
-    page_context: {
-      year: diagnostic.page_year ?? null,
-      month: diagnostic.page_month ?? null,
-      year_month_source: diagnostic.year_month_source ?? null,
-      decision: diagnostic.decision ?? null,
-      quality_reasons: diagnostic.quality_reasons ?? null
-    },
-    line_context: lineId?{
-      text: line?.label ?? null,
-      bbox: line?.bbox ?? null,
-      words: words.map(o=>({word_index:o.detail.word_index,text:o.label,bbox:o.bbox})),
-      aligned_left_lines: alignedLeft
-    }:null,
-    detail: d
-  };
-}
-async function copyText(text) {
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); return; } catch (_) {}
-  }
-  const input=document.createElement('textarea');
-  input.value=text;
-  input.style.position='fixed';input.style.opacity='0';
-  document.body.appendChild(input);
-  try {
-    input.select();
-    if(!document.execCommand('copy')) throw Error('Clipboard non disponibile');
-  } finally { input.remove(); }
-}
 function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
