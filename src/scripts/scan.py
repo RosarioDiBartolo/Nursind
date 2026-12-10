@@ -1,16 +1,7 @@
-from __future__ import annotations
-
+"""Scan Google Drive into canonical indexes."""
 from _bootstrap import bootstrap
-
 bootstrap()
+from core.semantic.cli import stage_command
 
-from _common import run_script
-from core.pipeline.steps import run_scan_step
-
-
-def run(config, _verbose: bool) -> None:
-    run_scan_step(config, _verbose)
-
-
-if __name__ == "__main__":
-    raise SystemExit(run_script("Scan Google Drive into canonical indexes.", run))
+if __name__ == '__main__':
+    raise SystemExit(stage_command(__doc__, 'scan'))

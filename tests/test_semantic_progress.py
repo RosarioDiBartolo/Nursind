@@ -54,12 +54,12 @@ def test_cli_summary_and_opt_in_json(tmp_path):
     root = tmp_path / "LOT" / "artifacts"
     publish(root)
     scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
-    for name in ('migrate_semantic','merge_integrations','filter_effective'):
+    for name in ('migrate_semantic','merge_integrations','filter_events'):
         result = subprocess.run([sys.executable, str(scripts/(name+'.py')), '--run', str(tmp_path), '--lot', 'LOT'],
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
         stage = {'migrate_semantic':'parsed', 'merge_integrations':'effective',
-                 'filter_effective':'filtered'}[name]
+                 'filter_events':'filtered'}[name]
         manifest = json.loads((root/stage/'run_manifest.json').read_text())
         assert manifest['generation'] in result.stdout
         assert 'manifest=' in result.stdout
@@ -154,8 +154,8 @@ def test_semantic_cli_all_lots_and_partial_failure(tmp_path):
     assert set(result['lots']) == {'LATINA'}
     assert set(result['errors']) == {'group/VERONA'}
     assert 'stato=partial' in merged.stderr
-    assert run('filter_effective.py', '--lot', 'LATINA').returncode == 0
-    assert run('filter_effective.py', '--lot', '../escape').returncode != 0
+    assert run('filter_events.py', '--lot', 'LATINA').returncode == 0
+    assert run('filter_events.py', '--lot', '../escape').returncode != 0
 
 
 def test_configured_semantic_runner_and_output_scope(tmp_path):
@@ -170,12 +170,12 @@ def test_configured_semantic_runner_and_output_scope(tmp_path):
         return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
                                '--lot', 'LATINA', *args], capture_output=True, text=True, timeout=30)
     assert run('migrate_semantic.py').returncode == 0
-    result = run('run_semantic_pipeline.py', 'merge_integrations', 'filter_midnight')
+    result = run('run_pipeline.py', '--steps', 'merge_integrations,filter_events')
     assert result.returncode == 0, result.stderr
     assert (root / 'filtered/run_manifest.json').is_file()
     config.write_text(json.dumps({'pipeline': {'base_output_dir': '../wrong'},
                                   'drive': {'root_id': 'test'}}))
-    result = run('run_semantic_pipeline.py', 'merge_integrations', '--json')
+    result = run('run_pipeline.py', '--steps', 'merge_integrations', '--json')
     assert result.returncode == 1
     assert 'base_output_dir' in json.loads(result.stdout)['errors']['LATINA']
     assert not (tmp_path / 'wrong').exists()
@@ -190,3 +190,36 @@ def test_configured_lot_discovered_before_scan(tmp_path):
     assert select_lots(tmp_path, 'NEW') == {'NEW': lot / 'artifacts'}
     with pytest.raises(ValueError):
         select_lots(tmp_path, '../NEW')
+
+
+def test_canonical_runner_multilot_plan_and_ranges(tmp_path):
+    scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
+    for name in ('LATINA', 'group/VERONA'):
+        lot = tmp_path / name
+        lot.mkdir(parents=True)
+        (lot / 'pipeline.json').write_text(json.dumps({
+            'pipeline': {'base_output_dir': 'artifacts'},
+            'drive': {'root_id': 'test'},
+        }))
+    args = [sys.executable, str(scripts/'run_pipeline.py'), '--run', str(tmp_path),
+            '--lot', 'LATINA', 'group/VERONA', '--from', 'merge_integrations',
+            '--through', 'enrich_shifts', '--skip', 'pair_events', '--dry-run', '--json']
+    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    lots = json.loads(result.stdout)['lots']
+    assert set(lots) == {'LATINA', 'group/VERONA'}
+    assert all(v['planned'] and v['steps'] == [
+        'merge_integrations', 'filter_events', 'enrich_shifts'] for v in lots.values())
+    assert not (tmp_path/'LATINA/artifacts').exists()
+    assert not (tmp_path/'group/VERONA/artifacts').exists()
+    invalid = subprocess.run([*args, '--lot', 'missing'], capture_output=True, text=True, timeout=30)
+    assert invalid.returncode != 0
+    assert not (tmp_path/'LATINA/artifacts').exists()
+
+
+def test_semantic_step_selection_empty_range_does_not_run_all():
+    from core.semantic.pipeline import select_steps, run
+    assert select_steps(steps=['merge_integrations'], skip=['merge_integrations']) == []
+    from types import SimpleNamespace
+    result = run(SimpleNamespace(paths=SimpleNamespace(pipeline_root='unused')), [])
+    assert result['steps'] == []

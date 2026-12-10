@@ -1,69 +1,85 @@
- 
+"""Run canonical semantic stages for one or more lots.
 
+Explicit --config is retained for existing V1 coordinators.
+"""
 import argparse
 from dataclasses import replace
 import logging
-import sys
+from pathlib import Path
 
 from _bootstrap import bootstrap
-
 bootstrap()
 
 from core.config import load_pipeline_config
 from core.drive.logging_utils import setup_logging
-from core.pipeline.runner import STEP_ORDER, run_pipeline_steps, select_pipeline_steps
+from core.errors import PipelineError
+from core.pipeline.runner import run_pipeline_steps, select_pipeline_steps
+from core.pipeline.progress import progress_operation
+from core.semantic.cli import add_lot_option, add_json_option, print_result, run_lots
+from core.semantic.pipeline import STEPS, run, select_steps
+
+logger = logging.getLogger(__name__)
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Run selected pipeline steps in canonical dependency order."
-    )
-    parser.add_argument("steps", nargs="*", help="Step names or aliases to run")
-    parser.add_argument("--steps", dest="steps_csv", help="Comma-separated step names to run")
-    parser.add_argument("--from", dest="start", help="Start from this step")
-    parser.add_argument("--through", dest="end", help="Stop after this step")
-    parser.add_argument("--skip", action="append", default=[], help="Step name or comma list to skip")
-    parser.add_argument("--config", default="pipeline.json", help="Pipeline JSON configuration")
-    parser.add_argument("--verbose", "-v", action="store_true")
-    parser.add_argument("--only-incomplete-pages", action="store_true", help="Selective Extract Events on unchanged inputs")
-    parser.epilog = "Canonical order: " + ", ".join(STEP_ORDER) + ". Block step: crea_consegna --blocco PATH"
-    return parser.parse_args()
-
-
-def main() -> int:
-    if sys.argv[1:2] == ["crea_consegna"]:
-        from crea_consegna import main as deliver_block
-
-        deliver_block(sys.argv[2:])
-        return 0
-    args = parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument('--run', type=Path, help='Directory contenente i lotti')
+    scope.add_argument('--config', type=Path, help='Solo coordinatori legacy V1')
+    add_lot_option(parser)
+    parser.add_argument('steps', nargs='*', help='Step espliciti, prima delle opzioni')
+    parser.add_argument('--steps', dest='steps_csv', help='Step separati da virgola')
+    parser.add_argument('--from', dest='start', help='Primo step incluso')
+    parser.add_argument('--through', dest='end', help='Ultimo step incluso')
+    parser.add_argument('--skip', action='append', default=[])
+    parser.add_argument('--dry-run', action='store_true', help='Mostra piano senza scrivere artefatti')
+    parser.add_argument('--only-incomplete-pages', action='store_true')
+    parser.add_argument('--verbose', '-v', action='store_true')
+    add_json_option(parser)
+    parser.epilog = 'Ordine canonico: ' + ', '.join(STEPS)
+    args = parser.parse_args(argv)
     setup_logging(args.verbose)
     selected = list(args.steps)
     if args.steps_csv:
         selected.append(args.steps_csv)
 
     try:
-        config = load_pipeline_config(args.config)
-        if args.only_incomplete_pages:
-            if select_pipeline_steps(steps=selected, start=args.start, end=args.end, skip=args.skip) != ["extract_events"]:
-                raise ValueError("--only-incomplete-pages requires Extract Events as the only step")
-            config = replace(config, steps={**config.steps, "extract_events": {
-                **config.step("extract_events"), "only_incomplete_pages": True}})
-        ran = run_pipeline_steps(
-            config,
-            steps=selected,
-            start=args.start,
-            end=args.end,
-            skip=args.skip,
-            verbose=bool(args.verbose),
-        )
-    except Exception as exc:
-        logging.getLogger(__name__).error("%s", exc)
+        selector = select_pipeline_steps if args.config else select_steps
+        steps = selector(steps=selected, start=args.start, end=args.end, skip=args.skip)
+        expected = ['extract_events'] if args.config else ['parse_documents']
+        if args.only_incomplete_pages and steps != expected:
+            raise ValueError('--only-incomplete-pages richiede solo lo step di parsing')
+
+        def prepare(config):
+            if not args.only_incomplete_pages:
+                return config
+            return replace(config, steps={**config.steps, 'extract_events': {
+                **config.step('extract_events'), 'only_incomplete_pages': True}})
+
+        if args.config:
+            if args.lot:
+                raise ValueError('--lot richiede --run')
+            logger.warning('Modalità V1 riservata ai coordinatori legacy; usare --run per V2')
+            config = prepare(load_pipeline_config(args.config))
+            with progress_operation('Pipeline V1 | ' + str(args.config)):
+                if not args.dry_run and steps:
+                    run_pipeline_steps(config, steps=steps, verbose=args.verbose)
+            print_result(dict(steps=steps, planned=args.dry_run),
+                         ('piano: ' if args.dry_run else 'step: ') + ', '.join(steps),
+                         full_json=args.json)
+            return 0
+
+        def execute(config, verbose):
+            config = prepare(config)
+            if args.dry_run:
+                return dict(steps=steps, planned=True, output=str(config.paths.pipeline_root))
+            return run(config, steps, verbose)
+
+        return run_lots(args, execute, configured=True, description='Pipeline V2')
+    except (PipelineError, ValueError, OSError, RuntimeError) as exc:
+        logger.error('%s', exc)
         return 1
 
-    logging.getLogger(__name__).info("Pipeline runner complete: %s", ", ".join(ran) or "no steps")
-    return 0
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())

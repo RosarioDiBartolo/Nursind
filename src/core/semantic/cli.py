@@ -17,9 +17,15 @@ def add_json_option(parser):
                         help='Stampa il risultato JSON completo su stdout')
 
 
+def add_lot_option(parser, *, single=False):
+    options = {} if single else dict(nargs='+', action='extend')
+    parser.add_argument('--lot', required=single, **options,
+                        help='Lotto relativo alla run' if single else 'Uno o più lotti relativi alla run')
+
+
 def add_scope(parser, *, require_lot=False):
     parser.add_argument('--run', type=Path, required=True, help='Directory contenente i lotti')
-    parser.add_argument('--lot', required=require_lot, help='Lotto relativo alla run')
+    add_lot_option(parser, single=require_lot)
 
 
 def print_result(result, summary, *, full_json=False):
@@ -27,22 +33,32 @@ def print_result(result, summary, *, full_json=False):
     print(json.dumps(result, ensure_ascii=True) if full_json else summary)
 
 
-def lot_command(description, action, argv=None, *, configured=False, steps=None):
+def lot_command(description, action, argv=None, *, configured=False):
     parser = argparse.ArgumentParser(description=description)
     add_scope(parser)
     parser.add_argument('--verbose', '-v', action='store_true')
     add_json_option(parser)
-    if steps is not None:
-        parser.add_argument('steps', nargs='*', help=', '.join(steps))
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
+    return run_lots(args, action, configured=configured, description=description)
+
+
+def stage_command(description, stage, argv=None):
+    from core.semantic.pipeline import run
+    return lot_command(description, lambda config, verbose: run(config, [stage], verbose),
+                       argv, configured=True)
+
+
+def run_lots(args, action, *, configured=False, description='Pipeline'):
     results, errors = {}, {}
     with progress_operation(f'{description} | {args.run} | {args.lot or "tutti"}') as progress:
         try:
             roots = select_lots(args.run, args.lot)
         except (ValueError, OSError) as exc:
             progress.finish(status='failed')
-            parser.exit(1, f'{exc}\n')
+            logger.error('%s', exc)
+            print_result(dict(lots={}, errors={'scope': str(exc)}), str(exc), full_json=args.json)
+            return 1
         progress.phase('Lotti', total=len(roots))
         for lot, root in roots.items():
             progress.set_activity(lot)
@@ -52,8 +68,7 @@ def lot_command(description, action, argv=None, *, configured=False, steps=None)
                     config = load_pipeline_config(root.parent / 'pipeline.json')
                     if config.paths.pipeline_root != root:
                         raise ValueError('pipeline.base_output_dir deve puntare agli artifacts del lotto')
-                    result = (action(config, args.steps, args.verbose) if steps is not None
-                              else action(config, args.verbose))
+                    result = action(config, args.verbose)
                 else:
                     result = action(root)
                 results[lot] = result
@@ -73,5 +88,7 @@ def lot_command(description, action, argv=None, *, configured=False, steps=None)
         lot, result = next(iter(results.items()))
         if 'stage' in result:
             summary += f" | generazione={result['generation']} | manifest={roots[lot] / result['stage'] / 'run_manifest.json'}"
+    if getattr(args, 'dry_run', False) and results:
+        summary += " | piano: " + (", ".join(next(iter(results.values()))['steps']) or "nessuno step")
     print_result(dict(lots=results, errors=errors), summary, full_json=args.json)
     return int(bool(errors))

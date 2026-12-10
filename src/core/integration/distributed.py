@@ -156,6 +156,8 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
         raise ValueError("--page richiede --lot")
     run = Path(run).resolve()
     roots = select_lots(run, lot)
+    if refs and len(roots) != 1:
+        raise ValueError("--page richiede un solo lotto")
     batches, errors, skipped = [], [], 0
     with progress_operation(f"Generate Review | {run} | {lot or 'tutti'}") as progress:
         for name, root in roots.items():

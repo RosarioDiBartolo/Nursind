@@ -1,6 +1,6 @@
 # Semantic Pipeline v2 — parallel rollout
 
-The new flow is opt-in. The original structural engines and v1 artifact readers
+The semantic flow is the canonical operational CLI. The original structural engines and v1 artifact readers
 remain intact until operational regression testing has been completed. Do not
 use v2 for a released delivery before comparing it with the existing pipeline.
 
@@ -11,7 +11,7 @@ $run = "runs/Blocco 2-input"
 $lot = "LATINA"
 python src/scripts/migrate_semantic.py --run $run --lot $lot
 python src/scripts/merge_integrations.py --run $run --lot $lot
-python src/scripts/filter_effective.py --run $run --lot $lot
+python src/scripts/filter_events.py --run $run --lot $lot
 ```
 
 Migration reads the published events, pages, evidence and available document
@@ -29,15 +29,14 @@ python src/scripts/review.py generate --run $run --lot $lot
 # Save the returned CSV next to its ZIP under LATINA/review/batches/batch_LATINA_N/.
 python src/scripts/review.py collect --run $run --lot $lot
 python src/scripts/merge_integrations.py --run $run --lot $lot
-python src/scripts/filter_effective.py --run $run --lot $lot
+python src/scripts/filter_events.py --run $run --lot $lot
 ```
 
 `extract_events.py` remains a compatibility entry point and publishes the old
-CSV/evidence files as well as parsed artifacts. The old `run_pipeline.py` and
-supervisor remain v1; use the explicit v2 runner for selected stages:
+CSV/evidence files as well as parsed artifacts. The legacy supervisor still uses explicit --config mode; use --run for V2:
 
 ```powershell
-python src/scripts/run_semantic_pipeline.py --run $run --lot $lot merge_integrations filter_midnight pair_events enrich_shifts summarize_shifts
+python src/scripts/run_pipeline.py --run $run --lot $lot --from merge_integrations --through summarize_shifts
 python src/scripts/crea_consegna.py --blocco "runs/Blocco 2-input" --destinazione Consegna-v2 --semantic-v2
 ```
 
@@ -61,7 +60,7 @@ match <run>/<lot>/artifacts. Direct integration export/validate/ingest requires
 --lot because the input/output is a single lot. Semantic stage JSON output is
 {"lots": {<lot>: <result>}, "errors": {<lot>: <message>}}; manifests on disk
 are unchanged. The old --artifacts/--config flags are removed from these
-semantic CLI entry points. The separate v1 runner is unchanged.
+semantic CLI entry points. The runner uses V2 with --run; --config is reserved for legacy coordinators.
 
 ## Canonical artifacts
 
@@ -148,7 +147,7 @@ All semantic stage commands configure INFO logging to stderr. Migration, merge,
 filter, review and integration commands print concise summaries by default;
 use `--json` for the previous full structured stdout result. `--verbose` only
 changes diagnostic verbosity. The full manifests and reports remain on disk.
-`parse_documents.py` and `run_semantic_pipeline.py` continue to report progress
+`parse_documents.py` and `run_pipeline.py` continue to report progress
 and outcomes via logging without dumping manifests. `core.pipeline.progress.progress_operation` provides a 15-second
 heartbeat during blocking operations and a final outcome, and the shared
 `track_progress` iterator counts items only after the consumer processes them.

@@ -95,7 +95,7 @@ l'operatore a validare e importare le proposte.
 
 def _is_artifacts(path):
     return path.is_dir() and any((path / name).is_dir()
-                                 for name in ("events", "documents", "scan"))
+                                 for name in ("parsed", "events", "documents", "scan"))
 
 
 def discover_lots(run):
@@ -130,6 +130,13 @@ def select_lots(run, lot=None):
         raise ValueError(f"Indicare una directory run valida, non artifacts: {run}")
     if lot is None:
         return discover_lots(run)
+    if not isinstance(lot, str):
+        if not lot:
+            raise ValueError("Selezione lotti vuota")
+        selected = {}
+        for name in lot:
+            selected.update(select_lots(run, name))
+        return selected
     key = lot.replace("\\", "/").rstrip("/") or "."
     relative = Path(key)
     if relative.is_absolute() or relative.drive or any(

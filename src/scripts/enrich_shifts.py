@@ -1,16 +1,7 @@
-from __future__ import annotations
-
+"""Enrich semantic shifts with reporting classifications."""
 from _bootstrap import bootstrap
-
 bootstrap()
+from core.semantic.cli import stage_command
 
-from _common import run_script
-from core.pipeline.steps import run_enrich_shifts_step
-
-
-def run(config, verbose: bool) -> None:
-    run_enrich_shifts_step(config, verbose)
-
-
-if __name__ == "__main__":
-    raise SystemExit(run_script("Enrich paired shifts with reporting classifications.", run))
+if __name__ == '__main__':
+    raise SystemExit(stage_command(__doc__, 'enrich_shifts'))

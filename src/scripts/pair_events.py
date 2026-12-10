@@ -1,16 +1,7 @@
-from __future__ import annotations
-
+"""Pair effective filtered events into shifts."""
 from _bootstrap import bootstrap
-
 bootstrap()
+from core.semantic.cli import stage_command
 
-from _common import run_script
-from core.pipeline.steps import run_pair_events_step
-
-
-def run(config, verbose: bool) -> None:
-    run_pair_events_step(config, verbose)
-
-
-if __name__ == "__main__":
-    raise SystemExit(run_script("Pair cleaned employee events into shifts.", run))
+if __name__ == '__main__':
+    raise SystemExit(stage_command(__doc__, 'pair_events'))
