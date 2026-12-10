@@ -35,8 +35,8 @@ def document_audit(config):
             "indexed_files": sum(item.get("type") != "folder" for item in scan["files"].values())}
 
 
-def stage_files(config, step, audit):
-    p = config.paths
+def stage_files(config, step, audit, *, paths=None):
+    p = paths if paths is not None else config.paths
     report = {
         "scan": p.scan_report, "extract_events": p.events_report,
         "filter_midnight": p.filter_report, "pair_events": p.pairing_report,
@@ -61,9 +61,9 @@ def stage_files(config, step, audit):
     return list(p.enrichment_dir.glob("*.enriched.csv")), outputs
 
 
-def owned_outputs(config, step):
+def owned_outputs(config, step, *, paths=None):
     """Files owned by one derived stage; old generations must not leak into new counts."""
-    p = config.paths
+    p = paths if paths is not None else config.paths
     if step == "pair_events":
         return [*p.shifts_dir.glob("*.pairs.csv"), p.pairing_report]
     if step == "enrich_shifts":
@@ -94,8 +94,8 @@ def file_stamps(files):
             for path in sorted(set(files)) if path.is_file()]
 
 
-def stage_status(config, step, audit, saved):
-    inputs, outputs = stage_files(config, step, audit)
+def stage_status(config, step, audit, saved, *, paths=None):
+    inputs, outputs = stage_files(config, step, audit, paths=paths)
     code = implementation_files(config, step)
     signature = fingerprint([code_digest(code), config.step(step), file_stamps(inputs),
                              config.drive_root_id])

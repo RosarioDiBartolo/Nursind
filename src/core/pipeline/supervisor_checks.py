@@ -15,8 +15,8 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
-def inspect_stage(config, step, *, defer_gaps=False):
-    p = config.paths
+def inspect_stage(config, step, *, defer_gaps=False, paths=None):
+    p = paths if paths is not None else config.paths
     report_path = {
         "scan": p.scan_report,
         "extract_documents": p.documents_report,
@@ -143,7 +143,7 @@ def inspect_stage(config, step, *, defer_gaps=False):
         ):
             problems.append("midnight remains in cleaned output")
     else:
-        state = stage_status(config, step, {}, None)
+        state = stage_status(config, step, {}, None, paths=paths)
         if state["run"]:
             problems.append(state["reason"])
         if stats.get("files_error") or stats.get("event_files_missing") or stats.get("event_files_error"):
