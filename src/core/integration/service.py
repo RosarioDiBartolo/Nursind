@@ -175,7 +175,9 @@ def snapshot(root):
         entries = reconcile(pages, history, protected_times(pages))
         active = defaultdict(set)
         effective_dates = defaultdict(dict)
+        by_page = defaultdict(list)
         for item in entries:
+            by_page[item["page_ref"]].append(item)
             if item["status"] == "active":
                 active[item["page_ref"]].add(item["target"])
                 if item["kind"] in {"date", "period"}:
@@ -189,8 +191,9 @@ def snapshot(root):
             effective += closed
             if not allowed_page(page):
                 continue
-            remaining = view["targets"].keys() - active[ref]
-            recovered = closed_by_integrations(view, active[ref])
+            from core.semantic.gap_resolution import resolve_page
+            resolved, recovered = resolve_page(view, [], by_page[ref])
+            remaining = view["targets"].keys() - resolved
             effective += recovered
             review.append({**view, "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
                            "effective_complete": recovered})

@@ -11,7 +11,7 @@ from core.integration.validation import event_minute
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
-from core.semantic.anchors import normalize_box
+from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
 from dataclasses import asdict
 from core.semantic.publication import input_revision, manifest, read_documents, publish
@@ -23,24 +23,6 @@ def history_revision(root):
     return fingerprint(history)
 
 
-def _anchor(page,item):
-    # A legacy explicit box has no guaranteed layout binding after a reparse.
-    geom = page['geometry']
-    if not geom.get('layout_revision'):
-        return SpatialAnchor()
-    saved = item.get('spatial_anchor')
-    if saved and saved.get('layout_revision') == geom['layout_revision']:
-        return SpatialAnchor(**saved)
-    if item.get('revision') == page['integration_context']['revision']:
-        box = normalize_box(item.get('bbox'),geom)
-        if box:
-            return SpatialAnchor(geom['layout_revision'], boxes=(box,), method='direct_bbox')
-        gap = next((g for g in page['gaps'] if g.get('integration_target')==item['target']),None)
-        if gap:
-            return SpatialAnchor(**gap['anchor'])
-    return SpatialAnchor()
-
-
 def _materialize(page, item):
     ref = page['page_ref']
     entities = {e['id']:e for e in page['entities']}
@@ -49,7 +31,7 @@ def _materialize(page, item):
         raise ValueError(f'Unsupported integration origin: {origin}')
     iid = item.get('proposal_id') or fingerprint([ref,item['target'],item['date'],item.get('time'),item.get('direction')])
     provenance = Provenance(origin,integration_id=iid,base_revision=item['revision'])
-    anchor = _anchor(page,item)
+    anchor = anchor_for(page,item)
 
     def add(kind,key,value,parent=ref,location=SpatialAnchor()):
         e = Entity(entity_id(ref,kind,key),kind,ref,parent,value,provenance,location).as_json()
@@ -91,7 +73,6 @@ def merge_documents(documents, history):
         active = [i for i in items if i['status']=='active']
         for item in sorted(active,key=lambda i:({'period':0,'date':1,'event':2}[i['kind']],i['target'])):
             _materialize(page,item)
-        states = {i['target']:i['status'] for i in items}
         known_targets = {g.get('integration_target') for g in page['gaps']}
         for item in items:
             if item['target'] in known_targets or item['status']=='active':
@@ -100,20 +81,19 @@ def merge_documents(documents, history):
                 'unresolved_'+item['kind'],None,ref,'historical_integration',SpatialAnchor(),
                 item['revision'],False,integration_target=item['target'])))
             known_targets.add(item['target'])
-        for gap in page['gaps']:
-            status = states.get(gap.get('integration_target'))
-            if status:
-                gap['status'] = {'active':'RESOLVED','redundant':'REDUNDANT','conflicting':'CONFLICTING'}[status]
-        recovered = bool(active and closed_by_integrations(views[ref],{i['target'] for i in active}))
-        if recovered:
-            page['quality']['effective_complete'] = True
-            for gap in page['gaps']:
-                if gap['type']=='page_review':
-                    gap['status']='RESOLVED'
+        if active or items:
+            _, recovered = resolve_page(views[ref], page['gaps'], items, page)
+            if recovered:
+                page['quality']['effective_complete'] = True
+        page['quality']['integration_anchors'] = dict(Counter(
+            spatial_status(e['anchor']) for e in page['entities']
+            if e['provenance']['origin'] != 'parser'))
         page['quality']['active_integrations'] = len(active)
         page['page_record']['events_extracted'] = sum(e['type']=='event' for e in page['entities'])
     report = {'counts':dict(Counter(i['status'] for i in entries)), 'history':entries,
-              'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages.values())}
+              'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages.values()),
+              'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages.values() for e in p['entities'] if e['provenance']['origin'] != 'parser')),
+              'gap_states':dict(Counter(g['status'] for p in pages.values() for g in p['gaps']))}
     return docs,report
 
 

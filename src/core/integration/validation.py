@@ -10,7 +10,7 @@ from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 
 FIELDS = ["page_ref", "revision", "target", "date", "time", "direction", "bbox"]
-SPATIAL_FIELDS = ["word_indices", "point"]
+SPATIAL_FIELDS = ["word_indices", "point", "line_ids"]
 
 
 def event_minute(item):
@@ -109,13 +109,23 @@ def prepare(row, page, target):
         if not layout or row["revision"] != page.get("revision"):
             raise ValueError("Ancoraggio senza revisione layout corrente")
         anchors = Anchors(layout)
-        if row.get("word_indices") and row.get("point"):
-            raise ValueError("Specificare token oppure punto, non entrambi")
+        if sum(bool(row.get(k)) for k in SPATIAL_FIELDS) + bool(box) > 1:
+            raise ValueError("Specificare un solo tipo di ancoraggio")
         if row.get("word_indices"):
             indices = json.loads(row["word_indices"])
             if not isinstance(indices, list) or not indices or any(type(i) is not int or i not in anchors.words for i in indices):
                 raise ValueError("Indici parole non validi")
             spatial = asdict(anchors.locate({"word_indices":indices}))
+        elif row.get("line_ids"):
+            lines = json.loads(row["line_ids"])
+            if not isinstance(lines, list) or not lines or any(type(k) is not str or k not in anchors.lines for k in lines):
+                raise ValueError("Identificativi righe non validi")
+            from core.semantic.anchors import normalize_box, item_box
+            resolved = [anchors.locate({"line_id": k}, row=True) for k in dict.fromkeys(lines)]
+            boxes = tuple(b for a in resolved for b in a.boxes)
+            if not boxes or any(not a.boxes for a in resolved):
+                raise ValueError("Riga senza posizione verificabile")
+            spatial = asdict(SpatialAnchor(anchors.geom["layout_revision"], line_ids=tuple(dict.fromkeys(lines)), boxes=boxes, method="lines"))
         else:
             point = json.loads(row["point"])
             if not isinstance(point,list) or len(point)!=2 or not all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=1 for v in point):

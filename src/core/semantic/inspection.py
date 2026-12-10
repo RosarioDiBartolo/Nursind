@@ -48,7 +48,10 @@ def page_projection(root, document_id, ref, layout, generations):
                 if w and h:
                     boxes = [[x0*w,y0*h,x1*w,y1*h] for x0,y0,x1,y1 in anchor['boxes']]
                     point = [anchor['point'][0]*w,anchor['point'][1]*h] if anchor.get('point') else None
+            from core.semantic.gap_resolution import spatial_status
             items.append({'id':ident,'kind':'semantic_'+kind,'label':label or kind,
+                         'anchor_status':spatial_status(anchor), 'gap_status':item.get('status') if gap else None,
+                         'resolved_by':item.get('resolved_by',[]),
                          'origin':origin,'detail':item,'boxes':boxes,'point':point,
                          'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
                                   max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None})

@@ -59,7 +59,9 @@ La bounding box è facoltativa: omettila se non puoi ricavare le coordinate
 nelle unità del layout del parser. Se disponibile, bbox è un array JSON
 [x0,y0,x1,y1] e deve essere racchiuso tra virgolette nel CSV.
 Se presenti nell'intestazione, word_indices (array JSON di ID parole della pagina)
-e point (array JSON [x,y] normalizzato 0..1) sono alternativi e facoltativi.
+line_ids (array JSON di ID righe) e point (array JSON [x,y] normalizzato 0..1)
+sono alternativi e facoltativi. Preferire token, righe o bbox verificabili; non inventare coordinate.
+Gli ancoraggi ereditati indicano una posizione approssimata, non la prova del valore.
 Non inventare dati, non stimare orari da turni teorici o totali, non dedurre
 una timbratura illeggibile. Ogni evento deve appartenere alla sua riga
 giornaliera; in caso di dubbio non proporlo. Una riga di sola data non conta

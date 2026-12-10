@@ -231,3 +231,20 @@ def test_workspace_ingest_scope(tmp_path):
     result = submit_workspace(review, lot="LOT", ingest=True)
     assert result["persisted"] == 1 and result["rejected"] == 1
     assert submit_workspace(review, ingest=True)["persisted"] == 0
+
+
+def test_gap_alias_and_spatial_recovery(tmp_path):
+    from core.semantic.gap_resolution import resolve_page, anchor_for
+    publish(tmp_path); publish_parsed(tmp_path)
+    page = next(read_documents(tmp_path,'parsed'))['pages'][0]
+    view = page['integration_context']
+    target = next(k for k,v in view['targets'].items() if v['kind']=='event')
+    info = view['targets'][target]
+    item = dict(kind='event', line=info['line'], target='new-event:alias:1', time='14:00', direction='U', date=DAY, status='active', proposal_id='alias', revision=view['revision'], evidence=info['evidence'])
+    resolved, recovered = resolve_page(view, [], [item])
+    assert target in resolved and recovered
+    assert anchor_for(page,item).boxes
+    item['time']='15:00'
+    assert target not in resolve_page(view, [], [item])[0]
+    item['revision']='old'
+    assert anchor_for(page,item).method=='none'
