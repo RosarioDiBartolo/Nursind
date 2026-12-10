@@ -1,10 +1,10 @@
 """Distributed review packaging and collection; the existing ingest service owns history."""
 import csv
+import json
 import re
 from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -12,7 +12,8 @@ from core.drive.fs_utils import atomic_output
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
 from core.integration.contract import CONTRACT
-from core.integration.review import SCHEMA, _init_csv, create_review, select_lots
+from core.integration.review import SCHEMA, CSV_FIELDS, create_review, select_lots
+from core.integration.validation import SPATIAL_FIELDS
 from core.integration.workspace import _inside, submit_workspace
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
@@ -60,39 +61,60 @@ def _batch_name(lot, workspace, pages):
     return f"{slug}_batch_{digest[:24]}"
 
 
+def _prepare_batch_folder(folder, manifest, csv_name, zip_name):
+    """Resume only an unpublished folder belonging to the exact same batch."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError(f"Cartella batch non sicura: {folder}")
+    allowed = {"manifest.json", csv_name, zip_name}
+    for path in folder.iterdir():
+        if (path.is_symlink() or not path.is_file()
+                or (path.name not in allowed and not
+                    (path.name.startswith(".write-") and path.name.endswith(".tmp")))):
+            raise ValueError(f"Batch già presente o cartella non recuperabile: {folder.name}")
+    local_manifest = folder / "manifest.json"
+    if local_manifest.exists():
+        previous = load_json(str(local_manifest))
+        if any(previous.get(k) != manifest[k] for k in ("schema", "run", "lots", "pages")):
+            raise ValueError(f"Manifest batch incompleto non coerente: {folder.name}")
+    elif (folder / csv_name).exists() or (folder / zip_name).exists():
+        raise ValueError(f"Batch incompleto senza manifest verificabile: {folder.name}")
+    write_json(str(local_manifest), manifest)
+
+
 def _publish_batch(root, workspace, source, entry, pages):
     batch_id = _batch_name(entry["lot"], workspace, pages)
     csv_name = batch_id + ".csv"
+    zip_name = batch_id + ".zip"
     folder = root / "batches" / batch_id
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    if folder.exists():
-        raise ValueError(f"Batch già presente: {batch_id}")
     manifest = {**source, "lots": [{**entry, "csv": csv_name}],
                 "pages": [{**p, "csv": csv_name} for p in pages], "errors": []}
     metadata = dict(batch_id=batch_id, lot=entry["lot"], workspace=str(workspace),
                     csv=csv_name, pages=len(pages), created_at=utc_now())
-    with TemporaryDirectory(prefix=".batch-", dir=folder.parent) as tmp:
-        stage = Path(tmp) / "package"
-        stage.mkdir()
-        write_json(str(stage / "manifest.json"), manifest)
-        write_json(str(stage / "batch.json"), metadata)
-        _init_csv(stage / csv_name, semantic=entry.get("integration_contract") == CONTRACT)
-        instructions = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-        instructions += (f"\n\n## Batch distribuito\n"
-                         f"Compila esclusivamente {csv_name}, anche se sopra è indicato integration.csv. "
-                         "Restituisci il CSV con questo esatto nome, anche se non contiene proposte. "
-                         "Non aggiungere pagine o modificare il manifest. Un CSV vuoto non prova "
-                         "che tutte le pagine siano state risolte.\n")
-        with ZipFile(stage / (batch_id + ".zip"), "w", compression=ZIP_DEFLATED) as archive:
-            archive.write(stage / "manifest.json", "manifest.json")
-            archive.write(stage / "batch.json", "batch.json")
-            archive.write(stage / csv_name, csv_name)
+    # The distributed lease serializes publishers. A batch is discoverable only
+    # once batch.json is published; no directory rename is needed on Windows.
+    _prepare_batch_folder(folder, manifest, csv_name, zip_name)
+    with atomic_output(folder / csv_name, encoding="utf-8", newline="") as stream:
+        fields = [*CSV_FIELDS, *SPATIAL_FIELDS] if entry.get("integration_contract") == CONTRACT else CSV_FIELDS
+        csv.writer(stream).writerow(fields)
+    instructions = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    instructions += (f"\n\n## Batch distribuito\n"
+                     f"Compila esclusivamente {csv_name}, anche se sopra è indicato integration.csv. "
+                     "Restituisci il CSV con questo esatto nome, anche se non contiene proposte. "
+                     "Non aggiungere pagine o modificare il manifest. Un CSV vuoto non prova "
+                     "che tutte le pagine siano state risolte.\n")
+    with atomic_output(folder / zip_name, mode="w+b") as stream:
+        with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+            archive.write(folder / "manifest.json", "manifest.json")
+            archive.write(folder / csv_name, csv_name)
+            archive.writestr("batch.json", json.dumps(metadata, ensure_ascii=False))
             archive.writestr("AGENTS.md", instructions)
             for page in pages:
                 for key in ("pdf", "context"):
                     archive.write(_inside(workspace, page[key]), page[key])
-        stage.rename(folder)
-    return {**metadata, "zip": str(folder / (batch_id + ".zip"))}
+    # Commit marker written last using the existing retrying atomic writer.
+    write_json(str(folder / "batch.json"), metadata)
+    return {**metadata, "zip": str(folder / zip_name)}
 
 
 def _split(run, root, workspace, *, max_pages, budget):

@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
+import pytest
+from core.integration import distributed
+
 from core.integration.distributed import collect, split, status, _chunks
 from core.integration.review import SCHEMA
 from core.integration.service import snapshot
@@ -108,3 +111,57 @@ def test_unknown_submission_and_empty_batch(tmp_path):
 def test_effort_budget_and_hard_cap():
     assert list(_chunks([("a", 3), ("b", 3), ("c", 1)], 3, 5)) == [["a"], ["b", "c"]]
     assert list(_chunks([("a", 1), ("b", 1)], 1, 10)) == [["a"], ["b"]]
+
+
+def test_split_without_directory_rename_and_resume_after_failure(tmp_path, monkeypatch):
+    source, _ = workspace(tmp_path)
+    real_zip = distributed.ZipFile
+    real_rename = Path.rename
+
+    def deny_directory_rename(self, target):
+        if self.is_dir():
+            raise PermissionError(5, "simulated Windows directory lock")
+        return real_rename(self, target)
+
+    def fail_zip(*args, **kwargs):
+        raise PermissionError(5, "simulated ZIP write interruption")
+
+    monkeypatch.setattr(Path, "rename", deny_directory_rename)
+    monkeypatch.setattr(distributed, "ZipFile", fail_zip)
+    with pytest.raises(PermissionError):
+        split(tmp_path, source)
+    assert status(tmp_path)["total"] == 0
+    pending, = (tmp_path / "reviews/distributed/batches").iterdir()
+    assert (pending / "manifest.json").is_file()
+    assert not (pending / "batch.json").exists()
+
+    monkeypatch.setattr(distributed, "ZipFile", real_zip)
+    result = split(tmp_path, source)
+    assert result["added"] == 2
+    assert split(tmp_path, source)["added"] == 0
+    for batch in result["batches"]:
+        with ZipFile(batch["zip"]) as archive:
+            assert archive.testzip() is None
+            assert json.loads(archive.read("batch.json"))["batch_id"] == batch["batch_id"]
+
+
+def test_split_preserves_completed_batch_on_later_failure(tmp_path, monkeypatch):
+    source, _ = workspace(tmp_path)
+    original = distributed._publish_batch
+
+    def fail_second(root, workspace, manifest, entry, pages):
+        if entry["lot"] == "VERONA":
+            raise PermissionError(5, "simulated later failure")
+        return original(root, workspace, manifest, entry, pages)
+
+    monkeypatch.setattr(distributed, "_publish_batch", fail_second)
+    with pytest.raises(PermissionError):
+        split(tmp_path, source)
+    completed, = status(tmp_path)["batches"]
+    path = Path(completed["zip"])
+    original_zip = path.read_bytes()
+    monkeypatch.setattr(distributed, "_publish_batch", original)
+    result = split(tmp_path, source)
+    assert result["added"] == 1
+    assert path.read_bytes() == original_zip
+    assert status(tmp_path)["total"] == 2

@@ -222,3 +222,8 @@ le pagine sono semanticamente complete. Non e un monitoraggio delle chat.
 I report distinguono il numero di proposte persistite e rifiutate.
 Usare --json per il risultato strutturato. Il registro e locale, fuori
 dagli artifacts; non pubblicare ZIP, CSV, contesti o report su GitHub.
+
+Se split viene interrotto, rilanciarlo con gli stessi parametri: conserva i batch
+completati e riprende le cartelle incomplete con manifest coerente. Un batch e
+pubblicato solo quando batch.json viene scritto dopo lo ZIP. Distribuire solo
+gli ZIP dei batch elencati da status; non cancellare le cartelle gia pubblicate.
