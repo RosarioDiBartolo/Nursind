@@ -29,10 +29,50 @@ class ConversationChanged(RuntimeError):
     """The registered conversation is no longer selected."""
 
 
+CHAT_HYDRATION_SECONDS = 12
+
+
+def conversation_id(url):
+    """Recognize the same ChatGPT conversation across project and canonical URLs."""
+    parsed = urlparse(url or "")
+    if parsed.scheme != "https" or parsed.netloc != "chatgpt.com":
+        return None
+    match = re.search(r"/c/([a-zA-Z0-9-]+)/?$", parsed.path)
+    return match.group(1) if match else None
+
+
 def chat_url(url):
-    parsed = urlparse(url)
-    return (parsed.scheme == "https" and parsed.netloc == "chatgpt.com"
-            and bool(re.search(r"/c/[a-zA-Z0-9-]+/?$", parsed.path)))
+    return conversation_id(url) is not None
+
+
+def same_conversation(expected, actual):
+    expected_id = conversation_id(expected)
+    return expected_id is not None and expected_id == conversation_id(actual)
+
+
+def conversation_route(url):
+    """Diagnostic route category only: never log IDs, queries or document text."""
+    if conversation_id(url):
+        return "project_chat" if urlparse(url).path.startswith("/g/") else "chat"
+    parsed = urlparse(url or "")
+    if parsed.scheme != "https" or parsed.netloc != "chatgpt.com":
+        return "external_or_blank"
+    if parsed.path.startswith("/auth/"):
+        return "auth"
+    if parsed.path.startswith("/g/"):
+        return "project_or_gpt"
+    return "other_chatgpt"
+
+
+def require_conversation(page, row, phase):
+    expected, actual = row["chat_url"], page.url
+    if not same_conversation(expected, actual):
+        logger.warning("Review browser | %s | identita chat diversa | fase=%s | "
+                       "attesa=%s | osservata=%s | id_osservato=%s",
+                       row["name"], phase, conversation_route(expected),
+                       conversation_route(actual),
+                       "diverso" if conversation_id(actual) else "assente")
+        raise ConversationChanged("Conversazione diversa dall'identificativo registrato")
 
 
 def project_url(url):
@@ -280,9 +320,7 @@ async def click_download_control(page, row, source, *, viewer_timeout=10):
         return True
     async with foreground(page, row["name"], "download"):
         await check_service(page)
-        url = row["chat_url"].rstrip("/")
-        if page.url.rstrip("/") != url:
-            raise ConversationChanged("Conversazione cambiata prima del download")
+        require_conversation(page, row, "prima del download")
         panel = page.get_by_role("tabpanel", name=source.name, exact=True)
         if local_download_started(source):
             return True
@@ -292,9 +330,12 @@ async def click_download_control(page, row, source, *, viewer_timeout=10):
                 control = await find_csv_preview(page, source.name)
             if control is None or not await control.is_enabled():
                 return False
+            require_conversation(page, row, "apertura CSV")
             await normal_click(control, row["name"], "apertura CSV", timeout=10000)
             deadline = asyncio.get_running_loop().time() + viewer_timeout
             while not await panel.is_visible():
+                await check_service(page)
+                require_conversation(page, row, "attesa visualizzatore")
                 if local_download_started(source):
                     return True
                 if asyncio.get_running_loop().time() >= deadline:
@@ -306,8 +347,7 @@ async def click_download_control(page, row, source, *, viewer_timeout=10):
         deadline = asyncio.get_running_loop().time() + viewer_timeout
         while True:
             await check_service(page)
-            if page.url.rstrip("/") != url:
-                raise ConversationChanged("Conversazione cambiata nel visualizzatore")
+            require_conversation(page, row, "visualizzatore")
             if local_download_started(source):
                 return True
             button = await find_download_button(panel)
@@ -320,6 +360,7 @@ async def click_download_control(page, row, source, *, viewer_timeout=10):
             await asyncio.sleep(0.25)
         if local_download_started(source):
             return True
+        require_conversation(page, row, "click download")
         await normal_click(button, row["name"], "Scarica dal visualizzatore", timeout=10000)
         return True
 
@@ -341,18 +382,32 @@ async def generation_visible(page):
 async def _check(page, row):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
-    url = row["chat_url"].rstrip("/")
-    navigating = page.url.rstrip("/") != url
+    url = row["chat_url"]
+    navigating = not same_conversation(url, page.url)
     if navigating:
-        await page.goto(row["chat_url"], wait_until="domcontentloaded")
+        await page.goto(url, wait_until="domcontentloaded")
     name = Path(row["csv_path"]).name
-    # Wait for a newly opened chat to hydrate without reloading it or clicking.
+    # A project chat may redirect to its canonical route. Never inspect a
+    # different chat while waiting for the registered identity to appear.
     clock = asyncio.get_running_loop().time
-    deadline = clock() + (12 if navigating else 0)
+    deadline = clock() + (CHAT_HYDRATION_SECONDS if navigating else 0)
+    redirect_logged = False
     while True:
         await check_service(page)
-        if page.url.rstrip("/") != url:
-            raise ConversationChanged("Conversazione diversa dall'URL registrato")
+        if not same_conversation(url, page.url):
+            if clock() >= deadline:
+                require_conversation(page, row, "navigazione")
+            if not redirect_logged:
+                logger.info("Review watcher | %s | attesa stabilizzazione URL | attesa=%s | "
+                            "osservata=%s", row["name"], conversation_route(url),
+                            conversation_route(page.url))
+                redirect_logged = True
+            await asyncio.sleep(min(0.5, max(0, deadline - clock())))
+            continue
+        if redirect_logged:
+            logger.info("Review watcher | %s | identificativo conversazione confermato",
+                        row["name"])
+            redirect_logged = False
         try:
             link = await find_csv_link(page, name)
             if link is None:
@@ -363,6 +418,13 @@ async def _check(page, row):
             await asyncio.sleep(0.5)
             continue
         generating = await generation_visible(page)
+        # Async DOM reads can span a route change; discard evidence rather
+        # than accepting a control observed in another conversation.
+        if not same_conversation(url, page.url):
+            if clock() >= deadline:
+                require_conversation(page, row, "lettura CSV")
+            await asyncio.sleep(min(0.5, max(0, deadline - clock())))
+            continue
         if generating or link is not None or clock() >= deadline:
             break
         await asyncio.sleep(0.5)

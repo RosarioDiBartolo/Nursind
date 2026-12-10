@@ -132,8 +132,12 @@ Before each new download attempt, recheck the registered conversation and
 the expected filename. The unique visible CSV link or preview may be opened
 once per attempt. Select only a visible, enabled, unique download control
 inside the matching named viewer. If a click starts a direct download, no
-second click is needed. A newly opened chat has up to 12 seconds to hydrate;
-a viewer has up to 10 seconds for a unique enabled action. An ambiguous
+second click is needed. A newly opened chat has up to 12 seconds to stabilize and hydrate.
+The adapter compares the conversation ID on the trusted HTTPS ChatGPT origin,
+not the full route, query or fragment. Project-to-canonical redirects for the
+same ID are accepted; a different or missing ID is never inspected or clicked.
+Diagnostic logs report route categories and missing/different identity without
+exposing raw URLs. A viewer has up to 10 seconds for a unique enabled action. An ambiguous
 control never authorizes a click. A later retry is a fresh check, not an
 immediate repeated click. By default Playwright uses normal UI interactions
 without explicitly bringing each tab to the foreground or serializing separate

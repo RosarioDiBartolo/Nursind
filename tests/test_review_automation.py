@@ -1050,3 +1050,126 @@ def test_connected_tabs_propagate_focus_mode(enabled):
 
     asyncio.run(scenario())
     assert page.bring_to_front.await_count == int(enabled)
+
+
+@pytest.mark.parametrize("actual, matches", [
+    ("https://chatgpt.com/c/abc-123", True),
+    ("https://chatgpt.com/c/abc-123/?model=test#viewer", True),
+    ("https://chatgpt.com/g/g-p-example/c/abc-123?x=1", True),
+    ("https://chatgpt.com/c/abc-1234", False),
+    ("https://chatgpt.com/g/g-p-example/project", False),
+    ("https://other.example/c/abc-123", False),
+    ("https://chatgpt.com.evil.example/c/abc-123", False),
+    ("http://chatgpt.com/c/abc-123", False),
+])
+def test_conversation_identity_across_routes(actual, matches):
+    from core.integration.automation import browser
+    assert browser.same_conversation(
+        "https://chatgpt.com/g/g-p-example/c/abc-123", actual) is matches
+
+
+def test_project_chat_redirect_preserves_identity_without_second_navigation(monkeypatch):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15", csv_path="batch_15.csv",
+               chat_url="https://chatgpt.com/g/g-p-example/c/abc-123")
+    page = Mock(url="https://chatgpt.com/g/g-p-example/project")
+
+    async def navigate(url, **kwargs):
+        page.url = "https://chatgpt.com/c/abc-123?model=test"
+
+    page.goto = AsyncMock(side_effect=navigate)
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "generation_visible", AsyncMock(return_value=False))
+    monkeypatch.setattr(browser, "find_csv_link", AsyncMock(return_value=object()))
+    assert asyncio.run(browser.check(page, row)) == "READY"
+    page.goto.assert_awaited_once()
+    page.goto.reset_mock()
+    assert asyncio.run(browser.check(page, row)) == "READY"
+    page.goto.assert_not_awaited()
+
+
+def test_waits_for_temporary_project_redirect_without_reading_wrong_chat(monkeypatch):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15", csv_path="batch_15.csv",
+               chat_url="https://chatgpt.com/g/g-p-example/c/abc-123")
+    page = Mock(url="https://chatgpt.com/c/other")
+
+    async def navigate(url, **kwargs):
+        page.url = "https://chatgpt.com/g/g-p-example/project"
+
+    async def settle(seconds):
+        page.url = "https://chatgpt.com/c/abc-123"
+
+    async def lookup(*args):
+        assert browser.same_conversation(row["chat_url"], page.url)
+        return object()
+
+    page.goto = AsyncMock(side_effect=navigate)
+    monkeypatch.setattr(browser.asyncio, "sleep", settle)
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "generation_visible", AsyncMock(return_value=False))
+    monkeypatch.setattr(browser, "find_csv_link", AsyncMock(side_effect=lookup))
+    assert asyncio.run(browser.check(page, row)) == "READY"
+    page.goto.assert_awaited_once()
+
+
+def test_wrong_conversation_is_not_inspected(monkeypatch, caplog):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15", csv_path="batch_15.csv",
+               chat_url="https://chatgpt.com/c/private-expected")
+    page = Mock(url="https://chatgpt.com/c/private-other", goto=AsyncMock())
+    monkeypatch.setattr(browser, "CHAT_HYDRATION_SECONDS", 0)
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    lookup = AsyncMock()
+    monkeypatch.setattr(browser, "find_csv_link", lookup)
+    with pytest.raises(browser.ConversationChanged):
+        asyncio.run(browser.check(page, row))
+    lookup.assert_not_awaited()
+    assert "id_osservato=diverso" in caplog.text
+    assert "private-expected" not in caplog.text
+    assert "private-other" not in caplog.text
+
+
+def test_route_changes_during_dom_read_are_rejected(monkeypatch):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15", csv_path="batch_15.csv",
+               chat_url="https://chatgpt.com/c/expected")
+    page = Mock(url=row["chat_url"])
+
+    async def generation_changed(*args):
+        page.url = "https://chatgpt.com/c/other"
+        return False
+
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "generation_visible", generation_changed)
+    monkeypatch.setattr(browser, "find_csv_link", AsyncMock(return_value=object()))
+    with pytest.raises(browser.ConversationChanged):
+        asyncio.run(browser.check(page, row))
+
+
+def test_download_accepts_canonical_identity_and_rejects_different_chat(monkeypatch, tmp_path):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15",
+               chat_url="https://chatgpt.com/g/g-p-example/c/abc-123")
+    page = Mock(url="https://chatgpt.com/c/abc-123?viewer=1")
+    page.get_by_role.return_value.is_visible = AsyncMock(return_value=True)
+    button = Mock(click=AsyncMock())
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "find_download_button", AsyncMock(return_value=button))
+    source = tmp_path / "batch_15.csv"
+    assert asyncio.run(browser.click_download_control(page, row, source))
+    button.click.assert_awaited_once()
+    page.url = "https://chatgpt.com/c/other"
+    with pytest.raises(browser.ConversationChanged):
+        asyncio.run(browser.click_download_control(page, row, source))
+    button.click.assert_awaited_once()
