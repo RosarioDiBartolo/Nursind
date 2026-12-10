@@ -10,6 +10,8 @@ from core.integration.automation.chrome_connection import (
     connected_tabs, foreground, local_endpoint, normal_click,
 )
 
+from core.integration.automation.pacing import navigation_pacing, wait_navigation_slot
+
 logger = logging.getLogger(__name__)
 
 PROMPT = Path(__file__).with_name("prompt.md").read_text(encoding="utf-8").strip()
@@ -19,6 +21,15 @@ QUOTA = re.compile(r"usage limit|rate limit|quota (?:exceeded|exhausted)|"
 
 class ServicePaused(RuntimeError):
     """Stop new submissions; do not retry quota or service restrictions."""
+
+
+async def navigate(page, url):
+    """Pace explicit navigations and stop on an explicit access/rate refusal."""
+    await wait_navigation_slot()
+    response = await page.goto(url, wait_until="domcontentloaded")
+    if response is not None and response.status in (403, 429):
+        raise ServicePaused(f"Navigazione rifiutata dal servizio (HTTP {response.status})")
+    return response
 
 
 class AmbiguousCsvControl(RuntimeError):
@@ -195,7 +206,7 @@ async def dispatch(page, project, row, timeout_ms=120000, *, on_url=None):
 
 
 async def _dispatch(page, project, row, timeout_ms, *, on_url=None):
-    await page.goto(project, wait_until="domcontentloaded")
+    await navigate(page, project)
     composer = await find_composer(page, timeout_ms=timeout_ms)
     upload = page.locator('input[type="file"]').first
     logger.info("Review dispatch | %s | caricamento ZIP", row["name"])
@@ -385,7 +396,7 @@ async def _check(page, row):
     url = row["chat_url"]
     navigating = not same_conversation(url, page.url)
     if navigating:
-        await page.goto(url, wait_until="domcontentloaded")
+        await navigate(page, url)
     name = Path(row["csv_path"]).name
     # A project chat may redirect to its canonical route. Never inspect a
     # different chat while waiting for the registered identity to appear.
@@ -469,7 +480,7 @@ async def download_tab(anchor, row, source):
 
 @asynccontextmanager
 async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None,
-                       foreground_enabled=False):
+                       foreground_enabled=False, navigation_delay=0):
     """Connect to Chrome already running, using its current login session."""
     if not project_url(project):
         raise ValueError("Fornire l'URL del progetto ChatGPT esistente")
@@ -481,10 +492,11 @@ async def browser_pool(project, slots, *, endpoint=None, user_data_dir=None,
     async with async_playwright() as driver:
         async with connected_tabs(driver, address, slots,
                                   foreground_enabled=foreground_enabled) as tabs:
-            page = tabs.pages[0]
-            await page.goto(project, wait_until="domcontentloaded")
-            async with foreground(page, "progetto", "verifica iniziale"):
-                await check_service(page)
-                logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
-                await find_composer(page, timeout_ms=60000)
-            yield tabs
+            with navigation_pacing(navigation_delay):
+                page = tabs.pages[0]
+                await navigate(page, project)
+                async with foreground(page, "progetto", "verifica iniziale"):
+                    await check_service(page)
+                    logger.info("Chrome CDP | verifica accesso e disponibilità del progetto")
+                    await find_composer(page, timeout_ms=60000)
+                yield tabs

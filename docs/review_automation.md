@@ -111,6 +111,29 @@ The second command monitors all known unfinished chats, not just recent
 failures. The retained operator shorthand `--retry-downloads` is equivalent
 to monitor-only with authorized downloads and no ingestion.
 
+## Local pacing
+
+The CLI provides four independent delays in seconds (fractional values are
+accepted): 
+
+- `--dispatch-delay 15`: pause between dispatch attempts per sender, including
+  uncertain attempts, when more sends remain.
+- `--watch-delay 5`: pause between checks per watcher, including failed checks.
+- `--download-delay 5`: pause between acquisitions per download consumer.
+- `--navigation-delay 3`: shared minimum spacing between starts of explicit
+  browser navigations, including initial project access and temporary download
+  tabs. Redirects, service-generated requests and normal UI clicks are not
+  independently rate-limited by this navigation gate.
+
+Values must be finite and non-negative. Zero disables only the corresponding
+local delay, not any provider restriction. The worker delays are additive to
+the existing scheduling/backoff rules, not a replacement for them. The
+navigation gate uses a monotonic clock and does not hold a lock during the
+page load. Waiting workers are cancelled on a detected service pause.
+Explicit HTTP 403/429 navigation responses also pause the automation; do not
+automatically retry refused requests. These defaults are conservative local
+spacing choices, not a guarantee of acceptance or permission.
+
 ## Retry and safety behavior
 
 The first check is scheduled after 180 seconds by default. Regular checks

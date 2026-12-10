@@ -12,6 +12,7 @@ from core.integration.automation import browser
 from core.integration.automation.downloads import reconcile
 from core.integration.automation.orchestrator import operate, finish_lot
 from core.integration.automation.queue import Queue
+from core.integration.automation.pacing import validate_delay
 from core.integration.review import select_lots
 from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
@@ -35,6 +36,14 @@ def main(argv=None):
     cli.add_argument("--dispatch-workers", type=int, default=1)
     cli.add_argument("--watch-workers", type=int, default=1)
     cli.add_argument("--download-workers", type=int, default=2)
+    cli.add_argument("--dispatch-delay", type=float, default=15,
+                     help="Seconds between dispatch attempts per worker (default: 15)")
+    cli.add_argument("--watch-delay", type=float, default=5,
+                     help="Seconds between conversation checks per worker (default: 5)")
+    cli.add_argument("--download-delay", type=float, default=5,
+                     help="Seconds between acquisitions per worker (default: 5)")
+    cli.add_argument("--navigation-delay", type=float, default=3,
+                     help="Minimum seconds between explicit navigations across all tabs (default: 3)")
     cli.add_argument("--max-inflight", type=int, default=0,
                      help="Maximum outstanding generations; 0 means no local cap")
     cli.add_argument("--limit", type=int, help="Maximum new dispatch attempts; 0 monitors existing chats only")
@@ -60,6 +69,12 @@ def main(argv=None):
             or args.dispatch_workers + args.watch_workers > 10 or args.download_workers > 10
             or min(args.initial_delay, args.interval, args.max_wait) <= 0):
         cli.error("Worker positivi, massimo 10 schede invio/controllo e 10 download; intervalli positivi")
+    try:
+        for seconds in (args.dispatch_delay, args.watch_delay, args.download_delay,
+                        args.navigation_delay):
+            validate_delay(seconds)
+    except ValueError:
+        cli.error("I delay devono essere finiti e non negativi, in secondi")
     if args.max_inflight < 0:
         cli.error("--max-inflight deve essere non negativo (0 = nessun limite locale)")
     if args.limit is not None and args.limit < 0:
@@ -115,7 +130,8 @@ def main(argv=None):
                                 1 if args.browser_check else slots,
                                 endpoint=args.cdp_endpoint,
                                 user_data_dir=args.chrome_user_data_dir,
-                                foreground_enabled=args.foreground) as tabs:
+                                foreground_enabled=args.foreground,
+                                navigation_delay=args.navigation_delay) as tabs:
                             if args.browser_check:
                                 return False
                             paused = await operate(queue, tabs.pages, project=args.project_url,
@@ -124,7 +140,9 @@ def main(argv=None):
                                 max_inflight=args.max_inflight,
                                 download_enabled=args.authorized_download, progress=progress,
                                 dispatch_limit=args.limit, dispatch_workers=args.dispatch_workers,
-                                download_workers=args.download_workers)
+                                download_workers=args.download_workers,
+                                dispatch_delay=args.dispatch_delay, watch_delay=args.watch_delay,
+                                download_delay=args.download_delay)
                             tabs.retain = paused or any(
                                 row["state"] in ("RUNNING", "READY", "UNCERTAIN")
                                 for row in queue.rows())

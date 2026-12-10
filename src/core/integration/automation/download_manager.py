@@ -6,16 +6,19 @@ from pathlib import Path
 
 from core.integration.automation.browser import ServicePaused
 from core.integration.automation.downloads import wait_for_local_csv
+from core.integration.automation.pacing import cooldown, validate_delay
 
 logger = logging.getLogger(__name__)
 
 
 class DownloadManager:
-    def __init__(self, queue, backend, anchor, downloads, wake, *, workers=2, interval=60):
+    def __init__(self, queue, backend, anchor, downloads, wake, *, workers=2, interval=60,
+                 download_delay=0):
         if workers < 1 or interval <= 0:
             raise ValueError("Invalid download worker count or retry interval")
         self.workers = workers
         self.interval = interval
+        self.download_delay = validate_delay(download_delay)
         self.queue = queue
         self.backend = backend
         self.anchor = anchor
@@ -41,14 +44,18 @@ class DownloadManager:
             self.jobs.put_nowait(None)
 
     async def consume(self):
+        completed = False
         while True:
             row = await self.jobs.get()
             try:
                 if row is None:
                     return
+                if completed:
+                    await cooldown(self.download_delay)
                 await self.acquire(row)
                 self.pending.remove(row["batch_id"])
                 self.wake.set()
+                completed = True
             finally:
                 self.jobs.task_done()
 

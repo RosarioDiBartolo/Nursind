@@ -7,6 +7,7 @@ from core.integration.automation.dispatcher import dispatch_batch
 from core.integration.automation.download_manager import DownloadManager
 from core.integration.automation.downloads import reconcile
 from core.integration.automation.watcher import watch_batch
+from core.integration.automation.pacing import cooldown, validate_delay
 from core.integration.distributed import collect
 
 logger = logging.getLogger(__name__)
@@ -14,12 +15,15 @@ logger = logging.getLogger(__name__)
 
 async def operate(queue, pages, *, project, downloads, delay, interval, max_wait,
                   max_inflight, download_enabled, progress, backend=browser,
-                  dispatch_limit=None, dispatch_workers=1, download_workers=2):
+                  dispatch_limit=None, dispatch_workers=1, download_workers=2,
+                  dispatch_delay=0, watch_delay=0, download_delay=0):
     """Reuse dedicated sender tabs after confirmed sends; watch all known chats."""
     if dispatch_limit is not None and dispatch_limit < 0:
         raise ValueError("dispatch_limit must be non-negative")
     if max_inflight < 0 or dispatch_workers < 1 or download_workers < 1:
         raise ValueError("Invalid worker count or in-flight limit")
+    for seconds in (dispatch_delay, watch_delay, download_delay):
+        validate_delay(seconds)
     dedicated = 0 if dispatch_limit == 0 else dispatch_workers
     if len(pages) <= dedicated:
         raise ValueError("At least one independent watcher tab is required")
@@ -29,12 +33,16 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
     sending = dedicated
     remaining = len(pages)
     manager = (DownloadManager(queue, backend, pages[dedicated], downloads, wake,
-                               workers=download_workers, interval=interval)
+                               workers=download_workers, interval=interval,
+                               download_delay=download_delay)
                if download_enabled else None)
     logger.info("Review automation | dispatcher=%d | watcher=%d | download=%d | "
                 "max_inflight=%s | limite=%s", dedicated, len(pages) - dedicated,
                 download_workers if manager else 0, max_inflight or "illimitato locale",
                 dispatch_limit if dispatch_limit is not None else "intero lotto")
+
+    logger.info("Review automation | pause per worker | dispatch=%.2fs | watch=%.2fs | "
+                "download=%.2fs", dispatch_delay, watch_delay, download_delay)
 
     def can_send():
         return dispatch_limit is None or dispatched < dispatch_limit
@@ -67,6 +75,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                         logger.warning("Review dispatch | %s | invio incerto, nessun reinvio",
                                        row["name"])
                     wake.set()
+                    if can_send() and any(r["state"] == "PENDING" for r in queue.rows()):
+                        await cooldown(dispatch_delay)
                     continue
                 rows = queue.rows()
                 if not any(r["state"] == "PENDING" for r in rows):
@@ -92,6 +102,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                 await watch_batch(queue, backend, page, job[1], interval=interval,
                                   max_wait=max_wait, manager=manager)
                 wake.set()
+                if sending or outstanding() or (manager and manager.pending):
+                    await cooldown(watch_delay)
                 continue
             # Keep watchers alive during sends, transfers and scheduled retries.
             if not sending and not outstanding() and not (manager and manager.pending):

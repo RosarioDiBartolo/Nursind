@@ -1173,3 +1173,90 @@ def test_download_accepts_canonical_identity_and_rejects_different_chat(monkeypa
     with pytest.raises(browser.ConversationChanged):
         asyncio.run(browser.click_download_control(page, row, source))
     button.click.assert_awaited_once()
+
+
+@pytest.mark.parametrize("value", [-1, float("nan"), float("inf")])
+def test_invalid_pacing_delay(value):
+    from core.integration.automation.pacing import validate_delay
+    with pytest.raises(ValueError):
+        validate_delay(value)
+
+
+def test_navigation_pacing_shared_across_tabs_and_restored():
+    from core.integration.automation import browser
+    from core.integration.automation.pacing import navigation_pacing, _navigation_pacer
+    from types import SimpleNamespace
+
+    starts = []
+
+    async def goto(url, **kwargs):
+        starts.append(asyncio.get_running_loop().time())
+        return SimpleNamespace(status=200)
+
+    async def scenario():
+        pages = [SimpleNamespace(goto=goto) for _ in range(3)]
+        assert _navigation_pacer.get() is None
+        with navigation_pacing(0.025):
+            await asyncio.gather(*(browser.navigate(page, "https://chatgpt.com/")
+                                   for page in pages))
+        assert _navigation_pacer.get() is None
+
+    asyncio.run(scenario())
+    assert len(starts) == 3
+    assert all(b - a >= 0.024 for a, b in zip(starts, starts[1:]))
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_navigation_refusal_pauses_without_retry(status):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    page = SimpleNamespace(goto=AsyncMock(return_value=SimpleNamespace(status=status)))
+    with pytest.raises(browser.ServicePaused, match=str(status)):
+        asyncio.run(browser.navigate(page, "https://chatgpt.com/"))
+    page.goto.assert_awaited_once()
+
+
+def test_worker_pacing_between_jobs(journal, tmp_path, monkeypatch):
+    from core.integration.automation import orchestrator, download_manager
+    dispatch_times = []
+    watch_times = []
+    download_times = []
+    pauses = []
+
+    async def record_pause(seconds):
+        pauses.append(seconds)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(orchestrator, "cooldown", record_pause)
+    monkeypatch.setattr(download_manager, "cooldown", record_pause)
+
+    class Backend:
+        async def dispatch(self, page, project, row, *, on_url):
+            dispatch_times.append(row["name"])
+            return "https://chatgpt.com/c/" + row["name"]
+
+        async def check(self, page, row):
+            watch_times.append(row["name"])
+            return "READY"
+
+        @asynccontextmanager
+        async def download_tab(self, page, row, source):
+            download_times.append(row["name"])
+            yield True
+
+    async def publish(directory, destination, archive):
+        Path(destination).write_text("page_ref,revision,target\n")
+        return 0
+
+    monkeypatch.setattr(download_manager, "wait_for_local_csv", publish)
+    with progress_operation("pacing") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [object(), object()],
+            project="synthetic", downloads=tmp_path, delay=0, interval=0.01,
+            max_wait=60, max_inflight=0, download_enabled=True,
+            progress=progress, backend=Backend(), download_workers=1,
+            dispatch_delay=15, watch_delay=5, download_delay=7), timeout=5))
+    assert len(dispatch_times) == len(watch_times) == len(download_times) == 2
+    assert 15 in pauses and 5 in pauses and 7 in pauses
+    assert journal.summary()["counts"] == {"COLLECTED": 2}
