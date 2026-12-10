@@ -245,6 +245,42 @@ async def find_download_button(page):
     return visible[0]
 
 
+def local_download_started(source):
+    return source.exists() or source.with_name(source.name + ".crdownload").exists()
+
+
+async def click_download_control(page, row, source, *, preview_delay=2):
+    """Handle a possible two-stage preview/download interaction, at most twice."""
+    if local_download_started(source):
+        return True
+    button = await find_download_button(page)
+    if button is None:
+        return False
+    await check_service(page)
+    logger.info("Review watcher | %s | Scarica file | click 1/2", row["name"])
+    await button.click(timeout=15000)
+    # A direct download needs no second click. Allow the preview to render
+    # and Chrome to create the target file or its matching partial first.
+    await asyncio.sleep(preview_delay)
+    await check_service(page)
+    if local_download_started(source):
+        logger.info("Review watcher | %s | download già avviato", row["name"])
+        return True
+    if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
+        raise RuntimeError("Conversazione cambiata dopo il primo click")
+    button = await find_download_button(page)
+    if button is None:
+        # The first click may already have initiated a delayed download.
+        # Wait for the file; do not click any ambiguous control.
+        return True
+    await check_service(page)
+    if local_download_started(source):
+        return True
+    logger.info("Review watcher | %s | Scarica file | click 2/2", row["name"])
+    await button.click(timeout=15000)
+    return True
+
+
 async def generation_visible(page):
     """Positive evidence only; absence is not proof of completion."""
     controls = page.locator(
@@ -290,15 +326,8 @@ async def _check(page, row, *, download_enabled=False, downloads=None):
     if not directory.is_dir():
         raise ValueError("Cartella download inesistente")
     source = directory / name
-    # A previous or manual download may already be available. Never click twice
-    # merely because Chrome did not emit a Playwright download event.
-    if not source.exists() and not source.with_name(name + ".crdownload").exists():
-        button = await find_download_button(page)
-        if button is None:
-            return "READY"
-        await check_service(page)
-        logger.info("Review watcher | %s | click diretto Scarica file", row["name"])
-        await button.click(timeout=15000)
+    if not await click_download_control(page, row, source):
+        return "READY"
     logger.info("Review watcher | %s | attesa CSV nella cartella download", row["name"])
     count = await wait_for_local_csv(directory, row["csv_path"], row["zip_path"])
     logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)

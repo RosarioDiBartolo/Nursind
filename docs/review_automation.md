@@ -120,3 +120,10 @@ The direct download adapter does not depend on Playwright download events. Set
 It waits up to 60 seconds for the exact CSV name, ignores numbered duplicates,
 and requires two unchanged file observations two seconds apart and no matching
 `.crdownload`. A missing or invalid file is not blindly downloaded again.
+
+The direct button can expose a preview before starting the download. The
+adapter allows at most two separate clicks, two seconds apart, reacquiring
+the unique enabled button and checking for the expected local file or its
+matching partial before the second click. Delayed downloads without a matching
+partial may still produce a numbered duplicate; numbered copies are not
+imported automatically. There is no third click or automatic retry.

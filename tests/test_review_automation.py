@@ -478,3 +478,40 @@ def test_local_download_invalid_csv_is_not_published(journal, tmp_path):
         asyncio.run(wait_for_local_csv(tmp_path, row["csv_path"], row["zip_path"],
                                        timeout=1, interval=0.01))
     assert not Path(row["csv_path"]).exists()
+
+
+@pytest.mark.parametrize("first_result,expected_clicks", [
+    ("complete", 1), ("partial", 1), ("preview", 2), ("missing_button", 1),
+    ("existing", 0),
+])
+def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected_clicks):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    source = tmp_path / "batch_1.csv"
+    if first_result == "existing":
+        source.write_text("page_ref,revision,target\n")
+    row = {"name": "batch_1", "chat_url": "https://chatgpt.com/c/first"}
+    clicks = []
+
+    class Button:
+        async def click(self, **kwargs):
+            clicks.append(True)
+            if first_result == "partial":
+                source.with_name(source.name + ".crdownload").touch()
+            elif first_result == "complete" or len(clicks) == 2:
+                source.write_text("page_ref,revision,target\n")
+
+    async def find_button(page):
+        if first_result == "missing_button" and clicks:
+            return None
+        return Button()
+
+    async def no_challenge(page):
+        pass
+
+    monkeypatch.setattr(browser, "find_download_button", find_button)
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    page = SimpleNamespace(url=row["chat_url"])
+    assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
+    assert len(clicks) == expected_clicks
