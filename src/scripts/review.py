@@ -1,4 +1,4 @@
-"""Generate, distribute and collect independent review batches."""
+"""Generate, collect and inspect review batches; operator CSV operations."""
 import argparse
 import csv
 import sys
@@ -7,6 +7,7 @@ from _bootstrap import bootstrap
 bootstrap()
 from core.drive.logging_utils import setup_logging
 from core.integration.distributed import collect, generate, status
+from core.integration.manual_cli import add_manual_commands, execute_manual
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
 
@@ -27,9 +28,12 @@ def main(argv=None):
         elif name == "collect":
             cmd.add_argument("--strict", action="store_true")
             cmd.add_argument("--validate-only", action="store_true")
+    add_manual_commands(ops)
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.action in {"export", "validate", "ingest"}:
+            return execute_manual(args)
         if args.action == "generate":
             options = dict(max_pages=args.max_pages, budget=args.budget)
             result = generate(args.run, lot=args.lot, limit=args.limit, refs=args.page, **options)

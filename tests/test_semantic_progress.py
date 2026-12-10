@@ -88,7 +88,7 @@ def test_integration_export_and_validation_output(tmp_path):
     from core.integration.validation import FIELDS
     root = tmp_path / 'LOT' / 'artifacts'
     publish(root)
-    script = Path(__file__).resolve().parents[1] / 'src/scripts/integration.py'
+    script = Path(__file__).resolve().parents[1] / 'src/scripts/review.py'
     def run(*args):
         return subprocess.run([sys.executable, str(script), *args],
                               capture_output=True, text=True, timeout=30)
@@ -223,3 +223,22 @@ def test_semantic_step_selection_empty_range_does_not_run_all():
     from types import SimpleNamespace
     result = run(SimpleNamespace(paths=SimpleNamespace(pipeline_root='unused')), [])
     assert result['steps'] == []
+
+
+def test_delivery_run_uses_semantic_sources(monkeypatch, capsys, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'src/scripts'))
+    import crea_consegna
+    from types import SimpleNamespace
+    group = SimpleNamespace(name='LOT', roots=[tmp_path/'LOT/artifacts'], rule='M P N')
+    monkeypatch.setattr(crea_consegna, 'discover', lambda base: [group])
+    calls = []
+    def verify(groups, *, semantic=False):
+        calls.append(semantic)
+        return []
+    monkeypatch.setattr(crea_consegna, 'prerequisites', verify)
+    crea_consegna.main(['--run', str(tmp_path), '--verifica', '--json'])
+    assert calls == [True]
+    assert json.loads(capsys.readouterr().out)['semantic'] is True
+    crea_consegna.main(['--blocco', str(tmp_path), '--verifica', '--json'])
+    assert calls == [True, False]
+    assert json.loads(capsys.readouterr().out)['semantic'] is False

@@ -5,12 +5,12 @@ Dalla radice del repository, con l'ambiente Python attivo:
 ```powershell
 $run = "runs/Blocco 2-input"
 $lotto = "2_LA SPEZIA"
-python src/scripts/integration.py export --run $run --lot $lotto --out revisione.json
-python src/scripts/integration.py validate integration.csv --run $run --lot $lotto
-python src/scripts/integration.py ingest integration.csv --run $run --lot $lotto
+python src/scripts/review.py export --run $run --lot $lotto --out revisione.json
+python src/scripts/review.py validate integration.csv --run $run --lot $lotto
+python src/scripts/review.py ingest integration.csv --run $run --lot $lotto
 ```
 
-Il punto di ingresso Python è `src/scripts/integration.py`, su tutte le piattaforme.
+Il punto di ingresso Python è `src/scripts/review.py`, su tutte le piattaforme.
 Per export, validate e ingest diretti indicare sempre --run e --lot; un CSV manuale appartiene a un solo lotto. Senza `--out` o `--json`, export salva `<artifacts>.integration-export.json` accanto alla directory artifacts e stampa un riepilogo. Usare `--json` per il JSON completo su stdout (anche insieme a `--out`).
 
 Per ogni pagina ammessa, aprire il PDF indicato da `pdf_ref` alla pagina `page.page_no`.
@@ -82,7 +82,7 @@ python src/scripts/review.py status --run $run --lot LATINA
 python src/scripts/review.py collect --run $run --lot LATINA --validate-only
 python src/scripts/review.py collect --run $run --lot LATINA
 python src/scripts/merge_integrations.py --run $run --lot LATINA
-python src/scripts/filter_effective.py --run $run --lot LATINA
+python src/scripts/filter_events.py --run $run --lot LATINA
 
 # Nuova tornata sulle lacune residue: stesso comando, nuovi numeri.
 python src/scripts/review.py generate --run $run --lot LATINA
@@ -144,7 +144,7 @@ Non pubblicare ZIP, contesti, CSV o report su GitHub.
 Il precedente layout centralizzato e i comandi create-review, add-page, split,
 retry, generate_review.py e --review sono rimossi. Rigenerare i vecchi batch;
 gli artefatti operativi e lo storico delle integrazioni non devono essere eliminati.
-La CLI integration.py rimane per le operazioni dirette dell'operatore, mentre
+I sottocomandi export, validate e ingest di review.py sono riservati alle operazioni dirette dell'operatore, mentre
 le risposte AI vanno sempre acquisite con review.py collect.
 
 ### Performance collect

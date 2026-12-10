@@ -37,7 +37,7 @@ CSV/evidence files as well as parsed artifacts. The legacy supervisor still uses
 
 ```powershell
 python src/scripts/run_pipeline.py --run $run --lot $lot --from merge_integrations --through summarize_shifts
-python src/scripts/crea_consegna.py --blocco "runs/Blocco 2-input" --destinazione Consegna-v2 --semantic-v2
+python src/scripts/crea_consegna.py --run "runs/Blocco 2-input" --destinazione Consegna-v2
 ```
 
 The review is an external human/AI stage; it is not silently executed as part

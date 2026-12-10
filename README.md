@@ -32,9 +32,9 @@ Copy [`pipeline.example.json`](pipeline.example.json) to `pipeline.json` for a
 complete starting point. See [`docs/pipeline_configuration.md`](docs/pipeline_configuration.md)
 for requirements and path behavior.
 
-Without `--config`, scripts load the root [`pipeline.json`](pipeline.json).
-An explicit relative config path is resolved from the current working directory.
-Relative output paths are resolved from the selected config file's directory.
+The canonical scripts accept `--run` and optional `--lot`; each lot contains
+its own `pipeline.json`. Relative output paths are resolved from that config
+file's directory. Explicit `--config` is reserved for legacy tooling.
 
 ```json
 {
@@ -62,52 +62,28 @@ no Drive access.
 
 ## Pipeline
 
-Run these commands from the repository root:
+Run from the repository root with the Python interpreter:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\scan.py
-.\.venv\Scripts\python.exe src\scripts\extract_documents.py
-.\.venv\Scripts\python.exe src\scripts\extract_events.py
-.\.venv\Scripts\python.exe src\scripts\filter_midnight.py
-.\.venv\Scripts\python.exe src\scripts\pair_events.py
-.\.venv\Scripts\python.exe src\scripts\enrich_shifts.py
-.\.venv\Scripts\python.exe src\scripts\summarize_shifts.py
+$run = "runs/Blocco 2-input"
+python src/scripts/run_pipeline.py --run $run --through parse_documents
+python src/scripts/review.py generate --run $run
+# Fill the CSVs next to their ZIPs.
+python src/scripts/review.py collect --run $run --validate-only
+python src/scripts/review.py collect --run $run
+python src/scripts/run_pipeline.py --run $run --from merge_integrations --through summarize_shifts
+python src/scripts/crea_consegna.py --run $run --destinazione Consegna-v2
 ```
 
-Or run a selected subset in canonical order:
+Use `--lot LATINA CALTANISSETTA` to select specific lots, or omit it
+to process all discovered lots. The runner accepts `--dry-run` and
+step ranges. The review remains a separate operator-controlled stage.
+See [Pipeline Commands](PIPELINE_COMMANDS.md) for all commands.
 
-```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --from extract_events --through summarize_shifts
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py scan pairing summary
-```
-
-Each script accepts `--config <path>` and `--verbose`.
-
-`pipeline.base_output_dir` is the exact output directory; no name is appended.
-With `"base_output_dir": "artifacts"`, a run is self-contained:
-
-```text
-my-run/
-  pipeline.json
-  artifacts/
-    scan/
-    documents/
-    events/
-    shifts/
-    enrichment/
-    aggregation/
-      turni_employee_summary.csv
-      turni_employee_summary.xlsx
-```
-
-The default when omitted remains `output`, next to the config file. Absolute
-directories are used directly; `"."` writes stage directories next to the config.
-For existing runs, point `base_output_dir` directly at their existing artifact
-root. Root `output/` and `artifacts/` folders are ignored by Git; other custom
-output folders inside the repository need their own Git ignore rule.
-
-Existing artifact names and CSV/JSON schemas are documented in
-[`docs/schemas.md`](docs/schemas.md).
+`pipeline.base_output_dir` for canonical lot scripts must point to the
+lot's `artifacts/` directory. The current parsed publication still reads the
+internal legacy event files: do not delete `events/` yet. Accepted history,
+review revisions and semantic generations must be preserved.
 
 ## Architecture
 
@@ -129,7 +105,7 @@ src/
 
 Business logic belongs in `src/core`. Scripts must remain thin.
 
-Use `python src/scripts/integration.py` (see the [integration CLI guide](docs/integration.md)) to export parser gaps, validate agent
+Use `python src/scripts/review.py` (see the [integration CLI guide](docs/integration.md)) to export parser gaps, validate agent
 submissions and include accepted events in a delivery with separate coverage metrics.
 
 Optional utilities live under `src/scripts/tools/`.
@@ -160,8 +136,8 @@ Document extraction uses a persistent local task graph with disk snapshots and
 adaptive page ranges for long PDFs. See [task execution](docs/task_execution.md)
 for worker settings, checkpoint recovery and compatibility limits.
 
-## Semantic Pipeline v2 (parallel rollout)
+## Semantic Pipeline
 
 See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
 migration, Parse Documents, Generate Review, Merge Integrations, effective
-filtering, Inspector and delivery commands. The v1 runner remains available.
+filtering, Inspector and delivery commands. The legacy supervisor and publication remain internal dependencies.

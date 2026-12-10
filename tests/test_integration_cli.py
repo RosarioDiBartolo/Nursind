@@ -13,7 +13,7 @@ from core.integration.delivery import delivery_inputs
 from core.integration.validation import FIELDS
 from core.tools.consegna.service import build
 
-CLI = Path(__file__).resolve().parents[1] / "src/scripts/integration.py"
+CLI = Path(__file__).resolve().parents[1] / "src/scripts/review.py"
 REF = "docs/card.json#p1"
 DAY = "2020-11-12"
 

@@ -1,45 +1,34 @@
-"""Export review packages and validate or ingest integrations for parser gaps."""
-import argparse
-import csv
+"""Operator-only direct CSV export, validation and ingest."""
 from pathlib import Path
 import sys
 
-from _bootstrap import bootstrap
-
-bootstrap()
 from core.drive.io_json import write_json
-from core.drive.logging_utils import setup_logging
-from core.pipeline.progress import progress_operation
-from core.semantic.cli import add_scope, add_json_option, print_result
 from core.integration.review import select_lots
 from core.integration.service import snapshot, submit
 from core.integration.reporting import write_report
+from core.pipeline.progress import progress_operation
+from core.semantic.cli import add_scope, add_json_option, print_result
 
 
-def main(argv=None):
-    cli = argparse.ArgumentParser(description=__doc__)
-    ops = cli.add_subparsers(dest="action", required=True)
+def add_manual_commands(ops):
     for name in ("export", "validate", "ingest"):
         cmd = ops.add_parser(name)
         add_scope(cmd, require_lot=True)
         if name == "export":
-            cmd.add_argument("--out", type=Path, help="File JSON (default: <artifacts>.integration-export.json; --json: stdout)")
+            cmd.add_argument("--out", type=Path, help="File JSON di destinazione")
         else:
             cmd.add_argument("csv", type=Path)
             cmd.add_argument("--origin", choices=("ai_integration", "manual_integration"), default="ai_integration")
             cmd.add_argument("--strict", action="store_true", help="Rifiuta tutto il CSV se una proposta non è valida")
-            cmd.add_argument("--report-dir", type=Path, help="Cartella report (default: <csv>.report)")
-    for command in ops.choices.values():
-        command.add_argument("--verbose", action="store_true", help="Logging di debug")
-        add_json_option(command)
-    args = cli.parse_args(argv)
-    setup_logging(args.verbose)
-    try:
-        with progress_operation(f"Integration | {args.action}") as progress:
-            root, = select_lots(args.run, args.lot).values()
-            return _execute(args, progress, root)
-    except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
-        cli.exit(1, f"{exc}\n")
+            cmd.add_argument("--report-dir", type=Path)
+        cmd.add_argument("--verbose", action="store_true")
+        add_json_option(cmd)
+
+
+def execute_manual(args):
+    with progress_operation(f"Integration | {args.action} | {args.lot}") as progress:
+        root, = select_lots(args.run, args.lot).values()
+        return _execute(args, progress, root) or 0
 
 
 def _execute(args, progress, root):
@@ -73,8 +62,4 @@ def _execute(args, progress, root):
         if result["blocked"]:
             print(f"Batch strict bloccato: consultare {folder / 'report.json'}", file=sys.stderr)
             return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
 

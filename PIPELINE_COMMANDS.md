@@ -1,33 +1,48 @@
 # Pipeline Commands
 
-All commands read `pipeline.json` by default:
+Canonical Python scripts, from the repository root:
+
+```powershell
+$run = "runs/Blocco 2-input"
+$lot = "LATINA"
+
+python src/scripts/scan.py --run $run --lot $lot
+python src/scripts/extract_documents.py --run $run --lot $lot
+python src/scripts/parse_documents.py --run $run --lot $lot
+
+python src/scripts/review.py generate --run $run --lot $lot
+python src/scripts/review.py status --run $run --lot $lot
+python src/scripts/review.py collect --run $run --lot $lot --validate-only
+python src/scripts/review.py collect --run $run --lot $lot
+
+python src/scripts/merge_integrations.py --run $run --lot $lot
+python src/scripts/filter_events.py --run $run --lot $lot
+python src/scripts/pair_events.py --run $run --lot $lot
+python src/scripts/enrich_shifts.py --run $run --lot $lot
+python src/scripts/summarize_shifts.py --run $run --lot $lot
+```
+
+Omit `--lot` for the whole run, or use `--lot LATINA CALTANISSETTA`.
+The direct operator commands `review.py export|validate|ingest` require one
+lot; use collect for distributed batches.
+
+```powershell
+python src/scripts/run_pipeline.py --run $run --through parse_documents
+python src/scripts/run_pipeline.py --run $run --from merge_integrations --through summarize_shifts
+python src/scripts/run_pipeline.py --run $run --steps merge_integrations,filter_events --dry-run
+python src/scripts/run_pipeline.py --run $run --lot $lot --steps parse_documents --only-incomplete-pages
+```
+
+The runner does not silently run external review or guarantee that all gaps
+are closed. Use `--verbose` for debug logging and `--json` for structured output.
+Selected stages execute in canonical order; existing stage-level caches and
+checkpoints remain in use. The legacy `--config` mode is reserved for the
+old supervisor. Do not remove the internal events publication yet.
+
+Optional legacy tools:
 
 ```powershell
 $python = ".\.venv\Scripts\python.exe"
-
-& $python src\scripts\scan.py
-& $python src\scripts\extract_documents.py
-& $python src\scripts\extract_events.py
-& $python src\scripts\filter_midnight.py
-& $python src\scripts\pair_events.py
-& $python src\scripts\enrich_shifts.py
-& $python src\scripts\summarize_shifts.py
-```
-
-Run selected steps in canonical order with the pipeline runner:
-
-```powershell
-& $python src\scripts\run_pipeline.py scan extract_events summarize_shifts
-& $python src\scripts\run_pipeline.py --from extract_events --through summarize_shifts
-& $python src\scripts\run_pipeline.py --steps scan,pairing,summary --skip pairing
-```
-
-Use another configuration with `--config path\to\pipeline.json`. Add
-`--verbose` for debug logging.
-
-Optional tools:
-
-```powershell
 & $python src\scripts\tools\parser_recall.py
 & $python src\scripts\tools\missing_timbrature.py
 & $python src\scripts\tools\afternoon_export.py
@@ -47,24 +62,19 @@ Verification:
 
 Lo step si esegue una volta per blocco. Ogni lotto deve avere gli indici di
 scansione e di estrazione, le pagine e gli eventi della pipeline ordinaria
-aggiornati fino a `filter_midnight`. Gli output separati di `map_drive.py`
+aggiornati fino a `filter_events`. Gli output separati di `map_drive.py`
 hanno identità per pagina e uno schema differente.
 
 ```powershell
-& $python src/scripts/run_pipeline.py crea_consegna --blocco "runs/Blocco 2" --verifica
-& $python src/scripts/run_pipeline.py crea_consegna --blocco "runs/Blocco 2"
+python src/scripts/crea_consegna.py --run $run --verifica
+python src/scripts/crea_consegna.py --run $run
 ```
 
 `--verifica` mostra gruppi, criteri e input mancanti. Il codice di uscita è 1
 quando occorre completare un lotto. Per preparare i lotti del Blocco 2:
 
 ```powershell
-$base = "runs/Blocco 2"
-$indice = Get-Content "$base/indice.json" -Raw -Encoding utf8 | ConvertFrom-Json
-foreach ($lotto in $indice.runs) {
-    & $python src/scripts/run_pipeline.py --config (Join-Path $base $lotto.config) --through filter_midnight
-    if ($LASTEXITCODE) { throw "Pipeline interrotta per $($lotto.folder)" }
-}
+python src/scripts/run_pipeline.py --run $run --from merge_integrations --through filter_events
 ```
 
 Lo step legge le voci `runs` di `indice.json`, verifica il percorso degli
