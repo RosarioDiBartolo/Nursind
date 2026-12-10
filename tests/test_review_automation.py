@@ -675,3 +675,65 @@ def test_keyboard_activation_refuses_disabled_control():
 
     with pytest.raises(RuntimeError):
         asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100, key="Enter"))
+
+
+def test_new_chat_waits_for_rendered_csv(monkeypatch):
+    from core.integration.automation import browser
+
+    row = {"name": "batch_1", "chat_url": "https://chatgpt.com/c/first",
+           "csv_path": "batch_1.csv"}
+    calls = []
+
+    class Page:
+        url = "https://chatgpt.com/g/project/project"
+
+        async def goto(self, url, **kwargs):
+            self.url = url
+
+    async def no_challenge(page):
+        pass
+
+    async def link(page, name):
+        calls.append(name)
+        return object() if len(calls) >= 2 else None
+
+    async def no_preview(page, name):
+        return None
+
+    async def not_generating(page):
+        return False
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    monkeypatch.setattr(browser, "find_csv_link", link)
+    monkeypatch.setattr(browser, "find_csv_preview", no_preview)
+    monkeypatch.setattr(browser, "generation_visible", not_generating)
+    assert asyncio.run(browser.check(Page(), row)) == "READY"
+    assert calls == ["batch_1.csv", "batch_1.csv"]
+
+
+def test_render_wait_returns_immediately_on_generation(monkeypatch):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    row = {"chat_url": "https://chatgpt.com/c/first"}
+    calls = []
+
+    async def no_challenge(page):
+        pass
+
+    async def no_link(page, name):
+        calls.append(name)
+        return None
+
+    async def generating(page):
+        return True
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    monkeypatch.setattr(browser, "find_csv_link", no_link)
+    monkeypatch.setattr(browser, "find_csv_preview", no_link)
+    monkeypatch.setattr(browser, "generation_visible", generating)
+    result = asyncio.run(browser.wait_review_evidence(
+        SimpleNamespace(url=row["chat_url"]), row, "batch_1.csv",
+        timeout=20, interval=1))
+    assert result == (None, True)
+    assert len(calls) == 2

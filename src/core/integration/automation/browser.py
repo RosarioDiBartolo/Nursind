@@ -340,10 +340,29 @@ async def generation_visible(page):
     return False
 
 
+async def wait_review_evidence(page, row, name, *, timeout=20, interval=1):
+    """Wait for rendered conversation evidence, not just DOMContentLoaded."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        await check_service(page)
+        if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
+            raise RuntimeError("Conversazione diversa dall'URL registrato")
+        link = await find_csv_link(page, name)
+        if link is None:
+            link = await find_csv_preview(page, name)
+        generating = await generation_visible(page)
+        remaining = deadline - asyncio.get_running_loop().time()
+        if link is not None or generating or remaining <= 0:
+            return link, generating
+        await asyncio.sleep(min(interval, remaining))
+
+
 async def _check(page, row, *, download_enabled=False, downloads=None):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
-    if page.url != row["chat_url"]:
+    navigated = page.url.rstrip("/") != row["chat_url"].rstrip("/")
+    if navigated:
+        logger.info("Review watcher | %s | apertura chat; attesa rendering", row["name"])
         await page.goto(row["chat_url"], wait_until="domcontentloaded")
     await check_service(page)
     if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
@@ -351,10 +370,13 @@ async def _check(page, row, *, download_enabled=False, downloads=None):
     name = Path(row["csv_path"]).name
     # The registered conversation and exact filename identify the expected output.
     # Do not gate on obsolete assistant/user DOM attributes.
-    link = await find_csv_link(page, name)
-    if link is None:
-        link = await find_csv_preview(page, name)
-    generating = await generation_visible(page)
+    # A newly opened conversation may hydrate asynchronously. Bound the initial
+    # wait without depending on network-idle (streaming may keep it busy).
+    link, generating = await wait_review_evidence(
+        page, row, name, timeout=20 if navigated else 0)
+    if navigated:
+        logger.info("Review watcher | %s | rendering verificato | CSV=%s | generazione=%s",
+                    row["name"], link is not None, generating)
     if generating:
         logger.info("Review watcher | %s | generazione visibile; CSV presente=%s",
                     row["name"], link is not None)

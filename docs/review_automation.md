@@ -154,3 +154,10 @@ It preserves URLs and submission timestamps and never submits new prompts.
 The download action is now normal keyboard Enter on a visible enabled button
 after the file-card hover, not a forced click. Inspect any ambiguous earlier
 attempt before opting into recovery. Local CSV conflicts are not retried.
+
+On navigation to a saved conversation, the watcher waits up to 20 seconds
+for rendered evidence (the exact CSV link/card or a visible generation
+indicator), polling once per second. It proceeds as soon as evidence appears;
+DOM content loaded alone is not treated as conversation readiness. Later checks
+on the same already-open page do not add this initial wait. If no evidence
+appears, the usual bounded review polling continues.
