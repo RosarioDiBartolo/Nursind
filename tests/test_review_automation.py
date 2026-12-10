@@ -496,11 +496,15 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
     interactions = []
 
     class Button:
-        async def hover(self, **kwargs):
-            interactions.append("hover")
+        async def is_visible(self):
+            return True
 
-        async def click(self, **kwargs):
-            interactions.append("click")
+        async def is_enabled(self):
+            return True
+
+        async def press(self, key, **kwargs):
+            assert key == "Enter"
+            interactions.append("enter")
             clicks.append(True)
             if first_result == "partial":
                 source.with_name(source.name + ".crdownload").touch()
@@ -534,7 +538,7 @@ def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected
     assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
     assert len(clicks) == expected_clicks
     assert interactions == (
-        ["preview_hover"] + ["hover", "click"] * expected_clicks
+        ["preview_hover"] + ["enter"] * expected_clicks
         if expected_clicks else [])
 
 
@@ -616,3 +620,58 @@ def test_preview_matches_exact_csv_name():
             return SimpleNamespace(all=all_matches)
 
     assert asyncio.run(find_csv_preview(Page(), "batch_BENEVENTO_10.csv")) is expected
+
+
+def test_retry_downloads_only_checks_existing_failed_chat(journal):
+    failed, unrelated = journal.rows()
+    journal.submitted(failed["batch_id"], "https://chatgpt.com/c/failed", 0)
+    journal.mark(failed["batch_id"], "UNCERTAIN", error="check:TimeoutError")
+    journal.submitted(unrelated["batch_id"], "https://chatgpt.com/c/unrelated", 0)
+
+    class Backend:
+        checked = []
+
+        async def dispatch(self, *args, **kwargs):
+            pytest.fail("retry mode must never submit")
+
+        async def check(self, page, row, *, download_enabled, downloads=None):
+            self.checked.append(row["name"])
+            assert download_enabled
+            Path(row["csv_path"]).write_text("page_ref,revision,target\n")
+            return "COLLECTED"
+
+    backend = Backend()
+    with progress_operation("retry downloads") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+            downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+            reuse_tabs=False, download_enabled=True, progress=progress,
+            backend=backend, retry_downloads=True), timeout=8))
+    assert backend.checked == [failed["name"]]
+    assert journal.summary()["counts"] == {"COLLECTED": 1, "RUNNING": 1}
+    assert journal.rows()[0]["chat_url"] == "https://chatgpt.com/c/failed"
+
+
+def test_retry_downloads_preserves_unsent_and_dispatch_errors(journal):
+    first, second = journal.rows()
+    journal.mark(first["batch_id"], "UNCERTAIN", error="check:TimeoutError")
+    journal.submitted(second["batch_id"], "https://chatgpt.com/c/second", 0)
+    journal.mark(second["batch_id"], "UNCERTAIN", error="interrupted_dispatch")
+    assert journal.resume_failed_downloads() == set()
+    assert journal.summary()["counts"] == {"UNCERTAIN": 2}
+
+
+def test_keyboard_activation_refuses_disabled_control():
+    from core.integration.automation.chrome_connection import normal_click
+
+    class Control:
+        async def is_visible(self):
+            return True
+
+        async def is_enabled(self):
+            return False
+
+        async def press(self, *args, **kwargs):
+            pytest.fail("disabled control must not be activated")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100, key="Enter"))

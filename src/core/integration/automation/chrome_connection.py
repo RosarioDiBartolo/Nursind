@@ -24,16 +24,21 @@ async def foreground(page, batch, action):
         yield
 
 
-async def normal_click(control, batch, action, *, timeout, hover=False):
+async def normal_click(control, batch, action, *, timeout, hover=False, key=None):
     """Preserve normal actionability checks; optionally reveal hover-only controls."""
-    stage = "hover" if hover else "click"
+    stage = "hover" if hover else "tastiera" if key else "click"
     try:
         if hover:
             await control.hover(timeout=timeout)
             logger.info("Chrome CDP | %s | %s | hover completato", batch, action)
             await asyncio.sleep(0.5)
-            stage = "click"
-        await control.click(timeout=timeout)
+            stage = "tastiera" if key else "click"
+        if key:
+            if not await control.is_visible() or not await control.is_enabled():
+                raise RuntimeError("Controllo non disponibile per attivazione da tastiera")
+            await control.press(key, timeout=timeout)
+        else:
+            await control.click(timeout=timeout)
     except Exception as exc:
         # Playwright call logs may include raw DOM and document text. Never
         # print the exception itself; classify known actionability failures.
@@ -53,7 +58,8 @@ async def normal_click(control, batch, action, *, timeout, hover=False):
         logger.warning("Chrome CDP | %s | %s | fase=%s | %s | %s", batch, action,
                        stage, type(exc).__name__, reason)
         raise
-    logger.info("Chrome CDP | %s | %s | click completato", batch, action)
+    logger.info("Chrome CDP | %s | %s | %s completato", batch, action,
+                "Enter" if key else "click")
 
 
 def default_user_data_dir():

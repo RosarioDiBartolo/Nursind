@@ -22,6 +22,10 @@ class ServicePaused(RuntimeError):
     """Stop new submissions; do not retry quota or service restrictions."""
 
 
+class DownloadFailed(RuntimeError):
+    """CSV was recognized, but the download stage failed."""
+
+
 def chat_url(url):
     parsed = urlparse(url)
     return (parsed.scheme == "https" and parsed.netloc == "chatgpt.com"
@@ -296,8 +300,8 @@ async def _click_download_control(page, row, source, *, preview_delay):
     await check_service(page)
     if local_download_started(source):
         return True
-    logger.info("Review watcher | %s | Scarica file | click 1/2", row["name"])
-    await normal_click(button, row["name"], "download 1/2", timeout=15000, hover=True)
+    logger.info("Review watcher | %s | Scarica file | Enter 1/2", row["name"])
+    await normal_click(button, row["name"], "download 1/2", timeout=15000, key="Enter")
     # A direct download needs no second click. Allow the preview to render
     # and Chrome to create the target file or its matching partial first.
     await asyncio.sleep(preview_delay)
@@ -317,8 +321,8 @@ async def _click_download_control(page, row, source, *, preview_delay):
     await check_service(page)
     if local_download_started(source):
         return True
-    logger.info("Review watcher | %s | Scarica file | click 2/2", row["name"])
-    await normal_click(button, row["name"], "download 2/2", timeout=15000, hover=True)
+    logger.info("Review watcher | %s | Scarica file | Enter 2/2", row["name"])
+    await normal_click(button, row["name"], "download 2/2", timeout=15000, key="Enter")
     return True
 
 
@@ -369,10 +373,15 @@ async def _check(page, row, *, download_enabled=False, downloads=None):
     if not directory.is_dir():
         raise ValueError("Cartella download inesistente")
     source = directory / name
-    if not await click_download_control(page, row, source):
-        return "READY"
-    logger.info("Review watcher | %s | attesa CSV nella cartella download", row["name"])
-    count = await wait_for_local_csv(directory, row["csv_path"], row["zip_path"])
+    try:
+        if not await click_download_control(page, row, source):
+            return "READY"
+        logger.info("Review watcher | %s | attesa CSV nella cartella download", row["name"])
+        count = await wait_for_local_csv(directory, row["csv_path"], row["zip_path"])
+    except ServicePaused:
+        raise
+    except Exception as exc:
+        raise DownloadFailed("Download CSV non completato") from exc
     logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)
     return "COLLECTED"
 

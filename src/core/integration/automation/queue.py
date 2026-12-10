@@ -99,12 +99,36 @@ class Queue:
                 next_check_at=?,error=NULL WHERE state='READY' AND chat_url IS NOT NULL""",
                 (time.time(),)).rowcount
 
-    def claim(self, *, dispatch=True, max_inflight=10, now=None):
+    def resume_failed_downloads(self):
+        """Explicit operator retry; old check errors require fresh CSV evidence."""
+        with self.db:
+            rows = self.db.execute("""SELECT batch_id FROM batches
+                WHERE chat_url IS NOT NULL AND (
+                    state='READY' OR
+                    (state='UNCERTAIN' AND (error LIKE 'check:%' OR error LIKE 'download:%')) OR
+                    (state='RUNNING' AND error='download_retry')
+                )""").fetchall()
+            keys = {row["batch_id"] for row in rows}
+            self.db.executemany("""UPDATE batches SET state='RUNNING',
+                next_check_at=?,error='download_retry' WHERE batch_id=?""",
+                [(time.time(), key) for key in sorted(keys)])
+        return keys
+
+    def claim(self, *, dispatch=True, max_inflight=10, now=None, only=None):
         now = time.time() if now is None else now
+        if only is not None:
+            dispatch = False
+            if not only:
+                return None
+        scope = sorted(only) if only is not None else []
+        # The scoped recovery path never claims PENDING or unrelated RUNNING rows.
+        predicate = (" AND batch_id IN (" + ",".join("?" for _ in scope) + ")"
+                     if scope else "")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute("""SELECT * FROM batches WHERE state='RUNNING'
-                AND next_check_at<=? ORDER BY next_check_at,rowid LIMIT 1""", (now,)).fetchone()
+                AND next_check_at<=?""" + predicate +
+                " ORDER BY next_check_at,rowid LIMIT 1", (now, *scope)).fetchone()
             if row:
                 self.db.execute("""UPDATE batches SET state='CHECKING',checks=checks+1
                     WHERE batch_id=?""", (row["batch_id"],))

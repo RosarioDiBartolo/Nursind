@@ -47,6 +47,8 @@ def main(argv=None):
     cli.add_argument("--attach", nargs=2, metavar=("BATCH", "CHAT_URL"))
     cli.add_argument("--retry-unsent", metavar="BATCH",
                      help="Operator confirms no turn was sent; reset one uncertain batch only")
+    cli.add_argument("--retry-downloads", action="store_true",
+                     help="Retry existing failed or ready CSV downloads only; never submit or ingest")
     cli.add_argument("--no-ingest", action="store_true")
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
@@ -65,6 +67,14 @@ def main(argv=None):
         cli.error("--browser-check richiede --authorized-browser e nessun altro modo operativo")
     if args.authorized_download and not args.authorized_browser:
         cli.error("--authorized-download richiede --authorized-browser")
+    if args.retry_downloads:
+        if (not args.authorized_browser or not args.authorized_download or args.browser_check
+                or args.status or args.queue_only or args.attach or args.retry_unsent):
+            cli.error("--retry-downloads richiede browser e download autorizzati, senza altri modi operativi")
+        if args.limit not in (None, 0):
+            cli.error("--retry-downloads non consente nuovi invii")
+        args.limit = 0
+        args.no_ingest = True
     try:
         lot, root = next(iter(select_lots(args.run, args.lot).items()))
         directory = root.parent / "review"
@@ -100,7 +110,7 @@ def main(argv=None):
                                 interval=args.interval, max_wait=args.max_wait,
                                 max_inflight=limit, reuse_tabs=args.reuse_tabs,
                                 download_enabled=args.authorized_download, progress=progress,
-                                dispatch_limit=args.limit)
+                                dispatch_limit=args.limit, retry_downloads=args.retry_downloads)
                             tabs.retain = paused or any(
                                 row["state"] in ("RUNNING", "READY", "UNCERTAIN")
                                 for row in queue.rows())

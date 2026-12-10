@@ -14,13 +14,20 @@ logger = logging.getLogger(__name__)
 
 async def operate(queue, pages, *, project, downloads, delay, interval, max_wait,
                   max_inflight, reuse_tabs, download_enabled, progress, backend=browser,
-                  dispatch_limit=None):
+                  dispatch_limit=None, retry_downloads=False):
     """One coroutine per tab; no model calls for scheduling or waiting."""
     paused = asyncio.Event()
     wake = asyncio.Event()
     dispatched = 0
     if dispatch_limit is not None and dispatch_limit < 0:
         raise ValueError("dispatch_limit must be non-negative")
+    if retry_downloads and not download_enabled:
+        raise ValueError("Il recupero richiede download autorizzato")
+    retry_started = time.time() if retry_downloads else None
+    scope = queue.resume_failed_downloads() if retry_downloads else None
+    if retry_downloads:
+        dispatch_limit = 0
+        logger.info("Review automation | recupero download | batch=%d | nuovi invii=0", len(scope))
 
     async def hold(page, key):
         # In conservative mode the tab retains the generation until completion.
@@ -37,7 +44,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
             except TimeoutError:
                 pass
             result = await watch_batch(queue, backend, page, row, interval=interval,
-                                       max_wait=max_wait, download_enabled=download_enabled, downloads=downloads)
+                                       max_wait=max_wait, download_enabled=download_enabled, downloads=downloads,
+                                               retry_started=retry_started)
             if result != "RUNNING":
                 return
 
@@ -47,11 +55,12 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
             while not paused.is_set():
                 # All synchronous DB operations run on the coordinator event loop.
                 job = queue.claim(max_inflight=max_inflight,
-                                  dispatch=dispatch_limit is None or dispatched < dispatch_limit)
+                                  dispatch=dispatch_limit is None or dispatched < dispatch_limit,
+                                  only=scope)
                 if job is None:
                     rows = queue.rows()
                     active = any(r["state"] in ("RUNNING", "CHECKING", "DISPATCHING")
-                                 for r in rows)
+                                 and (scope is None or r["batch_id"] in scope) for r in rows)
                     if not active:
                         # Remaining pending work is blocked by an uncertain
                         # submission or the configured in-flight limit.
@@ -71,7 +80,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
                         await hold(page, row["batch_id"])
                 else:
                     result = await watch_batch(queue, backend, page, row, interval=interval,
-                                               max_wait=max_wait, download_enabled=download_enabled, downloads=downloads)
+                                               max_wait=max_wait, download_enabled=download_enabled, downloads=downloads,
+                                               retry_started=retry_started)
                     if result == "RUNNING" and not reuse_tabs:
                         await hold(page, row["batch_id"])
                 wake.set()
@@ -95,7 +105,7 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
             progress.set_activity(" | ".join(f"{k}={v}" for k, v in summary["counts"].items()))
             await asyncio.sleep(2)
 
-    if download_enabled:
+    if download_enabled and not retry_downloads:
         resumed = queue.resume_ready()
         if resumed:
             logger.info("Review automation | batch READY da acquisire=%d", resumed)

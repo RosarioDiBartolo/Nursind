@@ -144,3 +144,13 @@ file-card preview control (`Apri l'anteprima di <filename>`), waits 500 ms,
 and then resolves the unique enabled download button. A preview control alone
 can also establish CSV availability. If the file card or button is missing,
 use the normal manual download workflow; no forced click is used.
+
+For an explicit operator recovery, `--retry-downloads` requires authorized
+browser and download flags and implies `--limit 0 --no-ingest`. It selects only
+existing READY chats, uncertain checks/downloads with a registered URL, and
+interrupted recovery checks. Previously generic `check:*` errors are eligible
+but still require the matching CSV to be visible before any download action.
+It preserves URLs and submission timestamps and never submits new prompts.
+The download action is now normal keyboard Enter on a visible enabled button
+after the file-card hover, not a forced click. Inspect any ambiguous earlier
+attempt before opting into recovery. Local CSV conflicts are not retried.
