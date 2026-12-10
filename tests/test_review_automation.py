@@ -90,7 +90,7 @@ def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
         sent = []
         checks = {}
 
-        async def dispatch(self, page, project, row):
+        async def dispatch(self, page, project, row, *, on_url=None):
             self.sent.append(row["name"])
             await asyncio.sleep(0)
             return "https://chatgpt.com/c/" + row["name"]
@@ -291,3 +291,23 @@ def test_send_requires_enabled_button(monkeypatch, enabled):
     else:
         with pytest.raises(browser.ServicePaused):
             asyncio.run(browser.wait_send_button(Page(), 0))
+
+
+def test_url_survives_unconfirmed_dispatch(journal):
+    from core.integration.automation.dispatcher import dispatch_batch
+
+    class Backend:
+        async def dispatch(self, page, project, row, *, on_url):
+            on_url("https://chatgpt.com/c/first")
+            raise RuntimeError("confirmation missing")
+
+    row = journal.claim()[1]
+    assert not asyncio.run(dispatch_batch(journal, Backend(), None, None, row, 0))
+    journal.recover()
+    stored = journal.rows()[0]
+    assert stored["state"] == "UNCERTAIN"
+    assert stored["chat_url"] == "https://chatgpt.com/c/first"
+    with pytest.raises(ValueError):
+        journal.retry_unsent(row["name"])
+    journal.attach(row["name"], stored["chat_url"])
+    assert journal.rows()[0]["state"] == "RUNNING"

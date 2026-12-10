@@ -60,6 +60,15 @@ class Queue:
             self.db.execute("""UPDATE batches SET state=?,error=?,next_check_at=?
                 WHERE batch_id=?""", (state, error, next_check, key))
 
+    def record_url(self, key, url):
+        """Persist the conversation immediately; never make it eligible for resend."""
+        with self.db:
+            changed = self.db.execute("""UPDATE batches SET chat_url=?
+                WHERE batch_id=? AND state='DISPATCHING'
+                AND (chat_url IS NULL OR chat_url=?)""", (url, key, url)).rowcount
+            if changed != 1:
+                raise ValueError("Impossibile registrare l'URL del batch")
+
     def submitted(self, key, url, delay):
         now = time.time()
         with self.db:

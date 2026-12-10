@@ -136,9 +136,9 @@ async def wait_send_button(page, timeout_ms=120000):
         await asyncio.sleep(min(1, remaining))
 
 
-async def dispatch(page, project, row, timeout_ms=120000):
+async def dispatch(page, project, row, timeout_ms=120000, *, on_url=None):
     try:
-        return await _dispatch(page, project, row, timeout_ms)
+        return await _dispatch(page, project, row, timeout_ms, on_url=on_url)
     except ServicePaused:
         raise
     except Exception:
@@ -146,7 +146,7 @@ async def dispatch(page, project, row, timeout_ms=120000):
         raise
 
 
-async def _dispatch(page, project, row, timeout_ms):
+async def _dispatch(page, project, row, timeout_ms, *, on_url=None):
     await page.goto(project, wait_until="domcontentloaded")
     composer = await find_composer(page, timeout_ms=timeout_ms)
     upload = page.locator('input[type="file"]').first
@@ -167,20 +167,36 @@ async def _dispatch(page, project, row, timeout_ms):
     except Exception:
         await check_service(page)
         raise
-    logger.info("Review dispatch | %s | URL chat rilevato; verifica messaggio", row["name"])
-    user = page.locator('[data-message-author-role="user"]').last
-    await user.wait_for(state="visible", timeout=timeout_ms)
-    if PROMPT.splitlines()[0] not in await user.inner_text():
-        raise RuntimeError("Invio non verificabile")
-    await check_service(page)
-    # Confirm the turn was accepted, not just a newly allocated conversation.
-    for _ in range(60):
+    url = page.url
+    if on_url is not None:
+        on_url(url)
+    logger.info("Review dispatch | %s | URL chat registrato; verifica messaggio", row["name"])
+    await confirm_turn(page, row, timeout_ms=min(timeout_ms, 30000))
+    return url
+
+
+async def visible_sent_prompt(page):
+    """Match the submitted prompt in the rendered conversation, not its draft."""
+    first_line = PROMPT.splitlines()[0]
+    for item in await page.get_by_text(first_line, exact=False).all():
+        if await item.is_visible() and await item.evaluate(
+                """el => !el.closest('form, [contenteditable="true"], [role="textbox"]')"""):
+            return True
+    return False
+
+
+async def confirm_turn(page, row, *, timeout_ms):
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    while True:
         await check_service(page)
-        if (await page.get_by_test_id("stop-button").count()
-                or await page.locator('[data-message-author-role="assistant"]').count()):
-            return page.url
+        # A visible submitted prompt in a newly opened conversation confirms
+        # acceptance even when a generation indicator is not exposed.
+        if await visible_sent_prompt(page):
+            logger.info("Review dispatch | %s | messaggio inviato confermato", row["name"])
+            return
+        if asyncio.get_running_loop().time() >= deadline:
+            raise RuntimeError("URL registrato, messaggio non confermato: verifica manuale")
         await asyncio.sleep(1)
-    raise RuntimeError("Generazione non confermata")
 
 
 async def check(page, row, *, download_enabled=False):
@@ -199,9 +215,11 @@ async def _check(page, row, *, download_enabled=False):
     if page.url != row["chat_url"]:
         await page.goto(row["chat_url"], wait_until="domcontentloaded")
     await check_service(page)
-    user = page.locator('[data-message-author-role="user"]').last
-    await user.wait_for(state="visible", timeout=60000)
+    # URL is already associated with this batch. Avoid waiting on obsolete
+    # author-role attributes; a missing rendered prompt is not a new send.
     await check_service(page)
+    if not await visible_sent_prompt(page):
+        return "RUNNING"
     name = Path(row["csv_path"]).name
     assistant = page.locator('[data-message-author-role="assistant"]').last
     if not await assistant.count():
