@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 from core.integration.automation.chrome_connection import (
     connected_tabs, foreground, local_endpoint, normal_click,
 )
-from core.integration.automation.downloads import wait_for_local_csv
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +21,12 @@ class ServicePaused(RuntimeError):
     """Stop new submissions; do not retry quota or service restrictions."""
 
 
-class DownloadFailed(RuntimeError):
-    """CSV was recognized, but the download stage failed."""
+class AmbiguousCsvControl(RuntimeError):
+    """More than one visible control matches the expected file."""
+
+
+class ConversationChanged(RuntimeError):
+    """The registered conversation is no longer selected."""
 
 
 def chat_url(url):
@@ -208,9 +211,9 @@ async def confirm_turn(page, row, *, timeout_ms):
         await asyncio.sleep(1)
 
 
-async def check(page, row, *, download_enabled=False, downloads=None):
+async def check(page, row):
     try:
-        return await _check(page, row, download_enabled=download_enabled, downloads=downloads)
+        return await _check(page, row)
     except ServicePaused:
         raise
     except Exception:
@@ -234,7 +237,7 @@ async def find_csv_link(page, name):
         visible = [item for item in await page.get_by_role(role, name=pattern).all()
                    if await item.is_visible()]
         if len(visible) > 1:
-            raise RuntimeError("Più controlli CSV visibili: verifica manuale")
+            raise AmbiguousCsvControl("Più controlli CSV visibili: verifica manuale")
         if visible:
             return visible[0]
     return None
@@ -248,33 +251,21 @@ async def find_csv_preview(page, name):
     visible = [item for item in await page.get_by_role("button", name=label).all()
                if await item.is_visible()]
     if len(visible) > 1:
-        raise RuntimeError("Più anteprime CSV visibili: verifica manuale")
+        raise AmbiguousCsvControl("Più anteprime CSV visibili: verifica manuale")
     return visible[0] if visible else None
 
 
-async def reveal_download_button(page, row, name):
-    preview = await find_csv_preview(page, name)
-    if preview is None:
-        logger.info("Review watcher | %s | anteprima CSV non visibile", row["name"])
-        return None
-    await check_service(page)
-    logger.info("Review watcher | %s | hover anteprima CSV", row["name"])
-    await preview.hover(timeout=15000)
-    await asyncio.sleep(0.5)
-    return await find_download_button(page)
-
-
-async def find_download_button(page):
+async def find_download_button(panel):
     """Select the direct download action only when it is unambiguous."""
-    label = re.compile(r"^(?:Scarica file|Download file)$", re.I)
-    visible = [item for item in await page.get_by_role("button", name=label).all()
+    label = re.compile(r"^(?:Scarica|Download)(?: file)?$", re.I)
+    visible = [item for item in await panel.get_by_role("button", name=label).all()
                if await item.is_visible()]
     if len(visible) != 1:
-        logger.info("Review watcher | pulsanti Scarica file visibili=%d; download manuale",
+        logger.debug("Review watcher | pulsanti Scarica file visibili=%d; download manuale",
                     len(visible))
         return None
     if not await visible[0].is_enabled():
-        logger.info("Review watcher | pulsante Scarica file disabilitato; download manuale")
+        logger.debug("Review watcher | pulsante Scarica file disabilitato; download manuale")
         return None
     return visible[0]
 
@@ -283,47 +274,54 @@ def local_download_started(source):
     return source.exists() or source.with_name(source.name + ".crdownload").exists()
 
 
-async def click_download_control(page, row, source, *, preview_delay=2):
-    """Keep both preview clicks in the same foreground tab."""
+async def click_download_control(page, row, source, *, viewer_timeout=10):
+    """Open the named file once and use only its own viewer download action."""
     if local_download_started(source):
         return True
     async with foreground(page, row["name"], "download"):
-        return await _click_download_control(page, row, source, preview_delay=preview_delay)
-
-
-async def _click_download_control(page, row, source, *, preview_delay):
-    if local_download_started(source):
+        await check_service(page)
+        url = row["chat_url"].rstrip("/")
+        if page.url.rstrip("/") != url:
+            raise ConversationChanged("Conversazione cambiata prima del download")
+        panel = page.get_by_role("tabpanel", name=source.name, exact=True)
+        if local_download_started(source):
+            return True
+        if not await panel.is_visible():
+            control = await find_csv_link(page, source.name)
+            if control is None:
+                control = await find_csv_preview(page, source.name)
+            if control is None or not await control.is_enabled():
+                return False
+            await normal_click(control, row["name"], "apertura CSV", timeout=10000)
+            deadline = asyncio.get_running_loop().time() + viewer_timeout
+            while not await panel.is_visible():
+                if local_download_started(source):
+                    return True
+                if asyncio.get_running_loop().time() >= deadline:
+                    await check_service(page)
+                    logger.info("Review watcher | %s | pannello assente, attesa download diretto",
+                                row["name"])
+                    return True
+                await asyncio.sleep(0.25)
+        deadline = asyncio.get_running_loop().time() + viewer_timeout
+        while True:
+            await check_service(page)
+            if page.url.rstrip("/") != url:
+                raise ConversationChanged("Conversazione cambiata nel visualizzatore")
+            if local_download_started(source):
+                return True
+            button = await find_download_button(panel)
+            if button is not None:
+                break
+            if asyncio.get_running_loop().time() >= deadline:
+                logger.warning("Review download | %s | pulsante assente, ambiguo o disabilitato",
+                               row["name"])
+                return False
+            await asyncio.sleep(0.25)
+        if local_download_started(source):
+            return True
+        await normal_click(button, row["name"], "Scarica dal visualizzatore", timeout=10000)
         return True
-    button = await reveal_download_button(page, row, source.name)
-    if button is None:
-        return False
-    await check_service(page)
-    if local_download_started(source):
-        return True
-    logger.info("Review watcher | %s | Scarica file | Enter 1/2", row["name"])
-    await normal_click(button, row["name"], "download 1/2", timeout=15000, key="Enter")
-    # A direct download needs no second click. Allow the preview to render
-    # and Chrome to create the target file or its matching partial first.
-    await asyncio.sleep(preview_delay)
-    await check_service(page)
-    if local_download_started(source):
-        logger.info("Review watcher | %s | download già avviato", row["name"])
-        return True
-    if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
-        raise RuntimeError("Conversazione cambiata dopo il primo click")
-    button = await find_download_button(page)
-    if button is None:
-        button = await reveal_download_button(page, row, source.name)
-    if button is None:
-        # The first click may already have initiated a delayed download.
-        # Wait for the file; do not click any ambiguous control.
-        return True
-    await check_service(page)
-    if local_download_started(source):
-        return True
-    logger.info("Review watcher | %s | Scarica file | Enter 2/2", row["name"])
-    await normal_click(button, row["name"], "download 2/2", timeout=15000, key="Enter")
-    return True
 
 
 async def generation_visible(page):
@@ -340,21 +338,34 @@ async def generation_visible(page):
     return False
 
 
-async def _check(page, row, *, download_enabled=False, downloads=None):
+async def _check(page, row):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
-    if page.url != row["chat_url"]:
+    url = row["chat_url"].rstrip("/")
+    navigating = page.url.rstrip("/") != url
+    if navigating:
         await page.goto(row["chat_url"], wait_until="domcontentloaded")
-    await check_service(page)
-    if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
-        raise RuntimeError("Conversazione diversa dall'URL registrato")
     name = Path(row["csv_path"]).name
-    # The registered conversation and exact filename identify the expected output.
-    # Do not gate on obsolete assistant/user DOM attributes.
-    link = await find_csv_link(page, name)
-    if link is None:
-        link = await find_csv_preview(page, name)
-    generating = await generation_visible(page)
+    # Wait for a newly opened chat to hydrate without reloading it or clicking.
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + (12 if navigating else 0)
+    while True:
+        await check_service(page)
+        if page.url.rstrip("/") != url:
+            raise ConversationChanged("Conversazione diversa dall'URL registrato")
+        try:
+            link = await find_csv_link(page, name)
+            if link is None:
+                link = await find_csv_preview(page, name)
+        except AmbiguousCsvControl:
+            if clock() >= deadline:
+                raise
+            await asyncio.sleep(0.5)
+            continue
+        generating = await generation_visible(page)
+        if generating or link is not None or clock() >= deadline:
+            break
+        await asyncio.sleep(0.5)
     if generating:
         logger.info("Review watcher | %s | generazione visibile; CSV presente=%s",
                     row["name"], link is not None)
@@ -364,26 +375,34 @@ async def _check(page, row, *, download_enabled=False, downloads=None):
                     row["name"])
         return "RUNNING"
     logger.info("Review watcher | %s | link CSV riconosciuto", row["name"])
-    if not download_enabled:
-        # Operator can use the normal browser download; local watcher imports it.
-        return "READY"
-    if downloads is None:
-        raise ValueError("Cartella download non configurata")
-    directory = Path(downloads)
-    if not directory.is_dir():
-        raise ValueError("Cartella download inesistente")
-    source = directory / name
+    return "READY"
+
+
+@asynccontextmanager
+async def download_tab(anchor, row, source):
+    """Keep the transfer alive without navigating any watcher or personal tab."""
+    if local_download_started(source):
+        yield True
+        return
+    page = await anchor.context.new_page()
+    retain = False
     try:
-        if not await click_download_control(page, row, source):
-            return "READY"
-        logger.info("Review watcher | %s | attesa CSV nella cartella download", row["name"])
-        count = await wait_for_local_csv(directory, row["csv_path"], row["zip_path"])
+        logger.info("Review download | %s | verifica conversazione", row["name"])
+        deadline = asyncio.get_running_loop().time() + 30
+        while await check(page, row) != "READY":
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError("CSV non visibile nella scheda download")
+            await asyncio.sleep(0.5)
+        yield await click_download_control(page, row, source)
     except ServicePaused:
+        retain = True
         raise
-    except Exception as exc:
-        raise DownloadFailed("Download CSV non completato") from exc
-    logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)
-    return "COLLECTED"
+    finally:
+        if not retain:
+            try:
+                await page.close()
+            except Exception:
+                logger.warning("Review download | %s | chiusura scheda fallita", row["name"])
 
 
 @asynccontextmanager

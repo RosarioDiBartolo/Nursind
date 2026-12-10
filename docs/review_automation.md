@@ -110,40 +110,42 @@ of a stop button alone does not establish that generation has completed.
 
 When expressly authorized, `--authorized-download --limit 0 --no-ingest`
 rechecks existing READY conversations without sending new prompts. It uses
-only a unique visible enabled `Scarica file` / `Download file` button after
-recognizing the expected CSV link, and checks the exact filename in the configured local download directory and
-CSV structure before publishing. If the button is absent or ambiguous, the
-batch remains READY for manual download. Do not retry an uncertain click blindly.
+the exact CSV link or preview control to open the file. In the viewer it
+selects only a visible, enabled, unique Scarica / Download (or Scarica file /
+Download file) button inside the tab panel named exactly like that CSV.
+Newly opened chats get up to 12 seconds to render a unique CSV control before
+the normal polling interval applies. A changed conversation stops the check.
+An already open matching panel is reused. The adapter allows 10 seconds for
+its download action to become unique and enabled. If unavailable, the batch
+stays READY for manual download. These checks never repeat a click.
 
-The direct download adapter does not depend on Playwright download events. Set
-`--downloads` to Chrome's actual download directory (default `~/Downloads`).
-It waits up to 60 seconds for the exact CSV name, ignores numbered duplicates,
-and requires two unchanged file observations two seconds apart and no matching
-`.crdownload`. A missing or invalid file is not blindly downloaded again.
+If opening the link starts a direct download, no additional click is needed.
+The adapter checks for the panel or a local file for up to 10 seconds, then
+releases the foreground lock and waits up to 60 seconds for the exact name
+in Chrome's download directory (configure with `--downloads`, default
+`~/Downloads`). A missing panel never triggers a second click on the link.
+Two unchanged observations two seconds apart and no matching `.crdownload`
+are required. Numbered copies are ignored. Timeout logs distinguish an absent
+file from a partial or unstable file. No automatic retry of ambiguous clicks.
 
-The direct button can expose a preview before starting the download. The
-adapter allows at most two separate clicks, two seconds apart, reacquiring
-the unique enabled button and checking for the expected local file or its
-matching partial before the second click. Delayed downloads without a matching
-partial may still produce a numbered duplicate; numbered copies are not
-imported automatically. There is no third click or automatic retry.
+With `--authorized-download`, watchers enqueue recognized CSVs and immediately
+return to scheduling. Two independent consumers use up to two temporary tabs
+in the same Chrome session in addition to `--tabs`. They reopen only registered
+conversations, verify the expected CSV again, and keep the tab alive through
+publication. Existing local downloads need no extra tab. A service challenge
+pauses work and leaves the affected tab available for manual verification.
 
-Concurrent workers share an exclusive foreground interaction lock for prompt
-preparation, send clicks and the two-stage download clicks. Generation and
-filesystem waits remain concurrent. Keep Chrome accessible and avoid switching
-tabs while a managed click is underway. Actionability errors are categorized
-without printing raw DOM or document text. Uncertain downloads still require
-manual inspection before reattaching or collecting; no force-click is used.
+`DOWNLOAD_QUEUED` and `DOWNLOADING` count against `--max-inflight` for new
+submissions. Checks of existing conversations can still proceed. The coordinator
+drains both consumers before collection. After interruption, queued jobs return
+to `READY`, active transfers become `UNCERTAIN` with `download:interrupted`,
+and local reconciliation can recover finished files without another click.
+Inspect any remaining uncertain transfer before using `--retry-downloads`.
 
-Each download click is preceded by a normal mouse hover and a 500 ms pause
-within the foreground lock. Hover and click failures are logged separately;
-no forced clicks are used.
-
-Before looking for the first download button, the adapter hovers the exact
-file-card preview control (`Apri l'anteprima di <filename>`), waits 500 ms,
-and then resolves the unique enabled download button. A preview control alone
-can also establish CSV availability. If the file card or button is missing,
-use the normal manual download workflow; no forced click is used.
+Concurrent workers serialize foreground interactions. Generation and local
+file waits remain concurrent. Keep Chrome accessible during interactions.
+On Windows, publication uses a same-directory rename that refuses to replace
+an existing CSV. Other systems use a hard link.
 
 For an explicit operator recovery, `--retry-downloads` requires authorized
 browser and download flags and implies `--limit 0 --no-ingest`. It selects only
@@ -151,6 +153,5 @@ existing READY chats, uncertain checks/downloads with a registered URL, and
 interrupted recovery checks. Previously generic `check:*` errors are eligible
 but still require the matching CSV to be visible before any download action.
 It preserves URLs and submission timestamps and never submits new prompts.
-The download action is now normal keyboard Enter on a visible enabled button
-after the file-card hover, not a forced click. Inspect any ambiguous earlier
-attempt before opting into recovery. Local CSV conflicts are not retried.
+Inspect any ambiguous earlier attempt before opting into recovery.
+Local CSV conflicts are not retried.

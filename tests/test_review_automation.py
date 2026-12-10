@@ -1,6 +1,7 @@
 """Offline queue, identity, scheduling and non-overwriting publication regressions."""
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -95,7 +96,7 @@ def test_two_workers_dispatch_and_collect(journal, reuse, dispatch_limit):
             await asyncio.sleep(0)
             return "https://chatgpt.com/c/" + row["name"]
 
-        async def check(self, page, row, *, download_enabled, downloads=None):
+        async def check(self, page, row):
             name = row["name"]
             self.checks[name] = self.checks.get(name, 0) + 1
             if self.checks[name] == 1:
@@ -367,7 +368,7 @@ def test_watch_only_never_dispatches(journal):
         async def dispatch(self, *args, **kwargs):
             pytest.fail("watch-only dispatched a batch")
 
-        async def check(self, page, row, *, download_enabled, downloads=None):
+        async def check(self, page, row):
             return "READY"
 
     with progress_operation("watch-only") as progress:
@@ -396,6 +397,9 @@ def test_direct_download_button_requires_unique_enabled_control(count, enabled):
         def get_by_role(self, role, name):
             assert role == "button"
             assert name.fullmatch("Scarica file")
+            assert name.fullmatch("Scarica")
+            assert name.fullmatch("Download")
+            assert not name.fullmatch("Scarica tutto")
 
             async def all_matches():
                 return buttons
@@ -406,7 +410,7 @@ def test_direct_download_button_requires_unique_enabled_control(count, enabled):
     assert result is (buttons[0] if count == 1 and enabled else None)
 
 
-def test_ready_batch_rechecked_only_in_download_mode(journal):
+def test_ready_batch_rechecked_only_in_download_mode(journal, tmp_path):
     row = journal.claim()[1]
     journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
     journal.mark(row["batch_id"], "READY")
@@ -417,16 +421,19 @@ def test_ready_batch_rechecked_only_in_download_mode(journal):
         async def dispatch(self, *args, **kwargs):
             pytest.fail("watch-only dispatched a batch")
 
-        async def check(self, page, row, *, download_enabled, downloads=None):
-            assert download_enabled
+        async def check(self, page, row):
             self.checks += 1
-            return "READY"  # ambiguous/missing direct button: no repeated clicks
+            return "READY"
+
+        @asynccontextmanager
+        async def download_tab(self, anchor, row, source):
+            yield False  # ambiguous/missing direct button: no repeated clicks
 
     backend = Backend()
     for enabled in (False, True):
         with progress_operation("ready recovery") as progress:
             asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
-                downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+                downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
                 reuse_tabs=False, download_enabled=enabled, progress=progress,
                 backend=backend, dispatch_limit=0), timeout=8))
     assert backend.checks == 1
@@ -480,66 +487,49 @@ def test_local_download_invalid_csv_is_not_published(journal, tmp_path):
     assert not Path(row["csv_path"]).exists()
 
 
-@pytest.mark.parametrize("first_result,expected_clicks", [
-    ("complete", 1), ("partial", 1), ("preview", 2), ("missing_button", 1),
-    ("existing", 0),
+@pytest.mark.parametrize("scenario,expected", [
+    ("existing", []), ("partial", ["open"]), ("direct", ["open"]),
+    ("viewer", ["open", "download"]), ("preview", ["open", "download"]),
+    ("already_open", ["download"]), ("missing", ["open"]), ("delayed", ["open"]),
 ])
-def test_two_stage_download_clicks(monkeypatch, tmp_path, first_result, expected_clicks):
+def test_download_in_named_viewer(monkeypatch, tmp_path, scenario, expected):
+    from unittest.mock import AsyncMock, Mock
     from core.integration.automation import browser
-    from types import SimpleNamespace
 
-    source = tmp_path / "batch_1.csv"
-    if first_result == "existing":
-        source.write_text("page_ref,revision,target\n")
-    row = {"name": "batch_1", "chat_url": "https://chatgpt.com/c/first"}
-    clicks = []
-    interactions = []
+    source = tmp_path / "batch_BENEVENTO_11.csv"
+    if scenario == "existing":
+        source.touch()
+    row = {"name": source.stem, "chat_url": "https://chatgpt.com/c/first"}
+    actions = []
+    page = Mock(url=row["chat_url"], bring_to_front=AsyncMock())
+    panel = page.get_by_role.return_value
+    panel.is_visible = AsyncMock(side_effect=lambda: scenario == "already_open" or
+        (bool(actions) and scenario in ("viewer", "preview", "missing")))
 
-    class Button:
-        async def is_visible(self):
-            return True
+    async def open_file(**kwargs):
+        actions.append("open")
+        if scenario == "partial":
+            source.with_suffix(".csv.crdownload").touch()
+        elif scenario == "direct":
+            source.touch()
 
-        async def is_enabled(self):
-            return True
-
-        async def press(self, key, **kwargs):
-            assert key == "Enter"
-            interactions.append("enter")
-            clicks.append(True)
-            if first_result == "partial":
-                source.with_name(source.name + ".crdownload").touch()
-            elif first_result == "complete" or len(clicks) == 2:
-                source.write_text("page_ref,revision,target\n")
-
-    class Preview:
-        async def hover(self, **kwargs):
-            interactions.append("preview_hover")
-
-    async def find_preview(page, name):
-        assert name == source.name
-        return Preview() if not clicks else None
-
-    async def find_button(page):
-        assert interactions[0] == "preview_hover"
-        if first_result == "missing_button" and clicks:
-            return None
-        return Button()
-
-    async def no_challenge(page):
-        pass
-
-    monkeypatch.setattr(browser, "find_download_button", find_button)
-    monkeypatch.setattr(browser, "find_csv_preview", find_preview)
-    monkeypatch.setattr(browser, "check_service", no_challenge)
-    async def bring_to_front():
-        pass
-
-    page = SimpleNamespace(url=row["chat_url"], bring_to_front=bring_to_front)
-    assert asyncio.run(browser.click_download_control(page, row, source, preview_delay=0))
-    assert len(clicks) == expected_clicks
-    assert interactions == (
-        ["preview_hover"] + ["enter"] * expected_clicks
-        if expected_clicks else [])
+    opener = Mock(click=AsyncMock(side_effect=open_file), is_enabled=AsyncMock(return_value=True))
+    download = Mock(click=AsyncMock(side_effect=lambda **kw: actions.append("download")))
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "find_csv_link",
+                        AsyncMock(return_value=None if scenario == "preview" else opener))
+    monkeypatch.setattr(browser, "find_csv_preview", AsyncMock(return_value=opener))
+    find = AsyncMock(return_value=None if scenario == "missing" else download)
+    monkeypatch.setattr(browser, "find_download_button", find)
+    result = asyncio.run(browser.click_download_control(page, row, source, viewer_timeout=0))
+    assert result == (scenario != "missing")
+    assert actions == expected
+    if scenario != "existing":
+        page.get_by_role.assert_called_once_with("tabpanel", name=source.name, exact=True)
+    if "download" in expected or scenario == "missing":
+        find.assert_awaited_once_with(panel)
+    else:
+        find.assert_not_awaited()
 
 
 def test_foreground_interactions_are_serialized():
@@ -634,9 +624,8 @@ def test_retry_downloads_only_checks_existing_failed_chat(journal):
         async def dispatch(self, *args, **kwargs):
             pytest.fail("retry mode must never submit")
 
-        async def check(self, page, row, *, download_enabled, downloads=None):
+        async def check(self, page, row):
             self.checked.append(row["name"])
-            assert download_enabled
             Path(row["csv_path"]).write_text("page_ref,revision,target\n")
             return "COLLECTED"
 
@@ -675,3 +664,178 @@ def test_keyboard_activation_refuses_disabled_control():
 
     with pytest.raises(RuntimeError):
         asyncio.run(normal_click(Control(), "batch_1", "download", timeout=100, key="Enter"))
+
+def test_download_manager_slow_transfer_does_not_block_watcher(journal, tmp_path, monkeypatch, caplog):
+    from core.integration.automation import download_manager
+    import logging
+
+    caplog.set_level(logging.INFO)
+    for row in journal.rows():
+        journal.submitted(row["batch_id"], "https://chatgpt.com/c/" + row["name"], 0)
+    first_started = asyncio.Event()
+    second_done = asyncio.Event()
+    checked = []
+    anchor = object()
+
+    class Backend:
+        async def check(self, page, row):
+            assert page is anchor
+            if checked:
+                await first_started.wait()
+            checked.append(row["name"])
+            return "READY"
+
+        @asynccontextmanager
+        async def download_tab(self, page, row, source):
+            assert page is anchor
+            yield True
+
+    async def transfer(directory, destination, archive):
+        if Path(destination).stem == "batch_1":
+            first_started.set()
+            await second_done.wait()
+            raise TimeoutError
+        Path(destination).write_text("page_ref,revision,target\n")
+        await asyncio.sleep(0.05)
+        assert journal.summary()["counts"] == {"DOWNLOADING": 2}
+        second_done.set()
+        return 0
+
+    monkeypatch.setattr(download_manager, "wait_for_local_csv", transfer)
+    with progress_operation("download pilot", interval=0.01) as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [anchor], project="synthetic",
+            downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+            reuse_tabs=False, download_enabled=True, progress=progress,
+            backend=Backend(), dispatch_limit=0), timeout=6))
+    assert checked == ["batch_1", "batch_2"]
+    assert journal.summary()["counts"] == {"UNCERTAIN": 1, "COLLECTED": 1}
+    assert journal.rows()[0]["error"] == "download:TimeoutError"
+    assert "heartbeat" in caplog.text and "attesa file stabile" in caplog.text
+    assert "stato=partial | acquisiti=1 | falliti=1" in caplog.text
+
+
+def test_interrupted_download_recovery_and_reservations(journal, tmp_path):
+    first, second = journal.rows()
+    journal.submitted(first["batch_id"], "https://chatgpt.com/c/one", 0)
+    journal.mark(first["batch_id"], "DOWNLOAD_QUEUED")
+    assert journal.claim(max_inflight=1) is None
+    journal.submitted(second["batch_id"], "https://chatgpt.com/c/two", 0)
+    journal.mark(second["batch_id"], "DOWNLOADING")
+    (tmp_path / "batch_2.csv").write_text("page_ref,revision,target\n")
+    reconcile(journal, tmp_path)
+    assert not Path(second["csv_path"]).exists()
+    journal.recover()
+    assert journal.summary()["counts"] == {"READY": 1, "UNCERTAIN": 1}
+    assert journal.rows()[1]["error"] == "download:interrupted"
+    assert journal.resume_ready() == 1
+    assert journal.resume_failed_downloads() == {second["batch_id"]}
+
+
+def test_download_tab_isolated_and_closed(monkeypatch, tmp_path):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    tab = Mock(close=AsyncMock())
+    anchor = Mock()
+    anchor.context.new_page = AsyncMock(return_value=tab)
+    monkeypatch.setattr(browser, "check", AsyncMock(return_value="READY"))
+    click = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser, "click_download_control", click)
+    row = {"name": "batch_1"}
+    source = tmp_path / "batch_1.csv"
+
+    async def scenario():
+        async with browser.download_tab(anchor, row, source) as started:
+            assert started
+            tab.close.assert_not_awaited()
+        tab.close.assert_awaited_once()
+        source.touch()
+        async with browser.download_tab(anchor, row, source) as started:
+            assert started
+        anchor.context.new_page.assert_awaited_once()
+        click.assert_awaited_once_with(tab, row, source)
+
+    asyncio.run(scenario())
+
+
+def test_download_drains_before_exit_and_resumes_dispatch(journal, tmp_path):
+    class Backend:
+        async def dispatch(self, page, project, row, *, on_url):
+            if row["name"] == "batch_2":
+                assert journal.rows()[0]["state"] == "COLLECTED"
+            return "https://chatgpt.com/c/" + row["name"]
+
+        async def check(self, page, row):
+            return "READY"
+
+        @asynccontextmanager
+        async def download_tab(self, anchor, row, source):
+            source.write_text("page_ref,revision,target\n")
+            yield True
+            assert Path(row["csv_path"]).is_file()
+
+    with progress_operation("download drain") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+            downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+            reuse_tabs=False, download_enabled=True, progress=progress,
+            backend=Backend()), timeout=15))
+    assert journal.summary()["counts"] == {"COLLECTED": 2}
+    assert [r["attempts"] for r in journal.rows()] == [1, 1]
+
+
+def test_download_challenge_stops_dispatch(journal, tmp_path):
+    from core.integration.automation.browser import ServicePaused
+
+    journal.submitted("batch_1", "https://chatgpt.com/c/one", 0)
+
+    class Backend:
+        async def check(self, page, row):
+            return "READY"
+
+        @asynccontextmanager
+        async def download_tab(self, anchor, row, source):
+            raise ServicePaused("verification")
+            yield
+
+    with progress_operation("download pause") as progress:
+        assert asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+            downloads=tmp_path, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+            reuse_tabs=False, download_enabled=True, progress=progress,
+            backend=Backend()), timeout=5))
+    assert journal.summary()["counts"] == {"UNCERTAIN": 1, "PENDING": 1}
+    assert journal.rows()[0]["error"] == "download:interrupted"
+
+
+def test_fresh_chat_waits_for_unique_csv_without_reloading(monkeypatch):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    row = dict(name="batch_15", csv_path="batch_15.csv", chat_url="https://chatgpt.com/c/test")
+    page = Mock(url="about:blank")
+
+    async def navigate(url, **kwargs):
+        page.url = url
+
+    page.goto = AsyncMock(side_effect=navigate)
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "generation_visible", AsyncMock(return_value=False))
+    monkeypatch.setattr(browser, "find_csv_preview", AsyncMock(return_value=None))
+    lookup = AsyncMock(side_effect=[None, browser.AmbiguousCsvControl(), object()])
+    monkeypatch.setattr(browser, "find_csv_link", lookup)
+    assert asyncio.run(browser.check(page, row)) == "READY"
+    page.goto.assert_awaited_once()
+    assert lookup.await_count == 3
+
+
+def test_viewer_waits_for_late_button(monkeypatch, tmp_path):
+    from core.integration.automation import browser
+    from unittest.mock import AsyncMock, Mock
+
+    page = Mock(url="https://chatgpt.com/c/test", bring_to_front=AsyncMock())
+    page.get_by_role.return_value.is_visible = AsyncMock(return_value=True)
+    button = Mock(click=AsyncMock())
+    monkeypatch.setattr(browser, "check_service", AsyncMock())
+    monkeypatch.setattr(browser, "find_download_button", AsyncMock(side_effect=[None, button]))
+    row = dict(name="batch_15", chat_url=page.url)
+    assert asyncio.run(browser.click_download_control(page, row, tmp_path / "batch_15.csv"))
+    button.click.assert_awaited_once()

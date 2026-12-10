@@ -52,6 +52,10 @@ class Queue:
         with self.db:
             self.db.execute("""UPDATE batches SET state='UNCERTAIN', error='interrupted_dispatch'
                 WHERE state='DISPATCHING'""")
+            self.db.execute("""UPDATE batches SET state='READY'
+                WHERE state='DOWNLOAD_QUEUED'""")
+            self.db.execute("""UPDATE batches SET state='UNCERTAIN',error='download:interrupted'
+                WHERE state='DOWNLOADING'""")
             self.db.execute("""UPDATE batches SET state='RUNNING', next_check_at=?
                 WHERE state='CHECKING'""", (time.time(),))
 
@@ -114,7 +118,7 @@ class Queue:
                 [(time.time(), key) for key in sorted(keys)])
         return keys
 
-    def claim(self, *, dispatch=True, max_inflight=10, now=None, only=None):
+    def claim(self, *, dispatch=True, check=True, max_inflight=10, now=None, only=None):
         now = time.time() if now is None else now
         if only is not None:
             dispatch = False
@@ -126,16 +130,19 @@ class Queue:
                      if scope else "")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("""SELECT * FROM batches WHERE state='RUNNING'
-                AND next_check_at<=?""" + predicate +
-                " ORDER BY next_check_at,rowid LIMIT 1", (now, *scope)).fetchone()
-            if row:
-                self.db.execute("""UPDATE batches SET state='CHECKING',checks=checks+1
-                    WHERE batch_id=?""", (row["batch_id"],))
-                return "check", dict(row)
+            if check:
+                row = self.db.execute("""SELECT * FROM batches WHERE state='RUNNING'
+                    AND next_check_at<=?""" + predicate +
+                    " ORDER BY next_check_at,rowid LIMIT 1", (now, *scope)).fetchone()
+                if row:
+                    self.db.execute("""UPDATE batches SET state='CHECKING',checks=checks+1
+                        WHERE batch_id=?""", (row["batch_id"],))
+                    return "check", dict(row)
+            if not dispatch:
+                return None
             active = self.db.execute("""SELECT count(*) FROM batches
-                WHERE state IN ('DISPATCHING','RUNNING','CHECKING','UNCERTAIN')""").fetchone()[0]
-            if not dispatch or active >= max_inflight:
+                WHERE state IN ('DISPATCHING','RUNNING','CHECKING','UNCERTAIN','DOWNLOAD_QUEUED','DOWNLOADING')""").fetchone()[0]
+            if active >= max_inflight:
                 return None
             row = self.db.execute("""SELECT * FROM batches WHERE state='PENDING'
                 ORDER BY rowid LIMIT 1""").fetchone()
