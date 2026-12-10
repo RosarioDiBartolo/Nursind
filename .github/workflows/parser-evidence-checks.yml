@@ -1,6 +1,8 @@
 name: Parser evidence and inspector checks
 on:
   push:
+    branches: [main, 'refactor/**']
+  pull_request:
     branches: [main]
   workflow_dispatch:
 concurrency:
@@ -18,6 +20,15 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest
+  static-analysis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'ruff>=0.6'
+      - run: python -m ruff check src tests tools/page-inspector/server.py
   inspector:
     runs-on: ubuntu-latest
     steps:
@@ -26,6 +37,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm install
+        working-directory: tools/page-inspector
+      - run: npm test
         working-directory: tools/page-inspector
       - run: npm run build
         working-directory: tools/page-inspector
