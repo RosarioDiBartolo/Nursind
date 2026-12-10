@@ -447,6 +447,14 @@ def _update_review(run, review, roots, *, lot=None, limit=None, refs=(), require
             # adopt arbitrary files or overwrite legacy packages.
             if review.exists():
                 for child in review.iterdir():
+                    # OS lease files remain on disk after the lease is released.
+                    if (child.is_file() and not child.is_symlink()
+                            and child.name.startswith(".review-")
+                            and child.name.endswith(".lock")):
+                        legacy = review / child.name[1:-5]
+                        if (legacy.is_dir() and not legacy.is_symlink()
+                                and (legacy / "manifest.json").is_file()):
+                            continue
                     if not (child.is_dir() and child.name.startswith("review-")
                             and (child / "manifest.json").is_file()):
                         raise ValueError(f"Directory review senza manifest: {review}")

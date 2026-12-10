@@ -253,3 +253,15 @@ def test_reject_unrelated_existing_destination(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="senza manifest"):
         review.create_review(run, lot="LOT", out=out)
     assert (out / "integration.csv").read_text(encoding="utf-8") == "do not touch"
+
+
+def test_reject_orphan_legacy_lock(tmp_path, monkeypatch):
+    run, _, _ = setup_lot(tmp_path, monkeypatch)
+    out = run / "reviews"
+    out.mkdir()
+    lock = out / ".review-orphan.lock"
+    lock.write_bytes(b"0")
+    with pytest.raises(ValueError, match="senza manifest"):
+        review.create_review(run, lot="LOT", limit=1)
+    assert lock.read_bytes() == b"0"
+    assert not (out / "manifest.json").exists()

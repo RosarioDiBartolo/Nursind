@@ -173,7 +173,11 @@ def test_ambiguous_protected_anchor_and_stale_partial(tmp_path):
     path = batch(tmp_path, [row])
     result = command(root, "validate", path)
     assert result["counts"] == {"STALE": 1}
-    assert "obsoleta" in command(root, "ingest", path, ok=False)
+    command(root, "ingest", path, ok=False)
+    report = json.loads((path.with_suffix(".report") / "report.json").read_bytes())
+    assert report["counts"] == {"STALE": 1}
+    assert report["blocked"] is True
+    assert report["persisted"] == 0
     assert not (root / "integration/history.json").exists()
 
 
