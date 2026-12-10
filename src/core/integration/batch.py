@@ -1,7 +1,6 @@
 """Evaluate the proposal graph by period, daily date and punch, before writing."""
 from core.pipeline.completion import track_progress
 from collections import Counter, defaultdict
-from datetime import date
 
 from core.integration.catalog import allowed_page
 from core.integration.validation import incompatible, prepare, target_for

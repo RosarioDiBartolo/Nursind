@@ -120,7 +120,7 @@ def prepare(row, page, target):
             lines = json.loads(row["line_ids"])
             if not isinstance(lines, list) or not lines or any(type(k) is not str or k not in anchors.lines for k in lines):
                 raise ValueError("Identificativi righe non validi")
-            from core.semantic.anchors import normalize_box, item_box
+            from core.semantic.anchors import normalize_box
             resolved = [anchors.locate({"line_id": k}, row=True) for k in dict.fromkeys(lines)]
             boxes = tuple(b for a in resolved for b in a.boxes)
             if not boxes or any(not a.boxes for a in resolved):

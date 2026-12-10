@@ -12,7 +12,6 @@ from core.parsing import (
     infer_year_month_from_header_date,
     infer_year_month_from_text,
     normalize_text,
-    parse_day_header,
 )
 
 from core.events.extraction.monthly_header import monthly_title_year_month

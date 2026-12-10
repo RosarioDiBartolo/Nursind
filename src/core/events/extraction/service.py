@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 from pathlib import Path
@@ -10,7 +9,6 @@ from core.drive.text_extraction_csv import (
     find_text_extraction_csvs,
     read_text_extraction_rows,
 )
-from core.drive.fs_utils import atomic_output
 from core.reporting import build_stage_report, compact_stage_report
 
 from .options import (
@@ -30,7 +28,6 @@ from .source_context import (
     resolve_source_context,
     resolve_source_path,
 )
-from .writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from .stream_outputs import EventOutputWriter
 from .page_checkpoint import _version
 from .selective_pages import PreviousPublication, input_identities

@@ -2,9 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 from core.semantic.models import SpatialAnchor, entity_id
-from core.semantic.anchors import Anchors, normalize_box, item_box
-from core.integration.validation import target_for
-from core.integration.catalog import line_key
+from core.semantic.anchors import Anchors, normalize_box
 from core.integration.service import closed_by_integrations
 
 

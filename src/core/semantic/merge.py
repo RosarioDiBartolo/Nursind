@@ -6,7 +6,7 @@ from datetime import date
 from core.drive.io_json import load_json
 from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
-from core.integration.service import HISTORY, reconcile, protected_times, closed_by_integrations, canonical_views
+from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
 from core.integration.validation import event_minute
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
@@ -118,6 +118,6 @@ def _merge_integrations(root):
 
 
 def merge_integrations(root):
-    with progress_operation(f'Merge Integrations | {root}') as progress:
+    with progress_operation(f'Merge Integrations | {root}'):
         result = _merge_integrations(root)
         return result

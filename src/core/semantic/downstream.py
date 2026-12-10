@@ -49,6 +49,6 @@ def _filter_effective(root):
 
 
 def filter_effective(root):
-    with progress_operation(f'Filter Midnights | {root}') as progress:
+    with progress_operation(f'Filter Midnights | {root}'):
         result = _filter_effective(root)
         return result
