@@ -7,7 +7,8 @@ bootstrap()
 
 from core.drive.logging_utils import setup_logging
 from core.semantic.cli import add_scope, add_json_option, run_lots
-from core.semantic.parsing import publish_parsed
+from core.semantic.parse_runtime import recover_publication
+from core.semantic.source import adopt_existing
 from core.semantic.pipeline import run_parse
 
 
@@ -15,6 +16,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_scope(parser)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--adopt-existing', action='store_true',
+                       help='Verifica e rende autonoma una generazione già migrata, senza cambiarla')
     modes.add_argument('--recover-publication', action='store_true',
                        help='Ricostruisce parsed da eventi già pubblicati, senza OCR o parsing')
     modes.add_argument('--only-incomplete-pages', action='store_true',
@@ -23,8 +26,10 @@ def main(argv=None):
     add_json_option(parser)
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
+    if args.adopt_existing:
+        return run_lots(args, adopt_existing, description='Adopt Parsed Documents')
     if args.recover_publication:
-        return run_lots(args, publish_parsed, description='Recupero pubblicazione Parsed Documents')
+        return run_lots(args, recover_publication, description='Recupero pubblicazione Parsed Documents')
 
     def action(config, verbose):
         if args.only_incomplete_pages:

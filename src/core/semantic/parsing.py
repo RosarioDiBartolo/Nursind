@@ -12,13 +12,13 @@ from core.semantic.models import ParsedDocument
 from core.semantic.publication import input_revision, publish
 
 
-def _publish_parsed(root):
+def publish_from_directory(root, directory):
     current_operation().phase('Parse Documents | acquisizione lock artefatti')
-    with run_lease(root/'events/.event-writer.lock'):
+    with run_lease(directory/'.event-writer.lock'):
         current_operation().phase('Parse Documents | verifica revisione e catalogo')
-        revision = input_revision(root)
-        views = catalogue(root, include_semantic=True, verify_pdf=False)
-        with (root/'events/events.csv').open(encoding='utf-8-sig',newline='') as stream:
+        revision = input_revision(root, directory=directory)
+        views = catalogue(root, include_semantic=True, verify_pdf=False, directory=directory)
+        with (directory/'events.csv').open(encoding='utf-8-sig',newline='') as stream:
             order = {}
             for i,row in enumerate(track_progress(csv.DictReader(stream), total=None, stage='Parse Documents | indicizzazione eventi')):
                 if row['event_id'] in order:
@@ -42,13 +42,15 @@ def _publish_parsed(root):
         docs = [asdict(ParsedDocument(key, pages[0]['page_record'].get('source_digest'), pages))
                 for key,pages in grouped.items()]
         current_operation().phase('Parse Documents | verifica revisione finale')
-        if input_revision(root) != revision:
+        if input_revision(root, directory=directory) != revision:
             raise RuntimeError('Parser publication changed during migration')
         return publish(root, 'parsed', docs, {'parser_revision':revision})
 
 
 def publish_parsed(root):
     with progress_operation(f'Parse Documents | {root}') as progress:
-        result = _publish_parsed(root)
+        from core.semantic.source import parser_lock
+        with run_lease(parser_lock(root)):
+            result = publish_from_directory(root, root / 'events')
         progress.finish(details=f"documenti={len(result['document_hashes'])} | output={root / 'parsed/run_manifest.json'}")
         return result

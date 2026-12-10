@@ -1,6 +1,7 @@
 """Opt-in semantic pipeline, with review as a separate user-operated stage."""
 from core.pipeline.progress import progress_operation
-from core.semantic.parsing import publish_parsed
+from core.semantic.parse_runtime import parse_config
+from core.semantic.source import parser_lock
 from core.semantic.merge import merge_integrations
 from core.semantic.downstream import filter_effective, current_filtered
 
@@ -8,18 +9,8 @@ STEPS = ('scan','extract_documents','parse_documents','merge_integrations','filt
          'pair_events','enrich_shifts','summarize_shifts')
 
 
-def run_parse(config,verbose):
-    from core.pipeline.steps import run_extract_events_step
-    with progress_operation(f"Parse Documents | {config.paths.pipeline_root}") as progress:
-        progress.phase("Parse Documents | motori strutturali")
-        report = run_extract_events_step(config,verbose)
-        progress.phase("Parse Documents | modello semantico")
-        result = publish_parsed(config.paths.pipeline_root)
-        stats = report.get('stats', {}) if isinstance(report, dict) else {}
-        counts = {k:v for k,v in stats.items() if isinstance(v, int)}
-        progress.finish(status='partial' if stats.get('files_error') or stats.get('pages_error') or stats.get('review_pages') else None,
-                        details=f"documenti={len(result['document_hashes'])} | contatori parser={counts} | output={config.paths.pipeline_root / 'parsed/run_manifest.json'}")
-        return result
+def run_parse(config, verbose):
+    return parse_config(config, verbose)
 
 
 def run_merge(config,verbose):
@@ -37,7 +28,7 @@ def run_pair(config,verbose):
     paths = config.paths
     settings = config.step('pair_events')
     # Separate output tree prevents stale v1 or previous v2 shift files mixing.
-    with run_lease(paths.events_dir/'.event-writer.lock'):
+    with run_lease(parser_lock(paths.pipeline_root)):
         filtered = current_filtered(paths.pipeline_root)
         out = paths.pipeline_root/'semantic_shifts'/filtered.name/'shifts'
         return run_from_options(PairEmployeeEventsOptions(input_dir=str(filtered),output_dir=str(out),

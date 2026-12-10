@@ -4,14 +4,15 @@ from core.pipeline.progress import progress_operation, current_operation
 from core.events.filtering.service import build_filter_midnight_events_from_dir
 from core.pipeline.task_store import run_lease
 from core.semantic.merge import history_revision
-from core.semantic.publication import generation, input_revision, manifest
+from core.semantic.publication import generation, manifest
+from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, generation_identity, publish_generation
 
 
 def current_effective(root):
     info = manifest(root,'effective')
-    parsed = manifest(root,'parsed')
-    if (info['parser_revision'] != input_revision(root) or info['parsed_generation'] != parsed['generation']
+    parsed = current_parsed(root)
+    if (info['parser_revision'] != parsed['parser_revision'] or info['parsed_generation'] != parsed['generation']
             or info['history_revision'] != history_revision(root)):
         raise ValueError('Effective Documents is stale: run Merge Integrations')
     return info
@@ -26,7 +27,7 @@ def current_filtered(root):
 
 def _filter_effective(root):
     current_operation().phase('Filter Midnights | acquisizione lock artefatti')
-    with run_lease(root/'events/.event-writer.lock'):
+    with run_lease(parser_lock(root)):
         current_operation().phase('Filter Midnights | verifica generazione effective')
         info = current_effective(root)
         ident = generation_identity(['filter_midnights.v1', info['generation']])

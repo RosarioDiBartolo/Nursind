@@ -20,15 +20,15 @@ HISTORY = "integration/history.json"
 
 @contextmanager
 def current(root, *, review_pages=None):
-    if not (root / "events/pages.csv").is_file():
+    from core.semantic.source import parser_lock, current_parsed, pending_path
+    has_parsed = (root / "parsed/run_manifest.json").is_file() or pending_path(root).exists()
+    if not has_parsed and not (root / "events/pages.csv").is_file():
         raise ValueError(f"Artefatti eventi mancanti in {root}")
-    logger.info("Artefatti | acquisizione lock Extract Events")
-    with run_lease(root / "events/.event-writer.lock"):
-        if (root / "parsed/run_manifest.json").is_file():
-            from core.semantic.publication import manifest, input_revision, read_documents
-            info = manifest(root, "parsed")
-            if info["parser_revision"] != input_revision(root):
-                raise ValueError("Parsed Documents is stale: run migration or Parse Documents")
+    logger.info("Artefatti | acquisizione lock parser")
+    with run_lease(parser_lock(root) if has_parsed else root / "events/.event-writer.lock"):
+        if has_parsed:
+            from core.semantic.publication import read_documents
+            info = current_parsed(root)
             pages = canonical_views(read_documents(root, "parsed", info), review_pages=review_pages)
         elif review_pages is not None:
             raise ValueError("Parsed Documents mancanti: eseguire parse_documents.py (oppure --recover-publication)")

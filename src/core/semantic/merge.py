@@ -15,7 +15,8 @@ from core.pipeline.task_store import run_lease
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
 from dataclasses import asdict, replace
-from core.semantic.publication import input_revision, manifest, read_documents, publish, generation, expected_files
+from core.semantic.publication import manifest, read_documents, publish, generation, expected_files
+from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
@@ -162,11 +163,9 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
 def _merge_integrations(root):
     progress = current_operation()
     progress.phase('Merge Integrations | acquisizione lock artefatti')
-    with run_lease(root/'events/.event-writer.lock'):
+    with run_lease(parser_lock(root)):
         progress.phase('Merge Integrations | verifica revisione e lettura storico')
-        parsed = manifest(root,'parsed')
-        if parsed['parser_revision'] != input_revision(root):
-            raise ValueError('Parsed Documents is stale: run migration or Parse Documents')
+        parsed = current_parsed(root)
         path = root/HISTORY
         history = load_json(str(path)) if path.exists() else []
         metadata = {'parsed_generation':parsed['generation'], 'parser_revision':parsed['parser_revision'],

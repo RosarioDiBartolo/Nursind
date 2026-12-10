@@ -58,12 +58,15 @@ def read_page(root, stage, document_id, page_ref, info=None):
     return page
 
 
-def input_revision(root):
-    folder = root / 'events'
+def parser_input_digests(folder):
     if (folder/'.publication/pending.json').exists():
         raise ValueError('Parser publication incomplete')
     names = ('events.csv','pages.csv','page_evidence.jsonl','run_manifest.json')
-    return fingerprint({n:file_digest(folder/n) if (folder/n).exists() else None for n in names})
+    return {n:file_digest(folder/n) if (folder/n).is_file() else None for n in names}
+
+
+def input_revision(root, *, directory=None):
+    return fingerprint(parser_input_digests(directory if directory is not None else root / 'events'))
 
 
 def expected_files(info):

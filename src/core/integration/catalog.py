@@ -126,10 +126,10 @@ def page_catalog(page, evidence, events, layout):
                 revision=fingerprint([page, evidence, events, layout]))
 
 
-def catalogue(root, *, include_semantic=False, verify_pdf=True):
+def catalogue(root, *, include_semantic=False, verify_pdf=True, directory=None):
     started = perf_counter()
     logger.info("Catalogo | lettura pages.csv")
-    directory = root / "events"
+    directory = directory if directory is not None else root / "events"
     if (directory / ".publication/pending.json").exists():
         raise ValueError("Pubblicazione parser incompleta")
     semantic_review = include_semantic or (root / "parsed/run_manifest.json").is_file()

@@ -71,14 +71,15 @@ def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
     run_extraction(options, configure_logging=False)
 
 
-def run_extract_events_step(config: PipelineConfig, verbose: bool) -> dict:
+def run_extract_events_step(config: PipelineConfig, verbose: bool, *, output_dir=None) -> dict:
     paths = config.paths
     settings = config.step("extract_events")
+    directory = output_dir if output_dir is not None else paths.events_dir
     return run_extract_events(
         ExtractEventsFromTextOptions(
             input_dir=str(paths.documents_dir),
-            output_dir=str(paths.events_dir),
-            report_json=str(paths.events_report),
+            output_dir=str(directory),
+            report_json=str(directory / paths.events_report.name),
             only_incomplete_pages=bool(settings.get("only_incomplete_pages", False)),
             max_pattern_examples=int(settings.get("max_pattern_examples", 12)),
             max_unmatched_examples_per_file=int(
