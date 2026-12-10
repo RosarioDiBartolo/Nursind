@@ -19,8 +19,8 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
     paused = asyncio.Event()
     wake = asyncio.Event()
     dispatched = 0
-    if dispatch_limit is not None and dispatch_limit < 1:
-        raise ValueError("dispatch_limit must be positive")
+    if dispatch_limit is not None and dispatch_limit < 0:
+        raise ValueError("dispatch_limit must be non-negative")
 
     async def hold(page, key):
         # In conservative mode the tab retains the generation until completion.

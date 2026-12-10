@@ -1,11 +1,16 @@
 """Scheduled checks of already submitted reviews."""
+import logging
 import time
 
 from core.integration.automation.browser import ServicePaused
 
 
+logger = logging.getLogger(__name__)
+
+
 async def watch_batch(queue, backend, page, row, *, interval, max_wait, download_enabled):
     key = row["batch_id"]
+    logger.info("Review watcher | %s | controllo conversazione", row["name"])
     try:
         result = await backend.check(page, row, download_enabled=download_enabled)
     except ServicePaused:
@@ -13,6 +18,8 @@ async def watch_batch(queue, backend, page, row, *, interval, max_wait, download
         raise
     except Exception as exc:
         # Do not repeat an ambiguous browser download or resend the batch.
+        logger.warning("Review watcher | %s | verifica non riuscita: %s",
+                       row["name"], type(exc).__name__)
         queue.mark(key, "UNCERTAIN", error=f"check:{type(exc).__name__}")
         return "UNCERTAIN"
     if result == "COLLECTED":
@@ -20,8 +27,10 @@ async def watch_batch(queue, backend, page, row, *, interval, max_wait, download
     elif result == "READY":
         queue.mark(key, "READY")
     elif time.time() - (row["submitted_at"] or time.time()) >= max_wait:
+        logger.warning("Review watcher | %s | timeout revisione", row["name"])
         queue.mark(key, "UNCERTAIN", error="review_timeout")
         return "UNCERTAIN"
     else:
         queue.mark(key, "RUNNING", next_check=time.time() + interval)
+    logger.info("Review watcher | %s | stato=%s", row["name"], result)
     return result

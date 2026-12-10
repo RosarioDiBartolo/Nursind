@@ -209,32 +209,70 @@ async def check(page, row, *, download_enabled=False):
         raise
 
 
+def csv_link_name(name):
+    """Match the exact expected filename with known accessible-name prefixes."""
+    return re.compile(
+        r"^\s*(?:(?:Open|Apri)\s+)?(?:(?:Scarica|Download)\s+)?"
+        + re.escape(name) + r"[\s\u2060]*$",
+        re.IGNORECASE,
+    )
+
+
+async def find_csv_link(page, name):
+    """Use accessible roles, including rendered span[role=link] controls."""
+    pattern = csv_link_name(name)
+    for role in ("link", "button"):
+        visible = [item for item in await page.get_by_role(role, name=pattern).all()
+                   if await item.is_visible()]
+        if len(visible) > 1:
+            raise RuntimeError("Più controlli CSV visibili: verifica manuale")
+        if visible:
+            return visible[0]
+    return None
+
+
+async def generation_visible(page):
+    """Positive evidence only; absence is not proof of completion."""
+    controls = page.locator(
+        'button[data-testid="stop-button"], '
+        'button[aria-label="Stop generating" i], '
+        'button[aria-label="Interrompi generazione" i], '
+        'button[aria-label="Interrompi" i]'
+    )
+    for item in await controls.all():
+        if await item.is_visible():
+            return True
+    return False
+
+
 async def _check(page, row, *, download_enabled=False):
     if not chat_url(row["chat_url"] or ""):
         raise ValueError("URL conversazione non valido")
     if page.url != row["chat_url"]:
         await page.goto(row["chat_url"], wait_until="domcontentloaded")
     await check_service(page)
-    # URL is already associated with this batch. Avoid waiting on obsolete
-    # author-role attributes; a missing rendered prompt is not a new send.
-    await check_service(page)
-    if not await visible_sent_prompt(page):
-        return "RUNNING"
+    if page.url.rstrip("/") != row["chat_url"].rstrip("/"):
+        raise RuntimeError("Conversazione diversa dall'URL registrato")
     name = Path(row["csv_path"]).name
-    assistant = page.locator('[data-message-author-role="assistant"]').last
-    if not await assistant.count():
+    # The registered conversation and exact filename identify the expected output.
+    # Do not gate on obsolete assistant/user DOM attributes.
+    link = await find_csv_link(page, name)
+    generating = await generation_visible(page)
+    if generating:
+        logger.info("Review watcher | %s | generazione visibile; CSV presente=%s",
+                    row["name"], link is not None)
         return "RUNNING"
-    link = assistant.get_by_role("link", name=name, exact=True)
-    if not await link.count():
-        link = assistant.get_by_role("button", name=name, exact=True)
-    if not await link.count() or not await link.first.is_visible():
+    if link is None:
+        logger.info("Review watcher | %s | CSV non visibile; fine generazione non verificata",
+                    row["name"])
         return "RUNNING"
+    logger.info("Review watcher | %s | link CSV riconosciuto", row["name"])
     if not download_enabled:
         # Operator can use the normal browser download; local watcher imports it.
         return "READY"
     with TemporaryDirectory(prefix="nursind-review-") as directory:
         async with page.expect_download(timeout=30000) as event:
-            await link.first.click()
+            await link.click()
         download = await event.value
         if download.suggested_filename != name:
             raise ValueError("Nome del download inatteso")

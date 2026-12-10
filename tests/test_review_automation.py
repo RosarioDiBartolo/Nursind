@@ -311,3 +311,68 @@ def test_url_survives_unconfirmed_dispatch(journal):
         journal.retry_unsent(row["name"])
     journal.attach(row["name"], stored["chat_url"])
     assert journal.rows()[0]["state"] == "RUNNING"
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("Open Scarica batch_BENEVENTO_2.csv", True),
+    ("Scarica batch_BENEVENTO_2.csv", True),
+    ("Download batch_BENEVENTO_2.csv", True),
+    ("batch_BENEVENTO_2.csv", True),
+    ("Open Scarica batch_BENEVENTO_20.csv", False),
+    ("Open Scarica batch_BENEVENTO_2.csv.zip", False),
+    ("batch_BENEVENTO_2.csv.bak", False),
+])
+def test_csv_accessible_name(label, expected):
+    from core.integration.automation.browser import csv_link_name
+    assert bool(csv_link_name("batch_BENEVENTO_2.csv").fullmatch(label)) is expected
+
+
+def test_watch_rendered_csv_without_author_role(monkeypatch):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    class Link:
+        async def is_visible(self):
+            return True
+
+    link = Link()
+
+    class Page:
+        url = "https://chatgpt.com/c/first"
+
+        def get_by_role(self, role, name):
+            async def all_matches():
+                return [link] if role == "link" and name.fullmatch(
+                    "Open Scarica batch_BENEVENTO_2.csv") else []
+            return SimpleNamespace(all=all_matches)
+
+    async def no_challenge(page):
+        pass
+
+    async def not_generating(page):
+        return False
+
+    monkeypatch.setattr(browser, "check_service", no_challenge)
+    monkeypatch.setattr(browser, "generation_visible", not_generating)
+    row = {"name": "batch_BENEVENTO_2",
+           "chat_url": Page.url, "csv_path": "batch_BENEVENTO_2.csv"}
+    assert asyncio.run(browser.check(Page(), row)) == "READY"
+
+
+def test_watch_only_never_dispatches(journal):
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
+
+    class Backend:
+        async def dispatch(self, *args, **kwargs):
+            pytest.fail("watch-only dispatched a batch")
+
+        async def check(self, page, row, *, download_enabled):
+            return "READY"
+
+    with progress_operation("watch-only") as progress:
+        asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+            downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+            reuse_tabs=False, download_enabled=False, progress=progress,
+            backend=Backend(), dispatch_limit=0), timeout=8))
+    assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}

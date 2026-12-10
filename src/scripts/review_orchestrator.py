@@ -32,7 +32,7 @@ def main(argv=None):
     cli.add_argument("--downloads", type=Path, default=Path.home() / "Downloads")
     cli.add_argument("--tabs", type=int, default=3)
     cli.add_argument("--max-inflight", type=int)
-    cli.add_argument("--limit", type=int, help="Maximum new dispatch attempts in this execution")
+    cli.add_argument("--limit", type=int, help="Maximum new dispatch attempts; 0 monitors existing chats only")
     cli.add_argument("--initial-delay", type=int, default=180)
     cli.add_argument("--interval", type=int, default=60)
     cli.add_argument("--max-wait", type=int, default=1800)
@@ -55,8 +55,8 @@ def main(argv=None):
     limit = args.max_inflight if args.max_inflight is not None else args.tabs
     if limit < 1:
         cli.error("--max-inflight deve essere positivo")
-    if args.limit is not None and args.limit < 1:
-        cli.error("--limit deve essere positivo")
+    if args.limit is not None and args.limit < 0:
+        cli.error("--limit deve essere non negativo")
     if args.retry_unsent and (args.authorized_browser or args.browser_check or args.status
                               or args.queue_only or args.attach):
         cli.error("--retry-unsent va eseguito separatamente dopo verifica manuale")

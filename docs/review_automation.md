@@ -102,3 +102,8 @@ than triggering duplicate sends. Run the deterministic queue tests offline:
 ```powershell
 python -m pytest tests/test_review_automation.py
 ```
+
+Use `--limit 0 --no-ingest` with the authorized browser mode to monitor existing
+RUNNING conversations only, without starting a new batch. Visible links matching
+the expected CSV filename transition to READY in manual-download mode. Absence
+of a stop button alone does not establish that generation has completed.
