@@ -233,3 +233,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated local analysis and regression logs
+/graphify-out/
+/.pytest-regression-*.txt

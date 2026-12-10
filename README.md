@@ -7,7 +7,7 @@ implementation modules. It is not a distributable Python package.
 
 For an offline PDF-to-CSV/Excel demonstration with fixed expectations, an
 unmatched-punch case, verification commands and presentation materials, see
-[`portfolio/README.md`](portfolio/README.md). This demo uses no operational data
+[`src/scripts/portfolio_demo.py`](src/scripts/portfolio_demo.py). This demo uses no operational data
 or Drive credentials and is separate from NursindPayroll.
 
 ## Setup
