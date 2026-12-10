@@ -414,8 +414,7 @@ def parse_document_pages(
                                 extraction_metadata.get(page_no))
         if page_no not in extraction_errors:
             parser, page_rows_input, comparison = choose_page_parser(
-                document, layouts.get(page_no), page_text, page_no, primary_parser,
-                [], None)
+                document, layouts.get(page_no), page_text, page_no, primary_parser)
             page_rows_input = list(dedupe_rows(tuple(page_rows_input)))
             rows_considered = len(page_rows_input)
             evidence["parser_comparison"] = comparison
@@ -506,9 +505,6 @@ def parse_document_pages(
                         if resolved_year is None or resolved_month is None:
                             continue
                         if parsed_row.printed_date and event.day != parsed_row.printed_date.day:
-                            invalid_events += 1
-                            continue
-                        if (event.line.line_id, event.source_word_start, event.day, event.event_kind, event.event_time_hhmm) in comparison.get('conflicts', []):
                             invalid_events += 1
                             continue
                         event_row = build_event_row(

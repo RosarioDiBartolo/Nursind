@@ -19,7 +19,7 @@ def document(rows, title="Giugno 2024"):
 
 def reconcile(d):
     layout = d.get("layout",{}).get("pages",[None])[0]
-    return choose_page_parser(d,layout,d["document"]["full_text"],1,load_parsers()[0],[],None)
+    return choose_page_parser(d,layout,d["document"]["full_text"],1,load_parsers()[0])
 
 def punches(rows):
     return [(e.day,e.event_kind,e.event_time_hhmm) for row in rows for e in row.events]
@@ -59,6 +59,9 @@ def test_direction_conflict_is_not_emitted():
     assert punches(rows) == [(17,"U","15:12")]
     assert comparison["disagreement"]
     assert comparison["anchor_conflicts"]
+    # Keep the published legacy field readable without using it for reconciliation.
+    assert comparison["conflicts"] == []
+    assert all(event[2] != "08:00" for event in punches(rows))
 
 def test_no_column_evidence_means_no_invented_directions():
     d = document([[(10,"17"),(28,"Lu"),(70,"08:00"),(110,"15:12")]])

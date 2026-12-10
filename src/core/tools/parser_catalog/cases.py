@@ -67,6 +67,6 @@ def inspect_case(case: Case) -> dict:
     )
     layout = next(iter(get_layout_pages(case.document)), None)
     parser, rows, _ = choose_page_parser(case.document, layout,
-        case.document["document"]["full_text"], 1, parser, [], None)
+        case.document["document"]["full_text"], 1, parser)
     return dict(parser=parser, lines=lines, identity=identity, events=events,
                 page=pages[0], rows=rows)

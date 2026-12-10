@@ -1,5 +1,5 @@
 """Reconcile independent, page-scoped structural engines by source anchor."""
-from collections import defaultdict, Counter
+from collections import defaultdict
 from dataclasses import replace
 from .parsers.loader import load_parsers
 from .parsers.router import page_document
@@ -33,11 +33,7 @@ def _compatible(row, event, other, alternative):
         return False
     return _signature(row,event)[1:] == _signature(other,alternative)[1:]
 
-def compare_parsers(document, primary, primary_rows, checkpoint=None):
-    """Compatibility entry point; no whole-document alternatives are retained."""
-    return {}
-
-def choose_page_parser(document, layout, text, page_no, primary, primary_rows, alternatives=None):
+def choose_page_parser(document, layout, text, page_no, primary):
     scoped = page_document(document, layout, text) if layout else {
         **document, "document": {**document.get("document", {}), "full_text": text},
         "layout": {**document.get("layout", {}), "pages": []}}
