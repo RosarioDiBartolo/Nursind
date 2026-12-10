@@ -6,8 +6,7 @@ from datetime import date
 from core.drive.io_json import load_json
 from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
-from core.integration.service import HISTORY, reconcile, protected_times, closed_by_integrations
-from core.integration.batch import resolved_parent
+from core.integration.service import HISTORY, reconcile, protected_times, closed_by_integrations, canonical_views
 from core.integration.validation import event_minute
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
@@ -22,28 +21,6 @@ def history_revision(root):
     path = root/HISTORY
     history = load_json(str(path)) if path.exists() else []
     return fingerprint(history)
-
-
-def _check_dependencies(entries, views):
-    # Iterate to a fixed point: an active child may depend on a superseded parent.
-    by_target = defaultdict(list)
-    for item in track_progress(entries, total=len(entries), stage='Merge Integrations | indice dipendenze'):
-        by_target[item['page_ref'],item['target']].append(item)
-    changed = True
-    while changed:
-        changed = False
-        for item in track_progress(entries, total=len(entries), stage='Merge Integrations | controllo dipendenze'):
-            if item['status'] != 'active':
-                continue
-            for dep in item.get('dependencies', []):
-                expected = item['date'][:7] if dep.startswith('period:') else item['date']
-                value = resolved_parent(views[item['page_ref']],dep)
-                if value == expected or any(p['status'] in {'active','redundant'} and p['date']==expected
-                         for p in by_target[item['page_ref'],dep]):
-                    continue
-                item['status'] = 'conflicting'
-                changed = True
-                break
 
 
 def _anchor(page,item):
@@ -104,9 +81,8 @@ def merge_documents(documents, history):
     with progress_operation('Merge Integrations | copia modello parser'):
         docs = deepcopy(documents)
     pages = {p['page_ref']:p for d in docs for p in d['pages']}
-    views = {ref:p['integration_context'] for ref,p in pages.items()}
+    views = canonical_views(docs)
     entries = reconcile(views,history,protected_times(views))
-    _check_dependencies(entries,views)
     by_page = defaultdict(list)
     for item in entries:
         by_page[item['page_ref']].append(item)

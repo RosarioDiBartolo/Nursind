@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
-from core.integration.batch import SUCCESS, evaluate
+from core.integration.batch import SUCCESS, evaluate, resolved_parent
 from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
@@ -24,10 +24,30 @@ def current(root):
         raise ValueError(f"Artefatti eventi mancanti in {root}")
     logger.info("Artefatti | acquisizione lock Extract Events")
     with run_lease(root / "events/.event-writer.lock"):
-        pages = catalogue(root)
+        if (root / "parsed/run_manifest.json").is_file():
+            from core.semantic.publication import manifest, input_revision, read_documents
+            info = manifest(root, "parsed")
+            if info["parser_revision"] != input_revision(root):
+                raise ValueError("Parsed Documents is stale: run migration or Parse Documents")
+            pages = canonical_views(read_documents(root, "parsed", info))
+        else:
+            pages = catalogue(root)
         path = root / HISTORY
         history = load_json(str(path)) if path.exists() else []
         yield pages, history
+
+
+def canonical_views(documents):
+    """Read the frozen integration context from the canonical parser publication."""
+    result = {}
+    for doc in documents:
+        for page in doc["pages"]:
+            ref = page["page_ref"]
+            view = page["integration_context"]
+            if ref in result or view["page"]["page_ref"] != ref:
+                raise ValueError(f"Inconsistent canonical page: {ref}")
+            result[ref] = view
+    return result
 
 
 def owner(page):
@@ -77,10 +97,36 @@ def reconcile(pages, history, times):
         if len(simultaneous) > 1:
             for item in simultaneous:
                 item["status"] = "conflicting"
+    _check_dependencies(entries, pages)
     return entries
 
 
-def submit(root, path, *, ingest, strict=False, origin="ai_integration"):
+def _check_dependencies(entries, views):
+    # Iterate to a fixed point: an active child may depend on a superseded parent.
+    by_target = defaultdict(list)
+    for item in track_progress(entries, total=len(entries), stage='Integrazioni | indice dipendenze'):
+        by_target[item['page_ref'],item['target']].append(item)
+    changed = True
+    while changed:
+        changed = False
+        for item in track_progress(entries, total=len(entries), stage='Integrazioni | controllo dipendenze'):
+            if item['status'] != 'active':
+                continue
+            for dep in item.get('dependencies', []):
+                expected = item['date'][:7] if dep.startswith('period:') else item['date']
+                try:
+                    value = resolved_parent(views[item['page_ref']],dep)
+                except (ValueError, KeyError):
+                    value = None
+                if value == expected or any(p['status'] in {'active','redundant'} and p['date']==expected
+                         for p in by_target[item['page_ref'],dep]):
+                    continue
+                item['status'] = 'conflicting'
+                changed = True
+                break
+
+
+def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None):
     """Evaluate every row under the publication lock and commit one accepted batch."""
     if origin not in {"ai_integration", "manual_integration"}:
         raise ValueError("Invalid integration origin")
@@ -89,7 +135,7 @@ def submit(root, path, *, ingest, strict=False, origin="ai_integration"):
         times = protected_times(pages)
         revisions = previous(root, {row["revision"] for _, row in rows})
         report, pending = evaluate(rows, pages, reconcile(pages, history, times),
-                                   revisions, classify, event_key, times)
+                                   revisions, classify, event_key, times, authorized=authorized)
         rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
         blocked = bool(strict and rejected)
         persisted = 0
@@ -155,5 +201,9 @@ def snapshot(root):
         coverage = dict(total_pages=total, parser_complete=parser, effective_complete=effective,
                         parser_ratio=parser / total if total else None,
                         effective_ratio=effective / total if total else None)
-        return dict(coverage=coverage, pages=review, history=entries)
+        result = dict(coverage=coverage, pages=review, history=entries)
+        if (root / "parsed/run_manifest.json").is_file():
+            from core.semantic.publication import manifest
+            result["parsed_generation"] = manifest(root, "parsed")["generation"]
+        return result
 

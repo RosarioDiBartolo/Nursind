@@ -256,6 +256,8 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=(), requir
                     if semantic_info["parser_revision"] != input_revision(root):
                         raise ValueError("Parsed Documents non aggiornato")
                 exported_context = snapshot(root)
+                if semantic_info and exported_context.get("parsed_generation") != semantic_info["generation"]:
+                    raise ValueError("Generazione parsed cambiata durante la review")
                 logger.info("Lotto %s | contesto pronto: %d pagine candidate (%.1fs)",
                             name, len(exported_context["pages"]), perf_counter() - snapshot_started)
             except (ValueError, KeyError, OSError, RuntimeError) as exc:

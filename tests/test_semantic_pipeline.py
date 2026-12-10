@@ -174,3 +174,27 @@ def test_native_parse_documents_preserves_logical_parent(tmp_path):
     assert (generation(root,'parsed')/'events.csv').read_bytes()==(root/'events/events.csv').read_bytes()
     merge_integrations(root)
     assert (generation(root,'effective')/'events.csv').read_bytes()==(root/'events/events.csv').read_bytes()
+
+
+def test_semantic_integration_uses_published_context(tmp_path, monkeypatch):
+    import core.integration.service as service
+    publish(tmp_path)
+    publish_parsed(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("legacy catalogue must not be used")
+    monkeypatch.setattr(service, "catalogue", forbidden)
+    view, = snapshot(tmp_path)["pages"]
+    target = next(k for k, v in view["targets"].items() if v["kind"] == "event")
+    path = tmp_path / "proposal.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, FIELDS)
+        writer.writeheader()
+        writer.writerow(dict(page_ref=REF, revision=view["revision"], target=target, date=DAY, time="14:00", direction="U"))
+    result = submit(tmp_path, path, ingest=True, authorized=set())
+    assert result["counts"] == {"PAGE_NOT_AUTHORIZED": 1}
+    assert not (tmp_path / "integration/history.json").exists()
+    assert submit(tmp_path, path, ingest=True, authorized={(REF, view["revision"])})["persisted"] == 1
+    merge_integrations(tmp_path)
+    publish(tmp_path, resolved=True)
+    with pytest.raises(ValueError, match="stale"):
+        submit(tmp_path, path, ingest=False)

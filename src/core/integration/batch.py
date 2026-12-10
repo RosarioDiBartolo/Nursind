@@ -68,8 +68,13 @@ def resolved_parent(view, key):
     return None
 
 
-def evaluate(rows, pages, history, revisions, classify, event_key, times):
+def evaluate(rows, pages, history, revisions, classify, event_key, times, *, authorized=None):
     records = [setup(n, raw, pages, revisions) for n, raw in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte")]
+    if authorized is not None:
+        for record in records:
+            raw = record["proposal"]
+            if (raw["page_ref"], raw["revision"]) not in authorized:
+                outcome(record, "PAGE_NOT_AUTHORIZED", "Pagina o revisione non assegnata dal workspace")
     groups, prior, occupied = defaultdict(list), defaultdict(list), {}
     ids = {}
     for item in history:
