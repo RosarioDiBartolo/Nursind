@@ -107,3 +107,10 @@ Use `--limit 0 --no-ingest` with the authorized browser mode to monitor existing
 RUNNING conversations only, without starting a new batch. Visible links matching
 the expected CSV filename transition to READY in manual-download mode. Absence
 of a stop button alone does not establish that generation has completed.
+
+When expressly authorized, `--authorized-download --limit 0 --no-ingest`
+rechecks existing READY conversations without sending new prompts. It uses
+only a unique visible enabled `Scarica file` / `Download file` button after
+recognizing the expected CSV link, and verifies the suggested filename and
+CSV structure before publishing. If the button is absent or ambiguous, the
+batch remains READY for manual download. Do not retry an uncertain click blindly.

@@ -231,6 +231,21 @@ async def find_csv_link(page, name):
     return None
 
 
+async def find_download_button(page):
+    """Select the direct download action only when it is unambiguous."""
+    label = re.compile(r"^(?:Scarica file|Download file)$", re.I)
+    visible = [item for item in await page.get_by_role("button", name=label).all()
+               if await item.is_visible()]
+    if len(visible) != 1:
+        logger.info("Review watcher | pulsanti Scarica file visibili=%d; download manuale",
+                    len(visible))
+        return None
+    if not await visible[0].is_enabled():
+        logger.info("Review watcher | pulsante Scarica file disabilitato; download manuale")
+        return None
+    return visible[0]
+
+
 async def generation_visible(page):
     """Positive evidence only; absence is not proof of completion."""
     controls = page.locator(
@@ -270,9 +285,14 @@ async def _check(page, row, *, download_enabled=False):
     if not download_enabled:
         # Operator can use the normal browser download; local watcher imports it.
         return "READY"
+    button = await find_download_button(page)
+    if button is None:
+        return "READY"
+    await check_service(page)
+    logger.info("Review watcher | %s | click diretto Scarica file", row["name"])
     with TemporaryDirectory(prefix="nursind-review-") as directory:
         async with page.expect_download(timeout=30000) as event:
-            await link.click()
+            await button.click(timeout=15000)
         download = await event.value
         if download.suggested_filename != name:
             raise ValueError("Nome del download inatteso")
@@ -280,7 +300,8 @@ async def _check(page, row, *, download_enabled=False):
         await download.save_as(temporary)
         if await download.failure():
             raise OSError("Download non completato")
-        await asyncio.to_thread(publish_csv, temporary, row["csv_path"], row["zip_path"])
+        count = await asyncio.to_thread(publish_csv, temporary, row["csv_path"], row["zip_path"])
+        logger.info("Review watcher | %s | CSV acquisito | righe=%d", row["name"], count)
     return "COLLECTED"
 
 

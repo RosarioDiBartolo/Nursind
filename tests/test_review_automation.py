@@ -376,3 +376,58 @@ def test_watch_only_never_dispatches(journal):
             reuse_tabs=False, download_enabled=False, progress=progress,
             backend=Backend(), dispatch_limit=0), timeout=8))
     assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}
+
+
+@pytest.mark.parametrize("count,enabled", [(0, True), (1, True), (2, True), (1, False)])
+def test_direct_download_button_requires_unique_enabled_control(count, enabled):
+    from core.integration.automation import browser
+    from types import SimpleNamespace
+
+    class Button:
+        async def is_visible(self):
+            return True
+
+        async def is_enabled(self):
+            return enabled
+
+    buttons = [Button() for _ in range(count)]
+
+    class Page:
+        def get_by_role(self, role, name):
+            assert role == "button"
+            assert name.fullmatch("Scarica file")
+
+            async def all_matches():
+                return buttons
+
+            return SimpleNamespace(all=all_matches)
+
+    result = asyncio.run(browser.find_download_button(Page()))
+    assert result is (buttons[0] if count == 1 and enabled else None)
+
+
+def test_ready_batch_rechecked_only_in_download_mode(journal):
+    row = journal.claim()[1]
+    journal.submitted(row["batch_id"], "https://chatgpt.com/c/first", 0)
+    journal.mark(row["batch_id"], "READY")
+
+    class Backend:
+        checks = 0
+
+        async def dispatch(self, *args, **kwargs):
+            pytest.fail("watch-only dispatched a batch")
+
+        async def check(self, page, row, *, download_enabled):
+            assert download_enabled
+            self.checks += 1
+            return "READY"  # ambiguous/missing direct button: no repeated clicks
+
+    backend = Backend()
+    for enabled in (False, True):
+        with progress_operation("ready recovery") as progress:
+            asyncio.run(asyncio.wait_for(operate(journal, [object()], project="synthetic",
+                downloads=None, delay=0, interval=0.01, max_wait=60, max_inflight=1,
+                reuse_tabs=False, download_enabled=enabled, progress=progress,
+                backend=backend, dispatch_limit=0), timeout=8))
+    assert backend.checks == 1
+    assert journal.summary()["counts"] == {"READY": 1, "PENDING": 1}

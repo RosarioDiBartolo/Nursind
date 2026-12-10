@@ -95,6 +95,10 @@ async def operate(queue, pages, *, project, downloads, delay, interval, max_wait
             progress.set_activity(" | ".join(f"{k}={v}" for k, v in summary["counts"].items()))
             await asyncio.sleep(2)
 
+    if download_enabled:
+        resumed = queue.resume_ready()
+        if resumed:
+            logger.info("Review automation | batch READY da acquisire=%d", resumed)
     progress.phase("Review automation | invio e raccolta", total=len(queue.rows()))
     tasks = [asyncio.create_task(worker(page)) for page in pages]
     monitor_task = asyncio.create_task(monitor(tasks))

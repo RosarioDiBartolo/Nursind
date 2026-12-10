@@ -92,6 +92,13 @@ class Queue:
             if changed != 1:
                 raise ValueError("Retry ammesso solo per batch UNCERTAIN senza URL")
 
+    def resume_ready(self):
+        """Recheck previously recognized output once per authorized download run."""
+        with self.db:
+            return self.db.execute("""UPDATE batches SET state='RUNNING',
+                next_check_at=?,error=NULL WHERE state='READY' AND chat_url IS NOT NULL""",
+                (time.time(),)).rowcount
+
     def claim(self, *, dispatch=True, max_inflight=10, now=None):
         now = time.time() if now is None else now
         with self.db:
