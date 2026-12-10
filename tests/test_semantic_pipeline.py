@@ -248,3 +248,92 @@ def test_gap_alias_and_spatial_recovery(tmp_path):
     assert target not in resolve_page(view, [], [item])[0]
     item['revision']='old'
     assert anchor_for(page,item).method=='none'
+
+
+@pytest.mark.parametrize("with_integration", [False, True])
+def test_legacy_and_semantic_deliveries_agree_on_synthetic_lot(tmp_path, monkeypatch, with_integration):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.config import load_pipeline_config
+    from core.drive.io_json import write_json
+    from core.pipeline.steps import run_filter_midnight_step
+    from core.semantic.downstream import filter_effective
+    from core.tools.consegna.service import build
+    from core.tools.recupero_lacune import counts
+    from core.tools.recupero_lacune.inventory import read_rows
+
+    monkeypatch.setattr(counts, "ProcessPoolExecutor", ThreadPoolExecutor)
+    lot = tmp_path / "Synthetic"
+    lot.mkdir()
+    root = lot / "artifacts"
+    config_path = lot / "pipeline.json"
+    write_json(str(config_path), {"pipeline": {"base_output_dir": "artifacts"},
+                                  "drive": {"root_id": "synthetic"}})
+    write_json(str(tmp_path / "indice.json"), {"runs": [{"config": "Synthetic/pipeline.json",
+                                                            "criterio": "M P N"}]})
+    publish(root, resolved=not with_integration)
+    meta = {"file_id": "card", "employee": "Test", "employee_id": "synthetic-employee",
+            "file_name": "card.pdf", "drive_path": "Test/card.pdf"}
+    write_json(str(root / "scan/included.index.json"), {"root_id": "synthetic", "files": {"card": meta}})
+    write_json(str(root / "documents/included_documents.index.json"),
+               {"files": {"card": {**meta, "outputs": {"doc_json": "docs/card.json"}}}})
+    write_json(str(root / "documents/excluded_documents.index.json"), {"files": {}})
+    config = load_pipeline_config(config_path)
+    run_filter_midnight_step(config, False)
+    publish_parsed(root)
+    if with_integration:
+        view, = snapshot(root)["pages"]
+        target = next(k for k, v in view["targets"].items() if v["kind"] == "event")
+        proposal = tmp_path / "proposal.csv"
+        with proposal.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, FIELDS)
+            writer.writeheader()
+            writer.writerow(dict(page_ref=REF, revision=view["revision"], target=target,
+                                 date=DAY, time="14:00", direction="U"))
+        assert submit(root, proposal, ingest=True)["persisted"] == 1
+    merge_integrations(root)
+    filter_effective(root)
+    original = (root / "events/events.csv").read_bytes()
+    legacy, semantic = tmp_path / "Consegna-v1", tmp_path / "Consegna-v2"
+    build(tmp_path, legacy, 1)
+    build(tmp_path, semantic, 1, semantic=True)
+    for name in ("conteggi.csv", "copertura_file.csv", "copertura_cartelle.csv", "lacune_file.csv"):
+        assert list(read_rows(legacy / "Synthetic" / name)) == list(read_rows(semantic / "Synthetic" / name)), name
+    delivered = list(read_rows(semantic / "Synthetic/conteggi.csv"))
+    assert sum(int(row["totale"]) for row in delivered) == 1
+    assert (root / "events/events.csv").read_bytes() == original
+
+
+def test_semantic_supervision_uses_current_generation_and_never_moves_canonical_files(tmp_path):
+    from core.config import PipelineConfig
+    from core.semantic.downstream import filter_effective
+    from core.semantic.supervision import semantic_stage_status, semantic_paths, semantic_replacement
+
+    config = PipelineConfig(tmp_path / "pipeline.json", Path(__file__).resolve().parents[1],
+                            "Synthetic", tmp_path, "synthetic")
+    publish(tmp_path, resolved=True)
+    publish_parsed(tmp_path)
+    assert semantic_stage_status(config, "merge_integrations")["run"]
+    merge_integrations(tmp_path)
+    assert not semantic_stage_status(config, "merge_integrations")["run"]
+    assert semantic_stage_status(config, "filter_midnight")["run"]
+    filter_effective(tmp_path)
+    assert not semantic_stage_status(config, "filter_midnight")["run"]
+    paths = semantic_paths(config)
+    assert paths.cleaned_events_csv.parent.parent.name == "generations"
+    assert paths.shifts_dir.parent.name == paths.cleaned_events_csv.parent.name
+    legacy = config.paths.pairing_report
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("legacy", encoding="utf-8")
+    paths.pairing_report.parent.mkdir(parents=True, exist_ok=True)
+    paths.pairing_report.write_text("semantic", encoding="utf-8")
+    canonical = paths.cleaned_events_csv.read_bytes()
+    with pytest.raises(RuntimeError, match="rollback"):
+        with semantic_replacement(config, "pair_events"):
+            assert not paths.pairing_report.exists()
+            paths.pairing_report.write_text("incomplete", encoding="utf-8")
+            raise RuntimeError("rollback")
+    assert paths.pairing_report.read_text() == "semantic"
+    assert legacy.read_text() == "legacy"
+    assert paths.cleaned_events_csv.read_bytes() == canonical
+    with semantic_replacement(config, "filter_midnight"):
+        assert paths.cleaned_events_csv.read_bytes() == canonical

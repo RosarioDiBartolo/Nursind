@@ -112,7 +112,7 @@ function App(){
  const annotation=annotations[source]||{};
  const [savedNotes,setSavedNotes]=useState([]),[saving,setSaving]=useState(false),[elementNote,setElementNote]=useState('');
  const savingRef=useRef(false);
- useEffect(()=>{let live=true;listAnnotations().then(items=>{if(live)setSavedNotes(items)}).catch(e=>{if(live)setMessage('Annotazioni non disponibili: '+e.message)});return()=>{live=false}},[lot,doc,page,revision]);
+ useEffect(()=>{let live=true;listAnnotations().then(items=>{if(live)setSavedNotes(old=>[...items,...old.filter(n=>!items.some(item=>item.id===n.id))])}).catch(e=>{if(live)setMessage('Annotazioni non disponibili: '+e.message)});return()=>{live=false}},[lot,doc,page,revision]);
  useEffect(()=>{setElementNote('')},[selected,source]);
  const pageNotes=savedNotes.filter(n=>n.reference?.lot===lot&&n.reference?.document_id===doc&&n.reference?.page_no===page);
  const legacyRecords=legacyReviewRecords(annotations);

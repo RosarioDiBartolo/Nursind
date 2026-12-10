@@ -29,7 +29,8 @@ def _projection(root, stage):
         info = current_effective(root)
     else:
         info = manifest(root, "filtered")
-        current_filtered(root)
+        if current_filtered(root).name != info["generation"]:
+            raise ValueError("Filtered generation changed during inspection")
     folder = generation(root, stage, info)
     names = (("events.cleaned.csv", "removed_midnight.csv", "filter_report.json")
              if stage == "filtered" else _REQUIRED + (("merge_report.json",) if stage == "effective" else ()))

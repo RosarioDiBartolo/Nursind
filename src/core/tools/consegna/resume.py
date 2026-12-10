@@ -37,8 +37,8 @@ def resume_block(block, *, plan_only=False, extract_workers=None, through="summa
              "status": "planned" if plan_only else "running", "lots": [], "started": time.time()}
     order = SEMANTIC_STEP_ORDER if semantic else STEP_ORDER
     stages = order[:order.index(through) + 1]
-    final["semantic"] = semantic
     if semantic:
+        final["semantic"] = True
         from core.semantic.supervision import semantic_stage_status, semantic_replacement, inspect_semantic_stage
         from core.semantic.pipeline import run as run_semantic
         from core.semantic.parsing import publish_parsed

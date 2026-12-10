@@ -88,8 +88,9 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
     runs = select_lots(block, only=only, start_from=start_from)
     work = block / ("Supervisione semantica" if semantic else "Supervisione")
     work.mkdir(exist_ok=True)
-    result = {"status": "planned" if dry_run else "running", "lots": [], "semantic": semantic}
+    result = {"status": "planned" if dry_run else "running", "lots": []}
     if semantic:
+        result["semantic"] = True
         from core.semantic.supervision import semantic_stage_status, inspect_semantic_stage, semantic_replacement
     with run_lease(work / "coordinator.lock"):
         for run in runs:

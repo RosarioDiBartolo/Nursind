@@ -246,3 +246,31 @@ def test_resume_after_pairing_preserves_pairs_and_finishes_summary(tmp_path, mon
     assert attempts == ["pair_events", "enrich_shifts", "enrich_shifts", "summarize_shifts"]
     assert supervisor.supervise(tmp_path)["status"] == "completed"
     assert len(attempts) == 4
+
+
+def test_semantic_supervisor_uses_separate_state_and_canonical_order(tmp_path, monkeypatch):
+    from core.semantic import supervision
+
+    block = tmp_path / "block"
+    block.mkdir()
+    (block / "indice.json").write_text(json.dumps({"runs": [
+        {"folder": "lot", "config": "pipeline.json", "artifacts": "artifacts"}]}))
+    config = SimpleNamespace(paths=SimpleNamespace(pipeline_root=block / "artifacts"),
+                             repository_root=tmp_path)
+    monkeypatch.setattr(supervisor, "load_pipeline_config", lambda _: config)
+    def plan(*args, **kwargs):
+        return {"run": False, "reason": "up_to_date", "signature": "a", "outputs": []}
+    monkeypatch.setattr(supervisor, "stage_plan", plan)
+    monkeypatch.setattr(supervision, "semantic_stage_status", plan)
+    checked = []
+    def check(config, step, **kwargs):
+        checked.append(step)
+        return {"problems": [], "warnings": [], "issues": []}
+    monkeypatch.setattr(supervisor, "inspect_stage", check)
+    monkeypatch.setattr(supervision, "inspect_semantic_stage", check)
+    result = supervisor.supervise(block, semantic=True, through="filter_midnight")
+    assert result["status"] == "completed"
+    assert checked == ["scan", "extract_documents", "parse_documents", "merge_integrations", "filter_midnight"]
+    assert (block / "Supervisione semantica/report.json").is_file()
+    assert (block / "artifacts/.supervisor-semantic/state.json").is_file()
+    assert not (block / "artifacts/.supervisor/state.json").exists()
