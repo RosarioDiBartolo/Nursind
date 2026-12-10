@@ -126,7 +126,7 @@ def _check_dependencies(entries, views):
                 break
 
 
-def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None, anchored_contract=False):
+def submit(root, path, *, ingest, strict=False, origin="ai_integration", authorized=None, anchored_contract=False, batch_id=None):
     """Evaluate every row under the publication lock and commit one accepted batch."""
     if origin not in {"ai_integration", "manual_integration"}:
         raise ValueError("Invalid integration origin")
@@ -143,7 +143,8 @@ def submit(root, path, *, ingest, strict=False, origin="ai_integration", authori
         if ingest and pending and not blocked:
             timestamp = utc_now()
             write_json(str(root / HISTORY), history + [
-                dict(item, accepted_at=timestamp, source_origin=origin)
+                dict(item, accepted_at=timestamp, source_origin=origin,
+                     **({"batch_id": batch_id} if batch_id else {}))
                 for item in pending
             ])
             persisted = len(pending)

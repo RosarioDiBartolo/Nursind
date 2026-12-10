@@ -36,6 +36,11 @@
 - Commands that produce structured results must offer explicit `--json` for full machine-readable stdout. Save detailed results to their designated artifacts/reports by default; keep progress and diagnostics on stderr. Document changes to existing stdout contracts and test default, verbose and JSON modes.
 - Keep failure/partial status and exit codes accurate; aggregate repetitive errors and point to the detailed report rather than printing every record.
 
+## Simplification First
+- Prefer a net reduction in code when replacing workflows. Delete superseded commands, implementations and obsolete tests rather than adding compatibility paths, unless explicitly required.
+- Preserve operational data and accepted integrations; regenerable intermediate artifacts may be replaced.
+- Never weaken validation, integrity or regression coverage just to reduce line count.
+
 ## Commit Workflow
 - After any substantial code change, propose a descriptive commit message that summarizes the actual changes.
 - Do not create a commit for substantial changes until the user explicitly confirms they are satisfied and wants the commit created.

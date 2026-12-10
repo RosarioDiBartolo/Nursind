@@ -200,39 +200,6 @@ def test_semantic_integration_uses_published_context(tmp_path, monkeypatch):
         submit(tmp_path, path, ingest=False)
 
 
-def test_workspace_ingest_scope(tmp_path):
-    from core.integration.workspace import submit_workspace
-    from core.integration.review import SCHEMA
-    run = tmp_path / "run"
-    root = run / "LOT" / "artifacts"
-    publish(root)
-    publish_parsed(root)
-    view, = snapshot(root)["pages"]
-    target = next(k for k, v in view["targets"].items() if v["kind"] == "event")
-    review = run / "reviews"
-    path = review / "LOT" / "integration.csv"
-    path.parent.mkdir(parents=True)
-    with path.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, FIELDS)
-        writer.writeheader()
-        row = dict(page_ref=REF, revision=view["revision"], target=target, date=DAY, time="14:00", direction="U")
-        writer.writerow(row)
-        writer.writerow({**row, "revision": "outside-scope"})
-    relative = "LOT/integration.csv"
-    (review / "manifest.json").write_text(json.dumps(dict(schema=SCHEMA, run=str(run),
-        lots=[dict(lot="LOT", artifacts=str(root), csv=relative)],
-        pages=[dict(lot="LOT", page_ref=REF, revision=view["revision"], csv=relative,
-                    pdf="LOT/pages/p.pdf", context="LOT/context/p.json")])))
-    result = submit_workspace(review, ingest=False)
-    assert result["counts"] == {"ACCEPTED": 1, "PAGE_NOT_AUTHORIZED": 1}
-    assert not (root / "integration/history.json").exists()
-    result = submit_workspace(review, ingest=True, strict=True)
-    assert result["blocked"] and result["persisted"] == 0
-    result = submit_workspace(review, lot="LOT", ingest=True)
-    assert result["persisted"] == 1 and result["rejected"] == 1
-    assert submit_workspace(review, ingest=True)["persisted"] == 0
-
-
 def test_gap_alias_and_spatial_recovery(tmp_path):
     from core.semantic.gap_resolution import resolve_page, anchor_for
     publish(tmp_path); publish_parsed(tmp_path)

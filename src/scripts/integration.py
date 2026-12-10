@@ -24,24 +24,11 @@ def main(argv=None):
         if name == "export":
             cmd.add_argument("--out", type=Path, help="File JSON (default: <artifacts>.integration-export.json; --json: stdout)")
         else:
-            cmd.add_argument("csv", type=Path, nargs="?")
-            cmd.add_argument("--review", type=Path, help="Workspace review con manifest")
-            cmd.add_argument("--lot", help="Seleziona un lotto del workspace")
+            cmd.add_argument("csv", type=Path)
             cmd.add_argument("--origin", choices=("ai_integration", "manual_integration"), default="ai_integration")
             cmd.add_argument("--strict", action="store_true", help="Rifiuta tutto il CSV se una proposta non è valida")
             cmd.add_argument("--report-dir", type=Path, help="Cartella report (default: <csv>.report)")
-    create = ops.add_parser("create-review", help="Prepara pagine PDF e contesto per l'agente")
-    create.add_argument("--require-semantic",action="store_true",help="Require current Parsed Documents")
-    create.add_argument("--run", type=Path, required=True)
-    create.add_argument("--lot", help="Lotto relativo alla run")
-    create.add_argument("--limit", type=int, help="Numero massimo di pagine esportate")
-    create.add_argument("--out", type=Path, help="Directory review persistente (default: <run>/reviews)")
-    create.add_argument("--page", action="append", default=[], help="page_ref esatto; ripetibile, richiede --lot")
-    add = ops.add_parser("add-page", help="Aggiungi pagine a una review senza toccare i CSV")
-    add.add_argument("--review", type=Path, required=True)
-    add.add_argument("--lot", required=True)
-    add.add_argument("--page", action="append", required=True, help="page_ref esatto; ripetibile")
-    for command in (create, add, *[ops.choices[name] for name in ("export", "validate", "ingest")]):
+    for command in ops.choices.values():
         command.add_argument("--verbose", action="store_true", help="Logging di debug")
         add_json_option(command)
     args = cli.parse_args(argv)
@@ -54,19 +41,7 @@ def main(argv=None):
 
 
 def _execute(args, progress):
-    if args.action in {"create-review", "add-page"}:
-        from core.integration.review import add_pages, create_review
-
-        if args.action == "create-review":
-            result = create_review(args.run, lot=args.lot, limit=args.limit,
-                                   out=args.out, refs=args.page, require_semantic=args.require_semantic)
-        else:
-            result = add_pages(args.review, lot=args.lot, refs=args.page)
-        progress.finish(status="partial" if result["errors"] else None, details=f"aggiunte={result['added']} | saltate={result['skipped']} | errori={len(result['errors'])} | output={result['review']}")
-        print_result(result, f"{args.action} | aggiunte={result['added']} | saltate={result['skipped']}"
-                     f" | errori={len(result['errors'])} | pagine={result['total_pages']}"
-                     f" | manifest={Path(result['review']) / 'manifest.json'}", full_json=args.json)
-    elif args.action == "export":
+    if args.action == "export":
         result = snapshot(args.artifacts)
         output = args.out
         if output is None and not args.json:
@@ -80,18 +55,6 @@ def _execute(args, progress):
         print_result(result, f"export | pagine={len(result['pages'])} | output={output}",
                      full_json=args.json)
     else:
-        if args.review is not None:
-            if args.csv is not None or args.artifacts != Path("artifacts"):
-                raise ValueError("--review non può essere combinato con CSV o --artifacts")
-            from core.integration.workspace import submit_workspace
-            result = submit_workspace(args.review, lot=args.lot, ingest=args.action == "ingest",
-                                      strict=args.strict, origin=args.origin, report_dir=args.report_dir)
-            print_result(result, f"{args.action} | lotti={len(result['lots'])} | totale={result['total']} | persistite={result['persisted']} | rifiutate={result['rejected']} | errori={len(result['errors'])} | report={result['report_dir']}", full_json=args.json)
-            failed = bool(result["errors"] or result["blocked"])
-            progress.finish(status="failed" if failed else "partial" if result["rejected"] else "success")
-            return int(failed)
-        if args.csv is None or args.lot is not None:
-            raise ValueError("Specificare un CSV oppure --review [--lot]")
         folder = args.report_dir or args.csv.with_suffix(".report")
         if folder.resolve().is_relative_to(args.artifacts.resolve()):
             raise ValueError("Scegliere una destinazione report esterna agli artefatti")

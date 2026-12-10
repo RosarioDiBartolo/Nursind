@@ -120,18 +120,17 @@ def test_integration_export_and_validation_output(tmp_path):
 
 
 def test_review_cli_does_not_dump_error_records(monkeypatch, capsys, tmp_path):
-    from core.integration import review
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'src/scripts'))
-    from integration import main
-    result = dict(review=str(tmp_path/'review'), added=1, skipped=2, total_pages=3,
-                  errors=[{'code':'source_missing', 'detail':'x'*1000}]*100)
-    monkeypatch.setattr(review, 'create_review', lambda *args, **kwargs: result)
-    args = ['create-review', '--run', str(tmp_path), '--lot', 'LOT']
-    assert main(args) is None
+    import review
+    result = dict(root=str(tmp_path), added=1, skipped=2, pages=3,
+                  export_errors=[{'code':'source_missing', 'detail':'x'*1000}]*100)
+    monkeypatch.setattr(review, 'generate', lambda *args, **kwargs: result)
+    args = ['generate', '--run', str(tmp_path), '--lot', 'LOT']
+    assert review.main(args) == 1
     summary = capsys.readouterr().out
-    assert 'errori=100' in summary and 'manifest.json' in summary
+    assert 'errori export=100' in summary
     assert len(summary) < 500
-    assert main([*args, '--verbose']) is None
+    assert review.main([*args, '--verbose']) == 1
     assert capsys.readouterr().out == summary
-    assert main([*args, '--json']) is None
+    assert review.main([*args, '--json']) == 1
     assert json.loads(capsys.readouterr().out) == result

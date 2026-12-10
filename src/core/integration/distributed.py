@@ -1,10 +1,10 @@
-"""Distributed review packaging and collection; the existing ingest service owns history."""
+"""Lot-local batches; integration history is the sole merge input."""
 import csv
 import json
 import re
-from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -12,32 +12,37 @@ from core.drive.fs_utils import atomic_output
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
 from core.integration.contract import CONTRACT
-from core.integration.review import SCHEMA, CSV_FIELDS, create_review, select_lots
+from core.integration.reporting import write_report
+from core.integration.review import SCHEMA, CSV_FIELDS, INSTRUCTIONS, export_pages, select_lots
+from core.integration.service import submit
 from core.integration.validation import SPATIAL_FIELDS
-from core.integration.workspace import _inside, submit_workspace
 from core.pipeline.fingerprints import fingerprint
+from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 
 
-def _root(run):
+def _lots(run, lot):
     run = Path(run).resolve()
     if not run.is_dir() or any(p.casefold() == "artifacts" for p in run.parts):
         raise ValueError("Indicare la directory della run, non gli artifacts")
-    root = run / "reviews" / "distributed"
-    if root.resolve() != root:
-        raise ValueError("Directory distributed non valida")
-    return run, root
+    return run, select_lots(run, lot)
 
 
-def _packages(root):
-    folder = root / "batches"
-    return sorted(p for p in folder.iterdir()
-                  if p.is_dir() and not p.is_symlink() and (p / "batch.json").is_file()
-                  ) if folder.is_dir() else []
+def _batches(root):
+    folder = root.parent / "review" / "batches"
+    if folder.resolve() != folder:
+        raise ValueError("Directory batch non sicura")
+    return folder
+
+
+def _packages(folder):
+    return sorted((p for p in folder.glob("batch_*") if p.is_dir()
+                   and p.name.rsplit("_", 1)[-1].isdigit()
+                   and p.resolve() == p and (p / "batch.json").is_file()),
+                  key=lambda p: int(p.name.rsplit("_", 1)[-1]))
 
 
 def _chunks(pages, max_pages, budget):
-    """Stable document order, bounded effort; do not mix lots."""
     group, weight = [], 0
     for page, cost in pages:
         if group and (len(group) >= max_pages or weight + cost > budget):
@@ -55,208 +60,212 @@ def _weight(page, context):
                       1 + targets // 10))
 
 
-def _batch_name(lot, workspace, pages):
+def _identity(run, lot, name, pages):
+    return fingerprint([str(run), lot, name, [(p["page_ref"], p["revision"]) for p in pages]])
+
+
+def _publish_batch(folder, run, workspace, source, entry, pages):
+    lot = entry["lot"]
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", lot).strip("_-")[:48] or "lot"
-    digest = fingerprint([str(workspace), lot, [(p["page_ref"], p["revision"]) for p in pages]])
-    return f"{slug}_batch_{digest[:24]}"
-
-
-def _prepare_batch_folder(folder, manifest, csv_name, zip_name):
-    """Resume only an unpublished folder belonging to the exact same batch."""
-    folder.mkdir(parents=True, exist_ok=True)
-    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
-        raise ValueError(f"Cartella batch non sicura: {folder}")
-    allowed = {"manifest.json", csv_name, zip_name}
-    for path in folder.iterdir():
-        if (path.is_symlink() or not path.is_file()
-                or (path.name not in allowed and not
-                    (path.name.startswith(".write-") and path.name.endswith(".tmp")))):
-            raise ValueError(f"Batch già presente o cartella non recuperabile: {folder.name}")
-    local_manifest = folder / "manifest.json"
-    if local_manifest.exists():
-        previous = load_json(str(local_manifest))
-        if any(previous.get(k) != manifest[k] for k in ("schema", "run", "lots", "pages")):
-            raise ValueError(f"Manifest batch incompleto non coerente: {folder.name}")
-    elif (folder / csv_name).exists() or (folder / zip_name).exists():
-        raise ValueError(f"Batch incompleto senza manifest verificabile: {folder.name}")
-    write_json(str(local_manifest), manifest)
-
-
-def _publish_batch(root, workspace, source, entry, pages):
-    batch_id = _batch_name(entry["lot"], workspace, pages)
-    csv_name = batch_id + ".csv"
-    zip_name = batch_id + ".zip"
-    folder = root / "batches" / batch_id
+    numbers = [int(p.name.rsplit("_", 1)[-1]) for p in folder.glob("batch_*")
+               if p.name.rsplit("_", 1)[-1].isdigit()]
+    number = max(numbers, default=0) + 1
+    name = f"batch_{slug}_{number}"
+    package = folder / name
+    package.mkdir()
+    csv_name = name + ".csv"
     manifest = {**source, "lots": [{**entry, "csv": csv_name}],
                 "pages": [{**p, "csv": csv_name} for p in pages], "errors": []}
-    metadata = dict(batch_id=batch_id, lot=entry["lot"], workspace=str(workspace),
-                    csv=csv_name, pages=len(pages), created_at=utc_now())
-    # The distributed lease serializes publishers. A batch is discoverable only
-    # once batch.json is published; no directory rename is needed on Windows.
-    _prepare_batch_folder(folder, manifest, csv_name, zip_name)
-    with atomic_output(folder / csv_name, encoding="utf-8", newline="") as stream:
-        fields = [*CSV_FIELDS, *SPATIAL_FIELDS] if entry.get("integration_contract") == CONTRACT else CSV_FIELDS
-        csv.writer(stream).writerow(fields)
-    instructions = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-    instructions += (f"\n\n## Batch distribuito\n"
-                     f"Compila esclusivamente {csv_name}, anche se sopra è indicato integration.csv. "
-                     "Restituisci il CSV con questo esatto nome, anche se non contiene proposte. "
-                     "Non aggiungere pagine o modificare il manifest. Un CSV vuoto non prova "
-                     "che tutte le pagine siano state risolte.\n")
-    with atomic_output(folder / zip_name, mode="w+b") as stream:
+    metadata = dict(batch_id=_identity(run, lot, name, pages), name=name, lot=lot,
+                    number=number, csv=csv_name, pages=len(pages), created_at=utc_now())
+    write_json(str(package / "manifest.json"), manifest)
+    # A local CSV means a response was received; the template is only in the ZIP.
+    with atomic_output(package / (name + ".zip"), mode="w+b") as stream:
         with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
-            archive.write(folder / "manifest.json", "manifest.json")
-            archive.write(folder / csv_name, csv_name)
+            archive.write(package / "manifest.json", "manifest.json")
+            archive.writestr(csv_name, ",".join([*CSV_FIELDS, *SPATIAL_FIELDS]) + "\r\n")
             archive.writestr("batch.json", json.dumps(metadata, ensure_ascii=False))
-            archive.writestr("AGENTS.md", instructions)
+            archive.writestr("AGENTS.md", INSTRUCTIONS.replace("integration.csv", csv_name) +
+                             "\nRestituisci il CSV con lo stesso nome, anche se vuoto.\n")
             for page in pages:
                 for key in ("pdf", "context"):
-                    archive.write(_inside(workspace, page[key]), page[key])
-    # Commit marker written last using the existing retrying atomic writer.
-    write_json(str(folder / "batch.json"), metadata)
-    return {**metadata, "zip": str(folder / zip_name)}
+                    archive.write(workspace / page[key], page[key])
+    write_json(str(package / "batch.json"), metadata)
+    return {**metadata, "zip": str(package / (name + ".zip"))}
 
 
-def _split(run, root, workspace, *, max_pages, budget):
-    if max_pages < 1 or budget < 1:
-        raise ValueError("Dimensione e budget devono essere positivi")
-    workspace = Path(workspace).resolve()
-    with run_lease(workspace.parent / ("." + workspace.name + ".lock")):
-        source = load_json(str(workspace / "manifest.json"))
-        if source.get("schema") != SCHEMA or Path(source["run"]).resolve() != run:
-            raise ValueError("Manifest review non valido o appartenente a un'altra run")
-        entries = {}
-        for entry in source["lots"]:
-            name = entry["lot"]
-            if name in entries or select_lots(run, name)[name] != Path(entry["artifacts"]).resolve():
-                raise ValueError("Lotto duplicato o percorso artefatti non valido")
-            if entry.get("integration_contract") not in (None, CONTRACT):
-                raise ValueError("Contratto integrazioni non supportato")
-            entries[name] = entry
-        assigned = set()
-        for folder in _packages(root):
-            metadata = load_json(str(folder / "batch.json"))
-            if metadata["workspace"] == str(workspace):
-                assigned.update((p["lot"], p["page_ref"], p["revision"])
-                                for p in load_json(str(folder / "manifest.json"))["pages"])
-        grouped = defaultdict(list)
-        seen = set()
-        for page in source["pages"]:
-            key = page["lot"], page["page_ref"], page["revision"]
-            if key in seen or page["csv"] != entries[page["lot"]]["csv"]:
-                raise ValueError("Pagina duplicata o CSV non coerente con il lotto")
-            seen.add(key)
-            if key in assigned:
-                continue
-            context = load_json(str(_inside(workspace, page["context"])))
-            if context["page"]["page_ref"] != page["page_ref"] or context["revision"] != page["revision"]:
-                raise ValueError("Contesto pagina non coerente con il manifest")
-            grouped[page["lot"]].append((page, _weight(page, context),
-                                         context["page"]["source_doc_json"]))
-        (root / "submissions").mkdir(parents=True, exist_ok=True)
-        batches = []
-        for lot, pages in sorted(grouped.items()):
-            ordered = sorted(pages, key=lambda x: (x[2], x[0]["original_page"], x[0]["page_ref"]))
-            for chunk in _chunks([(p, w) for p, w, _ in ordered], max_pages, budget):
-                batches.append(_publish_batch(root, workspace, source, entries[lot], chunk))
-        return dict(batches=batches, added=len(batches), pages=sum(b["pages"] for b in batches),
-                    workspace=str(workspace), root=str(root), skipped=len(seen & assigned))
+def _local_json(path):
+    if path.resolve() != path:
+        raise ValueError("File review non sicuro")
+    return load_json(str(path))
 
 
-def split(run, workspace, *, max_pages=30, budget=30):
-    run, root = _root(run)
-    with run_lease(root / ".distributed.lock"):
-        return _split(run, root, workspace, max_pages=max_pages, budget=budget)
+def _batch(run, root, lot, folder):
+    meta = _local_json(folder / "batch.json")
+    manifest = _local_json(folder / "manifest.json")
+    entry, = manifest["lots"]
+    pages = manifest["pages"]
+    path = folder / (folder.name + ".csv")
+    if (manifest["schema"] != SCHEMA or Path(manifest["run"]).resolve() != run
+            or entry["lot"] != lot or Path(entry["artifacts"]).resolve() != root
+            or entry["integration_contract"] != CONTRACT
+            or meta["lot"] != lot or meta["name"] != folder.name
+            or meta["csv"] != path.name or entry["csv"] != path.name
+            or meta["pages"] != len(pages) or not pages
+            or meta["batch_id"] != _identity(run, lot, folder.name, pages)
+            or any(p["lot"] != lot or p["csv"] != path.name for p in pages)):
+        raise ValueError("Manifest locale del batch non coerente")
+    authorized = {(p["page_ref"], p["revision"]) for p in pages}
+    if len(authorized) != len(pages) or path.resolve() != path:
+        raise ValueError("Pagine duplicate o CSV non sicuro")
+    return meta, path, authorized
 
 
-def generate(run, *, lot=None, limit=None, max_pages=30, budget=30):
-    """A fresh snapshot (also used for residual retry), never overwrite old reviews."""
-    if max_pages < 1 or budget < 1:
-        raise ValueError("Dimensione e budget devono essere positivi")
-    run, root = _root(run)
-    with run_lease(root / ".distributed.lock"):
-        workspace = root / "workspaces" / ("review-" + uuid4().hex)
-        result = create_review(run, lot=lot, limit=limit, out=workspace, require_semantic=True)
-        return {**_split(run, root, workspace, max_pages=max_pages, budget=budget),
-                "export_errors": result["errors"], "export_skipped": result["skipped"]}
+def _records(folder, digest):
+    if digest is None:
+        return []
+    return [record for path in sorted(folder.glob("attempts/*/attempt.json"),
+                                     key=lambda p: (p.stat().st_mtime_ns, p.as_posix()))
+            if (record := _local_json(path))["digest"] == digest]
 
 
-def _receipt(folder, digest, ingest):
-    return folder / "receipts" / (digest + ("-ingest.json" if ingest else "-validate.json"))
+def _state(records):
+    if not records:
+        return "PENDING"
+    record = next((r for r in reversed(records) if r["ingest"]), records[-1])
+    result = record.get("result")
+    if not result or result["blocked"]:
+        return "ERROR"
+    if record["ingest"]:
+        return "PARTIAL" if result["rejected"] else "INGESTED"
+    return "VALIDATED"
 
 
-def collect(run, *, inbox=None, ingest=True):
-    """Route by the unique filename to a trusted local manifest, never an agent manifest."""
-    run, root = _root(run)
-    inbox = Path(inbox).resolve() if inbox is not None else root / "submissions"
-    if any(p.casefold() == "artifacts" for p in inbox.parts):
-        raise ValueError("La cartella submission deve essere esterna agli artifacts")
-    inbox.mkdir(parents=True, exist_ok=True)
+def _completed(records):
+    return any(r["ingest"] and r.get("result") and not r["result"]["blocked"]
+               for r in records)
+
+
+def _assigned(run, root, lot, folder):
+    for package in _packages(folder):
+        _, path, authorized = _batch(run, root, lot, package)
+        digest = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        if not _completed(_records(package, digest)):
+            yield from ((lot, ref, rev) for ref, rev in authorized)
+
+
+def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
+    if max_pages < 1 or budget < 1 or (limit is not None and limit < 1):
+        raise ValueError("Dimensione, limite e budget devono essere positivi")
+    if refs and lot is None:
+        raise ValueError("--page richiede --lot")
+    run, roots = _lots(run, lot)
+    batches, errors, skipped = [], [], 0
+    with progress_operation(f"Generate Review | {run} | {lot or 'tutti'}") as progress:
+        for name, root in roots.items():
+            remaining = None if limit is None else limit - sum(b["pages"] for b in batches)
+            if remaining == 0:
+                break
+            folder = _batches(root)
+            with run_lease(folder / ".lock"), TemporaryDirectory(prefix="nursind-review-") as tmp:
+                workspace = Path(tmp).resolve()
+                progress.phase(f"Generate Review | {name} | assegnazioni")
+                source, omitted = export_pages(run, name, root, workspace, limit=remaining,
+                    refs=refs, excluded=set(_assigned(run, root, name, folder)))
+                errors.extend(source["errors"])
+                skipped += omitted
+                if source["pages"]:
+                    entry, = source["lots"]
+                    weighted = [(p, _weight(p, load_json(str(workspace / p["context"]))))
+                                for p in source["pages"]]
+                    chunks = list(_chunks(weighted, max_pages, budget))
+                    progress.phase(f"Generate Review | {name} | ZIP", total=len(chunks))
+                    for chunk in chunks:
+                        batches.append(_publish_batch(folder, run, workspace, source, entry, chunk))
+                        progress.advance()
+                write_json(str(folder / "generation-report.json"),
+                           dict(lot=name, errors=source["errors"], skipped=omitted,
+                                batches=[b for b in batches if b["lot"] == name]))
+        progress.finish(status="partial" if errors else "success",
+                        details=f"batch={len(batches)} | errori={len(errors)} | run={run}")
+    return dict(batches=batches, added=len(batches), pages=sum(b["pages"] for b in batches),
+                export_errors=errors, skipped=skipped, root=str(run))
+
+
+def collect(run, *, lot=None, ingest=True, strict=False):
+    run, roots = _lots(run, lot)
     results, errors = [], []
-    with run_lease(root / ".distributed.lock"):
-        packages = {p.name + ".csv": p for p in _packages(root)}
-        for path in sorted(inbox.glob("*.csv")):
-            folder = packages.get(path.name)
-            if folder is None or path.is_symlink():
-                errors.append(dict(file=path.name, error="unknown_or_unsafe_submission"))
+    with progress_operation(f"Collect Review | {run} | {lot or 'tutti'}") as progress:
+        for name, root in roots.items():
+            folder = _batches(root)
+            if not folder.is_dir():
                 continue
-            try:
-                metadata = load_json(str(folder / "batch.json"))
-                manifest = load_json(str(folder / "manifest.json"))
-                if (metadata["batch_id"] != folder.name or metadata["csv"] != path.name
-                        or Path(manifest["run"]).resolve() != run
-                        or len(manifest["lots"]) != 1 or manifest["lots"][0]["csv"] != path.name):
-                    raise ValueError("Manifest locale del batch non coerente")
-                data = path.read_bytes()
-                digest = sha256(data).hexdigest()
-                receipt = _receipt(folder, digest, ingest)
-                if receipt.is_file():
-                    previous = load_json(str(receipt))
-                    if not previous["result"]["errors"] and not previous["result"]["blocked"]:
-                        results.append(dict(batch_id=folder.name, skipped=True, digest=digest))
-                        continue
-                # Preserve the exact submitted bytes and keep all reports, even across retries.
-                attempt = folder / "attempts" / (digest + "-" + uuid4().hex)
-                attempt.mkdir(parents=True)
-                (attempt / path.name).write_bytes(data)
-                with atomic_output(folder / path.name, mode="wb") as stream:
-                    stream.write(data)
-                result = submit_workspace(folder, ingest=ingest, report_dir=attempt / "report")
-                record = dict(batch_id=folder.name, digest=digest, ingest=ingest,
-                              updated_at=utc_now(), result=result)
-                receipt.parent.mkdir(parents=True, exist_ok=True)
-                write_json(str(receipt), record)
-                results.append(dict(batch_id=folder.name, skipped=False, digest=digest,
-                                    **{k: result[k] for k in ("total", "accepted", "rejected", "persisted", "blocked", "report_dir")}))
-                if result["errors"] or result["blocked"]:
-                    errors.append(dict(file=path.name, error="submit_failed", details=result["errors"]))
-            except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
-                errors.append(dict(file=path.name, error=str(exc)))
-    return dict(results=results, errors=errors, skipped=sum(r["skipped"] for r in results),
-                **{k: sum(r.get(k, 0) for r in results)
-                   for k in ("total", "accepted", "rejected", "persisted")})
+            with run_lease(folder / ".lock"):
+                packages = _packages(folder)
+                progress.phase(f"Collect Review | {name}", total=len(packages))
+                for package in packages:
+                    try:
+                        meta, path, authorized = _batch(run, root, name, package)
+                        if not path.is_file():
+                            continue
+                        data = path.read_bytes()
+                        digest = sha256(data).hexdigest()
+                        records = _records(package, digest)
+                        if any(r["ingest"] == ingest and r["strict"] == strict
+                               and r.get("result") and not r["result"]["blocked"] for r in records):
+                            results.append(dict(batch_id=meta["batch_id"], name=meta["name"], skipped=True))
+                            continue
+                        attempt = package / "attempts" / uuid4().hex
+                        if attempt.resolve() != attempt:
+                            raise ValueError("Cartella tentativo non sicura")
+                        attempt.mkdir(parents=True)
+                        archived = attempt / path.name
+                        archived.write_bytes(data)
+                        record = dict(batch_id=meta["batch_id"], digest=digest, ingest=ingest,
+                                      strict=strict, updated_at=utc_now())
+                        try:
+                            result = submit(root, archived, ingest=ingest, strict=strict,
+                                            authorized=authorized, anchored_contract=True,
+                                            batch_id=meta["batch_id"])
+                            write_report(attempt, result)
+                            record["result"] = {k: result[k] for k in
+                                                ("total", "accepted", "rejected", "persisted", "blocked")}
+                        except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
+                            record["error"] = str(exc)
+                            write_json(str(attempt / "attempt.json"), record)
+                            raise
+                        write_json(str(attempt / "attempt.json"), record)
+                        results.append(dict(batch_id=meta["batch_id"], name=meta["name"],
+                                            skipped=False, report_dir=str(attempt), **record["result"]))
+                        if result["blocked"]:
+                            errors.append(dict(batch=package.name, error="strict_blocked"))
+                    except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
+                        errors.append(dict(batch=package.name, error=str(exc)))
+                    finally:
+                        progress.advance()
+        totals = {k: sum(r.get(k, 0) for r in results)
+                  for k in ("total", "accepted", "rejected", "persisted")}
+        progress.finish(status="failed" if errors and not totals["persisted"] else
+                        "partial" if errors or totals["rejected"] else "success",
+                        details=f"persistite={totals['persisted']} | errori={len(errors)}")
+    return dict(results=results, errors=errors, skipped=sum(r["skipped"] for r in results), **totals)
 
 
-def status(run):
-    """Submission status, not proof of page-level semantic completeness."""
-    _, root = _root(run)
+def status(run, *, lot=None):
+    run, roots = _lots(run, lot)
     batches = []
-    with run_lease(root / ".distributed.lock"):
-        for folder in _packages(root):
-            metadata = load_json(str(folder / "batch.json"))
-            records = [load_json(str(p)) for p in sorted((folder / "receipts").glob("*.json"),
-                       key=lambda p: (p.stat().st_mtime_ns, p.name))]
-            ingested = [r for r in records if r["ingest"]]
-            latest = (ingested or records)[-1] if records else None
-            state = "PENDING"
-            if latest:
-                result = latest["result"]
-                state = ("ERROR" if result["errors"] or result["blocked"] else
-                         "PARTIAL" if result["rejected"] else
-                         "INGESTED" if latest["ingest"] else "VALIDATED")
-            batches.append({**metadata, "state": state, "submissions": len(ingested),
-                            "zip": str(folder / (folder.name + ".zip")),
-                            "latest": latest})
-    return dict(root=str(root), batches=batches, total=len(batches),
+    for name, root in roots.items():
+        folder = _batches(root)
+        if not folder.is_dir():
+            continue
+        with run_lease(folder / ".lock"):
+            for package in _packages(folder):
+                meta, path, _ = _batch(run, root, name, package)
+                digest = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+                records = _records(package, digest)
+                batches.append({**meta, "state": _state(records),
+                                "zip": str(package / (package.name + ".zip")),
+                                "latest": records[-1] if records else None})
+    return dict(root=str(run), batches=batches, total=len(batches),
                 counts={s: sum(b["state"] == s for b in batches)
                         for s in ("PENDING", "VALIDATED", "PARTIAL", "INGESTED", "ERROR")})

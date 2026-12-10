@@ -1,5 +1,4 @@
 """Portable, lot-scoped review packages built from the integration snapshot."""
-import csv
 import logging
 import os
 from collections import defaultdict
@@ -12,16 +11,15 @@ from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
 from core.integration.catalog import allowed_page
 from core.integration.service import snapshot
-from core.integration.validation import FIELDS, SPATIAL_FIELDS
+from core.integration.validation import FIELDS
 from core.integration.contract import CONTRACT, review_references
 from core.pipeline.fingerprints import fingerprint
-from core.pipeline.task_store import run_lease
-from core.pipeline.progress import progress_operation, current_operation
+from core.pipeline.progress import current_operation
 from core.tools.inspector_pdf import RemotePDFCache, SourcePDFError
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = "nursind.integration.review.v1"
+SCHEMA = "nursind.integration.review.v2"
 CSV_FIELDS = [*FIELDS, "depends_on"]
 
 INSTRUCTIONS = """# Nursind — Review delle lacune del parser
@@ -119,7 +117,7 @@ def discover_lots(run):
                 dirs[:] = []
                 continue
             dirs[:] = sorted(name for name in dirs
-                             if not name.startswith(".") and name.casefold() != "reviews"
+                             if not name.startswith(".") and name.casefold() not in {"review", "reviews"}
                              and not (folder / name).is_symlink()
                              and not getattr(folder / name, "is_junction", lambda: False)())
     if not found:
@@ -137,7 +135,7 @@ def select_lots(run, lot):
     key = lot.replace("\\", "/").rstrip("/") or "."
     relative = Path(key)
     if relative.is_absolute() or relative.drive or any(
-        p == ".." or p.startswith(".") or p.casefold() in {"artifacts", "reviews"}
+        p == ".." or p.startswith(".") or p.casefold() in {"artifacts", "review", "reviews"}
         for p in relative.parts
     ):
         raise ValueError(f"Lotto non valido: {lot}")
@@ -203,329 +201,127 @@ def write_page(data, number, path):
     return geometry
 
 
-def _lot_entry(manifest, lot, root):
-    for entry in manifest["lots"]:
-        if entry["lot"] == lot:
-            if Path(entry["artifacts"]).resolve() != root:
-                raise ValueError("Percorso artefatti del lotto cambiato")
-            return entry
-    # Keep the original relative lot path, including any grouping folders.
-    # An artifacts-only run has the special key "."; use its parent lot name.
-    name = root.parent.name if lot == "." and root.name.casefold() == "artifacts" else (
-        root.name if lot == "." else lot)
-    relative = Path(name)
-    if relative.is_absolute() or relative.drive or any(
-        part in {"", ".", ".."} for part in relative.parts
-    ):
-        raise ValueError(f"Nome lotto non valido: {name}")
-    csv_path = (relative / "integration.csv").as_posix()
-    if any(entry["csv"].casefold() == csv_path.casefold() for entry in manifest["lots"]):
-        raise ValueError(f"Percorso CSV già assegnato a un altro lotto: {csv_path}")
-    entry = dict(lot=lot, artifacts=str(root), csv=csv_path)
-    if (root / "parsed/run_manifest.json").is_file():
-        entry["integration_contract"] = CONTRACT
-    manifest["lots"].append(entry)
-    return entry
+def export_pages(run, lot, root, destination, *, limit=None, refs=(), excluded=()):
+    """Export a fresh, temporary single-lot snapshot for ZIP publication."""
+    from core.semantic.publication import manifest as semantic_manifest, input_revision, read_page
 
-
-def _init_csv(path, *, semantic=False):
-    if path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="") as stream:
-        csv.writer(stream).writerow([*CSV_FIELDS, *SPATIAL_FIELDS] if semantic else CSV_FIELDS)
-
-
-def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=(), require_semantic=False):
-    if limit is not None and limit < 1:
-        raise ValueError("--limit deve essere positivo")
-    if refs and lot is None:
-        raise ValueError("--page richiede --lot")
+    _check_destination(destination, {lot: root})
+    manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(), lots=[], pages=[], errors=[])
+    errors = manifest["errors"]
+    missing = [rel for rel in ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl")
+               if not (root / rel).is_file()]
+    if missing:
+        errors.append(dict(lot=lot, code="incomplete_run", missing=missing))
+        logger.warning("Lotto %s saltato: artefatti mancanti (%s)", lot, ", ".join(missing))
+        return manifest, 0
     started = perf_counter()
-    logger.info("Review: %d lotti, limite globale=%s, pagine richieste=%d",
-                len(roots), limit if limit is not None else "nessuno", len(refs))
-    _check_destination(destination, roots)
+    if current_operation():
+        current_operation().phase(f"Generate Review | {lot} | lettura artefatti")
+    try:
+        info = semantic_manifest(root, "parsed")
+        if info["parser_revision"] != input_revision(root):
+            raise ValueError("Parsed Documents non aggiornato")
+        exported = snapshot(root)
+        if exported.get("parsed_generation") != info["generation"]:
+            raise ValueError("Generazione parsed cambiata durante la review")
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        errors.append(dict(lot=lot, code="snapshot_failed", detail=str(exc)))
+        logger.warning("Lotto %s | snapshot fallito: %s", lot, type(exc).__name__)
+        return manifest, 0
+
+    logger.info("Lotto %s | contesto pronto: %d pagine candidate", lot, len(exported["pages"]))
+    history = defaultdict(list)
+    for item in exported["history"]:
+        history[item["page_ref"]].append(item)
+    pages = sorted(exported["pages"], key=lambda view: (
+        view["page"]["source_doc_json"], int(view["page"]["page_no"])))
     requested = set(refs)
-    known = {(p["lot"], p["page_ref"]) for p in manifest["pages"]}
-    exported = 0
-    errors = []
     skipped = 0
+    previous_doc = None
+    data = None
+    source_error = None
+    if current_operation():
+        current_operation().phase(f"Generate Review | {lot} | candidati", total=len(pages))
     with TemporaryDirectory(prefix="nursind-review-pdf-") as cache:
         remote = RemotePDFCache(Path(cache))
-        for lot_index, (name, root) in enumerate(roots.items(), 1):
-            if limit is not None and exported >= limit:
+        for index, view in enumerate(pages, 1):
+            if limit is not None and len(manifest["pages"]) >= limit:
                 break
-            lot_started = perf_counter()
-            lot_added = exported
-            lot_skipped = skipped
-            lot_errors = len(errors)
             if current_operation():
-                current_operation().phase(f"Generate Review | {name} | lettura artefatti")
-            logger.info("Lotto %d/%d | %s | lettura artefatti", lot_index, len(roots), name)
-            missing = [rel for rel in ("events/pages.csv", "events/events.csv",
-                                      "events/page_evidence.jsonl") if not (root / rel).is_file()]
-            if missing:
-                errors.append(dict(lot=name, code="incomplete_run", missing=missing))
-                logger.warning("Lotto %s saltato: artefatti mancanti (%s)", name, ", ".join(missing))
-                continue
-            try:
-                snapshot_started = perf_counter()
-                semantic_info = None
-                if require_semantic or (root / "parsed/run_manifest.json").is_file():
-                    from core.semantic.publication import manifest as semantic_manifest, input_revision
-                    semantic_info = semantic_manifest(root,"parsed")
-                    if semantic_info["parser_revision"] != input_revision(root):
-                        raise ValueError("Parsed Documents non aggiornato")
-                exported_context = snapshot(root)
-                if semantic_info and exported_context.get("parsed_generation") != semantic_info["generation"]:
-                    raise ValueError("Generazione parsed cambiata durante la review")
-                logger.info("Lotto %s | contesto pronto: %d pagine candidate (%.1fs)",
-                            name, len(exported_context["pages"]), perf_counter() - snapshot_started)
-            except (ValueError, KeyError, OSError, RuntimeError) as exc:
-                errors.append(dict(lot=name, code="snapshot_failed", detail=str(exc)))
-                logger.warning("Lotto %s | snapshot fallito: %s", name, type(exc).__name__)
-                continue
-            history = defaultdict(list)
-            for item in exported_context["history"]:
-                history[item["page_ref"]].append(item)
-            # Group by original document to avoid downloading it once per page.
-            pages = sorted(exported_context["pages"], key=lambda view: (
-                view["page"]["source_doc_json"], int(view["page"]["page_no"])))
-            previous_doc = None
-            data = None
-            source_error = None
-            document_number = 0
-            if current_operation():
-                current_operation().phase(f"Generate Review | {name} | candidati", total=len(pages))
-            processed = 0
-            for page_index, view in enumerate(pages, 1):
-                if current_operation() and page_index > 1:
+                if index > 1:
                     current_operation().advance()
-                if limit is not None and exported >= limit:
-                    break
-                processed = page_index
-                page = view["page"]
-                ref = page["page_ref"]
-                if refs and ref not in requested:
-                    continue
-                requested.discard(ref)
-                if not allowed_page(page):
-                    errors.append(dict(lot=name, page_ref=ref, code="page_not_allowed"))
-                    continue
-                if view.get("effective_complete") and not refs:
-                    skipped += 1
-                    continue
-                if (name, ref) in known:
-                    skipped += 1
-                    continue
-                doc_key = (page["source_doc_json"], page.get("source_digest"))
-                if doc_key != previous_doc:
-                    previous_doc = doc_key
-                    data = None
-                    source_error = None
-                    document_number += 1
-                    source_started = perf_counter()
-                    if current_operation():
-                        current_operation().set_activity(f"recupero PDF sorgente documento {document_number}")
-                    logger.info("Lotto %s | documento %d | recupero e verifica PDF sorgente (locale/Drive)",
-                                name, document_number)
-                    try:
-                        data = source_pdf(root, view, remote)
-                        logger.info("Lotto %s | documento %d | PDF pronto: %.2f MiB (%.1fs)",
-                                    name, document_number, len(data) / (1024 * 1024),
-                                    perf_counter() - source_started)
-                    except SourcePDFError as exc:
-                        source_error = exc.code
-                    except (ValueError, OSError, KeyError) as exc:
-                        source_error = type(exc).__name__
-                if source_error:
-                    logger.warning("Lotto %s | candidato %d/%d | pagina %s saltata: %s",
-                                   name, page_index, len(pages), page["page_no"], source_error)
-                    errors.append(dict(lot=name, page_ref=ref, code=source_error))
-                    continue
-                entry = _lot_entry(manifest, name, root)
-                page_id = "p-" + fingerprint([name, ref])[:24]
-                base = Path(entry["csv"]).parent
-                pdf_rel = base / "pages" / (page_id + ".pdf")
-                json_rel = base / "context" / (page_id + ".json")
-                pdf = destination / pdf_rel
-                context = destination / json_rel
-                pdf.parent.mkdir(parents=True, exist_ok=True)
-                context.parent.mkdir(parents=True, exist_ok=True)
-                if pdf.exists() or context.exists():
-                    raise ValueError(f"File review già presente: {page_id}")
-                # Publish only a complete PDF/context pair.
-                page_started = perf_counter()
-                logger.info("Lotto %s | candidato %d/%d | esportazione pagina %s",
-                            name, page_index, len(pages), page["page_no"])
-                if current_operation():
-                    current_operation().set_activity(f"esportazione candidato {page_index}/{len(pages)}")
-                phase = "pdf_export"
+                current_operation().set_activity(f"candidato {index}/{len(pages)}")
+            page = view["page"]
+            ref = page["page_ref"]
+            if refs and ref not in requested:
+                continue
+            requested.discard(ref)
+            if not allowed_page(page):
+                errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
+                continue
+            if (view.get("effective_complete") and not refs) or (lot, ref, view["revision"]) in excluded:
+                skipped += 1
+                continue
+            doc_key = (page["source_doc_json"], page.get("source_digest"))
+            if doc_key != previous_doc:
+                previous_doc = doc_key
+                source_error = None
+                source_started = perf_counter()
                 try:
-                    geometry = write_page(data, int(page["page_no"]), pdf)
-                    phase = "context_write"
-                    semantic = {}
-                    if semantic_info:
-                        from core.semantic.publication import read_page
-                        canonical = read_page(root, "parsed", page["source_doc_json"], ref, semantic_info)
-                        if canonical["integration_context"]["revision"] != view["revision"]:
-                            raise ValueError("Revisione canonica diversa dal contesto della review")
-                        semantic = {"semantic_entities": canonical["entities"], "gap_report": canonical["gaps"],
-                                    "layout_geometry": canonical["geometry"],
-                                    "native_references": review_references(view),
-                                    "integration_contract": entry.get("integration_contract")}
-                    write_json(str(context), {**view, **semantic, "history": history[ref],
-                                              "review_page_id": page_id,
-                                              "pdf_geometry": geometry})
-                    phase = "csv_init"
-                    _init_csv(destination / entry["csv"], semantic=(root / "parsed/run_manifest.json").is_file())
-                except (ValueError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
-                    pdf.unlink(missing_ok=True)
-                    context.unlink(missing_ok=True)
-                    code = getattr(exc, "code", phase + "_failed")
-                    detail = str(exc)
-                    errors.append(dict(lot=name, page_ref=ref, code=code,
-                                       phase=phase, exception=type(exc).__name__, detail=detail))
-                    logger.warning("Lotto %s | candidato %d/%d | documento %d | pagina %s | %s: %s: %s",
-                                   name, page_index, len(pages), document_number, page["page_no"],
-                                   code, type(exc).__name__, detail)
-                    logger.debug("Dettaglio eccezione esportazione", exc_info=True)
-                    continue
-                manifest["pages"].append(dict(
-                    review_page_id=page_id, lot=name, page_ref=ref,
-                    original_page=int(page["page_no"]), exported_page=1,
-                    source_digest=page["source_digest"], revision=view["revision"],
-                    status=page["quality_state"], pdf=pdf_rel.as_posix(),
-                    context=json_rel.as_posix(), csv=entry["csv"]))
-                known.add((name, ref))
-                exported += 1
-                logger.info("Lotto %s | pagina esportata (%.2fs) | totale %d/%s | errori=%d",
-                            name, perf_counter() - page_started, exported,
-                            limit if limit is not None else "senza limite", len(errors))
-            if current_operation():
-                if processed > current_operation().done:
-                    current_operation().advance()
-                logger.info("%s", current_operation().message(estimate=False))
-            logger.info("Lotto %s | completato: aggiunte=%d saltate=%d errori=%d (%.1fs)",
-                        name, exported - lot_added, skipped - lot_skipped,
-                        len(errors) - lot_errors, perf_counter() - lot_started)
-        for ref in sorted(requested):
-            errors.append(dict(lot=lot, page_ref=ref, code="page_not_found_or_not_allowed"))
-    manifest["errors"].extend(errors)
-    manifest["updated_at"] = utc_now()
-    # Do not advertise a lot without any successfully exported pages.
-    used = {p["lot"] for p in manifest["pages"]}
-    manifest["lots"] = [entry for entry in manifest["lots"] if entry["lot"] in used]
-    if current_operation():
-        current_operation().phase("Generate Review | scrittura manifest e pubblicazione")
-    logger.info("Scrittura manifest: %d pagine", len(manifest["pages"]))
-    write_json(str(destination / "manifest.json"), manifest)
-    logger.info("Review preparata: aggiunte=%d saltate=%d errori=%d (%.1fs)",
-                exported, skipped, len(errors), perf_counter() - started)
-    return dict(review=str(destination), added=exported, skipped=skipped,
-                total_pages=len(manifest["pages"]), errors=errors)
-
-
-def _load_manifest(review, run):
-    manifest = load_json(str(review / "manifest.json"))
-    if manifest.get("schema") != SCHEMA:
-        raise ValueError("Schema review non supportato")
-    if Path(manifest["run"]).resolve() != run:
-        raise ValueError("La review appartiene a un'altra run")
-    return manifest
-
-
-def _publish_additions(stage, review):
-    """Preserve agent CSVs and publish the manifest after all new files."""
-    moved = []
-    try:
-        for path in sorted(stage.rglob("*")):
-            if not path.is_file() or path == stage / "manifest.json":
+                    data = source_pdf(root, view, remote)
+                    logger.info("Lotto %s | PDF pronto: %.2f MiB (%.1fs)",
+                                lot, len(data) / (1024 * 1024), perf_counter() - source_started)
+                except SourcePDFError as exc:
+                    source_error = exc.code
+                except (ValueError, OSError, KeyError) as exc:
+                    source_error = type(exc).__name__
+            if source_error:
+                errors.append(dict(lot=lot, page_ref=ref, code=source_error))
+                logger.warning("Lotto %s | pagina %s saltata: %s", lot, page["page_no"], source_error)
                 continue
-            target = review / path.relative_to(stage)
-            if target.exists():
-                if path.name == "integration.csv" or path == stage / "AGENTS.md":
-                    continue
-                raise ValueError(f"File review già presente: {target}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(path, target)
-            moved.append(target)
-        os.replace(stage / "manifest.json", review / "manifest.json")
-    except BaseException:
-        for target in moved:
-            target.unlink(missing_ok=True)
-        raise
 
+            page_id = "p-" + fingerprint([lot, ref])[:24]
+            pdf_rel = Path("pages") / (page_id + ".pdf")
+            json_rel = Path("context") / (page_id + ".json")
+            pdf, context = destination / pdf_rel, destination / json_rel
+            pdf.parent.mkdir(parents=True, exist_ok=True)
+            context.parent.mkdir(parents=True, exist_ok=True)
+            if pdf.exists() or context.exists():
+                raise ValueError(f"Pagina review duplicata: {page_id}")
+            phase = "pdf_export"
+            try:
+                geometry = write_page(data, int(page["page_no"]), pdf)
+                phase = "context_write"
+                canonical = read_page(root, "parsed", page["source_doc_json"], ref, info)
+                if canonical["integration_context"]["revision"] != view["revision"]:
+                    raise ValueError("Revisione canonica diversa dal contesto della review")
+                write_json(str(context), {**view, "semantic_entities": canonical["entities"],
+                    "gap_report": canonical["gaps"], "layout_geometry": canonical["geometry"],
+                    "native_references": review_references(view), "integration_contract": CONTRACT,
+                    "history": history[ref], "review_page_id": page_id, "pdf_geometry": geometry})
+            except (ValueError, KeyError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
+                pdf.unlink(missing_ok=True)
+                context.unlink(missing_ok=True)
+                errors.append(dict(lot=lot, page_ref=ref, code=getattr(exc, "code", phase + "_failed"),
+                                   phase=phase, exception=type(exc).__name__, detail=str(exc)))
+                logger.warning("Lotto %s | pagina %s | %s: %s", lot, page["page_no"], phase, exc)
+                continue
 
-def _update_review(run, review, roots, *, lot=None, limit=None, refs=(), require_semantic=False):
-    """Initialize or extend one persistent workspace under the same lock."""
-    _check_destination(review, roots)
-    review.parent.mkdir(parents=True, exist_ok=True)
-    with run_lease(review.parent / ("." + review.name + ".lock")):
-        existing = (review / "manifest.json").is_file()
-        if existing:
-            manifest = _load_manifest(review, run)
-        else:
-            if review.exists() and not review.is_dir():
-                raise ValueError(f"Destinazione review non valida: {review}")
-            # Old timestamped review folders may coexist here. Do not silently
-            # adopt arbitrary files or overwrite legacy packages.
-            if review.exists():
-                for child in review.iterdir():
-                    # OS lease files remain on disk after the lease is released.
-                    if (child.is_file() and not child.is_symlink()
-                            and child.name.startswith(".review-")
-                            and child.name.endswith(".lock")):
-                        legacy = review / child.name[1:-5]
-                        if (legacy.is_dir() and not legacy.is_symlink()
-                                and (legacy / "manifest.json").is_file()):
-                            continue
-                    if not (child.is_dir() and child.name.startswith("review-")
-                            and (child / "manifest.json").is_file()):
-                        raise ValueError(f"Directory review senza manifest: {review}")
-            manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(),
-                            lots=[], pages=[], errors=[])
-        logger.info("%s review: %s", "Aggiornamento" if existing else "Creazione", review)
-        # Stage only additions; existing PDFs, contexts and agent CSVs are immutable.
-        with TemporaryDirectory(prefix=".review-", dir=review.parent) as tmp:
-            stage = Path(tmp) / "package"
-            stage.mkdir()
-            if not (review / "AGENTS.md").exists():
-                (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
-            result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs, require_semantic=require_semantic)
-            if not review.exists():
-                stage.rename(review)
-            else:
-                _publish_additions(stage, review)
-        logger.info("Review %s: %s", "aggiornata" if existing else "pubblicata", review)
-        return {**result, "review": str(review)}
-
-
-def _create_review(run, *, lot=None, limit=None, out=None, refs=(), require_semantic=False):
-    run = Path(run).resolve()
-    review = Path(out if out is not None else run / "reviews").resolve()
-    current_operation().phase("Generate Review | ricerca lotti")
-    roots = select_lots(run, lot)
-    current_operation().phase("Generate Review | acquisizione lock e preparazione pacchetto")
-    return _update_review(run, review, roots, lot=lot, limit=limit, refs=refs, require_semantic=require_semantic)
-
-
-def add_pages(review, *, lot, refs):
-    review = Path(review).resolve()
-    if not refs:
-        raise ValueError("Indicare almeno una --page")
-    manifest_path = review / "manifest.json"
-    if not manifest_path.is_file():
-        raise ValueError("Manifest review assente")
-    # The run is immutable for a workspace; _update_review reloads its manifest
-    # under the publication lock before selecting additions.
-    run = Path(load_json(str(manifest_path))["run"]).resolve()
-    return create_review(run, lot=lot, out=review, refs=refs)
-
-
-def create_review(run, *, lot=None, limit=None, out=None, refs=(), require_semantic=False):
-    with progress_operation(f'Generate Review | run={run} | lotto={lot or "tutti"}') as progress:
-        result = _create_review(run, lot=lot, limit=limit, out=out, refs=refs, require_semantic=require_semantic)
-        progress.finish(status='partial' if result['errors'] else 'success',
-                        details=f"aggiunte={result['added']} | saltate={result['skipped']} | errori={len(result['errors'])} | output={result['review']}")
-        return result
+            manifest["pages"].append(dict(
+                review_page_id=page_id, lot=lot, page_ref=ref, original_page=int(page["page_no"]),
+                exported_page=1, source_digest=page["source_digest"], revision=view["revision"],
+                status=page["quality_state"], pdf=pdf_rel.as_posix(), context=json_rel.as_posix(),
+                csv="integration.csv"))
+            logger.info("Lotto %s | pagina esportata | totale %d/%s | errori=%d",
+                        lot, len(manifest["pages"]), limit or "senza limite", len(errors))
+    if pages and current_operation() and current_operation().done < len(pages):
+        current_operation().advance()
+    for ref in sorted(requested):
+        errors.append(dict(lot=lot, page_ref=ref, code="page_not_found_or_not_allowed"))
+    if manifest["pages"]:
+        manifest["lots"].append(dict(lot=lot, artifacts=str(root), csv="integration.csv",
+                                     integration_contract=CONTRACT))
+    manifest["updated_at"] = utc_now()
+    logger.info("Lotto %s | aggiunte=%d saltate=%d errori=%d (%.1fs)", lot,
+                len(manifest["pages"]), skipped, len(errors), perf_counter() - started)
+    return manifest, skipped

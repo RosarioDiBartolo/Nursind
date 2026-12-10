@@ -24,9 +24,9 @@ matches. Existing incomplete legacy metadata remains unknown.
 
 ```powershell
 python src/scripts/parse_documents.py --config "runs/Blocco 2-input/LATINA/pipeline.json"
-python src/scripts/generate_review.py --run "runs/Blocco 2-input" --lot LATINA
-python src/scripts/integration.py validate <csv> --artifacts $lot
-python src/scripts/integration.py ingest <csv> --artifacts $lot
+python src/scripts/review.py generate --run "runs/Blocco 2-input" --lot LATINA
+# Save the returned CSV next to its ZIP under LATINA/review/batches/batch_LATINA_N/.
+python src/scripts/review.py collect --run "runs/Blocco 2-input" --lot LATINA
 python src/scripts/merge_integrations.py --artifacts $lot
 python src/scripts/filter_effective.py --artifacts $lot
 ```
@@ -124,7 +124,6 @@ Real-lot regression, performance on large lots, final count comparison, npm
 build and browser/PDF alignment validation are required before the production
 switch. Full Python suite collection in the available environment is blocked
 by missing `holidays` (and one test import issue in some invocation modes).
-The existing legacy review-directory test also fails on the unmodified source.
 The migration adapter still uses the legacy event/evidence publication as its
 input, and v1 supervision/checkpoint/reporting paths are intentionally kept.
 Review validation still uses the shared legacy catalogue for compatibility;
