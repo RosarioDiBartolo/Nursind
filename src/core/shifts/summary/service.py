@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from core.pipeline.completion import track_progress
 import os
 from pathlib import Path
 from typing import Any, Iterable, Literal
@@ -212,9 +213,9 @@ def process_many_enriched_files(
     issues: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
 
-    for file_index, enriched_file in enumerate(normalized_files, start=1):
+    for file_index, enriched_file in enumerate(track_progress(normalized_files, total=len(normalized_files), stage="Summarize Shifts | file"), start=1):
         employee_name = _employee_from_path(enriched_file)
-        logger.info("Employee %s/%s: %s", file_index, len(normalized_files), employee_name)
+        logger.debug("Employee %s/%s", file_index, len(normalized_files))
 
         item = process_one_enriched_file(
             enriched_file,

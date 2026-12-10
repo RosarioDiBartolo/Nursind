@@ -19,7 +19,7 @@ DAY = "2020-11-12"
 
 
 def command(root, action, *args, ok=True):
-    result = subprocess.run([sys.executable, str(CLI), action, "--artifacts",
+    result = subprocess.run([sys.executable, str(CLI), action, "--json", "--artifacts",
                              str(root), *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
     assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
     return json.loads(result.stdout) if ok else result.stderr

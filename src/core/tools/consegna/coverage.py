@@ -23,7 +23,7 @@ def extraction_errors(path):
     return [str(item["page_no"]) for item in metadata.get("extraction", {}).get("page_errors", [])]
 
 
-def inventory(group, roots, folder, additions=None):
+def inventory(group, roots, folder, additions=None, *, semantic_sources=None):
     files, folders, links = [], {}, []
     additions = additions or Counter()
     for index, root in enumerate(roots, 1):
@@ -33,7 +33,8 @@ def inventory(group, roots, folder, additions=None):
         links.append(f"- [{lot}](https://drive.google.com/drive/folders/{root_id})")
         inc = json.loads((root / "documents/included_documents.index.json").read_bytes())["files"]
         exc = json.loads((root / "documents/excluded_documents.index.json").read_bytes())["files"]
-        events_dir = root / "events"
+        paths = semantic_sources[root] if semantic_sources else None
+        events_dir = paths["parsed"] if paths else root / "events"
         pages, errors = Counter(), defaultdict(list)
         for row in read_rows(events_dir / "pages.csv"):
             fid = row["source_file_id"]
@@ -41,8 +42,15 @@ def inventory(group, roots, folder, additions=None):
             if row["parse_error"] or row["decision"].startswith("error"):
                 errors[fid].append(row["page_no"])
         raw = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.csv"))
-        clean = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.cleaned.csv"))
-        if clean - raw or raw.keys() - scan["files"].keys():
+        if paths:
+            total_raw = Counter(r["source_file_id"] for r in read_rows(paths["effective"]/"events.csv"))
+            clean = Counter(r["source_file_id"] for r in read_rows(paths["filtered"]/"events.cleaned.csv"))
+            if raw - total_raw:
+                raise ValueError(f"Eventi parser assenti dalla generazione effettiva: {root}")
+        else:
+            total_raw = raw
+            clean = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.cleaned.csv"))
+        if clean - total_raw or total_raw.keys() - scan["files"].keys():
             raise ValueError(f"ID o eventi incoerenti in {root}")
         scan_report = root / "scan/scan_directory.report.json"
         found = (
@@ -79,9 +87,9 @@ def inventory(group, roots, folder, additions=None):
         items = scan["files"].items()
         for fid, meta in track_progress(items, total=len(items), stage=f"{group} | Inventario file lotto {index}/{len(roots)} ({lot})"):
             record = register(meta)
-            integrated = additions[root, fid, "raw"]
+            integrated = total_raw[fid] - raw[fid] if paths else additions[root, fid, "raw"]
             total = raw[fid] + integrated
-            filtered = total - clean[fid] - additions[root, fid, "clean"]
+            filtered = total - clean[fid] - (0 if paths else additions[root, fid, "clean"])
             if fid in inc and (doc := inc[fid]["outputs"].get("doc_json")):
                 partial[fid] = extraction_errors(root / "documents" / doc)
             record["file_inclusi"] += 1

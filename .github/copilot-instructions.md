@@ -30,4 +30,6 @@ Keep this file **generic**. Project-specific context should live in `README.md` 
 - Prefer explicit, readable control flow over cleverness.
 - Use absolute `core.*` imports for shared project code and absolute imports for third-party deps.
 - Use `logging.getLogger(__name__)` and configurable log levels for CLIs.
+- Follow the mandatory progress-logging policy in `AGENTS.md` for every executable workflow; progress must be visible at INFO without enabling verbose mode.
+- Follow the mandatory concise CLI output policy in `AGENTS.md`: bounded summaries by default, full JSON only on explicit `--json`, diagnostics on stderr.
 - Keep `src/scripts/*.py` thin and directly runnable. The project has no public package API or installed console scripts.

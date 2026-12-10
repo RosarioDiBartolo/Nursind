@@ -1,11 +1,11 @@
 import React,{useRef} from 'react';
 
-function Overlay({overlays,layers,enabled,labels,selected,isSelected,onInspect,notes,stats,w,h,reconstruction}){
-  const visible=overlays.filter(o=>o.bbox&&layers[o.kind]&&enabled[o.kind]);
+export function Overlay({overlays,layers,enabled,labels,selected,isSelected,onInspect,notes,stats,w,h,reconstruction}){
+  const visible=overlays.filter(o=>(o.bbox||o.point)&&layers[o.kind]&&enabled[o.kind]);
   const markers=notes.filter(n=>n.reference.bbox&&n.reference.parser_fingerprint&&n.reference.parser_fingerprint===stats.parser_fingerprint);
   return <svg viewBox={'0 0 '+w+' '+h} preserveAspectRatio="none">
     {reconstruction&&overlays.filter(o=>o.kind==='words'&&o.bbox).map(o=><text key={o.id} x={o.bbox[0]} y={o.bbox[3]} fontSize={Math.max(3,o.bbox[3]-o.bbox[1])*.8} fill="#222">{o.label}</text>)}
-    {visible.map(o=>{const [x,y,x2,y2]=o.bbox,active=isSelected(o)||(selected?.id===o.id&&selected?.kind===o.kind);return <g key={o.kind+':'+o.id} onClick={()=>onInspect(o)}><rect x={x} y={y} width={x2-x} height={y2-y} fill={layers[o.kind][1]} fillOpacity={active ? .35 : .09} stroke={layers[o.kind][1]} strokeWidth={active?2:.65}/>{labels&&!['words','lines'].includes(o.kind)&&<text x={x} y={y-1} fontSize="6" fill={layers[o.kind][1]}>{o.label}</text>}<title>{o.label}</title></g>})}
+    {visible.map(o=>{const active=isSelected(o)||(selected?.id===o.id&&selected?.kind===o.kind),boxes=o.boxes?.length?o.boxes:(o.bbox?[o.bbox]:[]),color=layers[o.kind][1];return <g key={o.kind+':'+o.id} onClick={()=>onInspect(o)}>{boxes.map(([x,y,x2,y2],i)=><rect key={i} x={x} y={y} width={x2-x} height={y2-y} fill={color} fillOpacity={active ? .35 : .09} stroke={color} strokeWidth={active?2:.65}/>)}{o.point&&<circle cx={o.point[0]} cy={o.point[1]} r={active?4:2.5} fill={color}/>} {labels&&o.bbox&&!['words','lines'].includes(o.kind)&&<text x={o.bbox[0]} y={o.bbox[1]-1} fontSize="6" fill={color}>{o.label}</text>}<title>{o.label}</title></g>})}
     {markers.map(n=><g key={n.id} pointerEvents="none"><circle cx={n.reference.bbox[0]} cy={n.reference.bbox[1]} r="6" fill="#1d4ed8"/><text x={n.reference.bbox[0]} y={n.reference.bbox[1]+2} textAnchor="middle" fill="white" fontSize="6">{n.number}</text></g>)}
   </svg>;
 }

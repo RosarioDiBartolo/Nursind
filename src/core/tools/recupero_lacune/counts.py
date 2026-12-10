@@ -96,12 +96,12 @@ def count_job(job):
     return name, entry
 
 
-def recount(group, delivery, roots, output, extra, workers, *, from_sources=False):
+def recount(group, delivery, roots, output, extra, workers, *, from_sources=False, event_paths=None):
     coverage = {
         r.get("id") or r.get("id_file"): r["dipendente"]
         for r in read_rows(delivery / "copertura_file.csv")
     }
-    paths = [p / "events/events.cleaned.csv" for p in roots]
+    paths = list(event_paths) if event_paths is not None else [p / "events/events.cleaned.csv" for p in roots]
     if extra:
         paths.append(extra)
     with (delivery / "conteggi.csv").open(encoding="utf-8-sig") as stream:

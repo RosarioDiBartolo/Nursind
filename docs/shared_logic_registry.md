@@ -135,3 +135,14 @@ qualità della pagina pubblicata e sull'identità del documento; le evidenze
 JSONL sono lette tramite offset. `versioning.page_parser_run` conserva la
 provenienza originale delle pagine non rielaborate, senza promuovere
 checkpoint vecchi alla versione corrente.
+
+Semantic v2 reuses `core.pipeline.fingerprints`, `core.drive.io_json`,
+`core.integration.catalog`, existing integration reconciliation/validation,
+CSV writers and midnight/shift engines. Shared implementation is under
+`core.semantic`; legacy engine logic is not duplicated. See
+[Semantic Pipeline v2](semantic_pipeline_v2.md).
+
+Semantic progress: `core.pipeline.progress.progress_operation` is the shared
+heartbeat/outcome context for long synchronous work (including blocking I/O).
+`core.pipeline.completion.track_progress` reuses it for measurable iterators;
+`completed_with_progress` remains the shared worker-future waiting helper.

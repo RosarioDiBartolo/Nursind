@@ -18,7 +18,7 @@ from .plan import discover, prerequisites
 logger = logging.getLogger(__name__)
 
 
-def build(block: Path, target: Path, workers: int):
+def build(block: Path, target: Path, workers: int, *, semantic=False):
     if target.exists():
         raise FileExistsError(
             f"Destinazione gia presente: {target}. Specificare --destinazione con un percorso libero."
@@ -30,7 +30,7 @@ def build(block: Path, target: Path, workers: int):
     started = monotonic()
     logger.info("%s | Verifica gruppi e artefatti", block.name)
     groups = discover(block)
-    issues = prerequisites(groups)
+    issues = prerequisites(groups, semantic=semantic)
     if issues:
         raise ValueError("Completare la pipeline ordinaria fino a filter_midnight:\n" + "\n".join(issues))
     with TemporaryDirectory(prefix=".consegna-", dir=block) as tmp:
@@ -43,10 +43,21 @@ def build(block: Path, target: Path, workers: int):
             folder.mkdir(parents=True)
             with TemporaryDirectory(dir=tmp) as scratch:
                 cache = Path(scratch)
-                extra, additions = delivery_inputs(scope.roots, folder, cache)
-                files, links = inventory(group, scope.roots, folder, additions)
+                sources = None
+                if semantic:
+                    from core.semantic.delivery import delivery_sources
+                    from core.drive.io_json import write_json, load_json
+                    sources = {root:delivery_sources(root) for root in scope.roots}
+                    extra, additions = None, None
+                    write_json(str(folder/"integrazioni.json"), [
+                        {"lot":str(root), **load_json(str(paths["effective"]/"merge_report.json"))}
+                        for root, paths in sources.items()])
+                else:
+                    extra, additions = delivery_inputs(scope.roots, folder, cache)
+                files, links = inventory(group, scope.roots, folder, additions, semantic_sources=sources)
                 write_rows_csv(rows=[], columns=scope.columns, out_csv=folder / "conteggi.csv")
-                recount(block / group, folder, scope.roots, cache, extra, workers, from_sources=True)
+                recount(block / group, folder, scope.roots, cache, extra, workers, from_sources=True,
+                        event_paths=[paths["filtered"]/"events.cleaned.csv" for paths in sources.values()] if sources else None)
                 if scope.rule == "in_attesa":
                     (folder / "conteggi.csv").unlink()
                 else:

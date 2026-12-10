@@ -19,8 +19,11 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.drive.logging_utils import setup_logging
+from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
+from core.semantic.inspection import available_generations, page_projection
+from core.pipeline.fingerprints import file_digest
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
@@ -111,7 +114,8 @@ class Catalog:
         if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
             raise PublicationChanged()
         paths = ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl",
-                 "events/" + MANIFEST_NAME, "documents/docs")
+                 "events/" + MANIFEST_NAME, "documents/docs", "parsed/run_manifest.json",
+                 "effective/run_manifest.json", "integration/history.json")
         version = tuple(file_version(base / path) for path in paths)
         if (base / ".publication/pending.json").exists() or (base / "events/.publication/pending.json").exists():
             raise PublicationChanged()
@@ -232,6 +236,10 @@ class Catalog:
                      (perf_counter() - started) * 1000)
         return result
 
+    @lru_cache(maxsize=8)
+    def semantic_generations(self, lot, version):
+        return available_generations(self.lots[lot])
+
     def page(self, lot, key, number):
         return self.consistent(lot, lambda version: self._page(lot, key, number, version))
 
@@ -351,7 +359,11 @@ class Catalog:
             validation_issues.append(overlays[-1] if len(overlays) > before else
                 dict(id=f"validation:{i}", kind=kind, label=label, bbox=None,
                      detail=detail, origin=origin))
+        semantic = page_projection(self.lots[lot], diagnostic.get("source_doc_json"), diagnostic.get("page_ref"),
+                                   page, self.semantic_generations(lot, version))
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
+                    semantic=semantic, rotation_ccw=page.get("rotation_ccw", 0),
+                    source_sha256=payload.get("extraction", {}).get("source_sha256"),
                     validation_metrics=(validation or {}).get("metrics"),
                     validation_issues=validation_issues, ambiguities=ambiguities,
                     validation_available=validation is not None,
@@ -415,7 +427,10 @@ def make_handler(catalog):
                 url = urlparse(self.path)
                 route = url.path if url.path in ROUTES else "<unknown>"
                 q = {k: v[0] for k, v in parse_qs(url.query).items()}
-                self._dispatch(route, q)
+                with progress_operation(f"Inspector | GET {route} | request={request_id}", quiet=True) as progress:
+                    self._dispatch(route, q)
+                    if self._response_status is not None and self._response_status >= 400:
+                        progress.finish(status="partial", details=f"HTTP {self._response_status}")
                 if self._response_status == 404:
                     outcome = "not_found"
             except SourcePDFError as exc:
@@ -508,6 +523,11 @@ def make_handler(catalog):
                     path = catalog.pdf(q["lot"], q["doc"])
                     if not path:
                         path = catalog.remote_pdf(q["lot"], q["doc"])
+                    else:
+                        payload, _ = catalog.payload(q["lot"], q["doc"])
+                        expected = payload.get("extraction", {}).get("source_sha256")
+                        if expected and file_digest(path) != expected:
+                            raise SourcePDFError("source_pdf_hash_mismatch", 409)
                     with path.open("rb") as stream:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/pdf")

@@ -19,6 +19,8 @@ from core.events.extraction.monthly_header import monthly_title_year_month
 from core.events.extraction.attendance_period import recover_attendance_period
 from core.events.extraction.workflow_header import workflow_year_month, is_workflow_monthly
 
+from core.pipeline.fingerprints import fingerprint
+
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
@@ -438,6 +440,9 @@ def parse_document_pages(
                 page_year, page_month, year_month_source = recovered
 
         evidence["row_dates"] = []
+        evidence["layout_revision"] = fingerprint(layouts[page_no]) if page_no in layouts else None
+        evidence["event_row_links"] = {}
+        evidence["source_digest"] = document.get("extraction", {}).get("source_sha256")
         rows_with_events = 0
         dated_periods = {(row.printed_date.year, row.printed_date.month)
                          for row in page_rows_input if row.printed_date}
@@ -529,6 +534,8 @@ def parse_document_pages(
                             continue
                         emitted_for_row += 1
                         event_rows.append(event_row)
+                        evidence["event_row_links"][event_row["event_id"]] = {
+                            "line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no}
                         events_extracted += 1
 
                 if emitted_for_row > 0:

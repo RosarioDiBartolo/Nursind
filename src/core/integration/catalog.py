@@ -9,6 +9,8 @@ from pathlib import Path
 from core.events.extraction.parsers.common import get_layout_pages
 from core.events.extraction.parsers.structural_rows import probable_daily_prefix
 from core.events.extraction.versioning import MANIFEST_NAME, page_parser_run
+from core.events.extraction.source_context import build_source_file_ref
+from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.tools.recupero_lacune.inventory import read_rows
 
@@ -16,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 ALLOWED = {"PARTIAL", "AMBIGUOUS"}
 CLOSED = {"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"}
+
+
+def allowed_page(page):
+    return page["quality_state"] in ALLOWED or (page.get("semantic_review", False) and
+            page["quality_state"] in {"UNRECOGNIZED", "UNSUPPORTED"})
 
 
 def line_key(item):
@@ -119,16 +126,17 @@ def page_catalog(page, evidence, events, layout):
                 revision=fingerprint([page, evidence, events, layout]))
 
 
-def catalogue(root):
+def catalogue(root, *, include_semantic=False, verify_pdf=True):
     started = perf_counter()
     logger.info("Catalogo | lettura pages.csv")
     directory = root / "events"
     if (directory / ".publication/pending.json").exists():
         raise ValueError("Pubblicazione parser incompleta")
+    semantic_review = include_semantic or (root / "parsed/run_manifest.json").is_file()
     manifest_path = directory / MANIFEST_NAME
     manifest = json.loads(manifest_path.read_bytes()) if manifest_path.exists() else {}
     pages = {}
-    for page in read_rows(directory / "pages.csv"):
+    for page in track_progress(read_rows(directory / "pages.csv"), total=None, stage="Catalogo | lettura pagine"):
         key = page["page_ref"]
         if key in pages:
             raise ValueError(f"Pagina duplicata: {key}")
@@ -137,7 +145,7 @@ def catalogue(root):
     grouped = defaultdict(list)
     event_started = perf_counter()
     event_count = 0
-    for event in read_rows(directory / "events.csv"):
+    for event in track_progress(read_rows(directory / "events.csv"), total=None, stage="Catalogo | indicizzazione eventi"):
         event_count += 1
         key = f"{event['source_doc_json']}#p{event['source_page_no']}"
         if key not in pages or pages[key]["source_file_id"] != event["source_file_id"]:
@@ -149,7 +157,7 @@ def catalogue(root):
     evidence_started = last_log = perf_counter()
     last_doc, layouts = None, {}
     with (directory / "page_evidence.jsonl").open(encoding="utf-8-sig") as stream:
-        for index, record in enumerate(stream, 1):
+        for index, record in enumerate(track_progress(stream, total=len(pages), stage="Catalogo | lettura evidenze"), 1):
             now = perf_counter()
             if index == 1 or index % 250 == 0 or now - last_log >= 5:
                 logger.info("Catalogo | evidenze %d/%d pagine elaborate (%.1fs)",
@@ -168,27 +176,50 @@ def catalogue(root):
             doc = root / "documents/docs" / Path(page["source_doc_json"]).name
             if doc != last_doc:
                 last_doc = doc
+                legacy_layout_match = None
                 payload = json.loads(doc.read_bytes()) if doc.is_file() else {}
-                layouts = {str(p["page_no"]): p.get("lines", []) for p in get_layout_pages(payload)}
+                layouts = {str(p["page_no"]): p for p in get_layout_pages(payload)}
                 source = payload.get("source", {})
                 digest = payload.get("extraction", {}).get("source_sha256")
                 mismatch = False
-                if source.get("local") or source.get("source_kind") == "local_pdf":
+                if verify_pdf and (source.get("local") or source.get("source_kind") == "local_pdf"):
                     path = Path(source.get("drive_path") or "")
                     actual = file_digest(path) if path.is_file() else None
                     mismatch = actual is None or bool(digest and actual != digest)
                     digest = actual
-            page["source_digest"] = digest
-            page["source_mismatch"] = mismatch
-            if page["quality_state"] in ALLOWED:
+            captured = evidence.get("source_digest")
+            page["source_digest"] = captured or digest
+            page["source_mismatch"] = mismatch or bool(captured and captured != digest)
+            if semantic_review and page["quality_state"] in {"UNRECOGNIZED", "UNSUPPORTED"}:
+                page["semantic_review"] = True
+            if allowed_page(page):
                 layout = [dict(line_id=l.get("line_id"), line_no=i, text=l.get("text"))
-                          for i, l in enumerate(layouts.get(page["page_no"], []), 1)]
+                          for i, l in enumerate(layouts.get(page["page_no"], {}).get("lines", []), 1)]
                 result[key] = page_catalog(page, evidence, events, layout)
             else:
                 result[key] = dict(page=page, targets={}, protected_events=events,
                                    row_dates={line_key(d): d for d in evidence.get("row_dates", [])},
                                    period=(f"{int(page['page_year']):04d}-{int(page['page_month']):02d}"
                                            if page["page_year"] and page["page_month"] else None))
+            physical = layouts.get(page["page_no"], {})
+            layout_matches = physical and evidence.get("layout_revision") == fingerprint(physical)
+            if physical and not evidence.get("layout_revision") and legacy_layout_match is None:
+                ctx = {k: page.get(k) or None for k in ("source_doc_json", "source_file_id", "source_file_name",
+                        "source_employee", "source_drive_path", "source_file_link")}
+                ctx["source_file_ref"] = build_source_file_ref(employee=ctx["source_employee"],
+                    file_name=ctx["source_file_name"], file_id=ctx["source_file_id"], doc_json=ctx["source_doc_json"])
+                expected = manifest.get("document_fingerprints", {}).get(page["source_doc_json"])
+                legacy_layout_match = bool(expected and expected == fingerprint([ctx, payload]))
+            if physical and not evidence.get("layout_revision"):
+                layout_matches = legacy_layout_match
+            if layout_matches:
+                result[key]["spatial_context"] = physical
+            if include_semantic:
+                view = result[key]
+                view.setdefault("revision", fingerprint([page, evidence, events]))
+                view["semantic_evidence"] = evidence
+                view["semantic_layout"] = layouts.get(page["page_no"], {})
+                view["semantic_origin"] = origin
     if pages.keys() != result.keys():
         raise ValueError("Evidenze mancanti per una o più pagine")
     logger.info("Catalogo | completato: %d pagine (%.1fs totali)", len(result), perf_counter() - started)

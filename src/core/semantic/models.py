@@ -1,0 +1,98 @@
+"""Canonical entities and structural validation shared by parsing and integration."""
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from core.pipeline.fingerprints import fingerprint
+
+SCHEMA_VERSION = 1
+CLOSED = frozenset({'COMPLETE', 'EMPTY_VALID', 'NON_ATTENDANCE'})
+
+
+def entity_id(page_ref, kind, key):
+    return f'{kind}:{fingerprint([page_ref, kind, key])}'
+
+
+@dataclass(frozen=True)
+class Provenance:
+    origin: str
+    parser_version: str | None = None
+    parser_run_id: str | None = None
+    code_fingerprint: str | None = None
+    integration_id: str | None = None
+    base_revision: str | None = None
+
+
+@dataclass(frozen=True)
+class SpatialAnchor:
+    layout_revision: str | None = None
+    line_ids: tuple = ()
+    word_indices: tuple = ()
+    boxes: tuple = ()
+    point: tuple | None = None
+    method: str = 'none'
+
+
+@dataclass(frozen=True)
+class Entity:
+    id: str
+    type: str
+    page_ref: str
+    parent_id: str
+    value: dict[str, Any]
+    provenance: Provenance
+    anchor: SpatialAnchor = field(default_factory=SpatialAnchor)
+
+    def as_json(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Gap:
+    gap_id: str
+    page_ref: str
+    type: str
+    target_id: str | None
+    parent_id: str | None
+    reason: str
+    anchor: SpatialAnchor
+    base_revision: str
+    reviewable: bool
+    depends_on: tuple = ()
+    status: str = 'OPEN'
+    integration_target: str | None = None
+
+
+@dataclass
+class ParsedDocument:
+    document_id: str
+    source_digest: str | None
+    pages: list
+    schema_version: int = SCHEMA_VERSION
+
+
+def validate_document(doc):
+    """Reject dangling or cross-page relations, duplicate ids and cycles."""
+    seen = {doc['document_id']}
+    for page in doc['pages']:
+        ref = page['page_ref']
+        if ref in seen:
+            raise ValueError(f'Duplicate page: {ref}')
+        seen.add(ref)
+        entities = {e['id']: e for e in page['entities']}
+        if len(entities) != len(page['entities']) or seen.intersection(entities):
+            raise ValueError(f'Duplicate entity: {ref}')
+        seen.update(entities)
+        for e in entities.values():
+            if e['page_ref'] != ref or e['provenance']['origin'] not in {'parser','ai_integration','manual_integration'}:
+                raise ValueError(f'Invalid entity provenance or page: {e["id"]}')
+            parent = e['parent_id']
+            expected = {'event':'daily_row','date':'daily_row','column':'table'}.get(e['type'])
+            if expected and (parent not in entities or entities[parent]['type'] != expected):
+                raise ValueError(f'Invalid parent type: {e["id"]}')
+            visited = {e['id']}
+            while parent != ref:
+                if parent not in entities or parent in visited:
+                    raise ValueError(f'Invalid parent: {e["id"]}')
+                visited.add(parent)
+                parent = entities[parent]['parent_id']
+    return doc

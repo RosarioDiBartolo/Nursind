@@ -4,9 +4,9 @@ from pathlib import Path
 
 from core.drive.fs_utils import atomic_output
 from core.drive.io_json import write_json
-from core.integration.validation import FIELDS
+from core.integration.validation import FIELDS, SPATIAL_FIELDS
 
-REPORT_FIELDS = [*FIELDS, "depends_on", "proposal_id", "csv_line", "document", "page", "code", "reason"]
+REPORT_FIELDS = [*FIELDS, *SPATIAL_FIELDS, "depends_on", "proposal_id", "csv_line", "document", "page", "code", "reason"]
 
 
 def write_report(folder: Path, report):

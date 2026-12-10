@@ -6,8 +6,9 @@ import './style.css';
 import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
 import { PageViews } from './page-views.jsx';
+import {semanticLayers,semanticEnabled,semanticOverlays,pdfRotation,verifyLocalPdf} from './semantic-view.js';
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
-const layers = {words:['Parole','#64748b'], lines:['Righe','#2563eb'],
+const layers = {...semanticLayers,words:['Parole','#64748b'], lines:['Righe','#2563eb'],
   tables:['Tabelle acquisite','#9333ea'], cells:['Celle acquisite','#0891b2'],
   inferred_tables:['Tabelle stimate','#7c3aed'], inferred_cells:['Celle stimate','#0d9488'],
   page_date:['Data pagina','#9333ea'], row_dates:['Date giornaliere','#0891b2'],
@@ -101,12 +102,13 @@ function App() {
   const [lots,setLots]=useState([]), [lot,setLot]=useState('');
   const [docs,setDocs]=useState([]), [requestedDoc,setDoc]=useState(''), [requestedPage,setPage]=useState(1);
   const [loaded,setData]=useState(null), [search,setSearch]=useState(''), [filter,setFilter]=useState('all');
-  const [enabled,setEnabled]=useState({events:true,trace:false,candidates:true,ambiguities:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
+  const [enabled,setEnabled]=useState({...semanticEnabled,events:true,trace:false,candidates:true,ambiguities:true,page_date:true,row_dates:false,unmatched_rows:true,unsupported_events:true});
   const [labels,setLabels]=useState(false), [zoom,setZoom]=useState(100), [selected,setSelected]=useState(null);
   const [selection,setSelection]=useState([]), [copyStatus,setCopyStatus]=useState('');
   const [error,setError]=useState(''), [pdfError,setPdfError]=useState('');
   const [local,setLocal]=useState(null), [pdf,setPdf]=useState(null), [rendered,setRendered]=useState(false);
   const [size,setSize]=useState(null);
+  const [semanticMode,setSemanticMode]=useState('legacy'), [originFilter,setOriginFilter]=useState('all'), [localVerified,setLocalVerified]=useState(false);
   const [mode,setMode]=useState('split'), [leftOpen,setLeftOpen]=useState(true), [rightOpen,setRightOpen]=useState(true);
   const [notes,setNotes]=useState([]), [noteTarget,setNoteTarget]=useState(null), [noteStatus,setNoteStatus]=useState(''), [chosenNotes,setChosenNotes]=useState([]), [savingNote,setSavingNote]=useState(false);
   useEffect(()=>{get('annotations').then(setNotes).catch(e=>setNoteStatus('Annotazioni non disponibili: '+e.message))},[]);
@@ -199,7 +201,7 @@ function App() {
     let active=true, task;
     pdf.getPage(page).then(pg=>{
       if(!active)return;
-      const viewport=pg.getViewport({scale:1.6});
+      const viewport=pg.getViewport({scale:1.6,rotation:pdfRotation(pg,data)});
       const c=canvas.current;
       c.width=viewport.width;c.height=viewport.height;
       setSize({width:viewport.width,height:viewport.height});
@@ -207,8 +209,8 @@ function App() {
       return task.promise.then(()=>active&&setRendered(true));
     }).catch(e=>{if(active&&e.name!=='RenderingCancelledException')setPdfError(e.message)});
     return ()=>{active=false;task?.cancel()};
-  },[pdf,page,data?.width,data?.height,!!data,mode]);
-  const overlays=data?.overlays||[], w=data?.width, h=data?.height, stats=data?.diagnostic||{};
+  },[pdf,page,data?.width,data?.height,data?.rotation_ccw,!!data,mode]);
+  const overlays=semanticOverlays(data,semanticMode,originFilter), w=data?.width, h=data?.height, stats=data?.diagnostic||{};
   const provenance=versions[lot]?.status==='publishing'?versions[lot]:data?.parser_provenance||versions[lot];
   const running=provenance?.current, extracted=provenance?.run;
   const comparable=!!(running?.code_fingerprint&&extracted?.code_fingerprint&&running?.parser_version&&extracted?.parser_version&&running?.calendar_year!=null&&extracted?.calendar_year!=null);
@@ -219,7 +221,9 @@ function App() {
     const unavailable=data&&(['tables','cells'].includes(k)?!data.tables_available:['inferred_tables','inferred_cells'].includes(k)?!data.inferred_tables_available:k==='page_date'?!data.page_date?.anchors?.some(a=>a.bbox):k==='row_dates'?!data.row_date_evidence?.some(a=>a.bbox):['unmatched_rows','unsupported_events'].includes(k)?!data.validation_available:['trace','labels','columns','candidates','ambiguities'].includes(k)?!data.trace_available:false);
     return <div className="layer" key={k}><LayerCheckbox label={name} checked={!!enabled[k]} disabled={!!unavailable} onChange={checked=>setEnabled(previous=>({...previous,[k]:checked}))}/><i style={{background:color}}/>{name}<small>{unavailable?'n/d':overlays.filter(o=>o.kind===k).length}</small>{data&&actions({kind:'layer',id:k,label:name,origin:'whole layer',detail:{layer:k,overlay_count:overlays.filter(o=>o.kind===k).length}})}</div>;
   };
-  const aligned=!!size&&!!w&&!!h&&Math.abs(size.width/size.height-w/h)<.015;
+  const aligned=!!size&&!!w&&!!h&&Math.abs(size.width/size.height-w/h)<.015&&
+    (semanticMode==='legacy'||(!!data?.semantic?.[semanticMode]?.layout_matches&&!!data?.source_sha256&&(!local||localVerified)));
+  async function uploadPdf(buffer){setLocalVerified(false);setLocal(buffer);setLocalVerified(await verifyLocalPdf(buffer,data?.source_sha256));}
   const keyFor=o=>selectionKey(lot,doc,page,o);
   const isSelected=o=>selection.some(item=>item.key===keyFor(o));
   const toggleSelection=o=>{
@@ -281,12 +285,13 @@ function App() {
       <label>Pagina</label><SearchPicker label="Pagina" value={page} options={pageNumbers.map(n=>({value:n,label:String(n),detail:state(current.pages[n])}))} onChange={setPage}/>
       <div className="pages">{pageNumbers.map(n=><button key={n} title={state(current.pages[n])} className={n===page?'active':review(current.pages[n])?'warn':''} onClick={()=>setPage(n)}>{n}</button>)}</div>
     </aside><section>
-      <div className="toolbar"><ViewMode value={mode} onChange={setMode}/><b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button>{data&&actions(pageOverlay)}<button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
+      <div className="toolbar"><ViewMode value={mode} onChange={setMode}/><select aria-label="Modello semantico" value={semanticMode} onChange={e=>{setSemanticMode(e.target.value);setSelected(null)}}><option value="legacy">Legacy</option><option value="parsed" disabled={!data?.semantic?.parsed}>Parser</option><option value="effective" disabled={!data?.semantic?.effective}>Effettivo</option></select>{semanticMode!=='legacy'&&<select aria-label="Provenienza" value={originFilter} onChange={e=>setOriginFilter(e.target.value)}><option value="all">Tutte</option><option value="parser">Parser</option><option value="ai_integration">AI</option><option value="manual_integration">Manuale</option></select>}<b>{current?.name||'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={()=>{revision.current=null;setRefresh(n=>n+1);setSelection(previous=>previous.filter(item=>item.reference.lot!==lot));setSelected(null);setCopyStatus('')}}>↻ Aggiorna</button>{refreshStatus&&<small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length||page===pageNumbers[0]} onClick={()=>move(-1)}>‹</button><button disabled={!pageNumbers.length||page===pageNumbers[pageNumbers.length-1]} onClick={()=>move(1)}>›</button>{data&&actions(pageOverlay)}<button disabled={!data} onClick={copyPageReference} title="Copia il riferimento JSON dell’intera pagina">Copia riferimento pagina</button><button disabled={!data} className={isSelected(pageOverlay)?'active':''} onClick={()=>toggleSelection(pageOverlay)}>{isSelected(pageOverlay)?'Rimuovi pagina dalla selezione':'Aggiungi pagina alla selezione'}</button>{pageCopyStatus?.key===keyFor(pageOverlay)&&<small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></div>
       {error&&<p className="notice">{error}</p>}
-      <PageViews mode={mode} data={data} pdf={pdf} pdfAvailable={pdfAvailable} pdfError={pdfError} onRetry={()=>setPdfRetry(v=>v+1)} local={local} canvas={canvas} size={size} rendered={rendered} aligned={aligned} zoom={zoom} overlays={overlays} layers={layers} enabled={enabled} labels={labels} selected={selected} isSelected={isSelected} onInspect={showEvidence} actions={actions} onUpload={setLocal} notes={pageNotes} stats={stats}/>
+      <PageViews mode={mode} data={data} pdf={pdf} pdfAvailable={pdfAvailable} pdfError={pdfError} onRetry={()=>setPdfRetry(v=>v+1)} local={local} canvas={canvas} size={size} rendered={rendered} aligned={aligned} zoom={zoom} overlays={overlays} layers={layers} enabled={enabled} labels={labels} selected={selected} isSelected={isSelected} onInspect={showEvidence} actions={actions} onUpload={uploadPdf} notes={pageNotes} stats={stats}/>
     </section><aside className="right" hidden={!rightOpen}>
       <AccordionSection title="Livelli" defaultOpen><label>Livelli essenziali</label>{Object.entries(layers).filter(([k])=>basicLayers.includes(k)).map(renderLayer)}
       <Disclosure title={<>Livelli avanzati</>}>{Object.entries(layers).filter(([k])=>!basicLayers.includes(k)).map(renderLayer)}<div className="layer"><LayerCheckbox label="Mostra etichette" checked={labels} onChange={setLabels}/>Mostra etichette</div></Disclosure></AccordionSection>
+      {semanticMode!=='legacy'&&<AccordionSection title="Entità semantiche" defaultOpen><small>{data?.semantic?.[semanticMode]?.quality?.effective_complete?'Completa':'Copertura non completa'} · {data?.semantic?.status||'Non disponibile'}</small><div className="eventlist">{overlays.filter(o=>o.kind.startsWith('semantic_')&&enabled[o.kind]).map(o=><button key={o.id} onClick={()=>showEvidence(o)}>{o.label} · {o.origin}{!o.bbox&&!o.point?' · senza posizione':''}</button>)}</div></AccordionSection>}
       {data && <AccordionSection key={"date:"+lot+doc+page} title="Date" defaultOpen><label>Periodo della pagina</label>
         <b>{stats.page_month && stats.page_year
           ? String(stats.page_month).padStart(2,'0')+'/'+stats.page_year

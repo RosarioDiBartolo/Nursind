@@ -300,6 +300,7 @@ def build_filter_midnight_events_from_dir(
     removed_csv: str | None = None,
     max_removed_examples_per_file: int = DEFAULT_MAX_REMOVED_EXAMPLES_PER_FILE,
     in_place: bool = False,
+    output_dir: str | None = None,
 ) -> dict[str, Any]:
     input_dir = input_dir or default_input_dir()
     report_json = report_json or default_report_json_path()
@@ -308,7 +309,7 @@ def build_filter_midnight_events_from_dir(
     event_files = sorted(base.rglob(events_name))
     report = process_many_events_files(
         event_files,
-        output_dir=input_dir,
+        output_dir=output_dir or input_dir,
         out_name=out_name,
         input_base=base,
         events_name=events_name,

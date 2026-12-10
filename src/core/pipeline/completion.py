@@ -2,7 +2,6 @@
 
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from collections.abc import Iterable, Iterator
-from datetime import timedelta
 import logging
 import time
 
@@ -30,19 +29,10 @@ def completed_with_progress(
             )
         yield from done
 
-def track_progress(items, *, total: int, stage: str, interval: float = 15.0):
-    """Report work completed by the consumer, with a stage-local ETA."""
-    started = last = time.monotonic()
-    logger.info("%s | 0/%d", stage, total)
-    for done, item in enumerate(items, 1):
-        yield item
-        now = time.monotonic()
-        if done == total or now - last >= interval:
-            elapsed = now - started
-            remaining = elapsed * (total - done) / done
-            logger.info(
-                "%s | %d/%d (%.0f%%) | trascorso %s | stima residua fase %s",
-                stage, done, total, 100 * done / total,
-                timedelta(seconds=round(elapsed)), timedelta(seconds=round(remaining)),
-            )
-            last = now
+def track_progress(items, *, total: int | None, stage: str, interval: float = 15.0):
+    """Report consumer-completed work, including long waits inside an item."""
+    from core.pipeline.progress import progress_operation
+    with progress_operation(stage, total=total, interval=interval) as progress:
+        for item in items:
+            yield item
+            progress.advance()

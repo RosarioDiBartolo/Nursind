@@ -10,11 +10,12 @@ from time import perf_counter
 
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
-from core.integration.catalog import ALLOWED
+from core.integration.catalog import allowed_page
 from core.integration.service import snapshot
-from core.integration.validation import FIELDS
+from core.integration.validation import FIELDS, SPATIAL_FIELDS
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
+from core.pipeline.progress import progress_operation, current_operation
 from core.tools.inspector_pdf import RemotePDFCache, SourcePDFError
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ del periodo padre, come previsto dal contratto della CLI.
 La bounding box è facoltativa: omettila se non puoi ricavare le coordinate
 nelle unità del layout del parser. Se disponibile, bbox è un array JSON
 [x0,y0,x1,y1] e deve essere racchiuso tra virgolette nel CSV.
+Se presenti nell'intestazione, word_indices (array JSON di ID parole della pagina)
+e point (array JSON [x,y] normalizzato 0..1) sono alternativi e facoltativi.
 Non inventare dati, non stimare orari da turni teorici o totali, non dedurre
 una timbratura illeggibile. Ogni evento deve appartenere alla sua riga
 giornaliera; in caso di dubbio non proporlo. Una riga di sola data non conta
@@ -204,15 +207,15 @@ def _lot_entry(manifest, lot, root):
     return entry
 
 
-def _init_csv(path):
+def _init_csv(path, *, semantic=False):
     if path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="") as stream:
-        csv.writer(stream).writerow(CSV_FIELDS)
+        csv.writer(stream).writerow([*CSV_FIELDS, *SPATIAL_FIELDS] if semantic else CSV_FIELDS)
 
 
-def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
+def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=(), require_semantic=False):
     if limit is not None and limit < 1:
         raise ValueError("--limit deve essere positivo")
     if refs and lot is None:
@@ -235,6 +238,8 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
             lot_added = exported
             lot_skipped = skipped
             lot_errors = len(errors)
+            if current_operation():
+                current_operation().phase(f"Generate Review | {name} | lettura artefatti")
             logger.info("Lotto %d/%d | %s | lettura artefatti", lot_index, len(roots), name)
             missing = [rel for rel in ("events/pages.csv", "events/events.csv",
                                       "events/page_evidence.jsonl") if not (root / rel).is_file()]
@@ -244,6 +249,12 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
                 continue
             try:
                 snapshot_started = perf_counter()
+                semantic_info = None
+                if require_semantic or (root / "parsed/run_manifest.json").is_file():
+                    from core.semantic.publication import manifest as semantic_manifest, input_revision
+                    semantic_info = semantic_manifest(root,"parsed")
+                    if semantic_info["parser_revision"] != input_revision(root):
+                        raise ValueError("Parsed Documents non aggiornato")
                 exported_context = snapshot(root)
                 logger.info("Lotto %s | contesto pronto: %d pagine candidate (%.1fs)",
                             name, len(exported_context["pages"]), perf_counter() - snapshot_started)
@@ -261,15 +272,21 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
             data = None
             source_error = None
             document_number = 0
+            if current_operation():
+                current_operation().phase(f"Generate Review | {name} | candidati", total=len(pages))
+            processed = 0
             for page_index, view in enumerate(pages, 1):
+                if current_operation() and page_index > 1:
+                    current_operation().advance()
                 if limit is not None and exported >= limit:
                     break
+                processed = page_index
                 page = view["page"]
                 ref = page["page_ref"]
                 if refs and ref not in requested:
                     continue
                 requested.discard(ref)
-                if page["quality_state"] not in ALLOWED:
+                if not allowed_page(page):
                     errors.append(dict(lot=name, page_ref=ref, code="page_not_allowed"))
                     continue
                 if view.get("effective_complete") and not refs:
@@ -285,6 +302,8 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
                     source_error = None
                     document_number += 1
                     source_started = perf_counter()
+                    if current_operation():
+                        current_operation().set_activity(f"recupero PDF sorgente documento {document_number}")
                     logger.info("Lotto %s | documento %d | recupero e verifica PDF sorgente (locale/Drive)",
                                 name, document_number)
                     try:
@@ -316,15 +335,25 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
                 page_started = perf_counter()
                 logger.info("Lotto %s | candidato %d/%d | esportazione pagina %s",
                             name, page_index, len(pages), page["page_no"])
+                if current_operation():
+                    current_operation().set_activity(f"esportazione candidato {page_index}/{len(pages)}")
                 phase = "pdf_export"
                 try:
                     geometry = write_page(data, int(page["page_no"]), pdf)
                     phase = "context_write"
-                    write_json(str(context), {**view, "history": history[ref],
+                    semantic = {}
+                    if semantic_info:
+                        from core.semantic.publication import read_page
+                        canonical = read_page(root, "parsed", page["source_doc_json"], ref, semantic_info)
+                        if canonical["integration_context"]["revision"] != view["revision"]:
+                            raise ValueError("Revisione canonica diversa dal contesto della review")
+                        semantic = {"semantic_entities": canonical["entities"], "gap_report": canonical["gaps"],
+                                    "layout_geometry": canonical["geometry"]}
+                    write_json(str(context), {**view, **semantic, "history": history[ref],
                                               "review_page_id": page_id,
                                               "pdf_geometry": geometry})
                     phase = "csv_init"
-                    _init_csv(destination / entry["csv"])
+                    _init_csv(destination / entry["csv"], semantic=(root / "parsed/run_manifest.json").is_file())
                 except (ValueError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
                     pdf.unlink(missing_ok=True)
                     context.unlink(missing_ok=True)
@@ -348,6 +377,10 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
                 logger.info("Lotto %s | pagina esportata (%.2fs) | totale %d/%s | errori=%d",
                             name, perf_counter() - page_started, exported,
                             limit if limit is not None else "senza limite", len(errors))
+            if current_operation():
+                if processed > current_operation().done:
+                    current_operation().advance()
+                logger.info("%s", current_operation().message(estimate=False))
             logger.info("Lotto %s | completato: aggiunte=%d saltate=%d errori=%d (%.1fs)",
                         name, exported - lot_added, skipped - lot_skipped,
                         len(errors) - lot_errors, perf_counter() - lot_started)
@@ -358,6 +391,8 @@ def _fill(roots, destination, manifest, *, lot=None, limit=None, refs=()):
     # Do not advertise a lot without any successfully exported pages.
     used = {p["lot"] for p in manifest["pages"]}
     manifest["lots"] = [entry for entry in manifest["lots"] if entry["lot"] in used]
+    if current_operation():
+        current_operation().phase("Generate Review | scrittura manifest e pubblicazione")
     logger.info("Scrittura manifest: %d pagine", len(manifest["pages"]))
     write_json(str(destination / "manifest.json"), manifest)
     logger.info("Review preparata: aggiunte=%d saltate=%d errori=%d (%.1fs)",
@@ -397,7 +432,7 @@ def _publish_additions(stage, review):
         raise
 
 
-def _update_review(run, review, roots, *, lot=None, limit=None, refs=()):
+def _update_review(run, review, roots, *, lot=None, limit=None, refs=(), require_semantic=False):
     """Initialize or extend one persistent workspace under the same lock."""
     _check_destination(review, roots)
     review.parent.mkdir(parents=True, exist_ok=True)
@@ -424,7 +459,7 @@ def _update_review(run, review, roots, *, lot=None, limit=None, refs=()):
             stage.mkdir()
             if not (review / "AGENTS.md").exists():
                 (stage / "AGENTS.md").write_text(INSTRUCTIONS, encoding="utf-8")
-            result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs)
+            result = _fill(roots, stage, manifest, lot=lot, limit=limit, refs=refs, require_semantic=require_semantic)
             if not review.exists():
                 stage.rename(review)
             else:
@@ -433,11 +468,13 @@ def _update_review(run, review, roots, *, lot=None, limit=None, refs=()):
         return {**result, "review": str(review)}
 
 
-def create_review(run, *, lot=None, limit=None, out=None, refs=()):
+def _create_review(run, *, lot=None, limit=None, out=None, refs=(), require_semantic=False):
     run = Path(run).resolve()
     review = Path(out if out is not None else run / "reviews").resolve()
+    current_operation().phase("Generate Review | ricerca lotti")
     roots = select_lots(run, lot)
-    return _update_review(run, review, roots, lot=lot, limit=limit, refs=refs)
+    current_operation().phase("Generate Review | acquisizione lock e preparazione pacchetto")
+    return _update_review(run, review, roots, lot=lot, limit=limit, refs=refs, require_semantic=require_semantic)
 
 
 def add_pages(review, *, lot, refs):
@@ -451,3 +488,11 @@ def add_pages(review, *, lot, refs):
     # under the publication lock before selecting additions.
     run = Path(load_json(str(manifest_path))["run"]).resolve()
     return create_review(run, lot=lot, out=review, refs=refs)
+
+
+def create_review(run, *, lot=None, limit=None, out=None, refs=(), require_semantic=False):
+    with progress_operation(f'Generate Review | run={run} | lotto={lot or "tutti"}') as progress:
+        result = _create_review(run, lot=lot, limit=limit, out=out, refs=refs, require_semantic=require_semantic)
+        progress.finish(status='partial' if result['errors'] else 'success',
+                        details=f"aggiunte={result['added']} | saltate={result['skipped']} | errori={len(result['errors'])} | output={result['review']}")
+        return result

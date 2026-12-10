@@ -1,0 +1,57 @@
+"""Read canonical Inspector projections; never reconcile inside the viewer."""
+from core.pipeline.fingerprints import fingerprint
+from core.semantic.merge import history_revision
+from core.semantic.publication import input_revision, manifest, read_page
+
+
+def available_generations(root):
+    if not (root/'parsed/run_manifest.json').exists():
+        return {'status':'not_published','parsed':None,'effective':None}
+    parsed = manifest(root,'parsed')
+    if parsed['parser_revision'] != input_revision(root):
+        return {'status':'stale','parsed':None,'effective':None}
+    effective = None
+    if (root/'effective/run_manifest.json').exists():
+        candidate = manifest(root,'effective')
+        if (candidate['parsed_generation']==parsed['generation'] and
+                candidate['history_revision']==history_revision(root)):
+            effective = candidate
+    return {'status':'current' if effective else 'merge_required','parsed':parsed,'effective':effective}
+
+
+def page_projection(root, document_id, ref, layout, generations):
+    result = {'status':generations['status']}
+    for stage in ('parsed','effective'):
+        info = generations[stage]
+        if not info or document_id not in info['document_hashes']:
+            result[stage] = None
+            continue
+        page = read_page(root,stage,document_id,ref,info)
+        # Never draw anchors from a stale or unrelated layout.
+        valid = bool(layout and fingerprint(layout)==page['geometry'].get('layout_revision'))
+        items = []
+        for item in page['entities'] + page['gaps']:
+            gap = 'gap_id' in item
+            kind = 'gap' if gap else item['type']
+            value = item if gap else item['value']
+            origin = 'gap' if gap else item['provenance']['origin']
+            label = (item['reason']+' · '+item['status'] if gap else
+                f"{value.get('event_kind')} {value.get('event_time_hhmm')}" if kind=='event' else
+                value.get('date') if kind=='date' else
+                f"{value.get('year')}-{value.get('month'):02d}" if kind=='period' else
+                value.get('text') or value.get('line') or kind)
+            ident = item['gap_id'] if gap else item['id']
+            anchor = item['anchor']
+            boxes = []; point = None
+            if valid and anchor.get('layout_revision')==page['geometry']['layout_revision']:
+                w,h = layout.get('width'),layout.get('height')
+                if w and h:
+                    boxes = [[x0*w,y0*h,x1*w,y1*h] for x0,y0,x1,y1 in anchor['boxes']]
+                    point = [anchor['point'][0]*w,anchor['point'][1]*h] if anchor.get('point') else None
+            items.append({'id':ident,'kind':'semantic_'+kind,'label':label or kind,
+                         'origin':origin,'detail':item,'boxes':boxes,'point':point,
+                         'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
+                                  max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None})
+        result[stage] = {'generation':info['generation'],'quality':page['quality'],
+                         'items':items,'layout_matches':valid}
+    return result

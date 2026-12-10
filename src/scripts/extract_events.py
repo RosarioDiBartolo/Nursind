@@ -5,11 +5,11 @@ from _bootstrap import bootstrap
 bootstrap()
 
 from _common import run_script
-from core.pipeline.steps import run_extract_events_step
+from core.semantic.pipeline import run_parse
 
 
 def run(config, verbose: bool) -> None:
-    run_extract_events_step(config, verbose)
+    run_parse(config, verbose)
 
 
 if __name__ == "__main__":

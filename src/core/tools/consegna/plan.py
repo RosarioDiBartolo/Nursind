@@ -96,16 +96,23 @@ def discover(block):
     return list(groups.values())
 
 
-def prerequisites(groups):
+def prerequisites(groups, *, semantic=False):
     required = ("scan/included.index.json", "documents/included_documents.index.json",
                 "documents/excluded_documents.index.json", "events/pages.csv",
                 "events/events.csv", "events/events.cleaned.csv")
     issues = []
     for group in groups:
         for root in group.roots:
-            missing = [name for name in required if not (root / name).is_file()]
+            required_files = required[:3] if semantic else required
+            missing = [name for name in required_files if not (root / name).is_file()]
             if missing:
                 issues.append(f"{root}: mancano {', '.join(missing)}")
+            elif semantic:
+                from core.semantic.delivery import delivery_sources
+                try:
+                    delivery_sources(root)
+                except (OSError,ValueError,RuntimeError,KeyError) as exc:
+                    issues.append(f"{root}: {exc}")
             elif (root / required[-1]).stat().st_mtime_ns < (root / required[-2]).stat().st_mtime_ns:
                 issues.append(f"{root}: filtro mezzanotte obsoleto")
     return issues

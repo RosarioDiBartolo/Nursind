@@ -11,12 +11,6 @@ from core.events.extraction.options import ExtractEventsFromTextOptions
 from core.events.extraction.service import run_from_options as run_extract_events
 from core.events.filtering.options import FilterMidnightEventsOptions
 from core.events.filtering.service import run_from_options as run_filter_midnight
-from core.shifts.enrichment.options import TurniEnrichmentOptions
-from core.shifts.enrichment.service import run_from_options as run_enrich_shifts
-from core.shifts.pairing.options import PairEmployeeEventsOptions
-from core.shifts.pairing.runtime import run_from_options as run_pair_events
-from core.shifts.summary.options import TurniEmployeeSummaryOptions
-from core.shifts.summary.service import run_from_options as run_summarize_shifts
 
 PipelineStepAction = Callable[[PipelineConfig, bool], None]
 
@@ -77,10 +71,10 @@ def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
     run_extraction(options, configure_logging=False)
 
 
-def run_extract_events_step(config: PipelineConfig, verbose: bool) -> None:
+def run_extract_events_step(config: PipelineConfig, verbose: bool) -> dict:
     paths = config.paths
     settings = config.step("extract_events")
-    run_extract_events(
+    return run_extract_events(
         ExtractEventsFromTextOptions(
             input_dir=str(paths.documents_dir),
             output_dir=str(paths.events_dir),
@@ -112,6 +106,9 @@ def run_filter_midnight_step(config: PipelineConfig, verbose: bool) -> None:
 
 
 def run_pair_events_step(config: PipelineConfig, verbose: bool) -> None:
+    from core.shifts.pairing.options import PairEmployeeEventsOptions
+    from core.shifts.pairing.runtime import run_from_options as run_pair_events
+
     paths = config.paths
     settings = config.step("pair_events")
     run_pair_events(
@@ -127,6 +124,9 @@ def run_pair_events_step(config: PipelineConfig, verbose: bool) -> None:
 
 
 def run_enrich_shifts_step(config: PipelineConfig, verbose: bool) -> None:
+    from core.shifts.enrichment.options import TurniEnrichmentOptions
+    from core.shifts.enrichment.service import run_from_options as run_enrich_shifts
+
     paths = config.paths
     settings = config.step("enrich_shifts")
     run_enrich_shifts(
@@ -142,6 +142,9 @@ def run_enrich_shifts_step(config: PipelineConfig, verbose: bool) -> None:
 
 
 def run_summarize_shifts_step(config: PipelineConfig, verbose: bool) -> None:
+    from core.shifts.summary.options import TurniEmployeeSummaryOptions
+    from core.shifts.summary.service import run_from_options as run_summarize_shifts
+
     paths = config.paths
     settings = config.step("summarize_shifts")
     output_format = str(settings.get("format", "csv"))

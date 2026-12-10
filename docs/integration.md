@@ -10,7 +10,7 @@ python src/scripts/integration.py ingest integration.csv --artifacts $lotto
 ```
 
 Il punto di ingresso Python è `src/scripts/integration.py`, su tutte le piattaforme.
-La directory predefinita è `artifacts` nella directory corrente. Senza `--out` la CLI stampa il JSON.
+La directory predefinita è `artifacts` nella directory corrente. Senza `--out` o `--json`, export salva `<artifacts>.integration-export.json` accanto alla directory artifacts e stampa un riepilogo. Usare `--json` per il JSON completo su stdout (anche insieme a `--out`).
 
 Per ogni pagina ammessa, aprire il PDF indicato da `pdf_ref` alla pagina `page.page_no`.
 Consultare `daily_rows`, `period`, `row_dates`, `protected_events`, `candidates`,
@@ -44,7 +44,7 @@ docs/card.json#p13,<revision>,period:<id>,2020-11,,,
 Il servizio rilegge gli artefatti pubblicati del lotto sotto il lock di Extract Events.
 Accetta nuove integrazioni solo su `PARTIAL` e `AMBIGUOUS`.
 `validate` esegue gli stessi controlli di `ingest`; solo quest'ultimo registra atomicamente le proposte accettate in `integration/history.json`.
-Il comportamento predefinito è parziale: le proposte valide sono persistite, quelle invalide sono rifiutate con una motivazione, i duplicati identici e i valori ridondanti sono ignorati. Una proposta dipendente da una proposta rifiutata non viene accettata. Con `--strict`, un rifiuto blocca la persistenza dell'intero CSV e restituisce codice 1; duplicati e ridondanze non bloccano. In modalità parziale il codice 0 indica che il batch è stato valutato, non che tutte le righe siano valide: leggere `counts`, `rejected` e `persisted` nel JSON.
+Il comportamento predefinito è parziale: le proposte valide sono persistite, quelle invalide sono rifiutate con una motivazione, i duplicati identici e i valori ridondanti sono ignorati. Una proposta dipendente da una proposta rifiutata non viene accettata. Con `--strict`, un rifiuto blocca la persistenza dell'intero CSV e restituisce codice 1; duplicati e ridondanze non bloccano. In modalità parziale il codice 0 indica che il batch è stato valutato, non che tutte le righe siano valide: leggere `counts`, `rejected` e `persisted` in `report.json` (o usare `--json`).
 Entrambi i comandi producono `report.json`, `accepted.csv`, `rejected.csv` e `skipped.csv` in `<nome-csv>.report` (oppure `--report-dir`). Il CSV rifiutato può essere corretto e ripresentato. In modalità strict, accepted.csv indica le proposte valide, non necessariamente persistite.
 L'export memorizza le revisioni offerte all'agente in `integration/revisions.sqlite`. Se il parser è cambiato, le proposte vengono rivalutate usando il contesto esportato e l'identità del PDF: revisioni sconosciute o identità cambiata/non verificabile sono rifiutate. I problemi strutturali (CSV illeggibile, artefatti incoerenti, lock o scrittura fallita) restano bloccanti.
 
@@ -82,7 +82,7 @@ sovrascritti. `--limit` è globale e conta solo le nuove pagine esportate in que
 esecuzione. `--out` permette di usare una review alternativa, inizializzata o esistente. La selezione automatica comprende
 solo PARTIAL e AMBIGUOUS non già completamente recuperate. I lotti
 incompleti e le pagine non esportabili sono riportati in manifest.json
-e nel riepilogo JSON della CLI.
+e nel riepilogo sintetico della CLI (JSON completo con `--json`).
 
 La review contiene AGENTS.md, manifest.json e una cartella per lotto
 (`<nome-lotto>/`) con integration.csv, pages/ e context/, direttamente nella review.
@@ -130,7 +130,7 @@ l'agente, non un nuovo vincolo di autorizzazione del servizio di ingestione.
 `create-review` e `add-page` mostrano automaticamente su stderr i lotti in corso,
 la lettura del catalogo, l'analisi delle evidenze, la persistenza delle revisioni SQLite,
 il recupero dei PDF, le singole pagine esportate, gli errori e i tempi delle fasi.
-L'output JSON finale rimane su stdout. Usare `--verbose` per il logging di debug.
+Il riepilogo finale è sintetico; usare `--json` per il risultato completo su stdout. Usare `--verbose` per il logging di debug, senza stampare gli artefatti completi.
 Il limite delle pagine riguarda l'esportazione dei PDF: prima di selezionarle viene
 comunque costruito il catalogo completo del lotto.
 

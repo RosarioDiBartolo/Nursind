@@ -3,7 +3,10 @@ import {createRoot} from 'react-dom/client';
 import * as pdfjs from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {cached,apiUrl,invalidateLot} from './inspector-cache';
-import {layers,state,referenceFor,copyText} from './inspector-shared';
+import {layers as legacyLayers,state,referenceFor,copyText} from './inspector-shared';
+import {Overlay} from './page-views.jsx';
+import {semanticLayers,semanticEnabled,semanticOverlays,pdfRotation,verifyLocalPdf} from './semantic-view.js';
+const layers={...legacyLayers,...semanticLayers};
 import './inspector-v2.css';
 pdfjs.GlobalWorkerOptions.workerSrc=worker;
 const read=()=>Object.fromEntries(new URLSearchParams(location.search));
@@ -28,36 +31,37 @@ function useLoad(endpoint,params,revision='',enabled=true){
   },[key,enabled]);
   return enabled&&result?.key===key?result:{};
 }
-function PdfCanvas({pdf,page,scale=1.5}){
-  const ref=useRef(null);const [error,setError]=useState('');
+function SemanticOverlay({data,overlays,enabled,selected,onSelect,reconstruction=false}){
+  return <Overlay overlays={overlays} layers={layers} enabled={enabled} labels={false}
+    selected={selected} isSelected={o=>selected?.id===o.id&&selected?.kind===o.kind}
+    onInspect={onSelect} notes={[]} stats={data.diagnostic||{}} w={data.width} h={data.height} reconstruction={reconstruction}/>;
+}
+function PdfCanvas({pdf,page,data,overlays,enabled,selected,onSelect,allowOverlay,scale=1.5}){
+  const ref=useRef(null);const [error,setError]=useState(''),[rendered,setRendered]=useState(null);
   useEffect(()=>{
-    let live=true,task;setError('');
+    let live=true,task;setError('');setRendered(null);
     if(!pdf)return;
     pdf.getPage(page).then(pg=>{
       if(!live)return;
-      const viewport=pg.getViewport({scale});
+      const viewport=pg.getViewport({scale,rotation:pdfRotation(pg,data)});
       const canvas=ref.current;canvas.width=viewport.width;canvas.height=viewport.height;
       task=pg.render({canvasContext:canvas.getContext('2d'),viewport});
-      return task.promise;
+      return task.promise.then(()=>{if(live)setRendered({page,width:viewport.width,height:viewport.height})});
     }).catch(e=>{if(live&&e.name!=='RenderingCancelledException')setError(e.message)});
     return()=>{live=false;task?.cancel()};
-  },[pdf,page,scale]);
-  return <>{error&&<p>{error}</p>}<canvas ref={ref}/></>;
+  },[pdf,page,scale,data?.rotation_ccw]);
+  const aligned=rendered?.page===page&&data?.width&&data?.height&&Math.abs(rendered.width/rendered.height-data.width/data.height)<.015;
+  return <>{error&&<p>{error}</p>}<div className="semantic-pdf"><canvas ref={ref}/>{allowOverlay&&aligned&&<div className="semantic-pdf-overlay"><SemanticOverlay {...{data,overlays,enabled,selected,onSelect}}/></div>}</div>{allowOverlay&&rendered&&!aligned&&<small>Overlay non disponibile: geometria incompatibile.</small>}</>;
 }
-function Reconstruction({data,enabled,onSelect}){
+function Reconstruction({data,overlays,enabled,selected,onSelect}){
   if(!data?.width||!data?.height)return <p>Coordinate non disponibili.</p>;
-  const overlays=(data.overlays||[]).filter(o=>Array.isArray(o.bbox));
-  return <svg className="paper" viewBox={'0 0 '+data.width+' '+data.height}>
-    {overlays.filter(o=>o.kind==='words').map(o=><text key={o.id} x={o.bbox[0]} y={o.bbox[3]} fontSize={Math.max(3,o.bbox[3]-o.bbox[1])*.8} fill="#222">{o.label}</text>)}
-    {overlays.filter(o=>enabled[o.kind]&&layers[o.kind]).map(o=><g key={o.kind+o.id} onClick={e=>onSelect(o,e)} onContextMenu={e=>{e.preventDefault();onSelect(o,e)}}>
-      <rect x={o.bbox[0]} y={o.bbox[1]} width={o.bbox[2]-o.bbox[0]} height={o.bbox[3]-o.bbox[1]} fill={layers[o.kind][1]} fillOpacity=".15" stroke={layers[o.kind][1]} strokeWidth=".65"/><title>{o.label}</title>
-    </g>)}
-  </svg>;
+  return <div className="semantic-reconstruction"><SemanticOverlay {...{data,overlays,enabled,selected,onSelect}} reconstruction/></div>;
 }
 function App(){
  const [route,setRoute]=useState(read),[revision,setRevision]=useState(''),[provenance,setProvenance]=useState(null);
  const [filter,setFilter]=useState('all'),[zoom,setZoom]=useState(100),[showLayers,setShowLayers]=useState(true),[sync,setSync]=useState(true);
- const [enabled,setEnabled]=useState({events:true,candidates:true,ambiguities:true,row_dates:true,page_date:true,unmatched_rows:true,unsupported_events:true});
+ const [enabled,setEnabled]=useState({...semanticEnabled,events:true,candidates:true,ambiguities:true,row_dates:true,page_date:true,unmatched_rows:true,unsupported_events:true});
+ const [semanticMode,setSemanticMode]=useState('legacy'),[originFilter,setOriginFilter]=useState('all'),[localVerified,setLocalVerified]=useState(false);
  const [selected,setSelected]=useState(null),[local,setLocal]=useState(null),[pdfResult,setPdfResult]=useState(null),[message,setMessage]=useState('');
  const left=useRef(null),right=useRef(null),scrollLock=useRef(false);
  const navigate=p=>{history.pushState(null,'',href(p));setRoute(read())};
@@ -69,6 +73,8 @@ function App(){
  const visible=pages.filter(n=>filter==='all'||state(current.pages[n])===filter);
  const pageResult=useLoad('page',{lot,doc,page},revision,!!lot&&!!doc);
  const data=pageResult.value;
+ const overlays=semanticOverlays(data,semanticMode,originFilter);
+ async function uploadPdf(file){setLocalVerified(false);setLocal(file);if(file)setLocalVerified(await verifyLocalPdf(await file.arrayBuffer(),data?.source_sha256));}
  useEffect(()=>{
   if(!lot)return;
   let live=true,timer,previous;
@@ -92,11 +98,11 @@ function App(){
  },[data,lot,doc,page,revision]);
  const pdfKey=JSON.stringify([lot,doc,revision,local?.name,local?.lastModified]);
  useEffect(()=>{
-   if(!doc||(!data?.pdf&&!local))return;
+   if(!doc||(!data?.pdf&&!data?.pdf_remote&&!local))return;
    let live=true;
    getPdf(lot,doc,revision,local).then(pdf=>{if(live)setPdfResult({key:pdfKey,pdf})},error=>{if(live)setPdfResult({key:pdfKey,error:error.message})});
    return()=>{live=false};
- },[pdfKey,!!data?.pdf]);
+ },[pdfKey,!!data?.pdf,!!data?.pdf_remote]);
  const pdf=pdfResult?.key===pdfKey?pdfResult.pdf:null;
  const index=visible.indexOf(page);
  const move=n=>{if(visible[index+n])navigate({...route,page:visible[index+n]})};
@@ -118,11 +124,11 @@ function App(){
  <div className="toolbar"><button onClick={()=>move(-1)} disabled={index<=0}>‹</button><select value={page} onChange={e=>navigate({...route,page:+e.target.value})}>{pages.map(n=><option key={n} value={n}>{n} · {state(current.pages[n])}</option>)}</select><button disabled={index<0||index>=visible.length-1} onClick={()=>move(1)}>›</button>
  <select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Tutti gli stati</option>{[...new Set(pages.map(n=>state(current.pages[n])))].map(s=><option key={s}>{s}</option>)}</select><button onClick={()=>{invalidateLot(lot);setRevision(r=>r+'!')}}>Aggiorna</button></div>
  <div className="thumbs">{visible.map(n=><button key={n} aria-current={page===n?'page':undefined} onClick={()=>navigate({...route,page:n})}><span className="thumb">{n}</span><small>{state(current.pages[n])}</small></button>)}</div>
- <div className="toolbar"><button onClick={()=>setShowLayers(v=>!v)}>Livelli</button><b>{data?state(data.diagnostic||{}):'Caricamento…'}</b><label>Zoom {zoom}% <input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label><label><input type="checkbox" checked={sync} onChange={e=>setSync(e.target.checked)}/> Scroll sincronizzato</label><button disabled={!data} onClick={()=>copy()}>Copia riferimento</button></div>
+ <div className="toolbar"><button onClick={()=>setShowLayers(v=>!v)}>Livelli</button><select aria-label="Modello semantico" value={semanticMode} onChange={e=>{setSemanticMode(e.target.value);setSelected(null)}}><option value="legacy">Legacy</option><option value="parsed" disabled={!data?.semantic?.parsed}>Parser</option><option value="effective" disabled={!data?.semantic?.effective}>Effettivo</option></select>{semanticMode!=='legacy'&&<select value={originFilter} aria-label="Provenienza" onChange={e=>setOriginFilter(e.target.value)}><option value="all">Tutte</option><option value="parser">Parser</option><option value="ai_integration">AI</option><option value="manual_integration">Manuale</option></select>}<b>{data?state(data.diagnostic||{}):'Caricamento…'}</b><label>Zoom {zoom}% <input type="range" min="50" max="200" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label><label><input type="checkbox" checked={sync} onChange={e=>setSync(e.target.checked)}/> Scroll sincronizzato</label><button disabled={!data} onClick={()=>copy()}>Copia riferimento</button></div>
  <div className="workspace">
- {showLayers&&<aside><h3>Livelli</h3>{Object.entries(layers).map(([k,[name,color]])=><label key={k}><input type="checkbox" checked={!!enabled[k]} onChange={e=>setEnabled(v=>({...v,[k]:e.target.checked}))}/><i style={{background:color}}/>{name}</label>)}<hr/><p>Parser corrente: {provenance?.current?.parser_version||'—'}</p><p>Estratto: {data?.diagnostic?.parser_version||'—'}</p><p>Eventi: {data?.events?.length??'—'}</p></aside>}
- <section className="pane"><h3>Ricostruzione</h3><div className="scroll" ref={left} onScroll={()=>syncScroll(left.current,right.current)}><div className="sheet" style={{width:zoom+'%'}}><Reconstruction data={data} enabled={enabled} onSelect={o=>setSelected(o)}/></div></div></section>
- <section className="pane"><h3>PDF originale</h3><div className="scroll" ref={right} onScroll={()=>syncScroll(right.current,left.current)}><div className="sheet" style={{width:zoom+'%'}}>{pdf?<PdfCanvas key={pdfKey+page} pdf={pdf} page={page}/>:<div className="missing">{pdfResult?.key===pdfKey&&pdfResult.error||(!data?'Caricamento…':data.pdf?'Caricamento PDF…':'PDF non disponibile')}<input type="file" accept="application/pdf" onChange={e=>setLocal(e.target.files[0]||null)}/>{data?.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte Drive</a>}</div>}</div></div></section>
+ {showLayers&&<aside><h3>Livelli</h3>{Object.entries(layers).map(([k,[name,color]])=><label key={k}><input type="checkbox" checked={!!enabled[k]} onChange={e=>setEnabled(v=>({...v,[k]:e.target.checked}))}/><i style={{background:color}}/>{name}</label>)}<hr/><p>Parser corrente: {provenance?.current?.parser_version||'—'}</p><p>Estratto: {data?.diagnostic?.parser_version||'—'}</p><p>Eventi: {data?.events?.length??'—'}</p>{semanticMode!=='legacy'&&<><p>{data?.semantic?.status} · {data?.semantic?.[semanticMode]?.quality?.effective_complete?'Completa':'Copertura non completa'}</p>{overlays.filter(o=>o.kind.startsWith('semantic_')&&enabled[o.kind]).map(o=><button key={o.id} onClick={()=>setSelected(o)}>{o.label} · {o.origin}{!o.bbox&&!o.point?' · senza posizione':''}</button>)}</>}</aside>}
+ <section className="pane"><h3>Ricostruzione</h3><div className="scroll" ref={left} onScroll={()=>syncScroll(left.current,right.current)}><div className="sheet" style={{width:zoom+'%'}}><Reconstruction data={data} overlays={overlays} enabled={enabled} selected={selected} onSelect={setSelected}/></div></div></section>
+ <section className="pane"><h3>PDF originale</h3><div className="scroll" ref={right} onScroll={()=>syncScroll(right.current,left.current)}><div className="sheet" style={{width:zoom+'%'}}>{pdf?<PdfCanvas key={pdfKey+page} pdf={pdf} page={page} data={data} overlays={overlays} enabled={enabled} selected={selected} onSelect={setSelected} allowOverlay={!!data?.source_sha256&&(!local||localVerified)&&(semanticMode==='legacy'||!!data?.semantic?.[semanticMode]?.layout_matches)}/>:<div className="missing">{pdfResult?.key===pdfKey&&pdfResult.error||(!data?'Caricamento…':(data.pdf||data.pdf_remote)?'Caricamento PDF…':'PDF non disponibile')}<input type="file" accept="application/pdf" onChange={e=>uploadPdf(e.target.files[0]||null)}/>{data?.source_link&&<a href={data.source_link} target="_blank" rel="noreferrer">Apri fonte Drive</a>}</div>}</div></div></section>
  </div>
  <footer><details><summary>Revisione manuale (locale, separata dal parser)</summary><select value={annotation.status||''} onChange={e=>annotate({status:e.target.value})}><option value="">Non revisionata</option>{['COMPLETE','PARTIAL','UNRECOGNIZED','EMPTY_VALID'].map(s=><option key={s}>{s}</option>)}</select><textarea value={annotation.note||''} placeholder="Nota pagina" onChange={e=>annotate({note:e.target.value})}/></details>{message&&<span role="status">{message}</span>}</footer>
  {selected&&<dialog open className="event-dialog"><button onClick={()=>setSelected(null)}>Chiudi</button><h3>{selected.label}</h3><button onClick={()=>copy(selected)}>Copia riferimento</button><pre>{JSON.stringify(selected.detail,null,2)}</pre></dialog>}

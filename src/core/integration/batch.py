@@ -1,8 +1,9 @@
 """Evaluate the proposal graph by period, daily date and punch, before writing."""
+from core.pipeline.completion import track_progress
 from collections import Counter, defaultdict
 from datetime import date
 
-from core.integration.catalog import ALLOWED
+from core.integration.catalog import allowed_page
 from core.integration.validation import incompatible, prepare, target_for
 from core.pipeline.fingerprints import fingerprint
 
@@ -37,9 +38,9 @@ def setup(number, raw, pages, revisions):
     record.update(document=page["source_doc_json"], page=page["page_no"])
     changed = raw["revision"] != view.get("revision")
     old = revisions.get(raw["revision"]) if changed else view
-    if page["quality_state"] not in ALLOWED and not (changed and old and old["page"]["page_ref"] == ref and old["page"]["quality_state"] in ALLOWED):
+    if not allowed_page(page) and not (changed and old and old["page"]["page_ref"] == ref and allowed_page(old["page"])):
         outcome(record, "PAGE_NOT_ALLOWED", "Stato pagina escluso")
-    elif (not old or old["page"]["page_ref"] != ref or old["page"]["quality_state"] not in ALLOWED or page.get("source_mismatch") or
+    elif (not old or old["page"]["page_ref"] != ref or not allowed_page(old["page"]) or page.get("source_mismatch") or
           changed and (not page.get("source_digest") or old["page"]["source_digest"] != page["source_digest"])):
         outcome(record, "STALE", "Revisione obsoleta: identità del PDF cambiata/non verificabile o revisione sconosciuta")
     else:
@@ -68,7 +69,7 @@ def resolved_parent(view, key):
 
 
 def evaluate(rows, pages, history, revisions, classify, event_key, times):
-    records = [setup(n, raw, pages, revisions) for n, raw in rows]
+    records = [setup(n, raw, pages, revisions) for n, raw in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte")]
     groups, prior, occupied = defaultdict(list), defaultdict(list), {}
     ids = {}
     for item in history:
@@ -152,7 +153,7 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times):
                 duplicate = next((h for h in prior[ref] if ident(h) == ident(item)), None)
                 if status == "redundant":
                     outcome(r, "REDUNDANT", "Valore già risolto dal parser")
-                elif view["page"]["quality_state"] not in ALLOWED:
+                elif not allowed_page(view["page"]):
                     outcome(r, "CONFLICT" if r["changed"] else "PAGE_NOT_ALLOWED", "Pagina chiusa dal parser")
                 elif duplicate and status == "active":
                     outcome(r, "DUPLICATE", "Integrazione già registrata")

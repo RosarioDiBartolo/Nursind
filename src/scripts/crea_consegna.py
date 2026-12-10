@@ -23,6 +23,7 @@ def main(argv=None):
     modes.add_argument('--verifica', action='store_true', help='Mostra gruppi, criteri e artefatti mancanti senza scrivere file')
     modes.add_argument("--solo-lacune", action="store_true",
                         help="Aggiorna solo lacune CSV/PDF dalla copertura esistente")
+    parser.add_argument("--semantic-v2", action="store_true", help="Usa esclusivamente gli eventi effettivi filtrati v2")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
@@ -37,13 +38,13 @@ def main(argv=None):
             groups = discover(base)
             for group in groups:
                 print(f"{group.name}: {len(group.roots)} lotti, criterio {group.rule}")
-            issues = prerequisites(groups)
+            issues = prerequisites(groups, semantic=args.semantic_v2)
             if issues:
                 parser.exit(1, "\n".join(issues) + "\n")
         elif args.solo_lacune:
             regenerate(target)
         else:
-            build(base, target, args.workers)
+            build(base, target, args.workers, semantic=args.semantic_v2)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 

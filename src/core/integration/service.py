@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
 from core.integration.batch import SUCCESS, evaluate
-from core.integration.catalog import ALLOWED, CLOSED, catalogue, conflict_anchor
+from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
+from core.pipeline.completion import track_progress
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ def event_key(page, item):
 
 def protected_times(pages):
     index = defaultdict(set)
-    for ref, view in pages.items():
+    for ref, view in track_progress(pages.items(), total=len(pages), stage="Integrazioni | indice eventi protetti"):
         for event in view["protected_events"]:
             index[owner(view["page"]), event["event_ts"][:16]].add(ref)
     return index
@@ -60,9 +61,9 @@ def classify(item, pages, times):
 def reconcile(pages, history, times):
     entries = [{**item, "status": classify(item, pages, times),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
-               for item in history]
+               for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")]
     by_page, by_time = defaultdict(list), defaultdict(list)
-    for item in entries:
+    for item in track_progress(entries, total=len(entries), stage="Integrazioni | rilevazione conflitti"):
         if item["status"] != "active":
             continue
         ref = item["page_ref"]
@@ -79,8 +80,10 @@ def reconcile(pages, history, times):
     return entries
 
 
-def submit(root, path, *, ingest, strict=False):
+def submit(root, path, *, ingest, strict=False, origin="ai_integration"):
     """Evaluate every row under the publication lock and commit one accepted batch."""
+    if origin not in {"ai_integration", "manual_integration"}:
+        raise ValueError("Invalid integration origin")
     with current(root) as (pages, history):
         rows = list(proposals(path))
         times = protected_times(pages)
@@ -93,7 +96,7 @@ def submit(root, path, *, ingest, strict=False):
         if ingest and pending and not blocked:
             timestamp = utc_now()
             write_json(str(root / HISTORY), history + [
-                dict(item, accepted_at=timestamp, source_origin="ai_integration")
+                dict(item, accepted_at=timestamp, source_origin=origin)
                 for item in pending
             ])
             persisted = len(pending)
@@ -138,7 +141,7 @@ def snapshot(root):
             closed = page["quality_state"] in CLOSED
             parser += closed
             effective += closed
-            if page["quality_state"] not in ALLOWED:
+            if not allowed_page(page):
                 continue
             remaining = view["targets"].keys() - active[ref]
             recovered = closed_by_integrations(view, active[ref])

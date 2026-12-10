@@ -32,6 +32,18 @@ class PipelinePaths:
     summary_report: Path
 
     @property
+    def parsed_dir(self) -> Path:
+        return self.pipeline_root / "parsed"
+
+    @property
+    def effective_dir(self) -> Path:
+        return self.pipeline_root / "effective"
+
+    @property
+    def filtered_dir(self) -> Path:
+        return self.pipeline_root / "filtered"
+
+    @property
     def root_output(self) -> Path:
         return self.pipeline_root
 

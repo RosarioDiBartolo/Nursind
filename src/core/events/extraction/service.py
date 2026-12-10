@@ -36,6 +36,7 @@ from .page_checkpoint import _version
 from .selective_pages import PreviousPublication, input_identities
 from .versioning import new_run, current_parser, utc_now, parser_config, document_fingerprint
 from core.pipeline.fingerprints import fingerprint
+from core.pipeline.completion import track_progress
 from core.drive.io_json import write_json
 from core.pipeline.task_store import run_lease
 
@@ -159,7 +160,7 @@ def _process_many_text_rows(
             # opens a new retry namespace even when the parser has not changed.
             checkpoint_root = checkpoint_root / "selective" / (
                 previous.manifest["run_id"] if previous is not None else "initial")
-        for index, row in enumerate(documents, start=1):
+        for index, row in enumerate(track_progress(documents, total=len(documents), stage="Parse Documents | parsing documenti"), start=1):
             result, event_rows, page_rows, missing_pages, low_cov_pages = _process_one_document(
                 row,
                 input_dir=input_dir,

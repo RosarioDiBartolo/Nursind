@@ -159,3 +159,9 @@ Setup, configuration, and retry instructions are in
 Document extraction uses a persistent local task graph with disk snapshots and
 adaptive page ranges for long PDFs. See [task execution](docs/task_execution.md)
 for worker settings, checkpoint recovery and compatibility limits.
+
+## Semantic Pipeline v2 (parallel rollout)
+
+See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
+migration, Parse Documents, Generate Review, Merge Integrations, effective
+filtering, Inspector and delivery commands. The v1 runner remains available.

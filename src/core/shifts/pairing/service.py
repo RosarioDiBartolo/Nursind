@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from core.pipeline.completion import track_progress
 import os
 from typing import Any, Iterable
 
@@ -195,13 +196,12 @@ def process_many_employee_events(
     items: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
 
-    for employee_index, employee in enumerate(normalized_employees, start=1):
+    for employee_index, employee in enumerate(track_progress(normalized_employees, total=len(normalized_employees), stage="Pair Events | dipendenti"), start=1):
         employee_name = str(employee.get("employee") or "unknown")
-        logger.info(
-            "Employee %s/%s: %s (files=%s)",
+        logger.debug(
+            "Employee %s/%s (files=%s)",
             employee_index,
             len(normalized_employees),
-            employee_name,
             len(list(employee.get("files") or [])),
         )
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from core.pipeline.completion import track_progress
 import os
 from pathlib import Path
 from typing import Any, Iterable
@@ -225,9 +226,9 @@ def process_many_pairs_files(
     items: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
 
-    for pair_index, pair_path in enumerate(normalized_pairs, start=1):
+    for pair_index, pair_path in enumerate(track_progress(normalized_pairs, total=len(normalized_pairs), stage="Enrich Shifts | file"), start=1):
         employee_name = _employee_from_path(pair_path)
-        logger.info("Employee %s/%s: %s", pair_index, len(normalized_pairs), employee_name)
+        logger.debug("Employee %s/%s", pair_index, len(normalized_pairs))
 
         item = process_one_pairs_file(
             pair_path,

@@ -5,11 +5,12 @@ import math
 import re
 from datetime import date, timedelta
 
-from core.integration.catalog import ALLOWED, line_key, occupies
+from core.integration.catalog import allowed_page, line_key, occupies
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 
 FIELDS = ["page_ref", "revision", "target", "date", "time", "direction", "bbox"]
+SPATIAL_FIELDS = ["word_indices", "point"]
 
 
 def event_minute(item):
@@ -54,7 +55,7 @@ def proposals(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         headers = reader.fieldnames or []
-        allowed = set(FIELDS) | {"depends_on", "proposal_id", "csv_line", "document", "page", "code", "reason"}
+        allowed = set(FIELDS + SPATIAL_FIELDS) | {"depends_on", "proposal_id", "csv_line", "document", "page", "code", "reason"}
         if not set(FIELDS[:-1]).issubset(headers) or set(headers) - allowed or len(headers) != len(set(headers)):
             raise ValueError("Intestazione CSV non valida")
         while True:
@@ -63,6 +64,7 @@ def proposals(path):
             if row is None:
                 break
             values = {k: (row.get(k) or "").strip() for k in [*FIELDS, "depends_on"]}
+            values.update({k: row[k].strip() for k in SPATIAL_FIELDS if row.get(k) and row[k].strip()})
             if None in row or None in row.values():
                 values["_error"] = "Numero di campi errato"
             yield start, values
@@ -89,7 +91,37 @@ def prepare(row, page, target):
         and box[0] < box[2] and box[1] < box[3]
     ):
         raise ValueError("Bounding box non valida")
-    return dict(**{**row, "bbox": box}, kind=kind, line=target.get("line"),
+    spatial = {}
+    if box and page.get("spatial_context") and row["revision"] == page.get("revision"):
+        from dataclasses import asdict
+        from core.semantic.anchors import geometry, normalize_box
+        from core.semantic.models import SpatialAnchor
+        geom = geometry(page["spatial_context"])
+        normalized = normalize_box(box,geom)
+        if not normalized:
+            raise ValueError("Bounding box fuori dalla pagina")
+        spatial = asdict(SpatialAnchor(geom["layout_revision"],boxes=(normalized,),method="direct_bbox"))
+    if any(row.get(k) for k in SPATIAL_FIELDS):
+        from dataclasses import asdict
+        from core.semantic.anchors import Anchors
+        from core.semantic.models import SpatialAnchor
+        layout = page.get("spatial_context")
+        if not layout or row["revision"] != page.get("revision"):
+            raise ValueError("Ancoraggio senza revisione layout corrente")
+        anchors = Anchors(layout)
+        if row.get("word_indices") and row.get("point"):
+            raise ValueError("Specificare token oppure punto, non entrambi")
+        if row.get("word_indices"):
+            indices = json.loads(row["word_indices"])
+            if not isinstance(indices, list) or not indices or any(type(i) is not int or i not in anchors.words for i in indices):
+                raise ValueError("Indici parole non validi")
+            spatial = asdict(anchors.locate({"word_indices":indices}))
+        else:
+            point = json.loads(row["point"])
+            if not isinstance(point,list) or len(point)!=2 or not all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=1 for v in point):
+                raise ValueError("Punto normalizzato non valido")
+            spatial = asdict(SpatialAnchor(anchors.geom["layout_revision"],point=tuple(point),method="point"))
+    return dict(**{**row, "bbox": box}, **({"spatial_anchor":spatial} if spatial else {}), kind=kind, line=target.get("line"),
                 source_digest=page["page"].get("source_digest"), accepted_parser_run=page["page"]["parser_run"],
                 evidence=target.get("evidence", {}), source_file_id=page["page"]["source_file_id"])
 
@@ -134,7 +166,7 @@ def parser_status(item, page):
         if row.get("day") and not row.get("weekday_mismatch") and value.day != int(row["day"]):
             return "conflicting"
     target = target_for(page, item["target"])
-    if not target or page["page"]["quality_state"] not in ALLOWED:
+    if not target or not allowed_page(page["page"]):
         return "conflicting"
     if kind == "event":
         evidence = target["evidence"]
