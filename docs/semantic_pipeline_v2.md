@@ -193,3 +193,30 @@ corrective review contract (not yet supported by the additive CSV). Existing
 additive integrations remain unchanged. The operator must refresh any stale
 effective/filtered generation; no OCR or parser replay is required for a page
 classification change. The Inspector can edit only published canonical pages.
+
+## Documentary observations (initial contract)
+
+The same integration validate/ingest service accepts a JSON file with schema
+`nursind.observations.v1` and an `observations` array. Use the exact canonical
+page_ref and revision. Each observation contains time, direction, optional date,
+optional daily_row_id, and a spatial_anchor with coordinate_space and exactly
+one of bbox, point or word_indices. Coordinates are normalized to [0,1] with
+top-left origin. `upright_layout_normalized_top_left` uses the sealed layout
+revision; `pdf_rendered_normalized_top_left` refers to the displayed original
+PDF page (including its PDF rotation), requires the frozen PDF digest and does
+not depend on OCR. PDF-coordinate observations are retained but are not yet
+mapped to layout overlays.
+
+Example:
+```json
+{"schema":"nursind.observations.v1","observations":[{"page_ref":"docs/card.json#p1","revision":"<exact revision>","time":"14:35","direction":"U","date":null,"daily_row_id":null,"spatial_anchor":{"coordinate_space":"pdf_rendered_normalized_top_left","bbox":[0.42,0.61,0.48,0.63]},"model":"model-label","evidence":"Printed exit"}]}
+```
+
+Source is assigned by ingest (--origin ai_integration or manual_integration);
+observations have their own content-derived identity and never modify original
+or effective events by themselves. Merge publishes pending observations and
+conservative spatial candidate matches, not CREATE/UPDATE/DELETE decisions.
+A missing reading never implies deletion. JSON reports preserve complete
+proposals. Unassigned events may have the page as parent; event extraction and
+pairing readiness are independent. Events without a timestamp remain in the
+canonical document and do not enter the ordinary pairing CSV.

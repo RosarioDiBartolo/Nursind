@@ -20,6 +20,11 @@ def write_report(folder: Path, report):
         row.update({key: result[key] for key in
                     ("proposal_id", "csv_line", "document", "page", "code", "reason")})
         partitions[category].append(row)
+    if any("spatial_anchor" in row for rows in partitions.values() for row in rows):
+        for category, rows in partitions.items():
+            write_json(str(folder / (category + ".json")), {"schema": "nursind.observations.v1",
+                "observations": [{k:v for k,v in row.items() if k not in
+                    {"proposal_id","csv_line","document","page","code","reason"}} for row in rows]})
     for category, rows in partitions.items():
         with atomic_output(folder / (category + ".csv"), encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=REPORT_FIELDS, extrasaction="ignore")

@@ -87,7 +87,11 @@ def validate_document(doc):
                 raise ValueError(f'Invalid entity provenance or page: {e["id"]}')
             parent = e['parent_id']
             expected = {'event':'daily_row','date':'daily_row','column':'table'}.get(e['type'])
-            if expected and (parent not in entities or entities[parent]['type'] != expected):
+            # A punch can be recognized before its daily row is resolved.
+            unassigned_event = e['type'] == 'event' and parent == ref
+            if unassigned_event and e['value'].get('daily_row_id') is not None:
+                raise ValueError(f'Unassigned event has daily row: {e["id"]}')
+            if expected and not unassigned_event and (parent not in entities or entities[parent]['type'] != expected):
                 raise ValueError(f'Invalid parent type: {e["id"]}')
             visited = {e['id']}
             while parent != ref:
@@ -96,3 +100,19 @@ def validate_document(doc):
                 visited.add(parent)
                 parent = entities[parent]['parent_id']
     return doc
+
+
+def event_extraction_status(entity):
+    value = entity['value']
+    return value.get('extraction_status') or (
+        'RESOLVED' if value.get('event_time_hhmm') and value.get('event_kind') in {'E', 'U'} else 'UNRESOLVED')
+
+
+def event_pairing_status(entity):
+    """Independent eligibility for downstream pairing; no guessed date or row."""
+    value = entity['value']
+    if event_extraction_status(entity) != 'RESOLVED':
+        return 'UNRESOLVED_EXTRACTION'
+    if not value.get('event_ts'):
+        return 'UNRESOLVED_DATE'
+    return value.get('pairing_status') or 'READY'

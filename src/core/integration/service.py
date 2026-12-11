@@ -10,6 +10,7 @@ from core.integration.batch import SUCCESS, evaluate, resolved_parent
 from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
+from core.integration.observations import is_observation, evaluate_observations, reconcile_observations
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
 from core.pipeline.completion import track_progress
@@ -87,7 +88,7 @@ def reconcile(pages, history, times):
     entries = [{**item, "status": classify(item, pages, times),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
                for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")
-               if not is_page_revision(item)]
+               if not is_page_revision(item) and not is_observation(item)]
     by_page, by_time = defaultdict(list), defaultdict(list)
     for item in track_progress(entries, total=len(entries), stage="Integrazioni | rilevazione conflitti"):
         if item["status"] != "active":
@@ -142,24 +143,31 @@ def submission_session(root):
                          authorized=None, anchored_contract=False, batch_id=None):
             if origin not in {"ai_integration", "manual_integration"}:
                 raise ValueError("Invalid integration origin")
-            rows = list(proposals(path))
-            revisions = previous(root, {row["revision"] for _, row in rows})
-            report, pending = evaluate(rows, pages, reconcile(pages, history, times),
-                                       revisions, classify, event_key, times, authorized=authorized,
-                                       anchored_contract=anchored_contract)
+            if path.suffix.lower() == '.json':
+                if not (root / 'parsed/run_manifest.json').is_file():
+                    raise ValueError('Observations require canonical Parsed Documents')
+                report, pending = evaluate_observations(load_json(str(path)), pages, history, origin, authorized)
+                total = len(report['results'])
+            else:
+                rows = list(proposals(path))
+                revisions = previous(root, {row["revision"] for _, row in rows})
+                report, pending = evaluate(rows, pages, reconcile(pages, history, times),
+                                           revisions, classify, event_key, times, authorized=authorized,
+                                           anchored_contract=anchored_contract)
+                total = len(rows)
             rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
             blocked = bool(strict and rejected)
             persisted = 0
             if ingest and pending and not blocked:
                 timestamp = utc_now()
-                accepted = [dict(item, accepted_at=timestamp, source_origin=origin,
+                accepted = [dict(item, accepted_at=timestamp, source_origin=item.get('source_origin', origin),
                                  **({"batch_id": batch_id} if batch_id else {})) for item in pending]
                 write_json(str(root / HISTORY), history + accepted)
                 # Subsequent batches see only successfully persisted history.
                 history.extend(accepted)
                 persisted = len(accepted)
             return dict(report, action="ingest" if ingest else "validate", strict=strict,
-                        total=len(rows), accepted=len(pending), rejected=rejected,
+                        total=total, accepted=len(pending), rejected=rejected,
                         blocked=blocked, persisted=persisted)
 
         yield submit_batch
@@ -229,7 +237,8 @@ def snapshot(root, *, review_pages=None):
         coverage = dict(total_pages=total, parser_complete=parser, effective_complete=effective,
                         parser_ratio=parser / total if total else None,
                         effective_ratio=effective / total if total else None)
-        result = dict(coverage=coverage, pages=review, history=entries, page_revisions=page_revisions)
+        result = dict(coverage=coverage, pages=review, history=entries, page_revisions=page_revisions,
+                      observations=reconcile_observations(pages, history))
         if (root / "parsed/run_manifest.json").is_file():
             from core.semantic.publication import manifest
             result["parsed_generation"] = manifest(root, "parsed")["generation"]

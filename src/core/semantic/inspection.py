@@ -1,7 +1,7 @@
 """Read canonical Inspector projections; never reconcile inside the viewer."""
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision
-from core.semantic.models import CLOSED
+from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
 from core.semantic.publication import manifest, read_page
 from core.semantic.source import current_parsed, StaleParsed, pending_path
 
@@ -45,6 +45,8 @@ def page_projection(root, document_id, ref, layout, generations):
                 value.get('date') if kind=='date' else
                 f"{value.get('year')}-{value.get('month'):02d}" if kind=='period' else
                 value.get('text') or value.get('line') or kind)
+            if kind == 'event' and event_pairing_status(item) != 'READY':
+                label += ' · data/abbinamento non risolto'
             ident = item['gap_id'] if gap else item['id']
             anchor = item['anchor']
             boxes = []; point = None
@@ -58,6 +60,8 @@ def page_projection(root, document_id, ref, layout, generations):
                          'anchor_status':spatial_status(anchor), 'gap_status':item.get('status') if gap else None,
                          'resolved_by':item.get('resolved_by',[]),
                          'origin':origin,'detail':item,'boxes':boxes,'point':point,
+                         'extraction_status':event_extraction_status(item) if kind=='event' else None,
+                         'pairing_status':event_pairing_status(item) if kind=='event' else None,
                          'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
                                   max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None})
         quality = dict(page['quality'])
@@ -68,5 +72,6 @@ def page_projection(root, document_id, ref, layout, generations):
         quality.setdefault('effective_state', computed)
         quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
         result[stage] = {'generation':info['generation'],'quality':quality,
-                         'items':items,'layout_matches':valid}
+                         'items':items,'layout_matches':valid,
+                         'observations':page.get('observations', [])}
     return result

@@ -10,6 +10,7 @@ from core.pipeline.progress import progress_operation, current_operation
 from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
 from core.integration.validation import event_minute
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
+from core.integration.observations import is_observation, reconcile_observations, candidate_matches
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
@@ -21,7 +22,7 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 2
+MERGE_ALGORITHM = 3
 
 
 def history_revision(root):
@@ -73,7 +74,8 @@ def _merge_page(page, view, items):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
     revisions = [i for i in items if is_page_revision(i)]
-    items = [i for i in items if not is_page_revision(i)]
+    observations = [i for i in items if is_observation(i)]
+    items = [i for i in items if not is_page_revision(i) and not is_observation(i)]
     active = [i for i in items if i['status']=='active']
     recovered = False
     if items:
@@ -99,6 +101,9 @@ def _merge_page(page, view, items):
     page['quality']['integration_anchors'] = dict(Counter(
         spatial_status(e['anchor']) for e in page['entities'] if e['provenance']['origin'] != 'parser'))
     page['quality']['active_integrations'] = len(active)
+    if observations:
+        page['observations'] = [{**i, 'reconciliation': candidate_matches(i, page['entities'])}
+                                for i in observations]
     page['page_record']['events_extracted'] = sum(e['type']=='event' for e in page['entities'])
     return page
 
@@ -121,7 +126,8 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
                     previous_report=None, checksums=None):
     """Reconcile globally; reuse documents and pages with identical semantic inputs."""
     views = canonical_views(documents)
-    entries = reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
+    entries = (reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
+               + reconcile_observations(views, history))
     by_page = _by_page(entries)
     old_by_page = _by_page(previous_report['history']) if previous_report else {}
     previous_inputs = previous.get('merge_inputs', {}) if previous else {}

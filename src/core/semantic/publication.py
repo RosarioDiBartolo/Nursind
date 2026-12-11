@@ -9,7 +9,7 @@ from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
 from core.events.extraction.writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from core.pipeline.fingerprints import fingerprint, file_digest
-from core.semantic.models import validate_document
+from core.semantic.models import validate_document, event_pairing_status
 from core.semantic.generation_storage import PROTOCOL, RECEIPT, generation_identity, publish_generation, receipt_files
 
 
@@ -127,7 +127,8 @@ def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
             else:
                 write_json(str(path),doc)
             for page in doc['pages']:
-                events.extend(e['value'] for e in page['entities'] if e['type']=='event')
+                events.extend(e['value'] for e in page['entities']
+                              if e['type']=='event' and event_pairing_status(e)=='READY')
                 pages.append(page['page_record'])
                 gaps.extend(page['gaps'])
         # Order is part of the legacy compatibility contract (see parser ordinal).

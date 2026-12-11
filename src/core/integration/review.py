@@ -225,6 +225,9 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
     history = defaultdict(list)
     for item in exported["history"]:
         history[item["page_ref"]].append(item)
+    observations = defaultdict(list)
+    for item in exported.get("observations", []):
+        observations[item["page_ref"]].append(item)
     requested = set(refs)
     candidates = []
     for view in exported["pages"]:
@@ -293,7 +296,8 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
                         context = {**view, "semantic_entities": semantic["entities"],
                             "gap_report": semantic["gaps"], "layout_geometry": semantic["geometry"],
                             "native_references": review_references(view), "integration_contract": CONTRACT,
-                            "history": history[ref], "review_page_id": page_id, "pdf_geometry": geometry}
+                            "history": history[ref], "observations": observations[ref],
+                            "review_page_id": page_id, "pdf_geometry": geometry}
                         entry = dict(review_page_id=page_id, lot=lot, page_ref=ref,
                             original_page=int(page["page_no"]), exported_page=1,
                             source_digest=page["source_digest"], revision=view["revision"],

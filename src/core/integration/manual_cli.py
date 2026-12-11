@@ -17,7 +17,7 @@ def add_manual_commands(ops):
         if name == "export":
             cmd.add_argument("--out", type=Path, help="File JSON di destinazione")
         else:
-            cmd.add_argument("csv", type=Path)
+            cmd.add_argument("csv", type=Path, help="CSV integrazioni o JSON nursind.observations.v1")
             cmd.add_argument("--origin", choices=("ai_integration", "manual_integration"), default="ai_integration")
             cmd.add_argument("--strict", action="store_true", help="Rifiuta tutto il CSV se una proposta non è valida")
             cmd.add_argument("--report-dir", type=Path)
