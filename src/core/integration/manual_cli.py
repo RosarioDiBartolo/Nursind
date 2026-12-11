@@ -49,11 +49,12 @@ def _execute(args, progress, root):
         if folder.resolve().is_relative_to(root.resolve()):
             raise ValueError("Scegliere una destinazione report esterna agli artefatti")
         if args.csv.resolve() in {(folder / name).resolve() for name in
-                                 ("accepted.csv", "rejected.csv", "skipped.csv", "report.json")}:
+                                 ("accepted.csv", "rejected.csv", "skipped.csv", "report.json",
+                                  "accepted.json", "rejected.json", "skipped.json")}:
             raise ValueError("Il report non può sovrascrivere il CSV di input")
         folder.mkdir(parents=True, exist_ok=True)
         result = submit(root, args.csv, ingest=args.action == "ingest", strict=args.strict, origin=args.origin)
-        write_report(folder, result)
+        write_report(folder, result, observation_batch=args.csv.suffix.lower() == '.json')
         print_result({**result, "report_dir": str(folder)},
                      f"{args.action} | totale={result['total']} | accettate={result['accepted']}"
                      f" | rifiutate={result['rejected']} | persistite={result['persisted']}"
