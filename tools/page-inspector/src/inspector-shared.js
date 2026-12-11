@@ -15,7 +15,7 @@ async function get(endpoint, params) {
   }
   return response.json();
 }
-export const state = row => row.quality_state || row.decision || 'NOT_PROCESSED';
+export const state = row => row.effective_state || row.quality_state || row.decision || 'NOT_PROCESSED';
 export const review = row => row.review_required == null
   ? row.decision !== 'parsed' : String(row.review_required).toLowerCase() === 'true';
 // Overlay IDs are only local to a page. Scope selections to their source.

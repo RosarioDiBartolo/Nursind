@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import * as pdfjs from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './style.css';
+import { PageRevision, pageState, pageLabel, originLabel } from './page-revision.jsx';
 import { groupLots, lotLocation, versionLabel, shortVersion, describeProvenance } from './catalog-view.js';
 import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
@@ -28,8 +29,8 @@ async function get(endpoint, params) {
   }
   return response.json();
 }
-const state = row => row.quality_state || row.decision || 'NOT_PROCESSED';
-const review = row => row.review_required == null
+const state = pageState;
+const review = row => row.effective_state ? !['COMPLETE','EMPTY_VALID','NON_ATTENDANCE'].includes(row.effective_state) : row.review_required == null
   ? row.decision !== 'parsed' : String(row.review_required).toLowerCase() === 'true';
 // Overlay IDs are only local to a page. Scope selections to their source.
 const selectionKey = (lot, doc, page, overlay) => JSON.stringify([lot, doc, page, overlay.kind, overlay.id]);
@@ -120,7 +121,7 @@ function App() {
   const canvas = useRef(null);
   const visiblePages = d => Object.keys(d.pages || {}).map(Number).filter(n => {
     const row = d.pages[n];
-    return filter === 'all' || (filter === 'review' ? review(row) : filter.startsWith('reason:') ? reasonsOf(row).includes(filter.slice(7)) : state(row) === filter);
+    return filter === 'all' || (filter === 'manual' ? row.state_origin === 'manual_override' : filter === 'review' ? review(row) : filter.startsWith('reason:') ? reasonsOf(row).includes(filter.slice(7)) : state(row) === filter);
   }).sort((a, b) => a - b);
   const shown = docs.filter(d => (d.name + ' ' + (d.employee || '')).toLowerCase().includes(search.toLowerCase())
     && visiblePages(d).length > 0);
@@ -293,13 +294,13 @@ function App() {
       </div>}
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e => { setSearch(e.target.value); setLocal(null) }} />
       <select value={filter} onChange={e => { setFilter(e.target.value); setLocal(null) }}>
-        <option value="all">Tutti</option><option value="review">Da revisionare</option>
+        <option value="all">Tutti</option><option value="review">Da revisionare</option><option value="manual">Stato manuale</option>
         {['COMPLETE', 'PARTIAL', 'UNRECOGNIZED', 'NON_ATTENDANCE', 'EMPTY_VALID', 'AMBIGUOUS', 'EXTRACTION_ERROR', 'PARSER_ERROR', 'NOT_PROCESSED'].map(v => <option key={v}>{v}</option>)}
         <optgroup label="Motivi diagnostici">{[...new Set(docs.flatMap(d => Object.values(d.pages || {}).flatMap(reasonsOf)))].sort().map(reason => <option key={reason} value={'reason:' + reason}>{reasonLabel(reason)}</option>)}</optgroup>
       </select>
-      <div className="documents">{shown.map(d => <button key={d.id} className={d.id === doc ? 'active' : ''} onClick={() => selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.</small></button>)}</div>
-      <label>Pagina</label><SearchPicker label="Pagina" value={page} options={pageNumbers.map(n => ({ value: n, label: String(n), detail: state(current.pages[n]) }))} onChange={setPage} />
-      <div className="pages">{pageNumbers.map(n => <button key={n} title={state(current.pages[n])} className={n === page ? 'active' : review(current.pages[n]) ? 'warn' : ''} onClick={() => setPage(n)}>{n}</button>)}</div>
+      <div className="documents">{shown.map(d => <button key={d.id} className={d.id === doc ? 'active' : ''} onClick={() => selectDoc(d)}><b>{d.name}</b><small>{d.employee} · {Object.keys(d.pages).length} p.{Object.values(d.pages).some(p => p.state_origin === 'manual_override') && ' · ✎ Manuale'}</small></button>)}</div>
+      <label>Pagina</label><SearchPicker label="Pagina" value={page} options={pageNumbers.map(n => ({ value: n, label: String(n), detail: pageLabel(current.pages[n]) }))} onChange={setPage} />
+      <div className="pages">{pageNumbers.map(n => <button key={n} title={pageLabel(current.pages[n])} className={(n === page ? 'active' : review(current.pages[n]) ? 'warn' : '') + (current.pages[n].state_origin === 'manual_override' ? ' manual-page' : '')} onClick={() => setPage(n)}>{n}{current.pages[n].state_origin === 'manual_override' && ' ✎'}</button>)}</div>
     </aside><section>
         <div className="toolbar"><ViewMode value={mode} onChange={setMode} /><select aria-label="Modello semantico" value={semanticMode} onChange={e => { setSemanticMode(e.target.value); setSelected(null) }}><option value="evidence">Evidenze parser</option><option value="parsed" disabled={!data?.semantic?.parsed}>Parser</option><option value="effective" disabled={!data?.semantic?.effective}>Effettivo</option></select>{semanticMode !== 'evidence' && <select aria-label="Provenienza" value={originFilter} onChange={e => setOriginFilter(e.target.value)}><option value="all">Tutte</option><option value="parser">Parser</option><option value="ai_integration">AI</option><option value="manual_integration">Manuale</option></select>}<b>{current?.name || 'Nessun documento'}</b><button title="Rileggi gli artefatti del lotto" onClick={() => { revision.current = null; setRefresh(n => n + 1); setSelection(previous => previous.filter(item => item.reference.lot !== lot)); setSelected(null); setCopyStatus('') }}>↻ Aggiorna</button>{refreshStatus && <small role="status">{refreshStatus}</small>}<button disabled={!pageNumbers.length || page === pageNumbers[0]} onClick={() => move(-1)}>‹</button><button disabled={!pageNumbers.length || page === pageNumbers[pageNumbers.length - 1]} onClick={() => move(1)}>›</button>{data && actions(pageOverlay)}  {pageCopyStatus?.key === keyFor(pageOverlay) && <small role="status">{pageCopyStatus.message}</small>}<label>Zoom {zoom}%</label><input type="range" min="50" max="200" value={zoom} onChange={e => setZoom(+e.target.value)} /></div>
         {error && <p className="notice">{error}</p>}
@@ -307,7 +308,7 @@ function App() {
       </section><aside className="right" hidden={!rightOpen}>
         <AccordionSection title="Livelli" defaultOpen><label>Livelli essenziali</label>{Object.entries(layers).filter(([k]) => basicLayers.includes(k)).map(renderLayer)}
           <Disclosure title={<>Livelli avanzati</>}>{Object.entries(layers).filter(([k]) => !basicLayers.includes(k)).map(renderLayer)}<div className="layer"><LayerCheckbox label="Mostra etichette" checked={labels} onChange={setLabels} />Mostra etichette</div></Disclosure></AccordionSection>
-        {semanticMode !== 'evidence' && <AccordionSection title="Entità semantiche" defaultOpen><small>{data?.semantic?.[semanticMode]?.quality?.effective_complete ? 'Completa' : 'Copertura non completa'} · {data?.semantic?.status || 'Non disponibile'}</small><div className="eventlist">{overlays.filter(o => o.kind.startsWith('semantic_') && enabled[o.kind]).map(o => <button key={o.id} onClick={() => showEvidence(o)}>{o.label} · {o.origin}{!o.bbox && !o.point ? ' · senza posizione' : ''}</button>)}</div></AccordionSection>}
+        {semanticMode !== 'evidence' && <AccordionSection title="Entità semantiche" defaultOpen><small>{data?.semantic?.[semanticMode]?.quality?.effective_complete ? 'Completa' : 'Copertura non completa'} · {data?.semantic?.status || 'Non disponibile'}</small><div className="eventlist">{overlays.filter(o => o.kind.startsWith('semantic_') && enabled[o.kind]).map(o => <button key={o.id} onClick={() => showEvidence(o)}>{o.label} · {originLabel(o.origin)}{!o.bbox && !o.point ? ' · senza posizione' : ''}</button>)}</div></AccordionSection>}
         {data && <AccordionSection key={"date:" + lot + doc + page} title="Date" defaultOpen><label>Periodo della pagina</label>
           <b>{stats.page_month && stats.page_year
             ? String(stats.page_month).padStart(2, '0') + '/' + stats.page_year
@@ -327,7 +328,7 @@ function App() {
                   {row.weekday_mismatch && ' · giorno della settimana discordante'}</small></div>
             ) : <small>Nessuna riga giornaliera riconosciuta.</small>}
           </div></Disclosure></AccordionSection>}
-        <AccordionSection key={"validation:" + lot + doc + page + state(stats)} title="Validazione" defaultOpen={state(stats) !== "COMPLETE"}><label>Qualità estrazione della pagina</label><b>{state(stats)}</b><small>{stats.parser_id || '—'}</small>{data && stats.quality_state === 'NOT_PROCESSED' && <small>Questa pagina non è stata elaborata.</small>}
+        <AccordionSection key={"validation:" + lot + doc + page + state(stats)} title="Validazione" defaultOpen={state(stats) !== "COMPLETE"}><label>Qualità estrazione della pagina</label>{data ? <PageRevision key={lot + doc + page} data={data} lot={lot} onSaved={() => {setSelected(null); setRefresh(n => n + 1)}} /> : <b>{state(stats)}</b>}<small>Motore parser: {stats.parser_id || '—'}</small><small>Estrazione documento: {originLabel(data?.extraction_provenance?.origin)}</small>{data && stats.quality_state === 'NOT_PROCESSED' && <small>Questa pagina non è stata elaborata.</small>}
           <div className="metrics">{[['Eventi', data?.events.length], ['Da verificare', data ? Number(stats.unmatched_punches || 0) + Number(stats.uncertain_signals || 0) : null]].map(([k, v]) => <div key={k}><small>{k}</small><strong>{v == null ? '—' : v}</strong></div>)}</div>
           <Disclosure title={<>Metriche di validazione</>}>
             <div className="metrics">{[['Eventi', data?.events.length], ['Non localizzati', data?.unlocated.length], ['Candidati mancanti', stats.unmatched_punches], ['Segnali incerti', stats.uncertain_signals], ['Copertura righe', percent(stats.row_coverage)], ['Copertura timbrature', percent(stats.punch_coverage)], ['Supporto eventi', percent(stats.event_support)], ['Copertura direzione', percent(stats.direction_coverage)], ['Copertura data', percent(stats.date_coverage)]].map(([k, v]) => <div key={k}><small>{k}</small><strong>{v == null || v === '' ? '—' : v}</strong></div>)}</div>
@@ -352,7 +353,7 @@ function App() {
           <div className="selection-actions"><button className="copy-references" disabled={!selection.length} onClick={copySelection}>Copia riferimenti ({selection.length})</button><button disabled={!selection.length} onClick={clearSelection}>Svuota</button></div>
           {copyStatus && <small role="status">{copyStatus}</small>}
           <div className="selection-list">{selection.map(({ key, reference: r }) => <div key={key} className="selection-item"><div><b>{r.label || r.layer}</b><small>{r.layer} · p. {r.page_no} · {r.line_id || r.event_id || r.document_id}</small><small title={r.document_id}>{r.lot} / {r.document_id}</small></div><button title="Rimuovi dalla selezione" aria-label="Rimuovi riferimento" onClick={() => { setSelection(previous => previous.filter(item => item.key !== key)); setCopyStatus('') }}>×</button></div>)}</div>
-        </AccordionSection><AccordionSection title="Elemento ispezionato" defaultOpen>{selected ? <><div className="flex items-center justify-between"><b>{selected.label}</b>{actions(selected)}</div><small>{selected.origin}</small><pre>{JSON.stringify(selected.detail, null, 2)}</pre></> : <small>Seleziona un box o una timbratura.</small>}</AccordionSection>
+        </AccordionSection><AccordionSection title="Elemento ispezionato" defaultOpen>{selected ? <><div className="flex items-center justify-between"><b>{selected.label}</b>{actions(selected)}</div><small>Fonte: {originLabel(selected.origin)}</small>{selected.detail?.anchor && <small>Evidenza: {selected.detail.anchor.method} · token {selected.detail.anchor.word_indices?.join(', ') || '—'}</small>}<pre>{JSON.stringify(selected.detail, null, 2)}</pre></> : <small>Seleziona un box o una timbratura.</small>}</AccordionSection>
       </aside></main><NoteDialog target={noteTarget} onClose={() => setNoteTarget(null)} onSave={saveNote} status={noteStatus} saving={savingNote} /></>;
 }
 createRoot(document.getElementById('root')).render(<AnimateUIProvider tempo={0.75}><App /></AnimateUIProvider>);

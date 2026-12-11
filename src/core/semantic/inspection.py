@@ -1,6 +1,7 @@
 """Read canonical Inspector projections; never reconcile inside the viewer."""
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision
+from core.semantic.models import CLOSED
 from core.semantic.publication import manifest, read_page
 from core.semantic.source import current_parsed, StaleParsed, pending_path
 
@@ -22,13 +23,15 @@ def available_generations(root):
 
 
 def page_projection(root, document_id, ref, layout, generations):
-    result = {'status':generations['status']}
+    result = {'status':generations['status'], 'history_revision':history_revision(root)}
     for stage in ('parsed','effective'):
         info = generations[stage]
         if not info or document_id not in info['document_hashes']:
             result[stage] = None
             continue
         page = read_page(root,stage,document_id,ref,info)
+        if stage == 'parsed':
+            result['review_revision'] = page['integration_context']['revision']
         # Never draw anchors from a stale or unrelated layout.
         valid = bool(layout and fingerprint(layout)==page['geometry'].get('layout_revision'))
         items = []
@@ -57,6 +60,13 @@ def page_projection(root, document_id, ref, layout, generations):
                          'origin':origin,'detail':item,'boxes':boxes,'point':point,
                          'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
                                   max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None})
-        result[stage] = {'generation':info['generation'],'quality':page['quality'],
+        quality = dict(page['quality'])
+        original = quality.get('parser')
+        computed = 'COMPLETE' if quality.get('effective_complete') and original not in CLOSED else original
+        quality.setdefault('parser_state', original)
+        quality.setdefault('computed_state', computed)
+        quality.setdefault('effective_state', computed)
+        quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
+        result[stage] = {'generation':info['generation'],'quality':quality,
                          'items':items,'layout_matches':valid}
     return result

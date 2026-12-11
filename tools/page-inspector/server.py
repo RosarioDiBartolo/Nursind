@@ -23,6 +23,8 @@ from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
 from core.semantic.inspection import available_generations, page_projection
+from core.integration.page_revisions import submit_page_revision
+from core.semantic.merge import merge_integrations
 from core.semantic.publication import generation, read_page, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.pipeline.fingerprints import file_digest
@@ -195,7 +197,16 @@ class Catalog:
         docs = {}
         skipped = 0
         directory = self.projection_directory(lot, version)
+        info = self.semantic_generations(lot, version)
+        quality = {}
+        if info['effective']:
+            report = read_json(generation(base, 'effective', info['effective']) / 'merge_report.json')
+            quality = report.get('quality_by_page', {})
         for row in csv_rows(directory / "pages.csv") if directory is not None else ():
+            q = quality.get(row.get('page_ref'))
+            if q:
+                row.update(effective_state=q['effective_state'], state_origin=q['state_origin'],
+                           state_conflict=q.get('state_conflict', False))
             key = basename(row.get("source_doc_json"))
             if not key:
                 continue
@@ -309,18 +320,26 @@ class Catalog:
             if coords and len(coords) == 4 and coords[2] > coords[0] and coords[3] > coords[1]:
                 overlays.append(dict(id=len(overlays), kind=kind, label=label,
                                      bbox=coords, detail=detail, origin=origin))
+        extraction = payload.get('extraction', {})
+        extraction_page = next((p for p in (extraction.get('pages') or [])
+                                if str(p.get('page_no')) == str(number)), {})
+        method = extraction_page.get('method')
+        layout_origin = ('ocr' if method == 'ocr' else 'pdf_native'
+                         if method in {'normal', 'vertical'} else 'unknown')
         words = page.get("words", [])
         lines = page.get("lines", [])
         by_word = {w.get("word_index"): w for w in words}
         by_line = {l.get("line_id"): l for l in lines}
         for item in words:
-            add("words", item.get("text", ""), box(item), item, "layout")
+            add("words", item.get("text", ""), box(item), {**item, 'extraction_method': method,
+                'provenance_scope': 'page'}, layout_origin)
         for item in lines:
-            add("lines", item.get("text", ""), box(item), item, "layout")
+            add("lines", item.get("text", ""), box(item), {**item, 'extraction_method': method,
+                'provenance_scope': 'page'}, layout_origin)
         for table in page.get("tables", []):
-            add("tables", "Tabella", box(table), table, "layout")
+            add("tables", "Tabella", box(table), table, layout_origin)
             for cell in table.get("cells", []):
-                add("cells", cell.get("text", ""), box(cell), cell, "layout")
+                add("cells", cell.get("text", ""), box(cell), cell, layout_origin)
         for table in trace.get("inferred_tables", []):
             add("inferred_tables", "Regione tabellare stimata", table.get("bbox"), table, table["origin"])
             for cell in table.get("cells", []):
@@ -403,7 +422,8 @@ class Catalog:
         semantic = page_projection(self.lots[lot], diagnostic.get("source_doc_json"), diagnostic.get("page_ref"),
                                    page, generations)
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
-                    semantic=semantic, rotation_ccw=page.get("rotation_ccw", 0),
+                    semantic=semantic, extraction_provenance={'origin': layout_origin, 'method': method,
+                        'scope': 'page', 'metadata': extraction_page}, rotation_ccw=page.get("rotation_ccw", 0),
                     source_sha256=payload.get("extraction", {}).get("source_sha256"),
                     validation_metrics=(validation or {}).get("metrics"),
                     validation_issues=validation_issues, ambiguities=ambiguities,
@@ -431,7 +451,8 @@ def make_handler(catalog):
             super().send_response(code, message)
 
         def do_POST(self):
-            if urlparse(self.path).path != "/api/annotations":
+            route = urlparse(self.path).path
+            if route not in {"/api/annotations", "/api/page-revisions"}:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
@@ -444,13 +465,34 @@ def make_handler(catalog):
                 if not 0 < size <= 1024 * 1024:
                     raise ValueError("Invalid size")
                 payload = json.loads(self.rfile.read(size))
-                result = annotations.add(payload)
+                if not isinstance(payload, dict):
+                    raise ValueError('Invalid payload')
+                if route == '/api/annotations':
+                    result = annotations.add(payload)
+                else:
+                    root = catalog.lots[payload['lot']]
+                    result = submit_page_revision(root, document_id=payload['document_id'],
+                        page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
+                        expected_history=payload['expected_history'], value=payload.get('value'),
+                        reason=payload['reason'], reset=payload.get('reset', False))
+                    # The history commit is durable even if publication fails.
+                    # Never pretend the decision was lost or silently edit Parsed Documents.
+                    try:
+                        merge_integrations(root)
+                        result = {**result, 'published': True}
+                    except (OSError, ValueError, RuntimeError, KeyError):
+                        logger.exception('Page revision persisted; effective publication failed')
+                        result = {**result, 'published': False}
                 data = json.dumps(result, ensure_ascii=False).encode("utf-8")
-            except (ValueError, TypeError, KeyError):
-                self.send_error(400, "Invalid annotation")
+            except (ValueError, TypeError, KeyError, FileNotFoundError):
+                self.send_error(409 if route == '/api/page-revisions' else 400,
+                                'Revision rejected; refresh Inspector' if route == '/api/page-revisions' else 'Invalid annotation')
+                return
+            except RuntimeError:
+                self.send_error(503, 'Artifact writer busy')
                 return
             except OSError:
-                self.send_error(500, "Annotation storage unavailable")
+                self.send_error(500, "Storage unavailable")
                 return
             self.send_response(201)
             self.send_header("Content-Type", "application/json; charset=utf-8")

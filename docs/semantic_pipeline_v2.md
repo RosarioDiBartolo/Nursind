@@ -179,3 +179,17 @@ python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --verify-retireme
 Il controllo è in sola lettura: richiede ricevuta sorgente, generazioni parsed/effective/filtered correnti e checksum validi. Elenca cartelle V1 candidate alla **archiviazione manuale**, non autorizza cancellazioni automatiche. Fermare tutti i processi prima di spostarle; conservare report storici e hold diagnostici. `Supervisione/` a livello di blocco va esaminata separatamente. Non toccare `documents/`, `integration/`, `review/`, `parsed/`, `effective/`, `filtered/` o `semantic_shifts/`.
 
 Il runner ordinario V2 è `run_pipeline.py --run ...`. Con `--resume` verifica il censimento locale e i documenti e riusa il parsing soltanto quando generazione sigillata, input, configurazione, anno e versioni dei motori corrispondono. Anche il fingerprint globale del parser deve corrispondere; un aggiornamento del codice può rendere necessario un nuovo parsing. L'adozione è distinta dalla ripresa: per non riparsare, adottare e selezionare solo merge/filtro. Merge e filtro possiedono già riuso per generazione; le elaborazioni turni sono rieseguite. `--dry-run --resume --json` mostra il piano indicativo senza scrivere. Gli entry point pubblici dei vecchi supervisori sono rimossi. I moduli interni storici e la modalità `--config` restano per i test e le run non migrate; il runner rifiuta questa modalità su lotti con una pubblicazione parsed.
+
+## Page classification revisions
+
+Inspector may append SET_PAGE_STATE / RESET_PAGE_STATE operations to the same
+lot integration history. Decisions carry a reason, source identity and exact
+canonical page revision. Stale decisions are conflicts, not silently replayed.
+Merge publishes parser_state, computed_state, effective_state, state_origin and
+state_history; original Parsed Documents and the individual gap states are not
+edited by classification changes. A manually closed page is skipped by new
+review generation. Reopening originally closed parser pages requires the
+corrective review contract (not yet supported by the additive CSV). Existing
+additive integrations remain unchanged. The operator must refresh any stale
+effective/filtered generation; no OCR or parser replay is required for a page
+classification change. The Inspector can edit only published canonical pages.

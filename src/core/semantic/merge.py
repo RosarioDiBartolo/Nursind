@@ -9,6 +9,7 @@ from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
 from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
 from core.integration.validation import event_minute
+from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
@@ -20,7 +21,7 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 1
+MERGE_ALGORITHM = 2
 
 
 def history_revision(root):
@@ -71,7 +72,10 @@ def _materialize(page, item):
 def _merge_page(page, view, items):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
+    revisions = [i for i in items if is_page_revision(i)]
+    items = [i for i in items if not is_page_revision(i)]
     active = [i for i in items if i['status']=='active']
+    recovered = False
     if items:
         page['entities'] = list(page['entities'])
         page['gaps'] = [dict(gap) for gap in page['gaps']]
@@ -87,8 +91,11 @@ def _merge_page(page, view, items):
                 integration_target=item['target'])))
             known_targets.add(item['target'])
         _, recovered = resolve_page(view, page['gaps'], items, page)
-        if recovered:
-            page['quality']['effective_complete'] = True
+    quality = page_quality(page['quality']['parser'], recovered, revisions)
+    page['quality'].update(quality)
+    if quality['effective_state'] != quality['parser_state'] or quality['state_revision']:
+        page['page_record'].update(quality_state=quality['effective_state'],
+                                   review_required=not quality['effective_complete'])
     page['quality']['integration_anchors'] = dict(Counter(
         spatial_status(e['anchor']) for e in page['entities'] if e['provenance']['origin'] != 'parser'))
     page['quality']['active_integrations'] = len(active)
@@ -114,7 +121,7 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
                     previous_report=None, checksums=None):
     """Reconcile globally; reuse documents and pages with identical semantic inputs."""
     views = canonical_views(documents)
-    entries = reconcile(views, history, protected_times(views))
+    entries = reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
     by_page = _by_page(entries)
     old_by_page = _by_page(previous_report['history']) if previous_report else {}
     previous_inputs = previous.get('merge_inputs', {}) if previous else {}
@@ -155,6 +162,8 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     pages = [p for d in docs for p in d['pages']]
     report = {'counts':dict(Counter(i['status'] for i in entries)), 'history':entries,
               'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages),
+              'quality_by_page': {p['page_ref']: p['quality'] for p in pages
+                  if p['quality']['state_history'] or p['quality']['effective_state'] != p['quality']['parser_state']},
               'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages for e in p['entities'] if e['provenance']['origin'] != 'parser')),
               'gap_states':dict(Counter(g['status'] for p in pages for g in p['gaps']))}
     return docs, report, inputs, reuse, affected

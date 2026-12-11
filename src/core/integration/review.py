@@ -235,7 +235,7 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
         requested.discard(ref)
         if not allowed_page(page):
             errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
-        elif (view.get("effective_complete") and not refs) or (lot, ref, view["revision"]) in excluded:
+        elif (view.get("effective_complete") and (not refs or view.get("review_quality", {}).get("state_revision"))) or (lot, ref, view["revision"]) in excluded:
             report["skipped"] += 1
         elif page.get("source_mismatch"):
             errors.append(dict(lot=lot, page_ref=ref, code="source_pdf_hash_mismatch"))

@@ -9,6 +9,7 @@ from core.events.extraction.versioning import utc_now
 from core.integration.batch import SUCCESS, evaluate, resolved_parent
 from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
+from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
 from core.pipeline.completion import track_progress
@@ -85,7 +86,8 @@ def classify(item, pages, times):
 def reconcile(pages, history, times):
     entries = [{**item, "status": classify(item, pages, times),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
-               for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")]
+               for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")
+               if not is_page_revision(item)]
     by_page, by_time = defaultdict(list), defaultdict(list)
     for item in track_progress(entries, total=len(entries), stage="Integrazioni | rilevazione conflitti"):
         if item["status"] != "active":
@@ -191,6 +193,10 @@ def snapshot(root, *, review_pages=None):
     with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
         entries = reconcile(pages, history, protected_times(pages))
+        page_revisions = reconcile_page_revisions(pages, history)
+        revisions_by_page = defaultdict(list)
+        for item in page_revisions:
+            revisions_by_page[item['page_ref']].append(item)
         effective_dates = defaultdict(dict)
         by_page = defaultdict(list)
         for item in entries:
@@ -204,15 +210,18 @@ def snapshot(root, *, review_pages=None):
             page = view["page"]
             closed = page["quality_state"] in CLOSED
             parser += closed
-            effective += closed
+            from core.semantic.gap_resolution import resolve_page
+            if allowed_page(page):
+                resolved, recovered = resolve_page(view, [], by_page[ref])
+            else:
+                resolved, recovered = set(), False
+            quality = page_quality(page['quality_state'], recovered, revisions_by_page[ref])
+            effective += quality['effective_complete']
             if not allowed_page(page):
                 continue
-            from core.semantic.gap_resolution import resolve_page
-            resolved, recovered = resolve_page(view, [], by_page[ref])
             remaining = view["targets"].keys() - resolved
-            effective += recovered
             review.append({**view, "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
-                           "effective_complete": recovered})
+                           "effective_complete": quality['effective_complete'], "review_quality": quality})
         logger.info("Snapshot | %d pagine ammesse; salvataggio revisioni SQLite", len(review))
         remember(root, review)
         logger.info("Snapshot | completato (%.1fs)", perf_counter() - started)
@@ -220,7 +229,7 @@ def snapshot(root, *, review_pages=None):
         coverage = dict(total_pages=total, parser_complete=parser, effective_complete=effective,
                         parser_ratio=parser / total if total else None,
                         effective_ratio=effective / total if total else None)
-        result = dict(coverage=coverage, pages=review, history=entries)
+        result = dict(coverage=coverage, pages=review, history=entries, page_revisions=page_revisions)
         if (root / "parsed/run_manifest.json").is_file():
             from core.semantic.publication import manifest
             result["parsed_generation"] = manifest(root, "parsed")["generation"]

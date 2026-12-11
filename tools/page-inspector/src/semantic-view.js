@@ -8,7 +8,7 @@ export const semanticEnabled=Object.fromEntries(Object.keys(semanticLayers).map(
 export function semanticOverlays(data,mode,origin){
   if(mode==='evidence')return data?.overlays||[];
   const items=data?.semantic?.[mode]?.items||[];
-  return [...(data?.overlays||[]).filter(o=>o.kind==='words'),
+  return [...(data?.overlays||[]).filter(o=>['words','lines','tables','cells'].includes(o.kind) && (origin==='all'||o.origin===origin)),
     ...items.filter(o=>origin==='all'||o.origin===origin||o.origin==='gap')];
 }
 export function pdfRotation(pg,data){return ((pg.rotate||0)-(data?.rotation_ccw||0)+360)%360}
