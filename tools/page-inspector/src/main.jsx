@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import * as pdfjs from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './style.css';
+import { groupLots, lotLocation, versionLabel, shortVersion, describeProvenance } from './catalog-view.js';
 import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { AccordionSection, Disclosure, SearchPicker, ViewMode, EvidenceMenu, NoteDialog, LayerCheckbox, EvidenceRow } from './inspector-ui.jsx';
 import { PageViews } from './page-views.jsx';
@@ -36,7 +37,6 @@ const reasonLabels = { unmatched_daily_rows: 'Righe giornaliere non riconosciute
 const reasonLabel = reason => reasonLabels[reason] || ({ incompatible_source_anchor: 'Segnale testuale senza ancoraggio compatibile alle parole', unrecognized_punch_lexeme: 'Token orario non riconosciuto' })[reason] || reason;
 const reasonsOf = row => (row.quality_reasons || '').split(';').map(s => s.trim()).filter(Boolean);
 const percent = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : (Number(value) * 100).toFixed(1) + '%';
-const versionLabel = s => ({ mixed: 'Versioni miste', current: 'Aggiornato (codice)', obsolete: 'Obsoleto', incomplete: 'Incompleto', legacy: 'Legacy', not_processed: 'Non elaborato', publishing: 'Pubblicazione in corso' })[s] || 'Non disponibile';
 function referenceFor(lot, doc, page, overlay, diagnostic, allOverlays = []) {
   const d = overlay.detail || {};
   const lineId = d.source_line_id ?? d.line_id ?? null;
@@ -215,9 +215,14 @@ function App() {
   const overlays = semanticOverlays(data, semanticMode, originFilter), w = data?.width, h = data?.height, stats = data?.diagnostic || {};
   const provenance = versions[lot]?.status === 'publishing' ? versions[lot] : data?.parser_provenance || versions[lot];
   const running = provenance?.current, extracted = provenance?.run;
-  const comparable = !!(running?.code_fingerprint && extracted?.code_fingerprint && running?.parser_version && extracted?.parser_version && running?.calendar_year != null && extracted?.calendar_year != null);
-  const compatibility = provenance?.status === 'publishing' ? 'publishing' : provenance?.status === 'mixed' ? 'mixed' : !extracted ? provenance?.status : !comparable ? 'legacy' : running.code_fingerprint === extracted.code_fingerprint && running.parser_version === extracted.parser_version && running.calendar_year === extracted.calendar_year ? 'current' : 'obsolete';
-  const shortVersion = p => p ? ((p.parser_version || '—') + ' · ' + (p.code_fingerprint?.slice(0, 12) || '—')) : '—';
+  const versionInfo = describeProvenance(provenance);
+  const groups = groupLots(lots);
+  const activeBlock = groups.find(g => g.value === lotLocation(lot).block);
+  const chooseLot = next => {
+    if (!next || next === lot) return;
+    setDocs([]); setDoc(''); setData(null); setLocal(null); setSelected(null); setPage(1);
+    setLot(next);
+  };
   const basicLayers = ['events', 'candidates', 'ambiguities', 'unmatched_rows', 'unsupported_events', 'page_date', 'row_dates'];
   const renderLayer = ([k, [name, color]]) => {
     const unavailable = data && (['tables', 'cells'].includes(k) ? !data.tables_available : ['inferred_tables', 'inferred_cells'].includes(k) ? !data.inferred_tables_available : k === 'page_date' ? !data.page_date?.anchors?.some(a => a.bbox) : k === 'row_dates' ? !data.row_date_evidence?.some(a => a.bbox) : ['unmatched_rows', 'unsupported_events'].includes(k) ? !data.validation_available : ['trace', 'labels', 'columns', 'candidates', 'ambiguities'].includes(k) ? !data.trace_available : false);
@@ -273,13 +278,18 @@ function App() {
   const move = delta => setPage(pageNumbers[Math.max(0, Math.min(pageNumbers.length - 1, pageNumbers.indexOf(page) + delta))] || page);
   return <><header><button onClick={() => setLeftOpen(v => !v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><a href="/inspector.html">Apri Inspector 2</a><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={() => setRightOpen(v => !v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
     <main style={{ gridTemplateColumns: (leftOpen ? '260px ' : '0px ') + 'minmax(0,1fr) ' + (rightOpen ? '330px' : '0px') }}><aside hidden={!leftOpen}>
-      <label>Blocco / lotto</label><SearchPicker label="Lotto" value={lot} options={lots.map(v => ({ value: v, label: v.replace(/\/artifacts$/, "").split("/").slice(1).join("/") || v, detail: versionLabel(versions[v]?.status) }))} onChange={setLot} />
-      {provenance && <div className={'version-info ' + (compatibility || 'unknown')}>
-        <b>{compatibility === 'current' ? 'Eventi compatibili col parser' : compatibility === 'obsolete' ? 'Eventi obsoleti' : versionLabel(compatibility)}</b>
-        <small>Corrente: {shortVersion(running)}</small><small>Estratto: {shortVersion(extracted)}</small>
-        <small>Run: {extracted?.status || '—'}{extracted?.finished_at ? ' · ' + new Date(extracted.finished_at).toLocaleString('it-IT') : ''}</small>
-        {compatibility === 'obsolete' && <small>Rieseguire Extract Events per aggiornare gli eventi.</small>}
-        <Disclosure title={<>Provenienza tecnica</>}><pre>{JSON.stringify(provenance, null, 2)}</pre></Disclosure>
+      <div className="lot-navigation">
+        <label>Blocco</label><SearchPicker label="Blocco" value={activeBlock?.value} options={groups.map(g => ({ value: g.value, label: g.label, detail: g.lots.length + ' lotti' }))} onChange={block => chooseLot(groups.find(g => g.value === block)?.lots[0]?.value)} />
+        <label>Lotto{activeBlock ? ' · ' + activeBlock.lots.length : ''}</label><SearchPicker label="Lotto" value={lot} options={(activeBlock?.lots || []).map(o => ({ ...o, detail: versionLabel(versions[o.value]?.status) }))} onChange={chooseLot} />
+      </div>
+      {provenance && <div className={'version-info ' + (versionInfo.status || 'unknown') + (versionInfo.fingerprintOnly ? ' review-fingerprint' : '')}>
+        <b>{versionInfo.title}</b>
+        {versionInfo.detail && <small>{versionInfo.detail}</small>}
+        <Disclosure title={<>Provenienza tecnica</>}>
+          <small>Corrente: {shortVersion(running)}</small><small>Estratto: {shortVersion(extracted)}</small>
+          <small>Run: {extracted?.status || '—'}{extracted?.finished_at ? ' · ' + new Date(extracted.finished_at).toLocaleString('it-IT') : ''}</small>
+          <pre>{JSON.stringify(provenance, null, 2)}</pre>
+        </Disclosure>
       </div>}
       <label>Documenti · {shown.length}</label><input placeholder="File o dipendente" value={search} onChange={e => { setSearch(e.target.value); setLocal(null) }} />
       <select value={filter} onChange={e => { setFilter(e.target.value); setLocal(null) }}>

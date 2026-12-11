@@ -45,6 +45,9 @@
   .version-info {@apply grid gap-1 rounded-md border border-slate-200 bg-slate-50 p-2 break-all;}
   .version-info.current {@apply border-l-4 border-l-green-600;}
   .version-info.obsolete {@apply border-l-4 border-l-red-600;}
+  .version-info.obsolete.review-fingerprint {@apply border-l-amber-500;}
+  .lot-navigation {@apply grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2;}
+  .version-info small {@apply break-words;}
   .version-info.legacy,.version-info.incomplete,.version-info.publishing {@apply border-l-4 border-l-amber-500;}
 }
 
