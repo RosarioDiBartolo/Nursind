@@ -1,6 +1,6 @@
 """Read canonical Inspector projections; never reconcile inside the viewer."""
 from core.pipeline.fingerprints import fingerprint
-from core.semantic.merge import history_revision
+from core.semantic.merge import history_revision, effective_inputs_match
 from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
 from core.semantic.publication import manifest, read_page
 from core.semantic.source import current_parsed, StaleParsed, pending_path
@@ -16,8 +16,7 @@ def available_generations(root):
     effective = None
     if (root/'effective/run_manifest.json').exists():
         candidate = manifest(root,'effective')
-        if (candidate['parsed_generation']==parsed['generation'] and
-                candidate['history_revision']==history_revision(root)):
+        if effective_inputs_match(candidate, parsed, history_revision(root)):
             effective = candidate
     return {'status':'current' if effective else 'merge_required','parsed':parsed,'effective':effective}
 

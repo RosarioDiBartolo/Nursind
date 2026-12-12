@@ -256,3 +256,39 @@ is preserved. JSON documentary observations retain their separate coordinate
 spaces: PDF coordinates require source identity and do not require OCR geometry,
 while layout coordinates require the verified layout. Neither observation space
 materializes corrections by itself. OCR-change reconciliation remains BUG-07.
+
+
+## Stale evidence reconciliation (BUG-07)
+
+Reconciliation reports source_status, spatial_status, context_changed,
+semantic_status and conflict_reasons independently of the final status.
+Semantic compatibility describes the current parser context, not documentary
+truth. A spatially verifiable position does not override semantic conflicts.
+A changed context does not invalidate a PDF-coordinate observation when the
+same source digest/page remains verifiable. Such observations remain pending;
+they never create/update/delete entities. Layout observations require the
+same verified layout revision. Layout positions whose frame changed or became
+unavailable require review; they are not silently reprojected.
+
+Synthetic row-date/new-event target syntax alone does not preserve eligibility:
+active additions require a current verified anchor when replayed across context
+changes. If the source cannot be verified or the layout anchor is obsolete,
+they become conflicting and are excluded from effective event materialization.
+An unchanged verified layout can remain valid across parser-context changes;
+semantic checks and dependencies still apply. Current manual/legacy unanchored
+submissions keep their contract on the exact accepted context. Legacy additions
+without source/position proof cannot be automatically replayed on a new context.
+Already parser-resolved redundant values do not materialize old integrations.
+
+History bytes, accepted values, original anchors and IDs are preserved. Pending
+layout observations with changed semantic context emit REVIEW_CONTEXT instead
+of matching current parser entities automatically. PDF observations retain
+REVIEW_COORDINATES because PDF/layout mapping is not implemented. Missing or
+changed source evidence is explicit; it does not delete historical records.
+
+MERGE_ALGORITHM is now 5. Consumers and Inspector share the versioned freshness
+predicate: generations built by older reconciliation rules require a new merge,
+even if parser/history IDs and file checksums still match. Run Merge Integrations
+and Filter Events again before shifts/delivery; OCR and parsing are not required
+just to apply the new reconciliation rules to existing canonical data. Existing
+generations remain immutable. Inspect conflicting items before relying on counts.

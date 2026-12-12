@@ -173,3 +173,26 @@ Per ogni lotto, collect apre il catalogo e l'indice degli eventi protetti al pri
 ### Performance generate
 
 Generate carica e verifica i documenti canonici una volta per lotto, riusa lo snapshot per i contesti e filtra le pagine prima di recuperare i PDF. Apre ogni PDF sorgente una volta per gruppo documentale e produce i batch progressivamente: le coppie PDF/JSON sono scritte direttamente nello ZIP, senza workspace di esportazione o rilettura dei contesti. Il limite di memoria dei payload esportati è un batch più una pagina; il catalogo resta in memoria durante il lotto. La cache temporanea dei PDF remoti resta necessaria per il recupero verificato. Il formato e l'autorizzazione dei batch non cambiano.
+
+
+## Riconciliazione di evidenze obsolete
+
+Lo storico accettato resta immutato. Snapshot e merge aggiungono esiti separati
+per sorgente (source_status), posizione (spatial_status), contesto semantico
+(semantic_status) e conflitti (conflict_reasons). Sono valutazioni rispetto al
+parser corrente, non dichiarazioni che un valore letto sul PDF sia errato.
+
+Un'osservazione nelle coordinate del PDF resta pending dopo un cambio OCR se
+il digest della stessa pagina sorgente rimane verificabile. Un ancoraggio del
+layout cambiato/non verificabile richiede nuova verifica. Il target sintetico
+row-date/new-event non basta a mantenere attiva un'aggiunta priva di posizione
+verificabile sul nuovo contesto. Le dipendenze da genitori non piu attivi non
+possono creare nuovi eventi. Le integrazioni sospese diventano conflicting nel
+report; restano nello storico con valori e ancoraggi originali. Anche gli
+inserimenti manuali legacy senza digest/posizione richiedono verifica prima del
+replay su una diversa revisione; sul contesto originale mantengono il contratto
+manuale. Le osservazioni non applicano mai correzioni automaticamente.
+
+Dopo l'aggiornamento rieseguire merge_integrations e filter_events prima dei
+conteggi. Inspector e consumatori rifiutano le generazioni con il vecchio
+algoritmo di riconciliazione e richiedono il merge corrente.

@@ -10,6 +10,7 @@ from core.integration.batch import SUCCESS, evaluate, resolved_parent
 from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
 from core.integration.review_policy import review_policies
+from core.integration.spatial_reconciliation import spatial_reconciler
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
 from core.integration.observations import is_observation, evaluate_observations, reconcile_observations
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
@@ -73,20 +74,34 @@ def protected_times(pages):
     return index
 
 
-def classify(item, pages, times):
-    ref = item["page_ref"]
+def classification(item, pages, times, *, assess=None):
+    ref = item['page_ref']
     try:
-        status = parser_status(item, pages.get(ref))
+        semantic = parser_status(item, pages.get(ref))
     except (ValueError, KeyError, OverflowError):
-        return "conflicting"
-    if status == "active" and item["kind"] == "event":
-        if times.get(event_key(pages[ref]["page"], item), set()) - {ref}:
-            return "conflicting"
-    return status
+        semantic = 'conflicting'
+    if semantic == 'active' and item['kind'] == 'event':
+        if times.get(event_key(pages[ref]['page'], item), set()) - {ref}:
+            semantic = 'conflicting'
+    position = (assess or spatial_reconciler(pages))(item)
+    # Current manual/legacy submissions may intentionally lack an anchor.
+    # Replaying them on a changed context requires verifiable spatial evidence.
+    needs_position = position['context_changed'] or bool(item.get('spatial_anchor'))
+    blocked = needs_position and position['spatial_status'] != 'VALID'
+    status = 'conflicting' if semantic == 'active' and blocked else semantic
+    reasons = ['SEMANTIC_CONFLICT'] if semantic == 'conflicting' else []
+    if blocked:
+        reasons.append(position['spatial_status'])
+    return {**position, 'semantic_status': semantic, 'status': status, 'conflict_reasons': reasons}
+
+
+def classify(item, pages, times):
+    return classification(item, pages, times)['status']
 
 
 def reconcile(pages, history, times):
-    entries = [{**item, "status": classify(item, pages, times),
+    assess = spatial_reconciler(pages)
+    entries = [{**item, **classification(item, pages, times, assess=assess),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
                for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")
                if not is_page_revision(item) and not is_observation(item)]
@@ -97,7 +112,10 @@ def reconcile(pages, history, times):
         ref = item["page_ref"]
         for other in by_page[ref]:
             if incompatible(item, other):
-                item["status"] = other["status"] = "conflicting"
+                for conflicting in (item, other):
+                    conflicting['status'] = 'conflicting'
+                    if 'INTEGRATION_CONFLICT' not in conflicting['conflict_reasons']:
+                        conflicting['conflict_reasons'].append('INTEGRATION_CONFLICT')
         by_page[ref].append(item)
         if item["kind"] == "event":
             by_time[event_key(pages[ref]["page"], item)].append(item)
@@ -105,6 +123,7 @@ def reconcile(pages, history, times):
         if len(simultaneous) > 1:
             for item in simultaneous:
                 item["status"] = "conflicting"
+                item["conflict_reasons"].append("TIME_CONFLICT")
     _check_dependencies(entries, pages)
     return entries
 
@@ -130,6 +149,7 @@ def _check_dependencies(entries, views):
                          for p in by_target[item['page_ref'],dep]):
                     continue
                 item['status'] = 'conflicting'
+                item['conflict_reasons'].append('DEPENDENCY_UNRESOLVED')
                 changed = True
                 break
 

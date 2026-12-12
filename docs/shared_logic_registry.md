@@ -161,3 +161,14 @@ existing batch canonicalization/validation. `submission_session` makes the
 anchored contract mandatory for AI regardless of caller; no duplicate CLI
 validator or spatial implementation is introduced. Human operator admission
 remains explicit through origin=manual_integration.
+
+
+Stale spatial evidence: `core.integration.spatial_reconciliation.spatial_reconciler`
+is shared by additive integration and documentary observation reconciliation.
+It assesses PDF identity and coordinate frame separately from parser semantics,
+and caches verified layout hashes per page/pass. It reuses semantic.anchors.geometry.
+`core.semantic.merge.effective_inputs_match` is the versioned freshness predicate
+used by downstream consumers and Inspector; it avoids importing filtering logic
+into Inspector. Existing dependency propagation, progress contexts and generation
+publication are reused. Discovery searched reconciliation/spatial helpers and
+versioned generation checks before introducing these shared functions.

@@ -3,7 +3,7 @@ from core.drive.io_json import load_json
 from core.pipeline.progress import progress_operation, current_operation
 from core.events.filtering.service import build_filter_midnight_events_from_dir
 from core.pipeline.task_store import run_lease
-from core.semantic.merge import history_revision
+from core.semantic.merge import history_revision, effective_inputs_match
 from core.semantic.publication import generation, manifest, expected_files
 from core.semantic.source import current_parsed, parser_lock, verify_parsed
 from core.semantic.generation_storage import PROTOCOL, generation_identity, publish_generation, verify_generation
@@ -14,8 +14,7 @@ FILTERED_FILES = ("events.cleaned.csv", "removed_midnight.csv", "filter_report.j
 def current_effective(root):
     info = manifest(root,'effective')
     parsed = current_parsed(root)
-    if (info['parser_revision'] != parsed['parser_revision'] or info['parsed_generation'] != parsed['generation']
-            or info['history_revision'] != history_revision(root)):
+    if not effective_inputs_match(info, parsed, history_revision(root)):
         raise ValueError('Effective Documents is stale: run Merge Integrations')
     verify_parsed(root, parsed)
     verify_generation(generation(root, 'effective', info), info, expected_files(info))

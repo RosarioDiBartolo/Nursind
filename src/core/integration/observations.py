@@ -12,11 +12,11 @@ from dataclasses import asdict
 
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.anchors import Anchors
+from core.integration.spatial_reconciliation import LAYOUT, PDF, spatial_reconciler
+from core.pipeline.completion import track_progress
 
 SCHEMA = 'nursind.observations.v1'
 OPERATION = 'OBSERVE_EVENT'
-LAYOUT = 'upright_layout_normalized_top_left'
-PDF = 'pdf_rendered_normalized_top_left'
 
 
 def is_observation(item):
@@ -140,14 +140,15 @@ def evaluate_observations(payload, views, history, origin, authorized=None, *, p
 
 def reconcile_observations(views, history):
     entries = []
-    for item in history:
+    assess = spatial_reconciler(views)
+    for item in track_progress(history, total=len(history), stage='Osservazioni | riconciliazione storico'):
         if not is_observation(item):
             continue
-        view = views.get(item['page_ref'])
-        current = bool(view and not view['page'].get('source_mismatch') and
-                       item['source_digest'] == view['page'].get('source_digest') and
-                       item['revision'] == view['revision'])
-        entries.append({**item, 'status': 'pending' if current else 'conflicting'})
+        position = assess(item)
+        valid = position['source_status'] == 'VERIFIED' and position['spatial_status'] == 'VALID'
+        entries.append({**item, **position, 'status': 'pending' if valid else 'conflicting',
+                        'semantic_status': 'review_required' if position['context_changed'] else 'pending',
+                        'conflict_reasons': [] if valid else [position['spatial_status']]})
     return entries
 
 
@@ -158,6 +159,8 @@ def candidate_matches(observation, entities):
     anchor = observation['spatial_anchor']
     if anchor['coordinate_space'] != LAYOUT:
         return {'state': 'REVIEW_COORDINATES', 'candidate_ids': []}
+    if observation.get('semantic_status') == 'review_required':
+        return {'state': 'REVIEW_CONTEXT', 'candidate_ids': []}
     def overlaps(a, b):
         return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
     candidates = []

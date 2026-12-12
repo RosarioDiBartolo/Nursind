@@ -22,13 +22,21 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 4
+MERGE_ALGORITHM = 5
 
 
 def history_revision(root):
     path = root/HISTORY
     history = load_json(str(path)) if path.exists() else []
     return fingerprint(history)
+
+
+def effective_inputs_match(info, parsed, history):
+    """Versioned freshness predicate shared by consumers and Inspector."""
+    return (info.get('parser_revision') == parsed['parser_revision']
+            and info.get('parsed_generation') == parsed['generation']
+            and info.get('history_revision') == history
+            and info.get('merge_algorithm') == MERGE_ALGORITHM)
 
 
 def _materialize(page, item):

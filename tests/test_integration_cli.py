@@ -133,7 +133,11 @@ def test_dates_and_stale_csv(tmp_path):
     command(root, "ingest", batch(tmp_path, [proposal(page, "event", bbox="[1,2,3,4]")]))
     publish(root)
     new = command(root, "export")
-    assert [r["status"] for r in new["history"]] == ["redundant", "redundant", "active"]
+    # This legacy fixture has no PDF digest or frozen spatial anchor. Parser
+    # dates can become redundant, but the old punch cannot be safely replayed.
+    assert [r["status"] for r in new["history"]] == ["redundant", "redundant", "conflicting"]
+    assert new["history"][2]["semantic_status"] == "active"
+    assert new["history"][2]["spatial_status"] == "SOURCE_UNVERIFIED"
     command(root, "validate", path, ok=False)
 
 
