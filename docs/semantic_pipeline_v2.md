@@ -188,8 +188,18 @@ canonical page revision. Stale decisions are conflicts, not silently replayed.
 Merge publishes parser_state, computed_state, effective_state, state_origin and
 state_history; original Parsed Documents and the individual gap states are not
 edited by classification changes. A manually closed page is skipped by new
-review generation. Reopening originally closed parser pages requires the
-corrective review contract (not yet supported by the additive CSV). Existing
+review generation and rejects new CSV and observation submissions, including
+previously generated batches. Generate Review, Validate and Ingest use
+`core.integration.review_policy` with current, reconciled manual decisions.
+Reset restores parser admission; stale decisions do not grant permission.
+Reopening originally closed parser pages permits review and verified additive
+CSV proposals (row-date/new-event when no parser targets exist). Parser dates
+and events remain protected: reopening does not authorize corrections/deletions.
+The exported context retains the parser state and exposes review_policy with
+its effective admission state. Ingest stores review_authorization with the
+manual decision ID, canonical page revision and PDF digest; reconciliation can
+retain those accepted additions after closing/resetting admission, while an
+incompatible canonical revision invalidates that authorization. Existing
 additive integrations remain unchanged. The operator must refresh any stale
 effective/filtered generation; no OCR or parser replay is required for a page
 classification change. The Inspector can edit only published canonical pages.

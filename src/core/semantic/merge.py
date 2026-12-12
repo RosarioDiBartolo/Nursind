@@ -22,7 +22,7 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 3
+MERGE_ALGORITHM = 4
 
 
 def history_revision(root):
@@ -224,6 +224,6 @@ def _merge_integrations(root):
 
 
 def merge_integrations(root):
-    with progress_operation(f'Merge Integrations | {root}') as progress:
+    with progress_operation(f'Merge Integrations | {root}'):
         result = _merge_integrations(root)
         return result

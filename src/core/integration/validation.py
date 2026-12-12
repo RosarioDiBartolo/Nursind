@@ -5,8 +5,9 @@ import math
 import re
 from datetime import date, timedelta
 
-from core.integration.catalog import allowed_page, line_key, occupies
+from core.integration.catalog import line_key, occupies
 from core.parsing import calendar_dow
+from core.integration.review_policy import materialization_allowed
 from core.pipeline.fingerprints import fingerprint
 
 FIELDS = ["page_ref", "revision", "target", "date", "time", "direction", "bbox"]
@@ -120,7 +121,6 @@ def prepare(row, page, target):
             lines = json.loads(row["line_ids"])
             if not isinstance(lines, list) or not lines or any(type(k) is not str or k not in anchors.lines for k in lines):
                 raise ValueError("Identificativi righe non validi")
-            from core.semantic.anchors import normalize_box, item_box
             resolved = [anchors.locate({"line_id": k}, row=True) for k in dict.fromkeys(lines)]
             boxes = tuple(b for a in resolved for b in a.boxes)
             if not boxes or any(not a.boxes for a in resolved):
@@ -176,7 +176,7 @@ def parser_status(item, page):
         if row.get("day") and not row.get("weekday_mismatch") and value.day != int(row["day"]):
             return "conflicting"
     target = target_for(page, item["target"])
-    if not target or not allowed_page(page["page"]):
+    if not target or not materialization_allowed(page, item):
         return "conflicting"
     if kind == "event":
         evidence = target["evidence"]

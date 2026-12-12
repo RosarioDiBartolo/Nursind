@@ -1,7 +1,6 @@
 """Evaluate the proposal graph by period, daily date and punch, before writing."""
 from core.pipeline.completion import track_progress
 from collections import Counter, defaultdict
-from datetime import date
 
 from core.integration.catalog import allowed_page
 from core.integration.validation import incompatible, prepare, target_for
@@ -22,7 +21,7 @@ def ident(item):
             item["time"], item["direction"])
 
 
-def setup(number, raw, pages, revisions):
+def setup(number, raw, pages, revisions, policy):
     ref, key = raw["page_ref"], raw["target"]
     doc, _, page_no = ref.rpartition("#p")
     record = dict(proposal=raw, proposal_id=fingerprint(raw), csv_line=number, document=doc,
@@ -38,9 +37,9 @@ def setup(number, raw, pages, revisions):
     record.update(document=page["source_doc_json"], page=page["page_no"])
     changed = raw["revision"] != view.get("revision")
     old = revisions.get(raw["revision"]) if changed else view
-    if not allowed_page(page) and not (changed and old and old["page"]["page_ref"] == ref and allowed_page(old["page"])):
-        outcome(record, "PAGE_NOT_ALLOWED", "Stato pagina escluso")
-    elif (not old or old["page"]["page_ref"] != ref or not allowed_page(old["page"]) or page.get("source_mismatch") or
+    if not policy['can_review']:
+        outcome(record, 'PAGE_NOT_ALLOWED', 'Pagina chiusa alla revisione')
+    elif (not old or old["page"]["page_ref"] != ref or (changed and not allowed_page(old["page"])) or page.get("source_mismatch") or
           changed and (not page.get("source_digest") or old["page"]["source_digest"] != page["source_digest"])):
         outcome(record, "STALE", "Revisione obsoleta: identità del PDF cambiata/non verificabile o revisione sconosciuta")
     else:
@@ -68,7 +67,7 @@ def resolved_parent(view, key):
     return None
 
 
-def evaluate(rows, pages, history, revisions, classify, event_key, times, *, authorized=None, anchored_contract=False):
+def evaluate(rows, pages, history, revisions, classify, event_key, times, *, policies, authorized=None, anchored_contract=False):
     from core.integration.contract import canonical_reference, require_anchor
     records = []
     for n, original in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte"):
@@ -81,7 +80,7 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, aut
                     raw["depends_on"] = canonical_reference(view, raw["depends_on"])
             except ValueError as exc:
                 raw["_error"] = str(exc)
-        record = setup(n, raw, pages, revisions)
+        record = setup(n, raw, pages, revisions, policies.get(raw["page_ref"]))
         record["proposal_id"] = fingerprint(original)
         record["original_proposal"] = original
         if anchored_contract and view and raw["revision"] != view.get("revision") and "code" not in record:
@@ -167,6 +166,9 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, aut
                     continue
                 item = prepare({**raw, "date": value}, view, info)
                 item.update(proposal_id=r["proposal_id"], dependencies=sorted(deps))
+                authorization = policies[ref]['authorization']
+                if authorization:
+                    item['review_authorization'] = authorization
                 r["item"] = item
                 status = classify(item, pages, times)
                 current_target = target_for(view, key)
@@ -175,8 +177,6 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, aut
                 duplicate = next((h for h in prior[ref] if ident(h) == ident(item)), None)
                 if status == "redundant":
                     outcome(r, "REDUNDANT", "Valore già risolto dal parser")
-                elif not allowed_page(view["page"]):
-                    outcome(r, "CONFLICT" if r["changed"] else "PAGE_NOT_ALLOWED", "Pagina chiusa dal parser")
                 elif duplicate and status == "active":
                     outcome(r, "DUPLICATE", "Integrazione già registrata")
                 elif status != "active" or info.get("protected"):

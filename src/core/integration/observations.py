@@ -104,7 +104,7 @@ def prepare_observation(raw, view, origin):
     return item
 
 
-def evaluate_observations(payload, views, history, origin, authorized=None):
+def evaluate_observations(payload, views, history, origin, authorized=None, *, policies):
     if (not isinstance(payload, dict) or payload.get('schema') != SCHEMA or
             not isinstance(payload.get('observations'), list)):
         raise ValueError('Contratto osservazioni non valido')
@@ -119,7 +119,9 @@ def evaluate_observations(payload, views, history, origin, authorized=None):
         try:
             if not isinstance(ref, str) or ref not in views:
                 raise ValueError('Pagina non presente nel lotto')
-            if authorized is not None and (ref, proposal.get('revision')) not in authorized:
+            if not policies[ref]['can_review']:
+                record.update(code='PAGE_NOT_ALLOWED', reason='Pagina chiusa alla revisione')
+            elif authorized is not None and (ref, proposal.get('revision')) not in authorized:
                 record.update(code='PAGE_NOT_AUTHORIZED', reason='Pagina o revisione non assegnata')
             else:
                 item = prepare_observation(raw, views[ref], origin)

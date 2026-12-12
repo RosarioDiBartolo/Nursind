@@ -1,0 +1,37 @@
+"""Admission policy, separate from semantic entity protection and reconciliation."""
+from collections import defaultdict
+
+from core.integration.catalog import ALLOWED, allowed_page
+from core.integration.page_revisions import active_page_revision, reconcile_page_revisions
+from core.pipeline.completion import track_progress
+
+REVIEWABLE = frozenset(ALLOWED | {'UNRECOGNIZED', 'UNSUPPORTED'})
+
+
+def review_policies(views, history):
+    revisions = defaultdict(list)
+    for item in reconcile_page_revisions(views, history):
+        revisions[item['page_ref']].append(item)
+    result = {}
+    for ref, view in track_progress(views.items(), total=len(views), stage='Review | autorizzazioni pagine'):
+        override = active_page_revision(revisions[ref])
+        page = view['page']
+        state = override['value'] if override else page['quality_state']
+        permitted = state in REVIEWABLE if override else allowed_page(page)
+        result[ref] = {'can_review': permitted,
+                       'effective_state': state, 'parser_state': page['quality_state'],
+                       'authorization': ({'revision_id': override['revision_id'],
+                           'revision': view['revision'], 'source_digest': page.get('source_digest')}
+                           if override and permitted else None)}
+    return result
+
+
+def materialization_allowed(view, item):
+    # Closing admission does not revoke previously accepted additions. A receipt
+    # issued by ingest allows additions to originally closed pages only while
+    # the exact canonical page and PDF identity remain unchanged.
+    if allowed_page(view['page']):
+        return True
+    receipt = item.get('review_authorization') or {}
+    return bool(receipt.get('revision_id') and receipt.get('revision') == view.get('revision')
+                and receipt.get('source_digest') == view['page'].get('source_digest'))

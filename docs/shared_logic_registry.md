@@ -146,3 +146,11 @@ Semantic progress: `core.pipeline.progress.progress_operation` is the shared
 heartbeat/outcome context for long synchronous work (including blocking I/O).
 `core.pipeline.completion.track_progress` reuses it for measurable iterators;
 `completed_with_progress` remains the shared worker-future waiting helper.
+
+
+Review admission: `core.integration.review_policy.review_policies` reconciles
+manual page decisions for Generate Review, Validate and Ingest (CSV and JSON
+observations). It reuses page_revisions, catalogue state definitions and shared
+progress logging. `materialization_allowed` separates admission from retention
+of already accepted additions; semantic validation still protects parser values.
+Discovery searched existing authorization/policy helpers before adding this module.

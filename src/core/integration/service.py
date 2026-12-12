@@ -9,6 +9,7 @@ from core.events.extraction.versioning import utc_now
 from core.integration.batch import SUCCESS, evaluate, resolved_parent
 from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_anchor
 from core.integration.revisions import previous, remember
+from core.integration.review_policy import review_policies
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
 from core.integration.observations import is_observation, evaluate_observations, reconcile_observations
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
@@ -51,7 +52,7 @@ def canonical_views(documents, *, review_pages=None):
             if ref in result or view["page"]["page_ref"] != ref:
                 raise ValueError(f"Inconsistent canonical page: {ref}")
             result[ref] = view
-            if review_pages is not None and allowed_page(view['page']):
+            if review_pages is not None:
                 review_pages[ref] = {k: page[k] for k in ('entities', 'gaps', 'geometry', 'integration_context')}
     return result
 
@@ -143,17 +144,18 @@ def submission_session(root):
                          authorized=None, anchored_contract=False, batch_id=None):
             if origin not in {"ai_integration", "manual_integration"}:
                 raise ValueError("Invalid integration origin")
+            policies = review_policies(pages, history)
             if path.suffix.lower() == '.json':
                 if not (root / 'parsed/run_manifest.json').is_file():
                     raise ValueError('Observations require canonical Parsed Documents')
-                report, pending = evaluate_observations(load_json(str(path)), pages, history, origin, authorized)
+                report, pending = evaluate_observations(load_json(str(path)), pages, history, origin, authorized, policies=policies)
                 total = len(report['results'])
             else:
                 rows = list(proposals(path))
                 revisions = previous(root, {row["revision"] for _, row in rows})
                 report, pending = evaluate(rows, pages, reconcile(pages, history, times),
                                            revisions, classify, event_key, times, authorized=authorized,
-                                           anchored_contract=anchored_contract)
+                                           anchored_contract=anchored_contract, policies=policies)
                 total = len(rows)
             rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
             blocked = bool(strict and rejected)
@@ -201,6 +203,7 @@ def snapshot(root, *, review_pages=None):
     with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
         entries = reconcile(pages, history, protected_times(pages))
+        policies = review_policies(pages, history)
         page_revisions = reconcile_page_revisions(pages, history)
         revisions_by_page = defaultdict(list)
         for item in page_revisions:
@@ -225,10 +228,10 @@ def snapshot(root, *, review_pages=None):
                 resolved, recovered = set(), False
             quality = page_quality(page['quality_state'], recovered, revisions_by_page[ref])
             effective += quality['effective_complete']
-            if not allowed_page(page):
+            if not policies[ref]['can_review']:
                 continue
             remaining = view["targets"].keys() - resolved
-            review.append({**view, "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
+            review.append({**view, "row_refs": view.get("row_refs", {}), "review_policy": policies[ref], "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),
                            "effective_complete": quality['effective_complete'], "review_quality": quality})
         logger.info("Snapshot | %d pagine ammesse; salvataggio revisioni SQLite", len(review))
         remember(root, review)
