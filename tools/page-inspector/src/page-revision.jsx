@@ -10,7 +10,7 @@ const STATES = ['COMPLETE','PARTIAL','AMBIGUOUS','UNRECOGNIZED','UNSUPPORTED','E
 
 export function PageRevision({data, lot, onSaved}) {
   const semantic = data?.semantic, parsed = semantic?.parsed?.quality;
-  const effective = semantic?.effective?.quality;
+  const effective = (semantic?.preview || semantic?.effective)?.quality;
   const quality = effective || parsed;
   const [value,setValue] = useState('');
   const [reason,setReason] = useState('');
@@ -36,13 +36,23 @@ export function PageRevision({data, lot, onSaved}) {
     } catch (error) {setMessage(error.message)}
     finally {setBusy(false)}
   }
+  async function publish() {
+    setBusy(true);setMessage('Aggiornamento dei risultati del lotto in corso…');
+    try {
+      const response=await fetch('/api/merge',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({lot})});
+      if(!response.ok)throw Error('Aggiornamento non completato. Le modifiche salvate restano nello storico.');
+      setMessage('Risultati del lotto aggiornati.');onSaved?.();
+    } catch(error){setMessage(error.message)} finally{setBusy(false)}
+  }
   return <section className="page-revision">
     <strong>{quality.effective_state} {quality.state_origin === 'manual_override' && <span className="manual-badge">✎ Manuale</span>}</strong>
     <small>Originale parser: {parsed.parser_state}</small>
     <small>Dopo integrazioni: {effective?.computed_state || 'Non pubblicato'}</small>
     <small>Fonte stato: {originLabel(quality.state_origin)}</small>
     {quality.state_conflict && <small role="alert">Revisione incompatibile con gli artefatti correnti.</small>}
-    {semantic.status === 'merge_required' && <small>Risultato effettivo non aggiornato: Merge Integrations necessario.</small>}
+    {semantic.status === 'merge_required' && <><small>Anteprima della pagina. Le modifiche salvate non sono ancora applicate ai risultati del lotto.</small>
+      <button disabled={busy} onClick={publish}>Aggiorna risultati del lotto</button></>}
     <label>Modifica stato <select value={selected} onChange={e=>setValue(e.target.value)} disabled={busy}>{STATES.map(s=><option key={s}>{s}</option>)}</select></label>
     <label>Motivazione <textarea rows={2} maxLength={4000} value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
     <button disabled={busy||!reason.trim()} onClick={()=>save(false)}>Salva stato manuale</button>

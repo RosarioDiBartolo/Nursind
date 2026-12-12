@@ -60,6 +60,15 @@ Open http://localhost:5173. The server and Vite listen on loopback only.
 No PDF or operational output should be committed to Git. Keep this tool
 local: it is not an authenticated multi-user server.
 
+Saving a page classification, event revision or revocation only appends the
+decision to history. It does not publish the whole lot. The editor displays
+an unpublished page preview so you can keep reviewing and save several changes.
+Choose **Aggiorna risultati del lotto** once you want to apply the saved changes
+together. This explicit action performs the global merge and integrity checks;
+counts and delivery still require their downstream stages. Alternatively run
+`src/scripts/merge_integrations.py --run <run> --lot <lot>`.
+Entity acceptance retains its global conflict preflight, without publishing.
+
 The API discovers canonical documents across the runs directory, including
 lots not yet parsed. Search by document/employee and filter by page quality.
 Select an individual page; toggle words, lines, available tables and cells,

@@ -175,6 +175,16 @@ versioned generation checks before introducing these shared functions.
 
 ## Sparse observations and explicit event revisions
 
+The OpenAI CPU benchmark reuses `observation_adapters.adapt_page`,
+`observation_contract.normalize_observation`, atomic JSON publication,
+fingerprints and shared progress/logging. `benchmark_input` reads official
+existing ZIP manifests; `benchmark_drive` acquires read-only Colab inputs;
+`openai_benchmark` checkpoints inference independently of approval;
+`benchmark_comparison` compares prior AI integrations without claiming gold
+accuracy. `benchmark_notebook` embeds these same modules into the dedicated
+Colab artifact. Discovery searched benchmark, inference, adapters and runtime
+implementations before adding these modules. See `docs/openai_benchmark.md`.
+
 Discovery searched observation, adapter, reconciliation, provenance and revision
 implementations under src/docs before adding helpers. `observation_contract` and
 `observation_adapters` normalize public readings; `observation_matching` reuses
@@ -184,3 +194,12 @@ and `revision_integrity` own attribute provenance, replay and global conflicts.
 and progress context across CLI and Inspector API. `revision_admission` protects
 accepted revisions from conflicting legacy CSV additions. Parsed documents,
 atomic history storage and verified canonical publication remain shared.
+
+
+Deferred Inspector publication: discovery searched preview/materialization and
+revision helpers before implementation. `core.semantic.review_preview` reuses
+page reconciliation and the shared `merge_page` replay, reads no other document
+and writes no artifacts. `core.semantic.inspection` exposes it as unpublished
+`preview`; canonical effective freshness rules remain unchanged. Revision saves
+append history only; explicit `/api/merge` reuses `merge_integrations` and its
+progress heartbeat, publication lease and integrity checks.

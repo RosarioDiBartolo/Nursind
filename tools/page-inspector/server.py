@@ -453,7 +453,7 @@ def make_handler(catalog):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions"}:
+            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge"}:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
@@ -472,21 +472,22 @@ def make_handler(catalog):
                     result = annotations.add(payload)
                 else:
                     root = catalog.lots[payload['lot']]
-                    if route=='/api/entity-revisions':
+                    if route=='/api/merge':
+                        with progress_operation(f"Inspector | applicazione modifiche | lotto={lot_id(payload['lot'])}") as progress:
+                            info=merge_integrations(root)
+                            progress.finish(details=f"pubblicata=1 | generazione={info['generation']}")
+                        result={'published':True,'generation':info['generation']}
+                    elif route=='/api/entity-revisions':
                         result=submit_entity_revision(root,payload['request'])
                     else:
-                        result = submit_page_revision(root, document_id=payload['document_id'],
-                            page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
-                            expected_history=payload['expected_history'], value=payload.get('value'),
-                            reason=payload['reason'], reset=payload.get('reset', False))
-                    # The history commit is durable even if publication fails.
-                    # Never pretend the decision was lost or silently edit Parsed Documents.
-                    try:
-                        merge_integrations(root)
-                        result = {**result, 'published': True}
-                    except (OSError, ValueError, RuntimeError, KeyError):
-                        logger.exception('Page revision persisted; effective publication failed')
-                        result = {**result, 'published': False}
+                        with progress_operation(f"Inspector | salvataggio stato pagina | lotto={lot_id(payload['lot'])}") as progress:
+                            result = submit_page_revision(root, document_id=payload['document_id'],
+                                page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
+                                expected_history=payload['expected_history'], value=payload.get('value'),
+                                reason=payload['reason'], reset=payload.get('reset', False))
+                            progress.finish(details='decisione salvata | pubblicata=0 | merge differito')
+                    if route != '/api/merge':
+                        result = {**result, 'published': False, 'merge_required': True}
                 data = json.dumps(result, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError, KeyError, FileNotFoundError):
                 self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions'} else 400,

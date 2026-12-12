@@ -1,4 +1,7 @@
-"""Read canonical Inspector projections; never reconcile inside the viewer."""
+"""Canonical projections and a distinct, unpublished page editing preview."""
+from core.drive.io_json import load_json
+from core.integration.service import HISTORY
+from core.semantic.review_preview import preview_page
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision, effective_inputs_match
 from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
@@ -22,13 +25,17 @@ def available_generations(root):
 
 
 def page_projection(root, document_id, ref, layout, generations):
-    result = {'status':generations['status'], 'history_revision':history_revision(root)}
-    for stage in ('parsed','effective'):
-        info = generations[stage]
+    history_path = root / HISTORY
+    history = load_json(str(history_path)) if history_path.exists() else []
+    result = {'status':generations['status'], 'history_revision':fingerprint(history)}
+    for stage in ('parsed','effective','preview'):
+        info = generations['parsed'] if stage == 'preview' and not generations['effective'] else generations.get(stage)
         if not info or document_id not in info['document_hashes']:
             result[stage] = None
             continue
-        page = read_page(root,stage,document_id,ref,info)
+        page = read_page(root,'parsed' if stage == 'preview' else stage,document_id,ref,info)
+        if stage == 'preview':
+            page = preview_page(page,history)
         if stage == 'parsed':
             result['review_revision'] = page['integration_context']['revision']
             result['review_source_digest'] = page['integration_context']['page'].get('source_digest')
@@ -71,7 +78,8 @@ def page_projection(root, document_id, ref, layout, generations):
         quality.setdefault('computed_state', computed)
         quality.setdefault('effective_state', computed)
         quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
-        result[stage] = {'generation':info['generation'],'quality':quality,
+        result[stage] = {'generation':None if stage == 'preview' else info['generation'],
+                         'published':stage != 'preview','quality':quality,
                          'items':items,'layout_matches':valid,
                          'observations':page.get('observations', []), 'agent_reviews':page.get('agent_reviews',[]),
                          'entity_revisions':page.get('entity_revisions',[]),

@@ -60,7 +60,7 @@ function Reading({item, semantic, data, lot, onSaved, events}) {
 
 export function ObservationReview({data,lot,onSaved}) {
   const semantic=data?.semantic;
-  const effective=semantic?.effective;
+  const effective=semantic?.preview || semantic?.effective;
   const [reason,setReason]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);

@@ -81,7 +81,7 @@ def _materialize(page, item):
         add('event',eid,value,row,anchor)
 
 
-def _merge_page(page, view, items):
+def merge_page(page, view, items):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
     entity_revisions = [i for i in items if is_entity_revision(i)]
@@ -181,11 +181,11 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
             else:
                 items = by_page[ref]
                 affected += bool(items or old_by_page.get(ref))
-                pages.append(_merge_page(page, views[ref], items))
+                pages.append(merge_page(page, views[ref], items))
         docs.append({**doc, 'pages': pages})
     if any(is_entity_revision(i) for i in history):
         originals={p['page_ref']:p for d in documents for p in d['pages']}
-        docs=enforce_integrity(docs,by_page,lambda ref,items:_merge_page(originals[ref],views[ref],items))
+        docs=enforce_integrity(docs,by_page,lambda ref,items:merge_page(originals[ref],views[ref],items))
     pages = [p for d in docs for p in d['pages']]
     revision_results={i['revision_id']:i for p in pages for i in p.get('entity_revisions',[])}
     entries=[revision_results.get(i.get('revision_id'),i) if is_entity_revision(i) else i for i in entries]

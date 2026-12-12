@@ -9,7 +9,6 @@ from core.integration.entity_revisions import submit_entity_revision
 from core.integration.review import select_lots
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
-from core.semantic.merge import merge_integrations
 
 
 def add_observation_commands(ops):
@@ -57,12 +56,7 @@ def execute_observation_command(args):
         payload=json.loads(args.input.read_text(encoding='utf-8-sig'))
         request=payload.get('request') if payload.get('schema')=='nursind.entity-revision.v1' else payload
         result=submit_entity_revision(root,request,origin=args.origin)
-        try:
-            info=merge_integrations(root)
-            result={**result,'published':True,'generation':info['generation']}
-        except (ValueError,OSError,RuntimeError,KeyError):
-            result={**result,'published':False}
-        progress.finish(status='success' if result['published'] else 'partial',
-            details=f"revisione={result['revision_id']} | pubblicata={result['published']} | output={root/'integration/history.json'}")
-        print_result(result,f"revise | pubblicata={result['published']} | revisione={result['revision_id']} | output={root/'effective/run_manifest.json'}",full_json=args.json)
-        return int(not result['published'])
+        result={**result,'published':False,'merge_required':True}
+        progress.finish(details=f"revisione={result['revision_id']} | salvata=1 | merge differito | output={root/'integration/history.json'}")
+        print_result(result,f"revise | salvata=1 | merge necessario | revisione={result['revision_id']} | output={root/'integration/history.json'}",full_json=args.json)
+        return 0

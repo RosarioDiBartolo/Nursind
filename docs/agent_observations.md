@@ -44,6 +44,10 @@ vuota è un errore. Un output troncato non diventa `NONE`.
 
 ## Pacchetti e conversione senza inferenza
 
+Per una nuova lettura tramite API OpenAI, il [benchmark Colab CPU](openai_benchmark.md)
+usa GPT-5 mini con ora, verso e giorno, senza coordinate. Riusa gli adattatori
+qui descritti e non importa osservazioni o approva correzioni automaticamente.
+
 ```powershell
 python src/scripts/review.py generate --run $run --lot $lot
 # Lo ZIP contiene solo PDF originali a pagina singola, manifest minimo e istruzioni.
@@ -105,10 +109,19 @@ L'esclusione richiede una decisione manuale, mai l'assenza di una lettura AI.
 
 Prima di scrivere lo storico viene simulato il merge completo: conflitti,
 dipendenze e collisioni cronologiche tra pagine bloccano la revisione.
-Il comando pubblica poi gli Effective Documents verificati. Se la pubblicazione
-fallisce dopo il salvataggio, dichiara `published: false` e restituisce codice 1:
-rilanciare `merge_integrations.py`, senza duplicare la decisione.
-L'API locale `POST /api/entity-revisions` usa lo stesso servizio.
+Il comando e le API di salvataggio registrano la decisione senza pubblicare
+una generazione: `published: false`, `merge_required: true`, codice CLI 0
+quando il salvataggio riesce. Questo stato indica lavoro salvato da applicare.
+L'Inspector mostra un'anteprima locale della pagina, distinta dagli Effective
+Documents pubblicati. Si possono salvare pi? decisioni e revoche prima di
+aggiornare il lotto.
+
+La pubblicazione avviene soltanto con **Aggiorna risultati del lotto**
+(`POST /api/merge`) oppure con `merge_integrations.py --run ... --lot ...`.
+Questa azione applica insieme tutte le modifiche salvate e verifica l'integrit?
+globale. Un errore non elimina le decisioni gi? registrate. L'anteprima non
+alimenta conteggi o consegne. Le revisioni di entit? mantengono il preflight
+globale al salvataggio: pu? ancora richiedere tempo, ma non riscrive il lotto.
 
 Dopo l'aggiornamento eseguire merge e filter prima dei conteggi. L'algoritmo
 di merge è versione 6; le generazioni precedenti richiedono un nuovo merge,
