@@ -111,6 +111,8 @@ def event_extraction_status(entity):
 def event_pairing_status(entity):
     """Independent eligibility for downstream pairing; no guessed date or row."""
     value = entity['value']
+    if entity.get('excluded'):
+        return 'EXCLUDED'
     if event_extraction_status(entity) != 'RESOLVED':
         return 'UNRESOLVED_EXTRACTION'
     if not value.get('event_ts'):

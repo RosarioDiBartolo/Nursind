@@ -12,6 +12,8 @@ from core.drive.fs_utils import atomic_output
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.versioning import utc_now
 from core.integration.contract import CONTRACT
+from core.integration.observation_contract import SCHEMA as OBSERVATIONS
+from core.integration.agent_bundle import write_agent_contents
 from core.integration.reporting import write_report
 from core.integration.review import SCHEMA, CSV_FIELDS, INSTRUCTIONS, export_pages, select_lots
 from core.integration.service import submission_session
@@ -67,24 +69,30 @@ def _publish_batch(folder, run, entry, chunk):
     name = f"batch_{slug}_{number}"
     package = folder / name
     package.mkdir()
-    csv_name = name + ".csv"
+    documentary=entry["integration_contract"]==OBSERVATIONS
+    response_field="response" if documentary else "csv"
+    csv_name=name+(".observations.json" if documentary else ".csv")
     manifest = dict(schema=SCHEMA, run=str(run), created_at=utc_now(), updated_at=utc_now(),
-                    lots=[{**entry, "csv": csv_name}],
-                    pages=[{**p, "csv": csv_name} for p in pages], errors=[])
+                    lots=[{**entry, response_field: csv_name}],
+                    pages=[{**p, response_field: csv_name} for p in pages], errors=[])
     metadata = dict(batch_id=_identity(run, lot, name, pages), name=name, lot=lot,
-                    number=number, csv=csv_name, pages=len(pages), created_at=utc_now())
+                    number=number, **{response_field:csv_name}, pages=len(pages), created_at=utc_now(),
+                    **({"observations":True} if documentary else {}))
     write_json(str(package / "manifest.json"), manifest)
     # A local CSV means a response was received; the template is only in the ZIP.
     with atomic_output(package / (name + ".zip"), mode="w+b") as stream:
         with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
-            archive.write(package / "manifest.json", "manifest.json")
-            archive.writestr(csv_name, ",".join([*CSV_FIELDS, *SPATIAL_FIELDS]) + "\r\n")
-            archive.writestr("batch.json", json.dumps(metadata, ensure_ascii=False))
-            archive.writestr("AGENTS.md", INSTRUCTIONS.replace("integration.csv", csv_name) +
-                             "\nRestituisci il CSV con lo stesso nome, anche se vuoto.\n")
-            for page, pdf, context in chunk:
-                archive.writestr(page["pdf"], pdf, compress_type=ZIP_STORED)
-                archive.writestr(page["context"], json.dumps(context, ensure_ascii=False))
+            if documentary:
+                write_agent_contents(archive,chunk)
+            else:
+                archive.write(package / "manifest.json", "manifest.json")
+                archive.writestr(csv_name, ",".join([*CSV_FIELDS, *SPATIAL_FIELDS]) + "\r\n")
+                archive.writestr("batch.json", json.dumps(metadata, ensure_ascii=False))
+                archive.writestr("AGENTS.md", INSTRUCTIONS.replace("integration.csv", csv_name) +
+                                 "\nRestituisci il CSV con lo stesso nome, anche se vuoto.\n")
+                for page, pdf, context in chunk:
+                    archive.writestr(page["pdf"], pdf, compress_type=ZIP_STORED)
+                    archive.writestr(page["context"], json.dumps(context, ensure_ascii=False))
     write_json(str(package / "batch.json"), metadata)
     return {**metadata, "zip": str(package / (name + ".zip"))}
 
@@ -100,15 +108,17 @@ def _batch(run, root, lot, folder):
     manifest = _local_json(folder / "manifest.json")
     entry, = manifest["lots"]
     pages = manifest["pages"]
-    path = folder / (folder.name + ".csv")
+    documentary=entry["integration_contract"]==OBSERVATIONS
+    response_field="response" if documentary else "csv"
+    path=folder/(folder.name+(".observations.json" if documentary else ".csv"))
     if (manifest["schema"] != SCHEMA or Path(manifest["run"]).resolve() != run
             or entry["lot"] != lot or Path(entry["artifacts"]).resolve() != root
-            or entry["integration_contract"] != CONTRACT
+            or entry["integration_contract"] not in {CONTRACT,OBSERVATIONS}
             or meta["lot"] != lot or meta["name"] != folder.name
-            or meta["csv"] != path.name or entry["csv"] != path.name
+            or meta[response_field] != path.name or entry[response_field] != path.name
             or meta["pages"] != len(pages) or not pages
             or meta["batch_id"] != _identity(run, lot, folder.name, pages)
-            or any(p["lot"] != lot or p["csv"] != path.name for p in pages)):
+            or any(p["lot"] != lot or p[response_field] != path.name for p in pages)):
         raise ValueError("Manifest locale del batch non coerente")
     authorized = {(p["page_ref"], p["revision"]) for p in pages}
     if len(authorized) != len(pages) or path.resolve() != path:
@@ -141,15 +151,16 @@ def _completed(records):
                for r in records)
 
 
-def _assigned(run, root, lot, folder):
+def _assigned(run, root, lot, folder, *, observations=False):
     for package in _packages(folder):
-        _, path, authorized = _batch(run, root, lot, package)
+        meta, path, authorized = _batch(run, root, lot, package)
+        if bool(meta.get("observations")) != observations: continue
         digest = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
         if not _completed(_records(package, digest)):
             yield from ((lot, ref, rev) for ref, rev in authorized)
 
 
-def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
+def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=(), observations=False):
     if max_pages < 1 or budget < 1 or (limit is not None and limit < 1):
         raise ValueError("Dimensione, limite e budget devono essere positivi")
     if refs and lot is None:
@@ -168,9 +179,10 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=()):
             with run_lease(folder / ".lock"):
                 progress.phase(f"Generate Review | {name} | assegnazioni")
                 report = dict(lot=name, errors=[], skipped=0, batches=[])
-                entry = dict(lot=name, artifacts=str(root), integration_contract=CONTRACT)
+                entry = dict(lot=name, artifacts=str(root), integration_contract=OBSERVATIONS if observations else CONTRACT)
                 with closing(export_pages(name, root, report, limit=remaining,
-                             refs=refs, excluded=set(_assigned(run, root, name, folder)))) as pages:
+                             refs=refs, excluded=set(_assigned(run, root, name, folder, observations=observations)),
+                             **({"documentary":True} if observations else {}))) as pages:
                     weighted = ((item, _weight(item[0], item[2])) for item in pages)
                     for chunk in _chunks(weighted, max_pages, budget):
                         with progress_operation(f"Generate Review | {name} | ZIP ({len(chunk)} pagine)") as batch_progress:
@@ -226,7 +238,7 @@ def collect(run, *, lot=None, ingest=True, strict=False):
                             result = submit_batch(archived, ingest=ingest, strict=strict,
                                             authorized=authorized, anchored_contract=True,
                                             batch_id=meta["batch_id"])
-                            write_report(attempt, result)
+                            write_report(attempt, result, observation_batch=path.suffix.lower()==".json")
                             record["result"] = {k: result[k] for k in
                                                 ("total", "accepted", "rejected", "persisted", "blocked")}
                         except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:

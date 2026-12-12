@@ -205,7 +205,7 @@ def write_page(original, number):
         return single.tobytes(garbage=4, deflate=True), geometry
 
 
-def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
+def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documentary=False):
     """Yield verified page/context pairs, retaining only the current batch in memory."""
     errors = report["errors"]
     missing = [rel for rel in ("parsed/run_manifest.json",)
@@ -220,7 +220,7 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
         progress.phase(f"Generate Review | {lot} | lettura artefatti")
     canonical = {}
     try:
-        exported = snapshot(root, review_pages=canonical)
+        exported = snapshot(root, review_pages=canonical, **({"documentary":True} if documentary else {}))
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
         errors.append(dict(lot=lot, code="snapshot_failed", detail=str(exc)))
         logger.warning("Lotto %s | snapshot fallito: %s", lot, type(exc).__name__)
@@ -240,10 +240,12 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
         if refs and ref not in requested:
             continue
         requested.discard(ref)
-        if not view["review_policy"]["can_review"]:
+        if not documentary and not view["review_policy"]["can_review"]:
             errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
-        elif (view.get("effective_complete") and (not refs or view.get("review_quality", {}).get("state_revision"))) or (lot, ref, view["revision"]) in excluded:
+        elif (not documentary and view.get("effective_complete") and (not refs or view.get("review_quality", {}).get("state_revision"))) or (lot, ref, view["revision"]) in excluded:
             report["skipped"] += 1
+        elif documentary and not page.get("source_digest"):
+            errors.append(dict(lot=lot, page_ref=ref, code="source_identity_missing"))
         elif page.get("source_mismatch"):
             errors.append(dict(lot=lot, page_ref=ref, code="source_pdf_hash_mismatch"))
         else:

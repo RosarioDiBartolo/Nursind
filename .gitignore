@@ -16,6 +16,7 @@ pipeline.json
 !tests/fixtures/parsers/*/*.case.json
 !/pipeline.schema.json
 !/pipeline.example.json
+!/docs/schemas/nursind.observations.v2.schema.json
 !src/notebooks/pipeline_config.json
 *.csv
 data/*

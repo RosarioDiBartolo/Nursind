@@ -1,5 +1,10 @@
 # Integrare le lacune di un lotto
 
+Il flusso AI predefinito usa ora osservazioni documentali `nursind.observations.v2`
+e approvazione separata delle revisioni. Vedere [contratto e comandi](agent_observations.md).
+Le sezioni CSV seguenti descrivono il percorso contestuale precedente, disponibile
+con `generate --legacy-csv`; i batch esistenti restano supportati.
+
 Dalla radice del repository, con l'ambiente Python attivo:
 
 ```powershell
@@ -87,13 +92,13 @@ problemi di riconoscimento o validazione, gli eventi integrati possono contribui
 consegna anche quando la pagina resta aperta.
 
 
-## Review per lotto
+## Review per lotto: modalit? CSV legacy
 
 Il flusso AI usa esclusivamente i batch locali del lotto, con Parsed Documents aggiornato.
 
 ```powershell
 $run = "runs/Blocco 2-input"
-python src/scripts/review.py generate --run $run --lot LATINA --max-pages 30 --budget 30
+python src/scripts/review.py generate --legacy-csv --run $run --lot LATINA --max-pages 30 --budget 30
 Get-ChildItem "$run/LATINA/review/batches" -Recurse -Filter "*.zip"
 
 # Salvare ogni CSV restituito nella cartella del suo batch, con il nome originale.
@@ -104,7 +109,7 @@ python src/scripts/merge_integrations.py --run $run --lot LATINA
 python src/scripts/filter_events.py --run $run --lot LATINA
 
 # Nuova tornata sulle lacune residue: stesso comando, nuovi numeri.
-python src/scripts/review.py generate --run $run --lot LATINA
+python src/scripts/review.py generate --legacy-csv --run $run --lot LATINA
 ```
 
 Layout canonico:

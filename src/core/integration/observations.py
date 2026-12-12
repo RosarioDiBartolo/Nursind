@@ -20,7 +20,7 @@ OPERATION = 'OBSERVE_EVENT'
 
 
 def is_observation(item):
-    return item.get('operation') == OPERATION
+    return item.get('operation') in {OPERATION, 'OBSERVE_DOCUMENT'}
 
 
 def _coordinates(value, size):
@@ -145,7 +145,8 @@ def reconcile_observations(views, history):
         if not is_observation(item):
             continue
         position = assess(item)
-        valid = position['source_status'] == 'VERIFIED' and position['spatial_status'] == 'VALID'
+        valid = (position['source_status'] == 'VERIFIED' and (position['spatial_status'] == 'VALID'
+                 or item.get('schema') == 'nursind.observations.v2' and position['spatial_status'] == 'UNANCHORED'))
         entries.append({**item, **position, 'status': 'pending' if valid else 'conflicting',
                         'semantic_status': 'review_required' if position['context_changed'] else 'pending',
                         'conflict_reasons': [] if valid else [position['spatial_status']]})

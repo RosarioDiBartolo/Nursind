@@ -31,6 +31,7 @@ def page_projection(root, document_id, ref, layout, generations):
         page = read_page(root,stage,document_id,ref,info)
         if stage == 'parsed':
             result['review_revision'] = page['integration_context']['revision']
+            result['review_source_digest'] = page['integration_context']['page'].get('source_digest')
         # Never draw anchors from a stale or unrelated layout.
         valid = bool(layout and fingerprint(layout)==page['geometry'].get('layout_revision'))
         items = []
@@ -58,7 +59,7 @@ def page_projection(root, document_id, ref, layout, generations):
             items.append({'id':ident,'kind':'semantic_'+kind,'label':label or kind,
                          'anchor_status':spatial_status(anchor), 'gap_status':item.get('status') if gap else None,
                          'resolved_by':item.get('resolved_by',[]),
-                         'origin':origin,'detail':item,'boxes':boxes,'point':point,
+                         'origin':origin,'detail':item,'entity_hash':fingerprint(item),'boxes':boxes,'point':point,
                          'extraction_status':event_extraction_status(item) if kind=='event' else None,
                          'pairing_status':event_pairing_status(item) if kind=='event' else None,
                          'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
@@ -72,5 +73,7 @@ def page_projection(root, document_id, ref, layout, generations):
         quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
         result[stage] = {'generation':info['generation'],'quality':quality,
                          'items':items,'layout_matches':valid,
-                         'observations':page.get('observations', [])}
+                         'observations':page.get('observations', []), 'agent_reviews':page.get('agent_reviews',[]),
+                         'entity_revisions':page.get('entity_revisions',[]),
+                         'revision_proposals':page.get('revision_proposals',[])}
     return result

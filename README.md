@@ -68,7 +68,7 @@ Run from the repository root with the Python interpreter:
 $run = "runs/Blocco 2-input"
 python src/scripts/run_pipeline.py --run $run --through parse_documents
 python src/scripts/review.py generate --run $run
-# Fill the CSVs next to their ZIPs.
+# Convert returned text/notebook readings to observations.v2 JSON next to each ZIP; see docs/agent_observations.md.
 python src/scripts/review.py collect --run $run --validate-only
 python src/scripts/review.py collect --run $run
 python src/scripts/run_pipeline.py --run $run --from merge_integrations --through summarize_shifts

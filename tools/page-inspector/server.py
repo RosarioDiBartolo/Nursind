@@ -24,6 +24,7 @@ from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
+from core.integration.entity_revisions import submit_entity_revision
 from core.semantic.merge import merge_integrations
 from core.semantic.publication import generation, read_page, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
@@ -452,7 +453,7 @@ def make_handler(catalog):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if route not in {"/api/annotations", "/api/page-revisions"}:
+            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions"}:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
@@ -471,10 +472,13 @@ def make_handler(catalog):
                     result = annotations.add(payload)
                 else:
                     root = catalog.lots[payload['lot']]
-                    result = submit_page_revision(root, document_id=payload['document_id'],
-                        page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
-                        expected_history=payload['expected_history'], value=payload.get('value'),
-                        reason=payload['reason'], reset=payload.get('reset', False))
+                    if route=='/api/entity-revisions':
+                        result=submit_entity_revision(root,payload['request'])
+                    else:
+                        result = submit_page_revision(root, document_id=payload['document_id'],
+                            page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
+                            expected_history=payload['expected_history'], value=payload.get('value'),
+                            reason=payload['reason'], reset=payload.get('reset', False))
                     # The history commit is durable even if publication fails.
                     # Never pretend the decision was lost or silently edit Parsed Documents.
                     try:
@@ -485,8 +489,8 @@ def make_handler(catalog):
                         result = {**result, 'published': False}
                 data = json.dumps(result, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError, KeyError, FileNotFoundError):
-                self.send_error(409 if route == '/api/page-revisions' else 400,
-                                'Revision rejected; refresh Inspector' if route == '/api/page-revisions' else 'Invalid annotation')
+                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions'} else 400,
+                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions'} else 'Invalid annotation')
                 return
             except RuntimeError:
                 self.send_error(503, 'Artifact writer busy')

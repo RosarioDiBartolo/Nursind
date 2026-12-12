@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import {ObservationReview} from './observation-review.jsx';
 export const pageState = row => row?.effective_state || row?.quality_state || row?.decision || 'NOT_PROCESSED';
 export const pageLabel = row => pageState(row) + (row?.state_origin === 'manual_override' ? ' · Manuale' : row?.state_origin === 'integration_computed' ? ' · Integrazioni' : '') + (row?.state_conflict ? ' · Conflitto' : '');
 export const originLabel = origin => ({parser:'Parser', ai_integration:'AI', manual_integration:'Manuale',
@@ -19,7 +20,6 @@ export function PageRevision({data, lot, onSaved}) {
   const selected = value || (STATES.includes(quality.effective_state) ? quality.effective_state : 'PARTIAL');
   const history = effective?.state_history || [];
   const latest = history[history.length - 1];
-  const observations = semantic.effective?.observations || [];
   async function save(reset) {
     setBusy(true); setMessage('');
     try {
@@ -48,7 +48,7 @@ export function PageRevision({data, lot, onSaved}) {
     <button disabled={busy||!reason.trim()} onClick={()=>save(false)}>Salva stato manuale</button>
     {latest?.operation === 'SET_PAGE_STATE' && <button disabled={busy||!reason.trim()} onClick={()=>save(true)}>Ripristina stato automatico</button>}
     {message && <small role="status">{message}</small>}
-    {!!observations.length && <details><summary>Osservazioni ({observations.length}) · non applicate</summary>{observations.map(o=><div key={o.observation_id}><b>{o.direction} {o.time} · {o.date || 'Data non risolta'}</b><small>{o.source_origin === 'ai_observation' ? 'AI' : 'Operatore'} · {o.model || 'Modello non indicato'} · {o.reconciliation?.state || o.status}</small><small>{o.spatial_anchor.coordinate_space}</small>{o.evidence && <small>{o.evidence}</small>}<small>Candidati: {o.reconciliation?.candidate_ids?.join(', ') || '—'}</small></div>)}</details>}
+    <ObservationReview {...{data,lot,onSaved}}/>
     {!!history.length && <details><summary>Cronologia ({history.length})</summary>{history.map(h=><div key={h.revision_id}><b>{h.value || 'Ripristino automatico'} · {h.status}</b><small>{h.accepted_at} · {originLabel(h.source_origin)}</small><small>{h.reason}</small></div>)}</details>}
   </section>;
 }

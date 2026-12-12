@@ -8,6 +8,7 @@ bootstrap()
 from core.drive.logging_utils import setup_logging
 from core.integration.distributed import collect, generate, status
 from core.integration.manual_cli import add_manual_commands, execute_manual
+from core.integration.observation_cli import add_observation_commands, execute_observation_command
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
 
@@ -21,6 +22,7 @@ def main(argv=None):
         cmd.add_argument("--verbose", action="store_true")
         add_json_option(cmd)
         if name == "generate":
+            cmd.add_argument("--legacy-csv",action="store_true",help="Pacchetto CSV storico per agenti contestuali")
             cmd.add_argument("--max-pages", type=int, default=30)
             cmd.add_argument("--budget", type=int, default=30)
             cmd.add_argument("--limit", type=int)
@@ -29,13 +31,16 @@ def main(argv=None):
             cmd.add_argument("--strict", action="store_true")
             cmd.add_argument("--validate-only", action="store_true")
     add_manual_commands(ops)
+    add_observation_commands(ops)
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.action in {'adapt','revise'}:
+            return execute_observation_command(args)
         if args.action in {"export", "validate", "ingest"}:
             return execute_manual(args)
         if args.action == "generate":
-            options = dict(max_pages=args.max_pages, budget=args.budget)
+            options = dict(max_pages=args.max_pages, budget=args.budget, observations=not args.legacy_csv)
             result = generate(args.run, lot=args.lot, limit=args.limit, refs=args.page, **options)
             message = (f"{args.action} | batch={result['added']} | pagine={result['pages']} "
                        f"| errori export={len(result.get('export_errors', []))} | root={result['root']}")

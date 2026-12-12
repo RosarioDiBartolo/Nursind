@@ -172,3 +172,15 @@ used by downstream consumers and Inspector; it avoids importing filtering logic
 into Inspector. Existing dependency propagation, progress contexts and generation
 publication are reused. Discovery searched reconciliation/spatial helpers and
 versioned generation checks before introducing these shared functions.
+
+## Sparse observations and explicit event revisions
+
+Discovery searched observation, adapter, reconciliation, provenance and revision
+implementations under src/docs before adding helpers. `observation_contract` and
+`observation_adapters` normalize public readings; `observation_matching` reuses
+shared anchors and spatial reconciliation. `revision_values`, `revision_engine`
+and `revision_integrity` own attribute provenance, replay and global conflicts.
+`entity_revisions` shares the submission lease, review policy, merge preflight
+and progress context across CLI and Inspector API. `revision_admission` protects
+accepted revisions from conflicting legacy CSV additions. Parsed documents,
+atomic history storage and verified canonical publication remain shared.

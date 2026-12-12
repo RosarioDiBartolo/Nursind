@@ -11,6 +11,8 @@ from core.integration.catalog import allowed_page, CLOSED, catalogue, conflict_a
 from core.integration.revisions import previous, remember
 from core.integration.review_policy import review_policies
 from core.integration.spatial_reconciliation import spatial_reconciler
+from core.integration.observation_contract import evaluate_v2
+from core.integration.revision_engine import is_entity_revision
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
 from core.integration.observations import is_observation, evaluate_observations, reconcile_observations
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
@@ -104,7 +106,7 @@ def reconcile(pages, history, times):
     entries = [{**item, **classification(item, pages, times, assess=assess),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
                for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")
-               if not is_page_revision(item) and not is_observation(item)]
+               if not is_page_revision(item) and not is_observation(item) and not is_entity_revision(item)]
     by_page, by_time = defaultdict(list), defaultdict(list)
     for item in track_progress(entries, total=len(entries), stage="Integrazioni | rilevazione conflitti"):
         if item["status"] != "active":
@@ -171,7 +173,11 @@ def submission_session(root):
             if path.suffix.lower() == '.json':
                 if not (root / 'parsed/run_manifest.json').is_file():
                     raise ValueError('Observations require canonical Parsed Documents')
-                report, pending = evaluate_observations(load_json(str(path)), pages, history, origin, authorized, policies=policies)
+                payload = load_json(str(path))
+                if payload.get('schema') == 'nursind.observations.v2':
+                    report, pending = evaluate_v2(payload, pages, history, origin, authorized)
+                else:
+                    report, pending = evaluate_observations(payload, pages, history, origin, authorized, policies=policies)
                 total = len(report['results'])
             else:
                 rows = list(proposals(path))
@@ -179,6 +185,9 @@ def submission_session(root):
                 report, pending = evaluate(rows, pages, reconcile(pages, history, times),
                                            revisions, classify, event_key, times, authorized=authorized,
                                            anchored_contract=anchored_contract, policies=policies)
+                if any(is_entity_revision(i) for i in history):
+                    from core.integration.revision_admission import guard_legacy
+                    report,pending=guard_legacy(root,history,pending,report,origin)
                 total = len(rows)
             rejected = sum(count for code, count in report["counts"].items() if code not in SUCCESS)
             blocked = bool(strict and rejected)
@@ -221,7 +230,7 @@ def closed_by_integrations(view, active):
     return set(view["page"]["quality_reasons"].split(";")) <= explained
 
 
-def snapshot(root, *, review_pages=None):
+def snapshot(root, *, review_pages=None, documentary=False):
     started = perf_counter()
     with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
@@ -238,6 +247,10 @@ def snapshot(root, *, review_pages=None):
             if item["status"] == "active":
                 if item["kind"] in {"date", "period"}:
                     effective_dates[item["page_ref"]][item["line"] or "period"] = item["date"]
+        revised_pages={}
+        if any(is_entity_revision(i) for i in history):
+            from core.integration.revision_admission import materialized
+            revised_pages,_=materialized(root,history)
         parser = effective = 0
         review = []
         for ref, view in pages.items():
@@ -249,9 +262,12 @@ def snapshot(root, *, review_pages=None):
                 resolved, recovered = resolve_page(view, [], by_page[ref])
             else:
                 resolved, recovered = set(), False
-            quality = page_quality(page['quality_state'], recovered, revisions_by_page[ref])
+            quality = (revised_pages[ref]['quality'] if ref in revised_pages else
+                       page_quality(page['quality_state'], recovered, revisions_by_page[ref]))
+            if ref in revised_pages:
+                resolved={g.get('integration_target') for g in revised_pages[ref]['gaps'] if g['status'] in {'RESOLVED','REDUNDANT'}}
             effective += quality['effective_complete']
-            if not policies[ref]['can_review']:
+            if not documentary and not policies[ref]['can_review']:
                 continue
             remaining = view["targets"].keys() - resolved
             review.append({**view, "row_refs": view.get("row_refs", {}), "review_policy": policies[ref], "integrated_dates": effective_dates[ref], "open_targets": sorted(remaining),

@@ -9,8 +9,11 @@ from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
 from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
 from core.integration.validation import event_minute
+from core.integration.revision_engine import is_entity_revision, revision_sources, apply_revisions
+from core.integration.observation_matching import reconcile_page, revision_proposals
+from core.integration.revision_integrity import enforce_integrity
 from core.integration.page_revisions import is_page_revision, reconcile_page_revisions, page_quality
-from core.integration.observations import is_observation, reconcile_observations, candidate_matches
+from core.integration.observations import is_observation, reconcile_observations
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
@@ -22,7 +25,7 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 5
+MERGE_ALGORITHM = 6
 
 
 def history_revision(root):
@@ -81,9 +84,10 @@ def _materialize(page, item):
 def _merge_page(page, view, items):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
+    entity_revisions = [i for i in items if is_entity_revision(i)]
     revisions = [i for i in items if is_page_revision(i)]
     observations = [i for i in items if is_observation(i)]
-    items = [i for i in items if not is_page_revision(i) and not is_observation(i)]
+    items = [i for i in items if not is_page_revision(i) and not is_observation(i) and not is_entity_revision(i)]
     active = [i for i in items if i['status']=='active']
     recovered = False
     if items:
@@ -101,6 +105,9 @@ def _merge_page(page, view, items):
                 integration_target=item['target'])))
             known_targets.add(item['target'])
         _, recovered = resolve_page(view, page['gaps'], items, page)
+    page, _ = apply_revisions(page, entity_revisions, observations, view)
+    if entity_revisions:
+        recovered = False
     quality = page_quality(page['quality']['parser'], recovered, revisions)
     page['quality'].update(quality)
     if quality['effective_state'] != quality['parser_state'] or quality['state_revision']:
@@ -110,9 +117,11 @@ def _merge_page(page, view, items):
         spatial_status(e['anchor']) for e in page['entities'] if e['provenance']['origin'] != 'parser'))
     page['quality']['active_integrations'] = len(active)
     if observations:
-        page['observations'] = [{**i, 'reconciliation': candidate_matches(i, page['entities'])}
-                                for i in observations]
-    page['page_record']['events_extracted'] = sum(e['type']=='event' for e in page['entities'])
+        evaluated = reconcile_page(observations, page['entities'], view)
+        page['observations'] = [i for i in evaluated if i.get('type') != 'page']
+        page['agent_reviews'] = [i for i in evaluated if i.get('type') == 'page']
+        page['revision_proposals'] = revision_proposals(page['observations'],page['entities'])
+    page['page_record']['events_extracted'] = sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
     return page
 
 
@@ -135,7 +144,7 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     """Reconcile globally; reuse documents and pages with identical semantic inputs."""
     views = canonical_views(documents)
     entries = (reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
-               + reconcile_observations(views, history))
+               + reconcile_observations(views, history) + revision_sources(views, history))
     by_page = _by_page(entries)
     old_by_page = _by_page(previous_report['history']) if previous_report else {}
     previous_inputs = previous.get('merge_inputs', {}) if previous else {}
@@ -147,13 +156,14 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
         relevant = [item for p in doc['pages'] for item in by_page[p['page_ref']]]
         identity = fingerprint([MERGE_ALGORITHM, parsed['document_hashes'][key], relevant])
         inputs[key] = identity
-        identical = previous_inputs.get(key) == identity
+        internal=any(is_entity_revision(i) for i in history)
+        identical = not internal and previous_inputs.get(key) == identity
         if identical:
             reuse[key] = previous['document_hashes'][key]
         # An unchanged historical page can be reused even if another page
         # in the same document received new integrations.
         reused_pages = {p['page_ref'] for p in doc['pages']
-                        if by_page[p['page_ref']] and (identical or (
+                        if not internal and by_page[p['page_ref']] and (identical or (
                             same_parser and key in previous_inputs and
                             by_page[p['page_ref']] == old_by_page.get(p['page_ref'], [])))}
         old_pages = {}
@@ -173,7 +183,12 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
                 affected += bool(items or old_by_page.get(ref))
                 pages.append(_merge_page(page, views[ref], items))
         docs.append({**doc, 'pages': pages})
+    if any(is_entity_revision(i) for i in history):
+        originals={p['page_ref']:p for d in documents for p in d['pages']}
+        docs=enforce_integrity(docs,by_page,lambda ref,items:_merge_page(originals[ref],views[ref],items))
     pages = [p for d in docs for p in d['pages']]
+    revision_results={i['revision_id']:i for p in pages for i in p.get('entity_revisions',[])}
+    entries=[revision_results.get(i.get('revision_id'),i) if is_entity_revision(i) else i for i in entries]
     report = {'counts':dict(Counter(i['status'] for i in entries)), 'history':entries,
               'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages),
               'quality_by_page': {p['page_ref']: p['quality'] for p in pages

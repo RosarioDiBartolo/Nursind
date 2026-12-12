@@ -26,7 +26,7 @@ matches. Existing incomplete legacy metadata remains unknown.
 ```powershell
 python src/scripts/parse_documents.py --run $run --lot $lot
 python src/scripts/review.py generate --run $run --lot $lot
-# Save the returned CSV next to its ZIP under LATINA/review/batches/batch_LATINA_N/.
+# Adapt returned readings into observations.v2 JSON next to the ZIP; see agent_observations.md.
 python src/scripts/review.py collect --run $run --lot $lot
 python src/scripts/merge_integrations.py --run $run --lot $lot
 python src/scripts/filter_events.py --run $run --lot $lot
@@ -292,3 +292,14 @@ even if parser/history IDs and file checksums still match. Run Merge Integration
 and Filter Events again before shifts/delivery; OCR and parsing are not required
 just to apply the new reconciliation rules to existing canonical data. Existing
 generations remain immutable. Inspect conflicting items before relying on counts.
+
+## Sparse observations and event revisions
+
+The current public agent contract is observations.v2; see
+[agent observations](agent_observations.md). The earlier v1/CSV sections above
+describe their retained contracts. Documentary v2 admission is independent of
+page closure; entity mutations still use the shared review policy. Merge version 6
+replays approved event revisions with attribute provenance and global chronology
+checks. Incomplete events are retained but excluded from pairing. With internal
+revisions, changed-history merges replay all pages to preserve global integrity;
+immutable unchanged document bytes can still be reused. No parser data are changed.
