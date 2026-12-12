@@ -220,3 +220,15 @@ A missing reading never implies deletion. JSON reports preserve complete
 proposals. Unassigned events may have the page as parent; event extraction and
 pairing readiness are independent. Events without a timestamp remain in the
 canonical document and do not enter the ordinary pairing CSV.
+
+
+## P0 integrity audit (2026-12-12)
+
+Generate Review requires the canonical parsed manifest and no longer requires
+legacy events CSV/evidence files. Adopt migrated parsed generations before
+retiring their legacy inputs. Filter, shift consumers and delivery verify the
+parsed/effective completion receipts and checksums; consumers of filtered data
+also verify all filtered artifacts. Missing receipts or altered files stop
+consumption. This adds full file reads before downstream use. CLI stdout modes
+are unchanged; integrity progress uses the shared INFO logging and heartbeat.
+See [audit findings and limits](notes/audit-p0-2026-12-12.md).

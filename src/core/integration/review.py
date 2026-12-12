@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from core.drive.io_json import load_json
-from core.events.extraction.versioning import utc_now
 from core.integration.catalog import allowed_page
 from core.integration.service import snapshot
 from core.integration.validation import FIELDS
@@ -204,7 +203,7 @@ def write_page(original, number):
 def export_pages(lot, root, report, *, limit=None, refs=(), excluded=()):
     """Yield verified page/context pairs, retaining only the current batch in memory."""
     errors = report["errors"]
-    missing = [rel for rel in ("events/pages.csv", "events/events.csv", "events/page_evidence.jsonl")
+    missing = [rel for rel in ("parsed/run_manifest.json",)
                if not (root / rel).is_file()]
     if missing:
         errors.append(dict(lot=lot, code="incomplete_run", missing=missing))

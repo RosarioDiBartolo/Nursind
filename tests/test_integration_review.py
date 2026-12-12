@@ -15,10 +15,23 @@ def test_source_pdf_mismatch(tmp_path):
 
 def test_incomplete_run(tmp_path):
     root, _ = setup_lot(tmp_path, "LOT")
-    (root / "events/pages.csv").unlink()
+    (root / "parsed/run_manifest.json").unlink()
     result = generate(tmp_path, lot="LOT")
     assert result["added"] == 0
     assert result["export_errors"][0]["code"] == "incomplete_run"
+
+
+def test_generate_after_legacy_retirement(tmp_path):
+    import shutil
+    from core.semantic.source import adopt_existing
+
+    root, _ = setup_lot(tmp_path, "LOT")
+    adopt_existing(root)
+    shutil.rmtree(root / "events")
+    result = generate(tmp_path, lot="LOT")
+    assert not result["export_errors"]
+    assert result["pages"] == 1
+    assert result["added"] == 1
 
 
 def test_pdf_export_error_exposes_cause(tmp_path, monkeypatch, caplog):

@@ -4,9 +4,11 @@ from core.pipeline.progress import progress_operation, current_operation
 from core.events.filtering.service import build_filter_midnight_events_from_dir
 from core.pipeline.task_store import run_lease
 from core.semantic.merge import history_revision
-from core.semantic.publication import generation, manifest
-from core.semantic.source import current_parsed, parser_lock
-from core.semantic.generation_storage import PROTOCOL, generation_identity, publish_generation
+from core.semantic.publication import generation, manifest, expected_files
+from core.semantic.source import current_parsed, parser_lock, verify_parsed
+from core.semantic.generation_storage import PROTOCOL, generation_identity, publish_generation, verify_generation
+
+FILTERED_FILES = ("events.cleaned.csv", "removed_midnight.csv", "filter_report.json")
 
 
 def current_effective(root):
@@ -15,6 +17,8 @@ def current_effective(root):
     if (info['parser_revision'] != parsed['parser_revision'] or info['parsed_generation'] != parsed['generation']
             or info['history_revision'] != history_revision(root)):
         raise ValueError('Effective Documents is stale: run Merge Integrations')
+    verify_parsed(root, parsed)
+    verify_generation(generation(root, 'effective', info), info, expected_files(info))
     return info
 
 
@@ -22,7 +26,9 @@ def current_filtered(root):
     info = manifest(root,'filtered')
     if info['effective_generation'] != current_effective(root)['generation']:
         raise ValueError('Filtered events are stale: run Filter Midnights (v2)')
-    return generation(root,'filtered',info)
+    target = generation(root,'filtered',info)
+    verify_generation(target, info, FILTERED_FILES)
+    return target
 
 
 def _filter_effective(root):
@@ -43,13 +49,13 @@ def _filter_effective(root):
                 raise RuntimeError('Filter Midnights failed')
 
         reused = publish_generation(root, 'filtered', result,
-            ['events.cleaned.csv', 'removed_midnight.csv', 'filter_report.json'], build)
+            FILTERED_FILES, build)
         stats = load_json(str(generation(root,'filtered',result)/'filter_report.json'))['stats']
         current_operation().finish(details=f"riuso={reused} | righe input={stats.get('rows_in', 'n/d')} | rimosse={stats.get('rows_removed_midnight', 'n/d')} | output={root / 'filtered/run_manifest.json'}")
         return result
 
 
 def filter_effective(root):
-    with progress_operation(f'Filter Midnights | {root}') as progress:
+    with progress_operation(f'Filter Midnights | {root}'):
         result = _filter_effective(root)
         return result
