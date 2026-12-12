@@ -1,7 +1,8 @@
-"""Generate, collect and inspect review batches; operator CSV operations."""
+"""Prepare/receive one Colab package; existing review batches and operator operations."""
 import argparse
 import csv
 import sys
+from zipfile import BadZipFile
 
 from _bootstrap import bootstrap
 bootstrap()
@@ -9,6 +10,7 @@ from core.drive.logging_utils import setup_logging
 from core.integration.distributed import collect, generate, status
 from core.integration.manual_cli import add_manual_commands, execute_manual
 from core.integration.observation_cli import add_observation_commands, execute_observation_command
+from core.integration.simple_review_cli import add_simple_commands, execute_simple
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
 
@@ -32,9 +34,12 @@ def main(argv=None):
             cmd.add_argument("--validate-only", action="store_true")
     add_manual_commands(ops)
     add_observation_commands(ops)
+    add_simple_commands(ops)
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.action in {'prepare','receive','apply'}:
+            return execute_simple(args)
         if args.action in {'adapt','revise'}:
             return execute_observation_command(args)
         if args.action in {"export", "validate", "ingest"}:
@@ -61,7 +66,7 @@ def main(argv=None):
             for batch in result["batches"]:
                 print(f"{batch['name']} | {batch['state']} | pagine={batch['pages']}")
         return int(failed)
-    except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError, csv.Error, BadZipFile) as exc:
         cli.exit(1, f"{exc}\n")
 
 

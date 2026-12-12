@@ -14,7 +14,7 @@ FILTERED_FILES = ("events.cleaned.csv", "removed_midnight.csv", "filter_report.j
 def current_effective(root):
     info = manifest(root,'effective')
     parsed = current_parsed(root)
-    if not effective_inputs_match(info, parsed, history_revision(root)):
+    if not effective_inputs_match(info, parsed, history_revision(root), root=root):
         raise ValueError('Effective Documents is stale: run Merge Integrations')
     verify_parsed(root, parsed)
     verify_generation(generation(root, 'effective', info), info, expected_files(info))

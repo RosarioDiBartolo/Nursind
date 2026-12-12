@@ -10,6 +10,11 @@ python src/scripts/scan.py --run $run --lot $lot
 python src/scripts/extract_documents.py --run $run --lot $lot
 python src/scripts/parse_documents.py --run $run --lot $lot
 
+# Direct AI review: observations -> effective, then continue from filter_events.
+python src/scripts/review.py apply "observations.json" --package "runs/review-blocco-2.zip" --run $run
+# For an isolated trial, add: --out-run "runs/ai-review-pilot"
+
+# Previous distributed review workflow (still available):
 python src/scripts/review.py generate --run $run --lot $lot
 python src/scripts/review.py status --run $run --lot $lot
 python src/scripts/review.py collect --run $run --lot $lot --validate-only

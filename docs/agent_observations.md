@@ -5,6 +5,62 @@ restituisce osservazioni; l'orchestratore assegna pagina, revisione e digest.
 Le osservazioni sono immutabili e non modificano le entità del parser.
 Lo schema JSON è in [schemas/nursind.observations.v2.schema.json](schemas/nursind.observations.v2.schema.json).
 
+## Percorso diretto: parser + osservazioni → Effective Documents
+
+Il comando `apply` sceglie esplicitamente la policy AI > parser per associazioni
+univoche, senza passare da collect o scrivere revisioni nello storico:
+
+```powershell
+.venv\Scripts\python.exe src\scripts\review.py apply "runs/openai-benchmark-local/openai-gpt61terra-five-pages-period-position-v1/observations.json" --package "runs/review-blocco-2.zip" --run "runs/Blocco 2-input" --out-run "runs/ai-review-five-pages-pilot"
+```
+
+`--out-run` crea una prova separata dei lotti coinvolti, senza copiare i PDF:
+snapshot della generazione parser immutabile e dello storico gia accettato.
+Le generazioni parser possono condividere i file tramite hard link: non editarli.
+Senza `--out-run`, pubblica negli `effective` dei lotti originali.
+
+Il manifest del pacchetto assegna pagine e lotti; pagina, digest e revisione
+devono corrispondere al parser corrente. Copie di risposta identiche sono ignorate,
+copie discordanti rifiutate. I versi mancanti sono completati per pagina con la
+regola documentata nel benchmark, senza cambiare quelli letti. Il periodo AI
+univoco prevale sul periodo parser per derivare la data dal giorno; senza periodo
+AI si usa il periodo parser solo se univoco. Una data direttamente osservata
+prevale sulla derivazione. Giorni mancanti e date impossibili restano irrisolti.
+
+La copia per lotto e salvata in `artifacts/integration/ai-observations.json`.
+Questo e un input del merge, non una raccolta CSV o un'approvazione per evento.
+Il merge conserva le integrazioni precedentemente accettate. Le nuove letture
+sono confrontate una a una: coincidenze conservano l'evento parser; stesso giorno,
+data/ora o posizione sufficientemente sovrapposta individuano possibili aggiornamenti;
+eventi nuovi risolti vengono aggiunti. Piu candidati, piu letture sullo stesso
+evento e collisioni cronologiche impediscono l'applicazione della modifica.
+Eventi gia integrati, revisionati o esclusi restano protetti. Nessuna cancellazione
+e generata soltanto perche l'AI non ha osservato un evento del parser.
+
+Le coordinate restano dichiarate e non verificate: un'associazione univoca non
+certifica la correttezza della lettura. Errori, pagine parziali e troncamenti non
+modificano gli eventi. Le lacune e la qualita parser non sono chiuse automaticamente.
+
+Gli output sono quelli canonici: `effective/run_manifest.json` e la generazione
+con documenti JSON, `events.csv`, `pages.csv` e `merge_report.json`. Il JSON conserva
+`ai_evidence`, conferme AI, valori precedenti e provenienza degli attributi, incluso
+metodo della data e del verso; il CSV espone `source_origin` e riferimenti evento.
+`24:00` conserva giorno e ora documentali, con timestamp alla mezzanotte successiva.
+
+Il manifest lega parser, storico, digest delle osservazioni e versione della policy.
+Rilanciare sugli stessi input riusa la generazione, senza duplicare gli eventi.
+Un risultato cumulativo puo aggiungere pagine; uno piu piccolo che perderebbe
+pagine AI gia applicate viene rifiutato. Un errore ripristina l'input precedente
+del lotto; l'applicazione su piu lotti non e una transazione unica. I report di
+applicazione sono in `<run>/review/apply/<id>/report.json`, con esito parziale e
+codice di uscita non zero per casi irrisolti o errori. `--json` espone il report
+completo, l'output normale e verbose rimane sintetico.
+
+Dal risultato si procede direttamente con `filter_events.py --run <run>`, poi
+accoppiamento, arricchimento e conteggi della pipeline semantica. Il filtro verifica
+anche che le osservazioni e la policy non siano cambiate. Un normale rilancio
+di `merge_integrations.py` mantiene e ricalcola il livello AI, senza perderlo.
+
 ## Contratto minimo
 
 ```json
@@ -44,9 +100,25 @@ vuota è un errore. Un output troncato non diventa `NONE`.
 
 ## Pacchetti e conversione senza inferenza
 
+Il benchmark OpenAI monopagina dichiara anche `attendance`, `non_attendance`
+o `uncertain` senza motivazioni testuali, salvati in `metadata.document_classification`.
+Questa e una lettura documentale AI: non equivale a una revisione approvata
+della classificazione pagina e non chiude lacune. Un cartellino senza eventi
+resta distinto da un documento non pertinente; errori tecnici non producono
+classificazioni valide. Vedere [benchmark](openai_benchmark.md).
+
 Per una nuova lettura tramite API OpenAI, il [benchmark Colab CPU](openai_benchmark.md)
-usa GPT-5 mini con ora, verso e giorno, senza coordinate. Riusa gli adattatori
+usa GPT-6.1 Terra con ora, verso e giorno, senza coordinate. Riusa gli adattatori
 qui descritti e non importa osservazioni o approva correzioni automaticamente.
+
+Il profilo locale `period-position-v1`, condiviso fra la prova di cinque pagine
+e la review Batch completa v6, aggiunge il periodo YYYY-MM
+di riferimento della pagina, la data completa solo se direttamente leggibile e
+il bbox dell'orario in coordinate normalizzate della pagina visualizzata con
+origine alto-sinistra. Attributi non leggibili restano null. Il verso proviene
+da etichette, colonne o legenda, mai dall'alternanza. Il periodo e salvato come
+osservazione `period`; il programma potra derivare le date separatamente.
+Le coordinate dichiarate non sono automaticamente localizzazioni verificate.
 
 ```powershell
 python src/scripts/review.py generate --run $run --lot $lot

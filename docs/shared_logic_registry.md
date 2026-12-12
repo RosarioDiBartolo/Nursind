@@ -1,5 +1,36 @@
 # Shared Logic Registry
 
+Direct AI effective publication: discovery searched merge/effective/observation,
+read semantic merge, publication, downstream, observation admission and revision
+materialization. review_inputs shares manifest routing and direction completion
+with receive. ai_review_materialization reuses evaluate_v2, event_attributes,
+refine_position, revise_event/create_event; accepted history is replayed by the
+existing merge. ai_review_apply and ai_review_trial orchestrate input binding and
+isolated snapshots; semantic publication, integrity receipts, leases and filtering
+remain canonical. ai_review_state shares policy/input freshness with downstream
+and Inspector. CLI parsing remains in simple_review_cli, no legacy collect path
+or CSV conversion is added. No source or accepted history is removed.
+
+Full Batch period/position review: discovery reused request_settings and
+observation_payload from openai_benchmark and the pilot contract module.
+prepare_batch_run persists the selected profile in immutable run configuration;
+publish_batch_results decodes with that saved profile, defaulting to minimal
+only for previous runs. Notebook v6 and the pilot share the same contract.
+
+Five-page period/position pilot: discovery searched period, bbox, contract and
+benchmark helpers and read openai_benchmark, observation_contract and adapters.
+benchmark_extended_contract extends the existing schema, reuses canonical field
+validation and selects previous complete attendance pages locally. The pilot
+reuses run_benchmark transport, progress, checkpoints and public-v2 adaptation.
+The legacy minimal profile and Batch state remain unchanged.
+
+Review direction completion: discovery searched direction/infer/alternation in
+src and docs, existing helpers and definitions, then read observation_contract
+and observation_adapters. review_directions reuses normalize_observation and
+implements only page-local alternation of missing event directions. receive
+calls it before canonical admission and retains indexed inference provenance
+in page metadata; notebook output and approved revisions remain untouched.
+
 Folder mapping reuses `core.pipeline.steps.run_extract_documents_step`,
 `core.events.extraction.page_analysis.parse_document_pages`, the existing Drive
 listing and `MapIndex`, and canonical manifests/CSV writers. Content-based
@@ -175,6 +206,15 @@ versioned generation checks before introducing these shared functions.
 
 ## Sparse observations and explicit event revisions
 
+Portable single-package review reuses `review.export_pages`, source PDF digest
+checks, lot discovery, `service.submit`, observation adapters and report writers.
+`review_page_identity` owns physical-page deduplication and ignores only PDF
+export IDs/metadata when comparing exports. `review_package` streams one ZIP;
+`review_receive` distributes readings to canonical lot assignments without
+approving revisions. Discovery searched review, generation, duplicate, parser,
+runtime and helper implementations before adding these modules. The CLI
+`prepare`/`receive` dispatch stays thin in `simple_review_cli` and `review.py`.
+
 The OpenAI CPU benchmark reuses `observation_adapters.adapt_page`,
 `observation_contract.normalize_observation`, atomic JSON publication,
 fingerprints and shared progress/logging. `benchmark_input` reads official
@@ -203,3 +243,5 @@ and writes no artifacts. `core.semantic.inspection` exposes it as unpublished
 `preview`; canonical effective freshness rules remain unchanged. Revision saves
 append history only; explicit `/api/merge` reuses `merge_integrations` and its
 progress heartbeat, publication lease and integrity checks.
+
+OpenAI Batch: discovery reused request_settings, request_identity, request_body and observation_payload from openai_benchmark. openai_batch_plan owns durable plans and bounded JSONL; openai_batch_remote owns Files/Batch transport and uncertain-send recovery; openai_batch_results validates custom_id and publishes v2 readings; openai_batch coordinates progress and bounded waves. Existing page identity, run leases and atomic output remain shared. No approved revisions are written.

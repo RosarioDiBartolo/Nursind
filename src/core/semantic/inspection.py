@@ -19,7 +19,7 @@ def available_generations(root):
     effective = None
     if (root/'effective/run_manifest.json').exists():
         candidate = manifest(root,'effective')
-        if effective_inputs_match(candidate, parsed, history_revision(root)):
+        if effective_inputs_match(candidate, parsed, history_revision(root), root=root):
             effective = candidate
     return {'status':'current' if effective else 'merge_required','parsed':parsed,'effective':effective}
 

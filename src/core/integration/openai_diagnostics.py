@@ -1,5 +1,6 @@
 """Safe API diagnostics and a metadata-only model access check (no document inference)."""
 import re
+from datetime import date, datetime, timezone
 
 from core.pipeline.progress import progress_operation
 
@@ -19,15 +20,27 @@ def api_error(exc):
     return result
 
 
-def check_model_access(client, model='gpt-5-mini'):
+def check_model_access(client, model='gpt-6.1-terra', *, today=None):
     """Use GET /models/{id}; never send PDFs or start a billable generation."""
     with progress_operation('OpenAI | verifica accesso modello, nessun PDF') as progress:
         progress.set_activity('attesa metadati modello')
         try:
-            client.models.retrieve(model)
+            metadata = client.models.retrieve(model)
         except Exception as exc:
             result = api_error(exc)
             progress.finish(status='failed', details=str(result))
             return result
-        progress.finish(details=f'modello={model} | accessibile')
-    return {'status': 'ok', 'model': model}
+        shutdown = getattr(metadata, 'shutdown_date', None)
+        result = {'status': 'ok', 'model': model, 'inference_verified': False}
+        if shutdown is not None:
+            try:
+                shutdown_day = date.fromisoformat(shutdown)
+            except (TypeError, ValueError):
+                result.update(status='error', error_code='invalid_shutdown_date')
+            else:
+                result['shutdown_date'] = shutdown_day.isoformat()
+                if shutdown_day <= (today or datetime.now(timezone.utc).date()):
+                    result.update(status='error', error_code='model_retired')
+        progress.finish(status='success' if result['status']=='ok' else 'failed',
+                        details=str(result))
+    return result

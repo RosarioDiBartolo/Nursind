@@ -23,6 +23,7 @@ from dataclasses import asdict, replace
 from core.semantic.publication import manifest, read_documents, publish, generation, expected_files
 from core.semantic.source import current_parsed, parser_lock
 from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_generation, publish_generation, generation_identity
+from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
 MERGE_ALGORITHM = 6
@@ -34,12 +35,13 @@ def history_revision(root):
     return fingerprint(history)
 
 
-def effective_inputs_match(info, parsed, history):
+def effective_inputs_match(info, parsed, history, *, root=None):
     """Versioned freshness predicate shared by consumers and Inspector."""
     return (info.get('parser_revision') == parsed['parser_revision']
             and info.get('parsed_generation') == parsed['generation']
             and info.get('history_revision') == history
-            and info.get('merge_algorithm') == MERGE_ALGORITHM)
+            and info.get('merge_algorithm') == MERGE_ALGORITHM
+            and info.get('ai_review') == (review_metadata(root) if root is not None else None))
 
 
 def _materialize(page, item):
@@ -208,6 +210,9 @@ def _merge_integrations(root):
         history = load_json(str(path)) if path.exists() else []
         metadata = {'parsed_generation':parsed['generation'], 'parser_revision':parsed['parser_revision'],
                     'history_revision':fingerprint(history), 'merge_algorithm':MERGE_ALGORITHM}
+        ai = review_metadata(root)
+        if ai is not None:
+            metadata['ai_review'] = ai
         previous = manifest(root,'effective') if (root/'effective/run_manifest.json').is_file() else None
         previous_folder, previous_report, checksums = None, None, None
         if (previous and previous.get('publication_protocol') == PROTOCOL
@@ -216,10 +221,11 @@ def _merge_integrations(root):
             checksums = receipt_files(previous_folder, previous, expected_files(previous))
             previous_report = _verified_json(previous_folder, 'merge_report.json', checksums)
             # Bind the reused input map and document hashes to the published ID.
-            old_metadata = {k: previous[k] for k in (*metadata, 'merge_inputs')}
+            old_metadata = {k:v for k,v in previous.items() if k not in
+                            {'schema_version','stage','generation','document_hashes','publication_protocol'}}
             if generation_identity(['effective', previous['document_hashes'], old_metadata, previous_report]) != previous['generation']:
                 raise ValueError('Corrupt effective generation manifest')
-            if all(previous.get(k)==v for k,v in metadata.items()):
+            if all(previous.get(k)==v for k,v in metadata.items()) and previous.get('ai_review') == ai:
                 # Still validate source and effective receipts; never trust a
                 # matching manifest alone to hide damaged immutable artifacts.
                 if parsed.get('publication_protocol') == PROTOCOL:
@@ -233,20 +239,29 @@ def _merge_integrations(root):
                 def forbidden(_):
                     raise ValueError('Published effective generation missing completion receipt')
                 publish_generation(root,'effective',previous,expected_files(previous),forbidden)
-                progress.finish(status='partial' if previous_report['counts'].get('conflicting') else 'success',
+                progress.finish(status='partial' if previous_report['counts'].get('conflicting') or review_has_issues(previous_report) else 'success',
                     details=f"generazione invariata | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")
                 return previous
+        # A previous AI overlay is not a parser/history baseline for incremental replay.
+        if ai is not None or previous and previous.get('ai_review'):
+            previous_folder = None
         docs, report, inputs, reuse, affected = merge_documents(
             list(read_documents(root,'parsed',parsed)), history, parsed=parsed,
             previous=previous if previous_folder else None, previous_folder=previous_folder,
             previous_report=previous_report, checksums=checksums)
+        if ai is not None:
+            from core.integration.ai_review_materialization import merge_ai_documents
+            progress.phase('AI Review | associazione eventi e controllo collisioni')
+            docs, ai_report = merge_ai_documents(docs, load_json(str(root / AI_INPUT)))
+            report['ai_review'] = ai_report
+            reuse = {}
         result = publish(root,'effective',docs,{**metadata,'merge_inputs':inputs},report,reuse=reuse)
-        progress.finish(status='partial' if report['counts'].get('conflicting') else 'success',
+        progress.finish(status='partial' if report['counts'].get('conflicting') or review_has_issues(report) else 'success',
             details=f"pagine={report['total_pages']} | pagine integrate ricalcolate={affected} | documenti riusati={len(reuse)} | integrazioni={report['counts']} | lacune={report['gap_states']} | output={root/'effective/run_manifest.json'}")
         return result
 
 
 def merge_integrations(root):
-    with progress_operation(f'Merge Integrations | {root}'):
+    with progress_operation(f'Merge Integrations | {root}'), run_lease(review_lock(root)):
         result = _merge_integrations(root)
         return result

@@ -15,6 +15,7 @@ from core.integration.contract import CONTRACT, review_references
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import current_operation
 from core.tools.inspector_pdf import RemotePDFCache, SourcePDFError
+from core.semantic.models import CLOSED
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ def write_page(original, number):
         return single.tobytes(garbage=4, deflate=True), geometry
 
 
-def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documentary=False):
+def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documentary=False, review_only=False):
     """Yield verified page/context pairs, retaining only the current batch in memory."""
     errors = report["errors"]
     missing = [rel for rel in ("parsed/run_manifest.json",)
@@ -240,7 +241,9 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documen
         if refs and ref not in requested:
             continue
         requested.discard(ref)
-        if not documentary and not view["review_policy"]["can_review"]:
+        if review_only and page['quality_state'] in CLOSED:
+            report['skipped'] += 1
+        elif not documentary and not view["review_policy"]["can_review"]:
             errors.append(dict(lot=lot, page_ref=ref, code="page_not_allowed"))
         elif (not documentary and view.get("effective_complete") and (not refs or view.get("review_quality", {}).get("state_revision"))) or (lot, ref, view["revision"]) in excluded:
             report["skipped"] += 1
