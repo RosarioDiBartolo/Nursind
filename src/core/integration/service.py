@@ -144,6 +144,9 @@ def submission_session(root):
                          authorized=None, anchored_contract=False, batch_id=None):
             if origin not in {"ai_integration", "manual_integration"}:
                 raise ValueError("Invalid integration origin")
+            # AI admission cannot opt out through a direct caller or CLI.
+            # Human operator submissions retain their explicit manual contract.
+            anchored_contract = anchored_contract or origin == 'ai_integration'
             policies = review_policies(pages, history)
             if path.suffix.lower() == '.json':
                 if not (root / 'parsed/run_manifest.json').is_file():

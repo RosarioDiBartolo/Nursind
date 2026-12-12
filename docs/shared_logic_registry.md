@@ -154,3 +154,10 @@ observations). It reuses page_revisions, catalogue state definitions and shared
 progress logging. `materialization_allowed` separates admission from retention
 of already accepted additions; semantic validation still protects parser values.
 Discovery searched existing authorization/policy helpers before adding this module.
+
+
+AI anchor admission reuses `core.integration.contract.require_anchor` and the
+existing batch canonicalization/validation. `submission_session` makes the
+anchored contract mandatory for AI regardless of caller; no duplicate CLI
+validator or spatial implementation is introduced. Human operator admission
+remains explicit through origin=manual_integration.

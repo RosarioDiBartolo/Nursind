@@ -43,6 +43,7 @@ def test_duplicate_parent_keeps_child_materializable(tmp_path, reverse):
     from core.pipeline.fingerprints import fingerprint
     from test_integration_cli import publish as legacy_publish, proposal, batch
 
+    # This graph fixture has no verified geometry; it models an operator submission.
     legacy_publish(tmp_path, known_date=False)
     publish_parsed(tmp_path)
     view, = snapshot(tmp_path)['pages']
@@ -54,8 +55,8 @@ def test_duplicate_parent_keeps_child_materializable(tmp_path, reverse):
     event = proposal(view, 'event', depends_on=duplicate_id)
     rows = [period, daily, duplicate, event]
     path = batch(tmp_path, list(reversed(rows)) if reverse else rows)
-    validated = submit(tmp_path, path, ingest=False)
-    ingested = submit(tmp_path, path, ingest=True)
+    validated = submit(tmp_path, path, ingest=False, origin="manual_integration")
+    ingested = submit(tmp_path, path, ingest=True, origin="manual_integration")
     assert validated['counts'] == ingested['counts'] == {'ACCEPTED': 3, 'DUPLICATE': 1}
     assert ingested['persisted'] == 3
     assert all(item['status'] == 'active' for item in snapshot(tmp_path)['history'])

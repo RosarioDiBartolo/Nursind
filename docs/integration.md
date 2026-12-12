@@ -42,12 +42,31 @@ docs/card.json#p13,<revision>,period:<id>,2020-11,,,
 
 ## Validazione, storico e consegna
 
-Il servizio rilegge gli artefatti pubblicati del lotto sotto il lock di Extract Events.
-Accetta nuove integrazioni solo su `PARTIAL` e `AMBIGUOUS`.
+Il servizio rilegge gli artefatti pubblicati del lotto sotto il lock del parser.
+La politica condivisa considera lo stato originale e le riclassificazioni manuali
+correnti: pagine chiuse rifiutano nuove proposte, pagine riaperte consentono
+aggiunte senza autorizzare la modifica di entita protette.
 `validate` esegue gli stessi controlli di `ingest`; solo quest'ultimo registra atomicamente le proposte accettate in `integration/history.json`.
 Il comportamento predefinito è parziale: le proposte valide sono persistite, quelle invalide sono rifiutate con una motivazione, i duplicati identici e i valori ridondanti sono ignorati. Una proposta dipendente da una proposta rifiutata non viene accettata. Con `--strict`, un rifiuto blocca la persistenza dell'intero CSV e restituisce codice 1; duplicati e ridondanze non bloccano. In modalità parziale il codice 0 indica che il batch è stato valutato, non che tutte le righe siano valide: leggere `counts`, `rejected` e `persisted` in `report.json` (o usare `--json`).
 Entrambi i comandi producono `report.json`, `accepted.csv`, `rejected.csv` e `skipped.csv` in `<nome-csv>.report` (oppure `--report-dir`). Il CSV rifiutato può essere corretto e ripresentato. In modalità strict, accepted.csv indica le proposte valide, non necessariamente persistite.
-L'export memorizza le revisioni offerte all'agente in `integration/revisions.sqlite`. Se il parser è cambiato, le proposte vengono rivalutate usando il contesto esportato e l'identità del PDF: revisioni sconosciute o identità cambiata/non verificabile sono rifiutate. I problemi strutturali (CSV illeggibile, artefatti incoerenti, lock o scrittura fallita) restano bloccanti.
+Le proposte CSV con origine predefinita `ai_integration` applicano sempre
+`semantic-anchored-v1`, anche tramite Validate/Ingest diretti: una nuova entita
+senza posizione verificabile e rifiutata. Un candidato noto puo ereditare la
+posizione dall'evidenza; una data di riga fisica puo ereditarla dalla riga.
+Eventi nuovi, righe sintetiche e periodi richiedono un ancoraggio esplicito.
+La colonna bbox resta facoltativa quando viene fornito un altro ancoraggio
+oppure quando e ammessa l'ereditarieta. Le coordinate CSV si riferiscono al
+layout upright verificato. Le proposte AI richiedono la revisione corrente.
+
+`--origin manual_integration` identifica un inserimento umano esplicito e
+conserva il contratto operatore precedente. Non usarlo per importazioni AI.
+Collect mantiene il contratto ancorato obbligatorio per i propri batch.
+Lo storico accettato non viene riscritto o invalidato da questo cambiamento.
+Per osservazioni nelle coordinate del PDF, anche senza OCR utilizzabile,
+usare JSON `nursind.observations.v1`: non e un percorso per materializzare
+entita correttive e mantiene distinta la validita spaziale da quella semantica.
+
+L'export memorizza le revisioni offerte all'agente in `integration/revisions.sqlite`. Per inserimenti umani, se il parser è cambiato, le proposte vengono rivalutate usando il contesto esportato e l'identità del PDF: revisioni sconosciute o identità cambiata/non verificabile sono rifiutate. I problemi strutturali (CSV illeggibile, artefatti incoerenti, lock o scrittura fallita) restano bloccanti.
 
 A ogni export e a ogni nuova consegna, le proposte vengono confrontate con il parser corrente.
 `active` identifica una lacuna ancora integrabile; `redundant` significa che il parser

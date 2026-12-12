@@ -1,4 +1,4 @@
-"""Exercise the actual CLI, event publisher, delivery counts and parser supersession."""
+"""Exercise operator CLI semantics on legacy fixtures without verified geometry."""
 import csv
 import json
 from pathlib import Path
@@ -20,7 +20,9 @@ DAY = "2020-11-12"
 
 def command(root, action, *args, ok=True):
     result = subprocess.run([sys.executable, str(CLI), action, "--json", "--run",
-                             str(root.parent.parent), "--lot", root.parent.name, *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
+                             str(root.parent.parent), "--lot", root.parent.name,
+                             *(["--origin", "manual_integration"] if action in {"validate", "ingest"} else []),
+                             *map(str, args), *([] if ok else ["--strict"])], capture_output=True, text=True)
     assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
     return json.loads(result.stdout) if ok else result.stderr
 

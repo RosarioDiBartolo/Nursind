@@ -242,3 +242,17 @@ also verify all filtered artifacts. Missing receipts or altered files stop
 consumption. This adds full file reads before downstream use. CLI stdout modes
 are unchanged; integrity progress uses the shared INFO logging and heartbeat.
 See [audit findings and limits](notes/audit-p0-2026-12-12.md).
+
+
+## AI anchor admission (BUG-05)
+
+The shared submission service enforces semantic-anchored-v1 for CSV submissions
+with origin ai_integration, including direct validate/ingest. Passing
+anchored_contract=False cannot disable it. Known localized candidates and
+physical row dates may inherit anchors; unseen punches require explicit layout
+coordinates. AI submissions require the current canonical page revision.
+Explicit human operator submissions keep their manual contract; existing history
+is preserved. JSON documentary observations retain their separate coordinate
+spaces: PDF coordinates require source identity and do not require OCR geometry,
+while layout coordinates require the verified layout. Neither observation space
+materializes corrections by itself. OCR-change reconciliation remains BUG-07.

@@ -87,6 +87,7 @@ def test_exported_date_aliases_remain_materializable(tmp_path, dependency, mode,
 @pytest.mark.parametrize('day', ['2020-11-12', '2020-11-13'])
 @pytest.mark.parametrize('separate', [False, True])
 def test_row_date_parent_is_resolved_or_persisted(tmp_path, day, separate):
+    # Legacy operator fixture; AI anchored graph coverage is above.
     publish(tmp_path)
     publish_parsed(tmp_path)
     view, = snapshot(tmp_path)['pages']
@@ -95,11 +96,11 @@ def test_row_date_parent_is_resolved_or_persisted(tmp_path, day, separate):
     event = dict(parent, target='new-event:row-date:' + day + ':1',
                  time='14:00', direction='U', date='')
     if separate:
-        result = submit(tmp_path, batch(tmp_path, [parent]), ingest=True)
+        result = submit(tmp_path, batch(tmp_path, [parent]), ingest=True, origin="manual_integration")
         assert result['counts'] == ({'REDUNDANT': 1} if day.endswith('12') else {'ACCEPTED': 1})
     path = batch(tmp_path, [event] if separate else [event, parent])
-    validated = submit(tmp_path, path, ingest=False)
-    result = submit(tmp_path, path, ingest=True)
+    validated = submit(tmp_path, path, ingest=False, origin="manual_integration")
+    result = submit(tmp_path, path, ingest=True, origin="manual_integration")
     assert result['counts'] == validated['counts']
     assert result['rejected'] == 0
     history = snapshot(tmp_path)['history']
