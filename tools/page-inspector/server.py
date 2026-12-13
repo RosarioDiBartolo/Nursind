@@ -18,6 +18,9 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from core.explorer.storage import DocumentCache, file_version
+from core.explorer.review import ReviewIndex, resolve
+from core.integration.ai_review_state import INPUT as AI_INPUT
 from core.drive.logging_utils import setup_logging
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
@@ -33,7 +36,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, cur
 
 logger = logging.getLogger(__name__)
 remote_pdf_cache = RemotePDFCache(Path(__file__).resolve().parent / '.pdf-cache')
-ROUTES = frozenset(("/api/lots", "/api/revision", "/api/versions",
+ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/annotations"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
@@ -58,14 +61,6 @@ class PublicationChanged(RuntimeError):
 
 class ArtifactUnavailable(LookupError):
     """The requested document or page is absent from the current revision."""
-
-
-def file_version(path):
-    try:
-        stat = path.stat()
-        return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
-    except FileNotFoundError:
-        return None
 
 
 def csv_rows(path):
@@ -97,22 +92,30 @@ class Catalog:
         root = Path(runs).resolve()
         self.lots = {}
         self._observed_revisions = {}
-        self.lock = RLock()
+        self.locks = defaultdict(RLock)
+        self.cache = DocumentCache()
+        self.root = root
         self.pdf_names = defaultdict(list)
         if pdf_root:
             for path in Path(pdf_root).resolve().rglob("*.pdf"):
                 self.pdf_names[path.name.casefold()].append(path)
-        # Index canonical documents even before Parse Documents has run.
-        for path in root.rglob("documents"):
-            if not (path / "docs").is_dir():
-                continue
-            base = path.parent
-            rel = base.relative_to(root)
-            if not any(part.startswith(".") for part in rel.parts):
-                self.lots[rel.as_posix()] = base
+        self.refresh()
         logger.info("catalog_ready | lots=%d | indexed_pdfs=%d | duration_ms=%.1f",
                     len(self.lots), sum(map(len, self.pdf_names.values())),
                     (perf_counter() - started) * 1000)
+
+    def refresh(self):
+        import os
+        root = self.root
+        lots = {}
+        # Index canonical documents even before Parse Documents has run.
+        for parent, directories, _ in os.walk(root):
+            base = Path(parent)
+            if "documents" in directories and (base / "documents/docs").is_dir():
+                lots[base.relative_to(root).as_posix()] = base
+            directories[:] = [d for d in directories if not d.startswith(".") and
+                              d not in {"documents", "generations", "node_modules", "docs"}]
+        self.lots = lots
 
     def revision(self, lot):
         base = self.lots[lot]
@@ -123,7 +126,7 @@ class Catalog:
         pointer = base / "parsed/run_manifest.json"
         before = file_version(pointer)
         paths = [base / path for path in ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
-                 "effective/run_manifest.json", "integration/history.json")]
+                 "effective/run_manifest.json", "integration/history.json", AI_INPUT)]
         receipt = source_receipt(base, manifest(base, "parsed")) if before is not None else None
         sealed = receipt is not None and receipt.is_file()
         if sealed:
@@ -168,7 +171,7 @@ class Catalog:
         # A revision identifies all artifacts in a lot, not just one CSV.
         # Retry only on the next client request if publication races a read.
         waiting = perf_counter()
-        with self.lock:
+        with self.locks[lot]:
             waited_ms = (perf_counter() - waiting) * 1000
             if waited_ms >= SLOW_REQUEST_MS:
                 logger.warning("catalog_lock_wait | lot=%s | duration_ms=%.1f",
@@ -241,7 +244,7 @@ class Catalog:
         if doc is None:
             raise ArtifactUnavailable()
         path = self.lots[lot] / "documents/docs" / basename(key)
-        return read_json(path), doc
+        return self.cache.layout(path), doc
 
     def pdf(self, lot, key, version=None):
         payload, doc = self.payload(lot, key, version)
@@ -287,6 +290,36 @@ class Catalog:
     def semantic_generations(self, lot, version):
         return available_generations(self.lots[lot])
 
+    @lru_cache(maxsize=6)
+    def index(self, lot, stage, ident, version):
+        root = self.lots[lot]
+        info = resolve(root, stage, ident, self.semantic_generations(lot, version))
+        return ReviewIndex(root, stage, info)
+
+    def explore(self, q, version):
+        lot, stage = q['lot'], q.get('stage', 'effective')
+        index = self.index(lot, stage, q.get('generation'), version)
+        if 'page' not in q:
+            return index.query(q)
+        row = index.pages.get((q.get('doc'), int(q['page'])))
+        if not row:
+            raise ArtifactUnavailable()
+        root = self.lots[lot]
+        payload = self.cache.layout(root / 'documents/docs' / row['doc'])
+        layout = next((p for p in payload.get('layout', {}).get('pages', [])
+                       if int(p['page_no']) == row['page']), {})
+        layers = index.layers(self.semantic_generations(lot, version))
+        semantic = page_projection(root, row['key'], row['ref'], layout, layers,
+                                   reader=self.cache.page, published_only=True)
+        words = [dict(id=i, kind='words', label=w.get('text',''), bbox=box(w))
+                 for i,w in enumerate(layout.get('words', []))]
+        return dict(**index.detail(row), semantic=semantic, overlays=words,
+                    width=layout.get('width'), height=layout.get('height'),
+                    rotation_ccw=layout.get('rotation_ccw', 0),
+                    source_sha256=payload.get('extraction', {}).get('source_sha256'),
+                    source_link=payload.get('source', {}).get('file_link'))
+
+
     def page(self, lot, key, number):
         return self.consistent(lot, lambda version: self._page(lot, key, number, version))
 
@@ -312,7 +345,7 @@ class Catalog:
         parsed = generations["parsed"]
         document_id, page_ref = diagnostic.get("source_doc_json"), diagnostic.get("page_ref")
         if parsed and document_id in parsed["document_hashes"] and page_ref:
-            trace = read_page(self.lots[lot], "parsed", document_id, page_ref, parsed)["diagnostics"]
+            trace = self.cache.page(self.lots[lot], "parsed", document_id, page_ref, parsed)["diagnostics"]
         else:
             trace = self.evidence(lot, version).get(page_ref, {})
         events = self.events(lot, version).get((key, number), [])
@@ -421,7 +454,7 @@ class Catalog:
                 dict(id=f"validation:{i}", kind=kind, label=label, bbox=None,
                      detail=detail, origin=origin))
         semantic = page_projection(self.lots[lot], diagnostic.get("source_doc_json"), diagnostic.get("page_ref"),
-                                   page, generations)
+                                   page, generations, reader=self.cache.page)
         return dict(width=page.get("width"), height=page.get("height"), diagnostic=diagnostic,
                     semantic=semantic, extraction_provenance={'origin': layout_origin, 'method': method,
                         'scope': 'page', 'metadata': extraction_page}, rotation_ccw=page.get("rotation_ccw", 0),
@@ -572,7 +605,7 @@ def make_handler(catalog):
             if route == "<unknown>":
                 self.send_error(404)
                 return
-            if route in ("/api/revision", "/api/documents", "/api/page", "/api/pdf"):
+            if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf"):
                 if q.get("lot") not in catalog.lots:
                     self.send_error(404, "Artifact unavailable")
                     return
@@ -588,7 +621,14 @@ def make_handler(catalog):
             if route == "/api/annotations":
                 result = annotations.list()
             elif route == "/api/lots":
+                catalog.refresh()
                 result = sorted(catalog.lots)
+            elif route == "/api/explorer":
+                try:
+                    result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
+                except (ValueError, KeyError):
+                    self.send_error(409, "Invalid request or unavailable generation")
+                    return
             elif route == "/api/revision":
                 current = current_parser()
                 result = catalog.consistent(q["lot"], lambda version: {
@@ -651,4 +691,7 @@ if __name__ == "__main__":
     parser.add_argument("--verbose", action="store_true", help="Enable debug logs, including refresh polling")
     args = parser.parse_args()
     setup_logging(args.verbose)
-    serve(Catalog(args.runs), args.port)
+    with progress_operation("Inspector | scansione lotti") as progress:
+        catalog = Catalog(args.runs)
+        progress.finish(details=f"lotti={len(catalog.lots)}")
+    serve(catalog, args.port)

@@ -24,16 +24,18 @@ def available_generations(root):
     return {'status':'current' if effective else 'merge_required','parsed':parsed,'effective':effective}
 
 
-def page_projection(root, document_id, ref, layout, generations):
+def page_projection(root, document_id, ref, layout, generations, *, reader=read_page, published_only=False):
     history_path = root / HISTORY
-    history = load_json(str(history_path)) if history_path.exists() else []
+    history = load_json(str(history_path)) if not published_only and history_path.exists() else []
     result = {'status':generations['status'], 'history_revision':fingerprint(history)}
-    for stage in ('parsed','effective','preview'):
+    if published_only:
+        result.pop('history_revision')
+    for stage in ('parsed','effective') if published_only else ('parsed','effective','preview'):
         info = generations['parsed'] if stage == 'preview' and not generations['effective'] else generations.get(stage)
         if not info or document_id not in info['document_hashes']:
             result[stage] = None
             continue
-        page = read_page(root,'parsed' if stage == 'preview' else stage,document_id,ref,info)
+        page = reader(root,'parsed' if stage == 'preview' else stage,document_id,ref,info)
         if stage == 'preview':
             page = preview_page(page,history)
         if stage == 'parsed':

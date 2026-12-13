@@ -17,7 +17,7 @@
 
 ### Regole di continuità
 
-1. Leggere AGENTS.md, .github/copilot-instructions.md, README.md, llm.md, docs/codebase_map.md, docs/shared_logic_registry.md e le guide degli step interessati. Eseguire il protocollo di ricerca di AGENTS prima di introdurre funzionalità. Se manca rg, documentare la ricerca equivalente con git grep e git ls-files.
+1. Leggere AGENTS.md, .github/copilot-instructions.md, README.md, llm.md,  e le guide degli step interessati. Eseguire il protocollo di ricerca di AGENTS prima di introdurre funzionalità. Se manca rg, documentare la ricerca equivalente con git grep e git ls-files.
 2. Controllare git status, git diff, git log -1 e gli artefatti indicati nell'ultimo passaggio. Non annullare modifiche altrui. Se il registro è superato, riconciliare prima codice e prove. Non dipendere dalla cronologia della chat.
 3. Segnare la milestone in corso. Una casella corrisponde a un punto di arresto verificabile. Aggiornare dopo ogni sottoattività significativa, anche se la milestone richiede più sessioni.
 4. Chiudere solo dopo i criteri di uscita e i controlli trasversali applicabili. Un test non eseguito resta da verificare. Registrare errori preesistenti separatamente e indicare come riprodurli. Se bloccati, proseguire solo su attività indipendenti.
