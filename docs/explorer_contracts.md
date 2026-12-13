@@ -8,7 +8,7 @@ Baseline: `a57c0ffa142e721eb2889990e3b43ec9b8c1a3f7` (main, M 4.5). Questa è un
 |---|---|---|---|
 | `<block>/indice.json` | Non trovato tra gli entry point tracciati; confermare il produttore locale | `runs[].folder, config, artifacts, drive_root_id, gruppo, criterio, quesito, quesito_status`; `manifest` opzionale. `pipeline/supervisor.py`, `supervisor_census.py`, `block_events.py` (via supervisor), `tools/consegna/plan.py` | Supervisor usa ordine e prefissi dei folder; delivery verifica confine, config, radici non duplicate/sovrapposte e quesiti coerenti. Futuro catalogo: conservare tutti i campi e ordine/gruppi; non attribuire lotti dal solo nome |
 | `<block>/censimento/manifest.json` (percorso indicato da indice.manifest) | Non trovato in Git | Lista di righe; `supported, id, path_ids, employee_id, employee, name, mimeType`. `supervisor_census.census_scopes` e `scan_differences` | Ogni riga supportata deve ricadere in esattamente una radice; nessuna radice duplicata o senza righe. Preservare anche righe non supportate e non attribuite; inventario immutabile vincolato dal manifest |
-| `<block>/censimento/inventory.json` | Non trovato in Git | Forma/consumatori da verificare sui soli metadati locali | Non assimilare a mapping/scan/inventory.json; nessuna deduzione di schema in assenza del file |
+| `<block>/censimento/inventory.json` | Non trovato in Git | Oggetto root, folders, files, errors; forma confermata localmente; nessun consumatore specifico individuato | Non assimilare a mapping/scan/inventory.json; conservare cartelle, file ed errori |
 | `<lot>/pipeline.json` | Config operatore (esempio e schema tracciati) | `pipeline.name, base_output_dir, drive.root_id, steps`; `core/config.py`, `core/paths.py`, runner, consegna; review lo usa anche come marker | Config JSON oggetto, root_id non vuoto, output relativo al config, default output del loader; V2 lot CLI assume artifacts e verifica config dove richiesto. Riusare loader, non copiare impostazioni in due fonti autorevoli |
 | `artifacts/scan/included.index.json`, `filtered.index.json` | Scan canonico | files per ID; supervisor confronta employee_id e path_ids; document extraction e consegna consumano gli indici | Non contare cartelle o pagine come PDF; separare filtrati, supportati e mancanti |
 | `artifacts/documents/` | Document extraction | `included_documents.index.json`, `excluded_documents.index.json`, manifest/CSV e `docs/` | Catalog Inspector richiede documents/docs; consegna richiede entrambi gli indici; mantenere provenienza |
@@ -19,6 +19,34 @@ Baseline: `a57c0ffa142e721eb2889990e3b43ec9b8c1a3f7` (main, M 4.5). Questa è un
 | Consegna | tools/consegna/plan.py, service.py, semantic/delivery.py | gruppi, quesiti, regole, indici, filtered corrente | Separare lotto operativo da gruppo di conteggio; mantenere regole e prerequisiti |
 
 La ricerca GitHub su indice.json, censimento, inventory.json, run_manifest.json ed explorer e il tree ricorsivo (527 voci, non troncato) hanno trovato consumatori del censimento ma nessun entry point che scriva l'indice di blocco. Il notebook tracciato è il benchmark OpenAI, non un censimento accertato. I vecchi moduli supervisor/block_events rimangono nel codice, mentre README dichiara rimossi gli entry point storici: non assumere che siano runner attivi. Per M02 verificare prima l'effettivo produttore offline o esterno.
+
+## Riscontro locale del 13 dicembre 2026
+
+Letture diagnostiche dell'operatore, senza contenuti individuali né identificativi reali:
+
+| File | Dimensione (byte) | Forma e cardinalità |
+|---|---:|---|
+| indice.json | 13.966 | Oggetto; runs: 16 elementi |
+| censimento/inventory.json | 6.683.391 | Oggetto; folders: 1.061, files: 8.615, errors: 0 |
+| censimento/manifest.json | 10.555.253 | Lista; 8.615 record |
+
+Campi effettivamente osservati (nomi, non valori):
+
+- Indice: inventory_source, manifest, source_url, observed_date, source_root_id, config_count, runs.
+- runs[]: folder, drive_root_id, drive_url, source_path, config, artifacts, observed_files, observed_pdf_files, observed_subfolders, quesito, quesito_status, group, group_id, lot, lot_id, employee_parent_id, sublot, expected_employee_folders, criterio.
+- Inventario: root, folders, files, errors. Cartelle: mimeType, webViewLink, id, name, modifiedTime, path_names, path_ids, parent_folder_id, target_id. File: gli stessi campi più size.
+- Manifest classificato: mimeType, webViewLink, size, id, name, modifiedTime, path_names, path_ids, parent_folder_id, target_id, block, group, group_id, lot, lot_id, sublot, employee, employee_id, employee_folder_id, employee_source, drive_path, review_flags, occurrence_id, supported.
+
+Questa è la forma osservata del primo record, non una garanzia che tutti abbiano le stesse chiavi. Le cardinalità uguali dei file e del manifest non dimostrano una corrispondenza uno-a-uno, unicità di ID/occurrence_id o assenza di duplicati. Zero errori dichiarati non certifica la completezza della scansione. Non confondere numero di file con numero di PDF, pagine o dipendenti.
+
+La ricerca locale PowerShell in src e notebooks ha restituito gli stessi cinque moduli già individuati: folder_mapping/scan.py, folder_mapping/service.py, pipeline/supervisor.py, pipeline/supervisor_census.py e tools/consegna/plan.py. Nessun produttore del censimento operativo è identificato nel perimetro esaminato; non serve ricostruirlo per progettare un import offline. Un eventuale produttore esterno va verificato prima di sostituirlo.
+
+Conseguenze per M01/M02:
+
+- Inventario sorgente e manifest classificato sono livelli distinti; preservare identità, occorrenze, associazioni e classificazioni. Riferimenti a indici grandi con hash e cardinalità, non copie integrali in ogni manifest di lotto.
+- Il campo reale è `group`, mentre delivery legge `gruppo` con fallback al primo segmento del percorso. Non cambiare implicitamente il raggruppamento: misurare gli scarti nella baseline/M03 e definire una migrazione esplicita, anche in caso di campi conflittuali.
+- I campi `lot_id`, `group_id`, `sublot`, `drive_root_id` e `occurrence_id` appartengono alla provenienza esistente; verificarne cardinalità e stabilità prima di adottarli come identità univoche del nuovo catalogo. Non fondere lotti distinti né deduplicare file durante questo refactoring.
+- I metadati di origine, conteggi osservati, errori, associazioni manuali, quesiti, criteri e campi non mappati devono sopravvivere all'import. Nessun valore sensibile va pubblicato nel repository.
 
 ## Selettori: comportamento prima della migrazione
 

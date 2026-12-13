@@ -4,9 +4,9 @@
 
 | Campo | Valore |
 |---|---|
-| Prossima attività | M00.4 · eseguire baseline e confermare produttore locale del censimento |
-| In corso | M00 (ricognizione statica e fixture implementate; collaudo pendente) |
-| Ultima completata | M00.2 · matrice statica; nessuna milestone chiusa |
+| Prossima attività | M00.4 · eseguire test, build e confronto aggregato dei selettori |
+| In corso | M00 (forme reali del censimento confermate; collaudo pendente) |
+| Ultima completata | M00.1–M00.3 · ricognizione, matrice e fixture; nessuna milestone chiusa |
 | Base osservata | Git a57c0ffa, branch feature/nursind-explorer. Verificare HEAD e modifiche locali a ogni ripresa |
 | Blocco operativo di riferimento | Blocco 2-input, 16 lotti osservati, tre annidati sotto COSENZA |
 | Dati operativi modificati dal piano | Nessuno |
@@ -57,7 +57,7 @@ Ordine predefinito numerico. Dopo M01 si può anticipare M04 e M05 usando i camp
 
 ### M00 · Fotografare il comportamento attuale
 
-- [ ] M00.1 Tracciare chi produce e legge indice.json, censimento/inventory.json, censimento/manifest.json, pipeline.json e run_manifest.json. Distinguere CLI V2, vecchio supervisore, notebook e strumenti di consegna. Partire da docs/semantic_pipeline_v2.md, src/core/semantic/cli.py, src/core/integration/review.py, src/core/tools/consegna/plan.py e src/core/pipeline/supervisor.py.
+- [x] M00.1 Tracciare chi produce e legge indice.json, censimento/inventory.json, censimento/manifest.json, pipeline.json e run_manifest.json. Distinguere CLI V2, vecchio supervisore, notebook e strumenti di consegna. Partire da docs/semantic_pipeline_v2.md, src/core/semantic/cli.py, src/core/integration/review.py, src/core/tools/consegna/plan.py e src/core/pipeline/supervisor.py.
 - [x] M00.2 Documentare in docs/explorer_contracts.md la matrice produttore, percorso, campi, lettori, criterio di validità e destinazione futura. Inventariare anche URL, cache, revisioni, note, PDF e merge di tools/page-inspector/server.py e src/ sotto la stessa cartella.
 - [x] M00.3 Creare fixture temporanee sintetiche con blocco, due lotti omonimi in gruppi diversi, cartella libera, lotto disabilitato, lotto parziale, più generazioni, manifest guasto e vecchia run priva di manifest. Nessun dato personale o ID Drive reale.
 - [ ] M00.4 Rilevare test e build iniziali. Salvare conteggi e anomalie della selezione attuale. Sul Blocco 2 usare solo letture aggregate, senza enumerare i documenti se bastano gli indici.
@@ -188,6 +188,8 @@ git diff --check
 **2026-12-13 · Pianificazione** — Esaminati i punti di ingresso del viewer, i selettori e la pubblicazione V2. Nessuna implementazione o migrazione. Riprendere da M00.1 identificando il produttore effettivo del censimento e tutti i lettori del suo inventario.
 
 **2026-12-13 · M00, baseline GitHub** — Branch dedicato da a57c0ffa (M 4.5). Il piano era stato rimosso da main, ripristinato dal genitore con le istruzioni della versione allegata. Il viewer /runs e le viste parsed/effective esistono già: non ricrearli. Ispezionati albero Git (527 voci, non troncato), ricerche indice.json, inventory.json, censimento, run_manifest.json, explorer, moduli e guide in docs/explorer_contracts.md. Non individuato il produttore del censimento di blocco tra i file tracciati; il mapping Drive è un altro workflow. M00.1 resta aperta per verifica locale. M00.2 matrice statica e M00.3 fixture aggiunte; M00.4 non eseguita perché il checkout remoto non è disponibile nell'ambiente. Nessun dato operativo toccato. Eseguire `python -m pytest -q tests/test_explorer_baseline.py tests/test_explorer.py`, i comandi baseline e il test JS `node --test tools/page-inspector/tests/explorer.test.js`. Confermare produttore/forme del censimento e conteggi aggregati locali, quindi chiudere M00 e iniziare M01.1. Commit autorizzato sul solo nuovo branch; main invariato.
+
+**2026-12-13 · M00.1, riscontro locale** — HEAD osservato 4819080. L'operatore ha letto solo forma, campi e cardinalità dei tre JSON del Blocco 2: indice con 16 runs, inventario con 1.061 cartelle, 8.615 file e zero errori dichiarati, manifest classificato con 8.615 righe. La ricerca locale in src/notebooks ha trovato soltanto folder_mapping/scan.py, folder_mapping/service.py, supervisor.py, supervisor_census.py e consegna/plan.py, già censiti. Nessun produttore del censimento di blocco individuato nel perimetro sorgente esaminato; registrato come provenienza esterna/non identificata, senza inventare la modalità di creazione. M00.1 chiusa per la ricognizione dei consumatori, non per l'identificazione del produttore storico; M02 dovrà supportare l'import offline indipendentemente da quest'ultimo. Dettagli e discrepanza group/gruppo in explorer_contracts.md. Non assumere che 8.615 righe equivalgano a 8.615 PDF unici, né che lot_id sia univoco a livello di sottolotto. Nessuna modifica operativa. Proseguire con M00.4: test, build e differenze aggregate tra selettori. M01 non ancora iniziata.
 
 ### Modello da aggiungere a ogni passaggio
 
