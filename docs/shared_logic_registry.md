@@ -1,5 +1,20 @@
 # Shared Logic Registry
 
+M4.5 residual categories live in `semantic/gap_diagnostics.py`.
+`semantic/diagnostics.py` owns the shared page evaluation, spatial warnings
+and counters for the report and Explorer. `semantic/diagnostic_publication.py`
+updates a report only when its input generation is already current. Bump
+the diagnostic policy when changing derived semantics. Exercise this with
+`tests/test_residual_diagnostics.py` and the Explorer tests.
+
+Effective diagnostics use `semantic/gap_resolution.py` for historical targets,
+`semantic/gap_evidence.py` for final evidence, and `semantic/ai_quality.reassess`
+for dependency closure and page status. Explorer reads the published gap
+states. `semantic/quality_report.py` compares the original Parsed
+snapshot with final pages. Check freshness with `effective_inputs_match` before
+consuming a generation. Test with `test_ai_quality.py`, `test_ai_review_apply.py`
+and `test_semantic_pipeline.py`.
+
 Direct AI effective publication: discovery searched merge/effective/observation,
 read semantic merge, publication, downstream, observation admission and revision
 materialization. review_inputs shares manifest routing and direction completion

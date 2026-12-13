@@ -277,7 +277,7 @@ function App() {
   };
   const selectDoc = d => { setDoc(d.id); setPage(visiblePages(d)[0]); setLocal(null); setSelected(null) };
   const move = delta => setPage(pageNumbers[Math.max(0, Math.min(pageNumbers.length - 1, pageNumbers.indexOf(page) + delta))] || page);
-  return <><header><button onClick={() => setLeftOpen(v => !v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><a href="/inspector.html">Apri Inspector 2</a><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={() => setRightOpen(v => !v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
+  return <><header><a href="/runs">Explorer</a><button onClick={() => setLeftOpen(v => !v)} aria-label="Mostra o nascondi navigazione">☰</button><strong>NURSIND / Page Inspector</strong><a href="/inspector.html">Apri Inspector 2</a><span className="header-version">Parser corrente: <b>{shortVersion(running)}</b></span><button onClick={() => setRightOpen(v => !v)} aria-label="Mostra o nascondi ispezione">☷</button></header>
     <main style={{ gridTemplateColumns: (leftOpen ? '260px ' : '0px ') + 'minmax(0,1fr) ' + (rightOpen ? '330px' : '0px') }}><aside hidden={!leftOpen}>
       <div className="lot-navigation">
         <label>Blocco</label><SearchPicker label="Blocco" value={activeBlock?.value} options={groups.map(g => ({ value: g.value, label: g.label, detail: g.lots.length + ' lotti' }))} onChange={block => chooseLot(groups.find(g => g.value === block)?.lots[0]?.value)} />

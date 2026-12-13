@@ -124,6 +124,11 @@ def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
                 copyfile(previous_folder / relative, path)
                 copied[relative] = checksums[relative]
                 reused += 1
+            elif stage == 'effective':
+                # Encode once per document. Streaming indented JSON incurs millions
+                # of small writes on large lots. Identity uses the canonical object.
+                with atomic_output(path, encoding='utf-8') as stream:
+                    stream.write(json.dumps(doc, ensure_ascii=False, separators=(',', ':')))
             else:
                 write_json(str(path),doc)
             for page in doc['pages']:

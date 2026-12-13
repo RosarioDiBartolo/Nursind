@@ -36,6 +36,8 @@ def page_projection(root, document_id, ref, layout, generations, *, reader=read_
             result[stage] = None
             continue
         page = reader(root,'parsed' if stage == 'preview' else stage,document_id,ref,info)
+        if published_only and stage == 'effective':
+            result['ai'] = page.get('ai_review', {}).get('observations', [])
         if stage == 'preview':
             page = preview_page(page,history)
         if stage == 'parsed':

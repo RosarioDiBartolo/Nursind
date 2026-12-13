@@ -9,6 +9,7 @@ from core.integration.service import canonical_views, owner
 from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.models import event_pairing_status
+from core.semantic.ai_quality import reassess
 from core.integration.ai_review_state import ALGORITHM
 
 
@@ -101,9 +102,13 @@ def merge_ai_documents(documents, payload):
                 changes[updated['id']] = (page, target, decision)
                 decision.update(action='updated' if target else 'added', entity_id=updated['id'])
     guard_collisions(documents, changes)
-    for doc in documents:
+    final = defaultdict(list)
+    for decision in decisions:
+        final[decision['page_ref']].append(decision)
+    for doc in track_progress(documents, total=len(documents), stage='AI Review | rivalutazione lacune'):
         for page in doc['pages']:
             if page['page_ref'] in pages_input:
+                reassess(page, final[page['page_ref']])
                 page['page_record']['events_extracted'] = sum(e['type'] == 'event' and not e.get('excluded') for e in page['entities'])
     counts = dict(Counter(d['action'] for d in decisions))
     return documents, dict(algorithm=ALGORITHM, source=payload['source'], counts=counts, decisions=decisions)
@@ -123,7 +128,10 @@ def guard_collisions(documents, changes):
             return
         for ident in blocked:
             page, original, decision = changes.pop(ident)
-            page['entities'] = [e for e in page['entities'] if e['id'] != ident]
-            if original:
-                page['entities'].append(original)
+            # Keep restored entities in their source slots. Appending them in
+            # set iteration order makes otherwise identical publications differ.
+            if original is None:
+                page['entities'] = [e for e in page['entities'] if e['id'] != ident]
+            else:
+                page['entities'] = [original if e['id'] == ident else e for e in page['entities']]
             decision.update(action='global_conflict', reason='employee_time_collision')

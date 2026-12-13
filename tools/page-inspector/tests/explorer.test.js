@@ -1,0 +1,65 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { link, routeFor } from '../src/explorer-route.js'
+
+test('nested lots, encoded filenames, filters and pinned generations round trip',()=>{
+  const scope = 'Blocco 2-input/COSENZA/Sotto lotto'
+  const row = {doc:'a #%+.json',page:4}
+  const query = {generation:'a'.repeat(64),zero:'1',employee:'B + C'}
+  const url = new URL(link(scope,'effective',row,query),'http://localhost')
+  const r = routeFor(url.pathname,url.search,[scope+'/artifacts'])
+  assert.equal(r.lot,scope+'/artifacts')
+  assert.equal(r.doc,row.doc)
+  assert.equal(r.number,'4')
+  assert.deepEqual(r.query,query)
+})
+
+test('direct views and invalid addresses',()=>{
+  const lots = ['Run/Lot/artifacts']
+  assert.equal(routeFor('/runs/Run/Lot/artifacts/parsed','',lots).stage,'parsed')
+  assert.equal(routeFor('/runs/Run/Lot/artifacts/effective/to-review','',lots).view,'to-review')
+  for(const path of ['bad','effective/docs/doc/pages/0','effective/docs/%2F/pages/1'])
+    assert.throws(()=>routeFor('/runs/Run/Lot/artifacts/'+path,'',lots))
+})
+
+import { viewItems } from '../src/explorer-layers.js'
+
+test('effective overlays retain canonical positions and isolate unverified AI evidence',()=>{
+  const event={kind:'semantic_event',origin:'ai_integration',detail:{observed_position:{bbox:[.1,.2,.3,.4]}}}
+  const gap={kind:'semantic_gap',id:'g',gap_status:'OPEN',label:'event OPEN'}
+  const data={width:100,height:200,semantic:{
+    parsed:{items:[gap]},effective:{layout_matches:true,items:[event,gap]}}}
+  const [ai,published]=viewItems(data,'effective')
+  assert.deepEqual(ai.bbox,[10,40,30,80])
+  assert.equal(ai.unverified,true)
+  assert.equal(published.gap_status,'OPEN')
+  assert.equal(viewItems(data,'parsed')[0].gap_status,'OPEN')
+  assert.equal(viewItems(data,'effective')[1].gap_status,'OPEN')
+  data.rotation_ccw=90
+  assert.deepEqual(viewItems(data,'effective')[0].bbox,[20,140,40,180])
+  data.semantic.effective.layout_matches=false
+  assert.equal(viewItems(data,'effective')[0].bbox,undefined)
+  data.semantic.effective.layout_matches=true
+  event.bbox=[1,2,3,4]
+  assert.deepEqual(viewItems(data,'effective')[0].bbox,event.bbox)
+})
+
+import { classify, defaults, important, visibleItems } from '../src/explorer-priorities.js'
+
+test('critical missing punch candidates stay visible over inferred and expected signals',()=>{
+  const items=['critical','medium','low'].map(priority=>({kind:'semantic_gap',priority}))
+  const groups=classify(items,[],[])
+  assert.deepEqual(visibleItems(groups,important).map(i=>i.category),['medium','critical'])
+  assert.deepEqual(visibleItems(groups,{...defaults,critical:false}).map(i=>i.category),['low','medium'])
+})
+
+test('display filters keep high and medium issues separate from events and warnings',()=>{
+  const gaps=['high','medium','low','resolved'].map(priority=>({kind:'semantic_gap',priority}))
+  const event={kind:'semantic_event',origin:'ai_integration',warning:'Unverified'}
+  const groups=classify([...gaps,event],[],[{priority:'medium',action:'unresolved'}])
+  assert.deepEqual(visibleItems(groups,defaults).map(i=>i.category),['ai','low','medium','medium','high'])
+  assert.deepEqual(visibleItems(groups,important).map(i=>i.category),['medium','medium','high'])
+  assert.equal(groups.info.length,1)
+  assert.equal(groups.resolved.length,1)
+  assert.ok(groups.high[0].opacity>groups.medium[0].opacity && groups.medium[0].opacity>groups.low[0].opacity)
+})

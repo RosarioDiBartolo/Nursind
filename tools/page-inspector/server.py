@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import logging
+import os
 import re
 import sys
 import traceback
@@ -18,6 +19,9 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from core.explorer.diagnostics import continuation
+from core.explorer.priorities import annotate, decision_priority
+from core.semantic.diagnostics import diagnose
 from core.explorer.storage import DocumentCache, file_version
 from core.explorer.review import ReviewIndex, resolve
 from core.integration.ai_review_state import INPUT as AI_INPUT
@@ -95,6 +99,7 @@ class Catalog:
         self.locks = defaultdict(RLock)
         self.cache = DocumentCache()
         self.root = root
+        self.refresh_lock = RLock()
         self.pdf_names = defaultdict(list)
         if pdf_root:
             for path in Path(pdf_root).resolve().rglob("*.pdf"):
@@ -105,7 +110,6 @@ class Catalog:
                     (perf_counter() - started) * 1000)
 
     def refresh(self):
-        import os
         root = self.root
         lots = {}
         # Index canonical documents even before Parse Documents has run.
@@ -113,9 +117,25 @@ class Catalog:
             base = Path(parent)
             if "documents" in directories and (base / "documents/docs").is_dir():
                 lots[base.relative_to(root).as_posix()] = base
+                if base.name == 'artifacts':
+                    directories.clear()
+                    continue
             directories[:] = [d for d in directories if not d.startswith(".") and
-                              d not in {"documents", "generations", "node_modules", "docs"}]
+                              d not in {"documents", "generations", "node_modules", "docs",
+                                        "review", "censimento", "Consegna-v2"}]
         self.lots = lots
+        self.last_scan = perf_counter()
+
+    def list_lots(self):
+        # Avoid scanning the entire runs tree twice at startup. Concurrent readers
+        # can use the previous complete snapshot while one request refreshes it.
+        if perf_counter() - self.last_scan >= 30 and self.refresh_lock.acquire(blocking=False):
+            try:
+                if perf_counter() - self.last_scan >= 30:
+                    self.refresh()
+            finally:
+                self.refresh_lock.release()
+        return sorted(self.lots)
 
     def revision(self, lot):
         base = self.lots[lot]
@@ -247,7 +267,11 @@ class Catalog:
         return self.cache.layout(path), doc
 
     def pdf(self, lot, key, version=None):
-        payload, doc = self.payload(lot, key, version)
+        payload, _ = self.payload(lot, key, version)
+        return self.local_pdf(payload)
+
+    @staticmethod
+    def local_pdf(payload):
         source = payload.get("source", {})
         path = Path(source.get("drive_path") or "")
         if source.get("local") and path.is_absolute() and path.is_file() and path.suffix.lower() == ".pdf":
@@ -298,6 +322,12 @@ class Catalog:
 
     def explore(self, q, version):
         lot, stage = q['lot'], q.get('stage', 'effective')
+        if (stage == 'effective' and not q.get('generation')
+                and self.semantic_generations(lot, version)['effective'] is None
+                and (self.lots[lot] / 'effective/run_manifest.json').is_file()):
+            ident = manifest(self.lots[lot], stage)['generation']
+            if re.fullmatch('[a-f0-9]{64}', ident):
+                return {'stale_generation': ident}
         index = self.index(lot, stage, q.get('generation'), version)
         if 'page' not in q:
             return index.query(q)
@@ -313,7 +343,27 @@ class Catalog:
                                    reader=self.cache.page, published_only=True)
         words = [dict(id=i, kind='words', label=w.get('text',''), bbox=box(w))
                  for i,w in enumerate(layout.get('words', []))]
-        return dict(**index.detail(row), semantic=semantic, overlays=words,
+        detail = index.detail(row)
+        for name in ('parsed', 'effective'):
+            if not semantic.get(name):
+                continue
+            current = self.cache.page(root, name, row['key'], row['ref'], layers[name])
+            diagnostics = None
+            if name == 'effective':
+                diagnostics, summary = diagnose(current, detail['decisions'])
+                semantic[name]['diagnostics'] = summary
+            annotate(semantic[name]['items'], current['integration_context']['targets'], diagnostics)
+        if stage == 'effective':
+            def previous():
+                item = index.pages.get((row['doc'], row['page']-1))
+                if item and item['key'] == row['key']:
+                    return self.cache.page(root, stage, item['key'], item['ref'], index.info)
+            detail['continuation'] = continuation(current, detail['decisions'], previous)
+            detail['decisions'] = [dict(d, priority=priority, priority_reason=reason)
+                                   for d in detail['decisions']
+                                   for priority, reason in [decision_priority(d)]]
+        detail['historical'] = 'files' in index.info
+        return dict(**detail, semantic=semantic, overlays=words,
                     width=layout.get('width'), height=layout.get('height'),
                     rotation_ccw=layout.get('rotation_ccw', 0),
                     source_sha256=payload.get('extraction', {}).get('source_sha256'),
@@ -467,7 +517,7 @@ class Catalog:
                     row_date_evidence=trace.get("row_date_evidence"),
                     trace_days=sorted({item["day"] for item in trace.get("parser_trace", [])
                                        if isinstance(item.get("day"), int)}),
-                    unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.pdf(lot, key, version)),
+                    unlocated_candidates=unlocated_candidates, overlays=overlays, events=events, unlocated=unlocated, pdf=bool(self.local_pdf(payload)),
                     pdf_remote=bool(remote_pdf_id(payload.get("source", {}))),
                     pdf_hash_available=bool(payload.get("extraction", {}).get("source_sha256")),
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
@@ -621,11 +671,17 @@ def make_handler(catalog):
             if route == "/api/annotations":
                 result = annotations.list()
             elif route == "/api/lots":
-                catalog.refresh()
-                result = sorted(catalog.lots)
+                result = catalog.list_lots()
             elif route == "/api/explorer":
                 try:
                     result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
+                    if 'stale_generation' in result:
+                        self.send_response(409)
+                        self.send_header("X-Published-Generation", result["stale_generation"])
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                 except (ValueError, KeyError):
                     self.send_error(409, "Invalid request or unavailable generation")
                     return
@@ -648,11 +704,12 @@ def make_handler(catalog):
                 if route == "/api/page":
                     result = catalog.page(q["lot"], q["doc"], number)
                 else:
-                    path = catalog.pdf(q["lot"], q["doc"])
+                    payload, _ = catalog.consistent(q["lot"], lambda version:
+                        catalog.payload(q["lot"], q["doc"], version))
+                    path = catalog.local_pdf(payload)
                     if not path:
-                        path = catalog.remote_pdf(q["lot"], q["doc"])
+                        path = remote_pdf_cache.get(payload)
                     else:
-                        payload, _ = catalog.payload(q["lot"], q["doc"])
                         expected = payload.get("extraction", {}).get("source_sha256")
                         if expected and file_digest(path) != expected:
                             raise SourcePDFError("source_pdf_hash_mismatch", 409)

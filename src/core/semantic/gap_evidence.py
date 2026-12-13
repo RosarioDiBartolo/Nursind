@@ -1,0 +1,101 @@
+"""Find unambiguous final entities for a semantic gap without changing the page."""
+from datetime import datetime
+import re
+
+
+def _matches(page, gap, target, events):
+    evidence = target.get('evidence') or {}
+    if evidence.get('status') == 'conflict' or evidence.get('weekday_mismatch'):
+        return []
+    text = evidence.get('text') or ''
+    dates = set(re.findall(r'\b\d{2}/\d{2}/\d{4}\b', text))
+    try:
+        dates = {datetime.strptime(d, '%d/%m/%Y').date().isoformat() for d in dates}
+    except ValueError:
+        return []
+    if evidence.get('date'):
+        dates.add(evidence['date'])
+    clocks = set(re.findall(r'\b\d{2}:\d{2}\b', text))
+    if evidence.get('time'):
+        clocks.add(evidence['time'])
+    direction = target.get('direction') or evidence.get('direction')
+    line = target.get('line')
+    row = page['integration_context'].get('row_dates', {}).get(line) or {}
+    if row.get('weekday_mismatch'):
+        return []
+    if row.get('date'):
+        dates.add(row['date'])
+    if len(dates) > 1 or len(clocks) > 1 or not line:
+        return []
+    result = []
+    for event, attrs in events:
+        if dates and attrs['date'] not in dates:
+            continue
+        same = line == event['value'].get('source_line_id') or line in event['anchor'].get('line_ids', [])
+        # Movement lists may print the date on the line immediately before a clock.
+        number = evidence.get('line_no')
+        adjacent = (page['page_record'].get('parser_id') == 'movement_list' and dates
+                    and isinstance(number, int) and line.endswith('_l' + str(number))
+                    and event['value'].get('source_line_id') == line.rsplit('_l', 1)[0] + '_l' + str(number+1))
+        if gap['type'] == 'unresolved_date':
+            if same or adjacent:
+                result.append(event['id'])
+        elif gap['type'] == 'unresolved_event':
+            if (direction and attrs['direction'] != direction) or (clocks and attrs['time'] not in clocks):
+                continue
+            if ((same or adjacent) and (direction or clocks)) or (dates and clocks and direction):
+                result.append(event['id'])
+            elif (dates and clocks and not direction and evidence.get('kind') in ('movement_record','punch_candidate')):
+                # Count every competing final punch before checking the AI decision.
+                result.append(event['id'])
+    return result
+
+
+def final_evidence(page, gap, target, events, accepted, live):
+    kind = gap['type']
+    if kind == 'unresolved_period':
+        periods = [e for e in live.values() if e['type'] == 'period']
+        if len(periods) != 1:
+            return []
+        period = periods[0]['value']
+        try:
+            month = datetime(int(period['year']), int(period['month']), 1).strftime('%Y-%m')
+        except (KeyError, ValueError, TypeError):
+            return []
+        dates = [a['date'] for _, a in events] + [
+            e['value'].get('date') for e in live.values() if e['type'] == 'date']
+        if all(d and d[:7] == month for d in dates):
+            return [periods[0]['id']]
+        return []
+    ids = _matches(page, gap, target, events)
+    if kind == 'unresolved_event':
+        if len(ids) != 1 or ids[0] not in accepted:
+            return []
+        evidence = target.get('evidence') or {}
+        if not (target.get('direction') or evidence.get('direction')):
+            proof = live[ids[0]].get('ai_evidence') or {}
+            if (proof.get('direction_method') or {}).get('method') == 'page_alternation':
+                return []
+        return ids
+    if kind != 'unresolved_date' or not target.get('line'):
+        return []
+    line = target['line']
+    row = page['integration_context'].get('row_dates', {}).get(line) or {}
+    evidence = target.get('evidence') or {}
+    if row.get('weekday_mismatch') or evidence.get('weekday_mismatch') or evidence.get('status') == 'conflict':
+        return []
+    rows = {e['id'] for e in live.values() if e['type'] == 'daily_row' and e['value'].get('line') == line}
+    dates = {e['id']:e['value'].get('date') for e in live.values() if e['type'] == 'date'
+             and (e['parent_id'] in rows or e['value'].get('line_id') == line)}
+    linked = {e['id']:a['date'] for e,a in events if e['id'] in ids or e['parent_id'] in rows
+              or e['value'].get('source_line_id') == line or line in e['anchor'].get('line_ids', [])}
+    values = set(dates.values()) | set(linked.values())
+    values.update(d for d in (row.get('date'), evidence.get('date')) if d)
+    try:
+        values.update(datetime.strptime(d, '%d/%m/%Y').date().isoformat()
+                      for d in re.findall(r'\b\d{2}/\d{2}/\d{4}\b', evidence.get('text') or ''))
+    except ValueError:
+        return []
+    if len(values) != 1 or None in values:
+        return []
+    return sorted(dates) or sorted(linked.keys() & accepted)

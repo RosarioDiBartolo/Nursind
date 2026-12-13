@@ -1,0 +1,119 @@
+"""Virtual page and review indexes over a single immutable publication."""
+import csv
+import json
+import logging
+from collections import Counter, defaultdict
+from pathlib import PureWindowsPath
+
+from core.drive.io_json import load_json
+from core.pipeline.fingerprints import file_digest, fingerprint
+from core.semantic.generation_storage import PROTOCOL, RECEIPT
+from core.semantic.publication import generation
+
+logger = logging.getLogger(__name__)
+AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
+
+
+def resolve(root, stage, ident, current):
+    if stage not in ('parsed', 'effective'):
+        raise ValueError("Unknown stage")
+    active = current[stage]
+    if not ident or (active and active['generation'] == ident):
+        if not active:
+            raise ValueError("No current generation")
+        return active
+    info = dict(stage=stage, generation=ident, publication_protocol=PROTOCOL, document_hashes={})
+    folder = generation(root, stage, info)
+    receipt = load_json(str(folder / RECEIPT))
+    if receipt['generation'] != ident:
+        raise ValueError("Generation mismatch")
+    info['files'] = receipt['files']
+    return info
+
+
+class ReviewIndex:
+    def __init__(self, root, stage, info):
+        self.stage, self.info = stage, info
+        self.pages = {}
+        self.decisions = defaultdict(list)
+        counts = defaultdict(Counter)
+        folder = generation(root, stage, info)
+        logger.info("Explorer | indicizzazione %s | generazione=%s", stage, info['generation'][:12])
+
+        def checked(name):
+            path = folder / name
+            if 'files' in info and file_digest(path) != info['files'][name]:
+                raise ValueError("Historical projection checksum mismatch")
+            return path
+
+        if stage == 'effective':
+            report = load_json(str(checked('merge_report.json')))
+            for decision in report.get('ai_review', {}).get('decisions', []):
+                ref = decision['page_ref']
+                self.decisions[ref].append(decision)
+                if decision['action'] in AI_ISSUES:
+                    counts[ref]['ai', decision['action']] += 1
+        with checked('gap_report.jsonl').open(encoding='utf-8-sig') as stream:
+            for line in stream:
+                gap = json.loads(line)
+                if gap['status'] == 'OPEN' and gap.get('reviewable', True):
+                    counts[gap['page_ref']]['gap', gap['reason']] += 1
+        with checked('pages.csv').open(encoding='utf-8-sig', newline='') as stream:
+            for row in csv.DictReader(stream):
+                ref, key = row['page_ref'], row['source_doc_json']
+                doc, number = PureWindowsPath(key).name, int(row['page_no'])
+                if not doc or doc in ('.', '..') or ':' in doc or (doc, number) in self.pages:
+                    raise ValueError("Invalid page identity")
+                if 'files' in info:
+                    if 'docs/' + fingerprint(key) + '.json' not in info['files']:
+                        raise ValueError("Unknown historical document")
+                    info['document_hashes'][key] = None
+                if row.get('review_required', '').lower() == 'true':
+                    counts[ref]['page', row['quality_state']] += 1
+                issues = [dict(source=s, kind=k, count=n) for (s,k),n in counts[ref].items()]
+                self.pages[doc,number] = dict(doc=doc, key=key, ref=ref, page=number,
+                    name=row.get('source_file_name') or doc, employee=row.get('source_employee') or '',
+                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues)
+        self.rows = sorted(self.pages.values(), key=lambda p:(p['employee'],p['name'],p['doc'],p['page']))
+        logger.info("Explorer | indice pronto | pagine=%d", len(self.rows))
+
+    def layers(self, current):
+        # A historical receipt alone does not establish a matching parsed parent.
+        parsed = current['parsed']
+        if self.stage == 'parsed':
+            parsed = self.info
+        elif not parsed or parsed['generation'] != self.info.get('parsed_generation'):
+            parsed = None
+        return dict(status='published', parsed=parsed,
+                    effective=self.info if self.stage == 'effective' else None)
+
+    def detail(self, row):
+        return dict(row=row, generation=self.info['generation'], decisions=self.decisions.get(row['ref'], []))
+
+    def query(self, q):
+        source, kind = q.get('source', 'all'), q.get('kind')
+        minimum = max(0, int(q.get('min', 0)))
+        limit = min(100, max(1, int(q.get('limit', 40))))
+        offset = max(0, int(q.get('offset', 0)))
+        review = q.get('view') == 'to-review'
+        rows, kinds = [], set()
+        for row in self.rows:
+            issues = [i for i in row['issues'] if source in ('all', i['source'])
+                      or (source == 'review' and i['source'] == 'ai' and i['kind'] != 'protected')]
+            kinds.update(i['kind'] for i in issues)
+            if kind:
+                issues = [i for i in issues if i['kind'] == kind]
+            count = sum(i['count'] for i in issues)
+            if count < minimum or (review and not count) or (q.get('zero') == '1' and row['events']):
+                continue
+            if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
+                continue
+            rows.append(dict(row, issues=issues, count=count))
+        pos = next((i for i,r in enumerate(rows) if r['doc']==q.get('focus')
+                    and str(r['page'])==q.get('number')), None)
+        if pos is not None:
+            offset = max(0, pos - limit//2)
+        return dict(generation=self.info['generation'], total=len(rows), offset=offset,
+                    kinds=sorted(kinds), rows=rows[offset:offset+limit], position=pos,
+                    previous=rows[pos-1] if pos else None,
+                    next=rows[pos+1] if pos is not None and pos+1<len(rows) else None)

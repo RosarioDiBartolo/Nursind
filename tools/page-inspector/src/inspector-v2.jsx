@@ -4,8 +4,8 @@ import * as pdfjs from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { cached, apiUrl, invalidateLot } from './inspector-cache';
 import { layers as legacyLayers, state, referenceFor, copyText } from './inspector-shared';
-import { Overlay } from './page-views.jsx';
-import { semanticLayers, semanticEnabled, semanticOverlays, pdfRotation, verifyLocalPdf } from './semantic-view.js';
+import { PdfCanvas, Reconstruction } from './document-canvas.jsx';
+import { semanticLayers, semanticEnabled, semanticOverlays, verifyLocalPdf } from './semantic-view.js';
 const layers = { ...legacyLayers, ...semanticLayers };
 import './inspector-v2.css';
 import { PageRevision, pageLabel, originLabel } from './page-revision.jsx';
@@ -32,32 +32,6 @@ function useLoad(endpoint, params, revision = '', enabled = true) {
     return () => { live = false };
   }, [key, enabled]);
   return enabled && result?.key === key ? result : {};
-}
-function SemanticOverlay({ data, overlays, enabled, selected, onSelect, reconstruction = false }) {
-  return <Overlay overlays={overlays} layers={layers} enabled={enabled} labels={false}
-    selected={selected} isSelected={o => selected?.id === o.id && selected?.kind === o.kind}
-    onInspect={onSelect} notes={[]} stats={data.diagnostic || {}} w={data.width} h={data.height} reconstruction={reconstruction} />;
-}
-function PdfCanvas({ pdf, page, data, overlays, enabled, selected, onSelect, allowOverlay, scale = 1.5 }) {
-  const ref = useRef(null); const [error, setError] = useState(''), [rendered, setRendered] = useState(null);
-  useEffect(() => {
-    let live = true, task; setError(''); setRendered(null);
-    if (!pdf) return;
-    pdf.getPage(page).then(pg => {
-      if (!live) return;
-      const viewport = pg.getViewport({ scale, rotation: pdfRotation(pg, data) });
-      const canvas = ref.current; canvas.width = viewport.width; canvas.height = viewport.height;
-      task = pg.render({ canvasContext: canvas.getContext('2d'), viewport });
-      return task.promise.then(() => { if (live) setRendered({ page, width: viewport.width, height: viewport.height }) });
-    }).catch(e => { if (live && e.name !== 'RenderingCancelledException') setError(e.message) });
-    return () => { live = false; task?.cancel() };
-  }, [pdf, page, scale, data?.rotation_ccw]);
-  const aligned = rendered?.page === page && data?.width && data?.height && Math.abs(rendered.width / rendered.height - data.width / data.height) < .015;
-  return <>{error && <p>{error}</p>}<div className="semantic-pdf"><canvas ref={ref} />{allowOverlay && aligned && <div className="semantic-pdf-overlay"><SemanticOverlay {...{ data, overlays, enabled, selected, onSelect }} /></div>}</div>{allowOverlay && rendered && !aligned && <small>Overlay non disponibile: geometria incompatibile.</small>}</>;
-}
-function Reconstruction({ data, overlays, enabled, selected, onSelect }) {
-  if (!data?.width || !data?.height) return <p>Coordinate non disponibili.</p>;
-  return <div className="semantic-reconstruction"><SemanticOverlay {...{ data, overlays, enabled, selected, onSelect }} reconstruction /></div>;
 }
 function App() {
   const [route, setRoute] = useState(read), [revision, setRevision] = useState(''), [provenance, setProvenance] = useState(null);

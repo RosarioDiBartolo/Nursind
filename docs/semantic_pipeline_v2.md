@@ -1,5 +1,82 @@
 # Semantic Pipeline v2 — parallel rollout
 
+## M4.5 · Residual diagnostics
+
+`merge_report.json` includes a versioned `diagnostics` projection. Read
+`diagnostics.by_page[page_ref]` for page details. Use the existing
+`merge_integrations.py` command to update the report. When the materialized
+inputs already match, the update reuses the canonical documents, CSVs and
+gap files, verifies their checksums before activation and publishes a new
+immutable generation. Running it again with the same inputs and policy
+reuses the generation. Downstream filters are pinned to generation IDs.
+
+The original review state and gap status remain authoritative for existing
+workflows. Extraction completeness answers a separate question. A page may
+have all observed punches extracted while direction still needs verification.
+The projection does not add events, change manual decisions or grant review
+permission. An empty AI response cannot establish completeness.
+
+| Metric | Unit and interpretation |
+|---|---|
+| extraction | Pages classified as complete, partial, unknown or not_applicable. Empty-valid and non-attendance remain separate from complete attendance pages |
+| reliability | Pages needing review, with inferred directions, with unverified expectations, without alerts, unknown or not applicable. A blocking issue takes precedence |
+| traceability | Pages with spatial warnings, no alerts or unknown because there are no entities |
+| categories, priorities | Each OPEN gap counted once in each distribution. Neither distribution counts missing punches |
+| inferred_events | Ready events whose current direction was inferred by alternation, even without an open gap |
+| spatial_issues | Entity warnings for missing positions or unverified AI boxes. Independent of extraction |
+| blockers, residual_reasons | Pages per remaining cause. A page can contribute to multiple causes |
+| ai_issues | Unresolved AI decisions. Exact matches to protected ready events are excluded |
+
+Expected E/U targets generated from rows are low priority. A date supporting
+only those targets is low priority unless conflicting. A missing event is a
+critical **candidate** with a structured clock, date and direction whose clock
+is absent from eligible events on that page. Cross-page duplicates are still
+possible. Conflicts, uncertain dates, missing periods, ambiguous assignments
+and unknown directions retain their own categories. A unique final match
+with a direction inferred by alternation is a reliability warning. Graphic
+warnings do not close or block semantic gaps.
+
+When checking a page review, unresolved movement and clock warnings can be
+discounted only with a documented recovery or linked inferred punch, ready
+events and no outstanding hard blockers. Unknown causes, unproven absence,
+manual review, unresolved AI decisions and validation errors remain visible.
+Explorer derives the same classification from the selected generation, even
+for older reports. It never writes a resolution while displaying a page.
+
+## Effective diagnostics (merge algorithm 7)
+
+Run `python src/scripts/merge_integrations.py --run $run --lot $lot` to replay
+accepted history and the saved AI observations. When AI input exists the
+manifest also requires `ai_gap_policy=ai-gap-v2`. Old generations remain
+readable by explicit ID. Consumers requiring current inputs must remerge first.
+No new parser or model run is needed for unchanged inputs. Check downstream
+generation references before using earlier filtered outputs.
+
+After collision rollback, only unique, eligible final events can support AI
+matches. A missing dependency, cycle, contradictory date or competing event
+keeps the affected gap open. A protected exact match preserves independent
+proof without providing new evidence. Manual page state takes precedence
+over computed state. Graphical warnings alone do not change completeness.
+
+The existing `merge_report.json` retains `counts`, `history`, AI decisions,
+`gap_states`, `integration_anchors`, `effective_complete` and sparse
+`quality_by_page`. The latter also includes changes to individual gap states.
+The report compares the current Parsed and Effective documents, independently
+of any earlier Effective generation.
+
+| Field | Meaning |
+|---|---|
+| gap_resolution | Status transitions per page and gap ID, including NEW records, methods, OPEN to RESOLVED and RESOLVED to OPEN totals |
+| gap_categories | Status counts by reviewability, for parsed and effective |
+| graphical_warnings | Counts by entity type and warning, separate from semantic gap totals |
+| page_states | All page states for each stage. The closed count includes COMPLETE, EMPTY_VALID and NON_ATTENDANCE |
+| review_required | Count of flagged pages at each stage |
+| pages_with_reviewable_gaps | Pages with at least one reviewable OPEN gap, independently of admission to a review batch |
+
+Use the generation's `pages.csv` and `gap_report.jsonl` for details.
+`gap_summary.json` counts all final statuses. A page review may summarize
+multiple individual gaps. Never treat a gap count as a count of lost punches.
+
 The semantic flow is the canonical operational CLI. The original structural engines and v1 artifact readers
 remain intact until operational regression testing has been completed. Do not
 use v2 for a released delivery before comparing it with the existing pipeline.

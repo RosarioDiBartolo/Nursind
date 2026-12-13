@@ -17,6 +17,10 @@ from core.integration.observations import is_observation, reconcile_observations
 from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
+from core.semantic.ai_quality import POLICY as AI_GAP_POLICY, reassess
+from core.semantic.quality_report import snapshot, final_report
+from core.semantic.diagnostics import POLICY as DIAGNOSTIC_POLICY, diagnostics_report
+from core.semantic.diagnostic_publication import refresh_report
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
 from dataclasses import asdict, replace
@@ -26,7 +30,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 6
+MERGE_ALGORITHM = 7
 
 
 def history_revision(root):
@@ -37,11 +41,20 @@ def history_revision(root):
 
 def effective_inputs_match(info, parsed, history, *, root=None):
     """Versioned freshness predicate shared by consumers and Inspector."""
-    return (info.get('parser_revision') == parsed['parser_revision']
-            and info.get('parsed_generation') == parsed['generation']
-            and info.get('history_revision') == history
-            and info.get('merge_algorithm') == MERGE_ALGORITHM
-            and info.get('ai_review') == (review_metadata(root) if root is not None else None))
+    expected = _merge_metadata(parsed, history, review_metadata(root) if root is not None else None)
+    return _matches_metadata(info, expected)
+
+
+def _merge_metadata(parsed, history, ai):
+    metadata = dict(parsed_generation=parsed['generation'], parser_revision=parsed['parser_revision'],
+                    history_revision=history, merge_algorithm=MERGE_ALGORITHM)
+    if ai is not None:
+        metadata.update(ai_review=ai, ai_gap_policy=AI_GAP_POLICY)
+    return metadata
+
+
+def _matches_metadata(info, expected):
+    return all(info.get(k) == expected.get(k) for k in expected.keys() | {'ai_review', 'ai_gap_policy'})
 
 
 def _materialize(page, item):
@@ -123,6 +136,8 @@ def merge_page(page, view, items):
         page['observations'] = [i for i in evaluated if i.get('type') != 'page']
         page['agent_reviews'] = [i for i in evaluated if i.get('type') == 'page']
         page['revision_proposals'] = revision_proposals(page['observations'],page['entities'])
+    if items or entity_revisions:
+        reassess(page, [])
     page['page_record']['events_extracted'] = sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
     return page
 
@@ -141,9 +156,11 @@ def _verified_json(folder, relative, checksums):
     return json.loads(data)
 
 
-def merge_documents(documents, history, *, parsed, previous=None, previous_folder=None,
-                    previous_report=None, checksums=None):
+def merge_documents(documents, history, *, parsed, previous=None, previous_folder=None, baseline=None,
+                    previous_report=None, checksums=None, defer_diagnostics=False):
     """Reconcile globally; reuse documents and pages with identical semantic inputs."""
+    if baseline is None:
+        baseline = snapshot(p for doc in documents for p in doc['pages'])
     views = canonical_views(documents)
     entries = (reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
                + reconcile_observations(views, history) + revision_sources(views, history))
@@ -192,13 +209,16 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     revision_results={i['revision_id']:i for p in pages for i in p.get('entity_revisions',[])}
     entries=[revision_results.get(i.get('revision_id'),i) if is_entity_revision(i) else i for i in entries]
     report = {'counts':dict(Counter(i['status'] for i in entries)), 'history':entries,
-              'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages),
-              'quality_by_page': {p['page_ref']: p['quality'] for p in pages
-                  if p['quality']['state_history'] or p['quality']['effective_state'] != p['quality']['parser_state']},
-              'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages for e in p['entities'] if e['provenance']['origin'] != 'parser')),
-              'gap_states':dict(Counter(g['status'] for p in pages for g in p['gaps']))}
+              **_quality_report(pages), **final_report(pages, baseline)}
+    if not defer_diagnostics:
+        report['diagnostics'] = diagnostics_report(pages, report)
     return docs, report, inputs, reuse, affected
 
+
+def _quality_report(pages):
+    return {'total_pages':len(pages), 'effective_complete':sum(p['quality']['effective_complete'] for p in pages),
+              'integration_anchors':dict(Counter(spatial_status(e['anchor']) for p in pages for e in p['entities'] if e['provenance']['origin'] != 'parser')),
+              'gap_states':dict(Counter(g['status'] for p in pages for g in p['gaps']))}
 
 def _merge_integrations(root):
     progress = current_operation()
@@ -208,11 +228,8 @@ def _merge_integrations(root):
         parsed = current_parsed(root)
         path = root/HISTORY
         history = load_json(str(path)) if path.exists() else []
-        metadata = {'parsed_generation':parsed['generation'], 'parser_revision':parsed['parser_revision'],
-                    'history_revision':fingerprint(history), 'merge_algorithm':MERGE_ALGORITHM}
         ai = review_metadata(root)
-        if ai is not None:
-            metadata['ai_review'] = ai
+        metadata = _merge_metadata(parsed, fingerprint(history), ai)
         previous = manifest(root,'effective') if (root/'effective/run_manifest.json').is_file() else None
         previous_folder, previous_report, checksums = None, None, None
         if (previous and previous.get('publication_protocol') == PROTOCOL
@@ -225,7 +242,7 @@ def _merge_integrations(root):
                             {'schema_version','stage','generation','document_hashes','publication_protocol'}}
             if generation_identity(['effective', previous['document_hashes'], old_metadata, previous_report]) != previous['generation']:
                 raise ValueError('Corrupt effective generation manifest')
-            if all(previous.get(k)==v for k,v in metadata.items()) and previous.get('ai_review') == ai:
+            if _matches_metadata(previous, metadata):
                 # Still validate source and effective receipts; never trust a
                 # matching manifest alone to hide damaged immutable artifacts.
                 if parsed.get('publication_protocol') == PROTOCOL:
@@ -236,6 +253,11 @@ def _merge_integrations(root):
                     verify_generation(generation(root,'parsed',parsed), parsed, expected_files(parsed))
                 else:
                     list(read_documents(root,'parsed',parsed))
+                if previous_report.get('diagnostics', {}).get('policy') != DIAGNOSTIC_POLICY:
+                    result = refresh_report(root, previous, previous_folder, checksums, old_metadata, previous_report)
+                    progress.finish(status='partial' if previous_report['counts'].get('conflicting') or review_has_issues(previous_report) else 'success',
+                        details=f"diagnostica aggiornata | pagine={previous_report['total_pages']} | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")
+                    return result
                 def forbidden(_):
                     raise ValueError('Published effective generation missing completion receipt')
                 publish_generation(root,'effective',previous,expected_files(previous),forbidden)
@@ -245,15 +267,24 @@ def _merge_integrations(root):
         # A previous AI overlay is not a parser/history baseline for incremental replay.
         if ai is not None or previous and previous.get('ai_review'):
             previous_folder = None
+        originals = list(read_documents(root,'parsed',parsed))
+        progress.phase('Merge Integrations | inventario lacune Parsed')
+        baseline = snapshot(p for doc in originals for p in doc['pages'])
         docs, report, inputs, reuse, affected = merge_documents(
-            list(read_documents(root,'parsed',parsed)), history, parsed=parsed,
+            originals, history, parsed=parsed, baseline=baseline,
             previous=previous if previous_folder else None, previous_folder=previous_folder,
-            previous_report=previous_report, checksums=checksums)
+            previous_report=previous_report, checksums=checksums, defer_diagnostics=ai is not None)
+        del originals
         if ai is not None:
             from core.integration.ai_review_materialization import merge_ai_documents
             progress.phase('AI Review | associazione eventi e controllo collisioni')
             docs, ai_report = merge_ai_documents(docs, load_json(str(root / AI_INPUT)))
+            progress.phase('Merge Integrations | verifica lacune e qualità finali')
+            pages = [p for doc in docs for p in doc['pages']]
+            report.update(_quality_report(pages))
+            report.update(final_report(pages, baseline))
             report['ai_review'] = ai_report
+            report['diagnostics'] = diagnostics_report(pages, report)
             reuse = {}
         result = publish(root,'effective',docs,{**metadata,'merge_inputs':inputs},report,reuse=reuse)
         progress.finish(status='partial' if report['counts'].get('conflicting') or review_has_issues(report) else 'success',

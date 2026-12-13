@@ -1,0 +1,106 @@
+"""Read-only Explorer contracts."""
+import io
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from test_inspector_refresh import server
+from test_semantic_pipeline import publish
+from core.semantic.parsing import publish_parsed
+from core.semantic.merge import merge_integrations
+from core.explorer.review import ReviewIndex, resolve
+from core.explorer.storage import DocumentCache
+
+
+def test_explorer_http_and_refresh(tmp_path):
+    catalog = server.Catalog(tmp_path)
+    root = tmp_path/'lot'
+    publish(root)
+    parsed = publish_parsed(root)
+    effective = merge_integrations(root)
+    catalog.last_scan -= 31
+    assert catalog.list_lots() == ["lot"]
+    assert catalog.locks['lot'] is not catalog.locks['other']
+    handler = server.make_handler(catalog)
+
+    def get(query):
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(
+            f'GET /api/explorer?lot=lot&{query} HTTP/1.0\r\n\r\n'.encode())
+        handler(sock, ('127.0.0.1', 42), Mock())
+        response = b''.join(call.args[0] for call in sock.sendall.call_args_list)
+        head, body = response.split(b'\r\n\r\n',1)
+        return int(head.split()[1]), body
+
+    for stage, info in [('parsed',parsed), ('effective',effective)]:
+        code, body = get('stage='+stage)
+        assert code == 200
+        assert json.loads(body)['generation'] == info['generation']
+        code, body = get('stage='+stage+'&doc=card.json&page=1')
+        assert code == 200
+        assert 'preview_closed' not in json.loads(body)
+        assert json.loads(body)['semantic'][stage]['generation'] == info['generation']
+    assert get('stage=effective&generation=..')[0] == 409
+    assert get('stage=effective&doc=card.json&page=900')[0] == 404
+    assert get('stage=unknown')[0] == 409
+    before = catalog.revision('lot')
+    path = root/'integration/ai-observations.json'
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('{}')
+    assert before != catalog.revision('lot')
+    assert get('stage=effective')[0] == 409
+    code, body = get('stage=effective&doc=card.json&page=1&generation='+effective['generation'])
+    assert code == 200
+    assert json.loads(body)['semantic']['parsed'] is None
+
+
+def test_review_queue_and_filters(tmp_path):
+    info = dict(generation='a'*64)
+    folder = tmp_path/'effective/generations'/info['generation']
+    folder.mkdir(parents=True)
+    (folder/'pages.csv').write_text(
+        'page_ref,source_doc_json,page_no,source_employee,events_extracted,quality_state\n'
+        'a,x.json,1,AA,0,PARTIAL\nb,x.json,2,AA,2,COMPLETE\nc,y.json,1,BB,0,PARTIAL\n')
+    (folder/'gap_report.jsonl').write_text('{"page_ref":"a","status":"RESOLVED"}\n')
+    decisions = [dict(page_ref=ref,action=kind) for ref,kind in
+                 [('a','ambiguous'),('a','ambiguous'),('b','protected'),('c','unresolved')]]
+    (folder/'merge_report.json').write_text(json.dumps(dict(ai_review=dict(decisions=decisions))))
+    index = ReviewIndex(tmp_path, 'effective', info)
+    query = dict(view='to-review', source='review')
+    result = index.query(dict(query, limit='1', focus='x.json', number='1'))
+    assert result['total'] == 2 and result['rows'][0]['count'] == 2
+    assert result['next']['ref'] == 'c'
+    assert index.query(dict(query, source='ai'))['total'] == 3
+    assert index.query(dict(query, source='gap'))['total'] == 0
+    assert index.query(dict(query, zero='1', employee='aa', min='2'))['total'] == 1
+    assert index.query(dict(query, kind='unresolved', name='x'))['total'] == 0
+    with pytest.raises(ValueError):
+        resolve(tmp_path, 'effective', 'b'*64, {'effective':None})
+
+
+def test_document_cache_invalidates_and_evicts(tmp_path):
+    cache = DocumentCache(budget=10)
+    path = tmp_path/'a.json'
+    path.write_text('{"a":1}')
+    first = cache.layout(path)
+    assert cache.layout(path) is first
+    path.write_text('{"a":22}')
+    assert cache.layout(path)['a'] == 22
+    assert cache.size == 8 and len(cache.entries) == 1
+
+
+def test_display_priorities_do_not_edit_published_gaps():
+    from copy import deepcopy
+    from core.explorer.priorities import annotate
+    def gap(ident, **kw):
+        raw = dict(gap_id=ident, integration_target=ident, reason='missing_event',
+                   type='unresolved_event', status='OPEN', **kw)
+        return dict(id=ident, kind='semantic_gap', detail=raw)
+
+    items = [gap('a', depends_on=['b']), gap('b'), gap('c'), gap('d', reviewable=False)]
+    items[1]['detail']['type'] = 'unresolved_date'
+    original = deepcopy(items)
+    annotate(items, {'a': {'evidence': {'text':'ora 14:07'}}})
+    assert [i['priority'] for i in items] == ['high','high','low','info']
+    assert [i['detail'] for i in items] == [i['detail'] for i in original]

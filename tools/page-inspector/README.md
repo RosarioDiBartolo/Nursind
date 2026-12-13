@@ -120,3 +120,55 @@ When opening PDF or split mode, the API downloads the source by the document's c
 ## Canonical parser source
 
 For adopted V2 lots the server reads pages and events from the current `parsed` generation, diagnostics from its document JSON, and parser provenance from the generation's source receipt. The evidence view is a visualization of that canonical data, not a second parser publication. An interrupted or stale generation is never substituted silently with raw V1 events.
+
+## Read-only Explorer
+
+From the repository root, start the API and Vite in separate terminals.
+
+```powershell
+.venv\Scripts\python.exe tools/page-inspector/server.py --runs runs
+npm --prefix tools/page-inspector run dev
+```
+
+Open `/runs` on Vite. Existing routes `/` and `/inspector.html` remain available.
+Examples include `/runs/Blocco%202-input/LATINA/artifacts/parsed`,
+`/runs/Blocco%202-input/LATINA/artifacts/effective/to-review` and
+`/runs/Blocco%202-input/LATINA/artifacts/effective/docs/{filename}/pages/4`.
+Encode each segment separately. Employee and filename filters are in the URL.
+Check copied URLs for personal information before sharing.
+
+GET `/api/explorer` accepts a catalog lot ID from `/api/lots` and stage parsed or effective.
+The optional generation is a full 64-character hash. Without it, stale or missing
+publications return 409. A historical generation requires a matching completion
+receipt and verified file checksums. Historical effective receipts alone do not
+identify a compatible parsed parent, so the comparison is omitted in that case.
+Page layouts and PDFs come from the available source documents. Semantic overlays
+require matching layout geometry. The Explorer performs no writes to the pipeline.
+
+For lists, use view=to-review, source=review (AI ambiguous, unresolved, skipped
+or global_conflict), ai (also protected), gap (reviewable OPEN gaps), page
+(review_required) or all. Counts represent signals, not necessarily distinct
+underlying errors. Additional filters are employee, name, kind, min and zero=1.
+Lists use offset and limit (default 40, maximum 100). Use focus and number to center
+the list on a page, or doc and page for the detail. The response includes the
+generation. The client pins the detail to the list generation for that request.
+Page navigation and reload resolve the active generation unless explicitly pinned.
+
+### AI positions and effective quality
+
+In the Explorer, green punches come from the parser and violet ones from AI.
+Dashed edges indicate unverified positions. Reported PDF coordinates are transformed
+to the displayed rotation only for matching layouts. They never replace a canonical
+anchor in the saved document. Resolved gaps are hidden by default.
+
+The Explorer displays published gaps only. A 409 response for an outdated
+Effective publication may include X-Published-Generation. The reader can explicitly
+pin this generation for historical inspection. No simulation is performed.
+The display priorities group clock evidence, conflicts and blocking dependencies
+above ambiguous signals and missing punches without explicit clock evidence.
+Graphical warnings are separate from semantic gap counts. Overlay filters do not
+alter the review queue, reporting, pairing or delivery.
+
+A leading undated exit in a movement list can show a link to the previous page
+of the same document. This is a review suggestion only. No date or punch is
+inserted by that suggestion.
