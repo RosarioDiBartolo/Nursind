@@ -1,5 +1,9 @@
 # LLM Navigation Guide
 
+For Nursind Explorer, census, and block/lot manifest work, resume from
+[the milestone tracker](docs/nursind_explorer.md). Check the active milestone
+and handoff before editing.
+
 1. Read `AGENTS.md` and `.github/copilot-instructions.md`.
 2. Read `README.md`, `docs/codebase_map.md`, and
    `docs/shared_logic_registry.md`.
