@@ -367,6 +367,14 @@ def finalize_extraction_run(
     included_index.save_index(state["included_path"])
     excluded_index.save_index(state["excluded_path"])
     employee_csv_files = write_text_extraction_rows(options.out, text_rows_by_file_id)
+    # A selective retry can leave indexed JSONs without CSV rows. Never prune
+    # the only remaining copy of those documents as if they were obsolete.
+    if included_map.keys() != text_rows_by_file_id.keys():
+        raise ValueError(
+            f"Documents/CSV: senza riga={len(included_map.keys() - text_rows_by_file_id.keys())}, "
+            f"senza indice={len(text_rows_by_file_id.keys() - included_map.keys())}. "
+            "Pulizia JSON annullata."
+        )
     prune_stale_text_extraction_docs(options.out, text_rows_by_file_id)
 
     issues = [

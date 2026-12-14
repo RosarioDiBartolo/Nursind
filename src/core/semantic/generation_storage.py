@@ -12,6 +12,21 @@ PROTOCOL = 'direct-files-v2'
 RECEIPT = '.complete.json'
 
 
+def retire_external_summary(root, info):
+    """Only retire the previous recovery tool's sidecar after successful activation."""
+    stage = info['stage']
+    if stage not in ('parsed', 'effective') or info.get('gap_summary_version') != 2:
+        return
+    path = root / stage / 'gap_summary.json'
+    if path.is_file() and not path.is_symlink():
+        try:
+            data = load_json(str(path))
+            if isinstance(data, dict) and data.get('schema_version') == 2 and data.get('stage') == stage:
+                path.unlink()
+        except (ValueError, OSError):
+            logger.warning('%s | riepilogo esterno non rimosso', stage)
+
+
 def generation_identity(payload):
     # Separate this protocol from old directory-rename generations, including
     # historical ones still pinned by readers and manifests.
@@ -39,7 +54,7 @@ def verify_generation(target, info, expected):
     return files
 
 
-def publish_generation(root, stage, info, expected, build):
+def publish_generation(root, stage, info, expected, build, *, activate=True):
     """Serialize writers; only the manifest makes a verified generation visible.
 
     Incomplete, unpublished directories can be overwritten on retry. Completed
@@ -67,7 +82,10 @@ def publish_generation(root, stage, info, expected, build):
                 raise ValueError(f'Corrupt reused semantic file in {target}')
             current_operation().phase(f'{stage} | registrazione generazione completa')
             write_json(str(receipt), {'generation': info['generation'], 'files': files})
+        if not activate:
+            return reused
         current_operation().phase(f'{stage} | pubblicazione manifest atomico')
         if not pointer.is_file() or load_json(str(pointer)) != info:
             write_json(str(pointer), info)
+        retire_external_summary(root, info)
     return reused

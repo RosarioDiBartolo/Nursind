@@ -5,9 +5,11 @@ import pytest
 
 from core.config import PipelineConfig
 from core.documents.options import ExtractDocumentsFromIndexOptions
-from core.documents.service import prepare_extraction_run, apply_extraction_result
+from core.documents.service import prepare_extraction_run, apply_extraction_result, finalize_extraction_run
 from core.drive.index import MapIndex
 from core.drive.io_json import write_json
+from core.drive.text_extraction_csv import write_text_extraction_rows
+from core.semantic.input_coverage import verify_inputs
 from core.drive.schema import IndexFile
 from core.tools.consegna.resume_plan import document_audit, stage_status
 from core.tools.consegna.resume_outputs import replace_stage
@@ -30,6 +32,23 @@ def test_selected_document_ids_do_not_include_other_source_documents(tmp_path):
     state = prepare_extraction_run(options)
     assert [item["file_id"] for item in state["docs"]] == ["b"]
     assert set(state["source"].files) == {"a", "b"}
+
+
+def test_selective_extraction_never_prunes_indexed_json_without_csv(tmp_path):
+    source = tmp_path / "scan.json"
+    MapIndex.generate_index("root", 1, {"a": {"employee": "Test", "file_id": "a"}}).save_index(str(source))
+    out = tmp_path / "documents"
+    options = ExtractDocumentsFromIndexOptions(
+        out=str(out), index=str(source), included="included.json",
+        excluded="excluded.json", task_engine=False, file_ids=("a",),
+    )
+    state = prepare_extraction_run(options)
+    state["included_map"]["a"] = IndexFile(employee="Test", file_id="a")
+    doc = out / "docs/a.json"
+    write_json(str(doc), {"old": True})
+    with pytest.raises(ValueError, match="Documents/CSV"):
+        finalize_extraction_run(options=options, state=state, items=[], start_ts=0)
+    assert doc.is_file()
 
 
 def test_failed_recovery_retains_existing_usable_document_and_reports_failure(tmp_path):
@@ -61,8 +80,34 @@ def test_audit_only_selects_missing_or_partial_documents(tmp_path):
         errors = [{"page_no": 2, "error": "ocr_timeout"}] if key == "partial" else []
         write_json(str(c.paths.documents_dir / f"docs/{key}.json"),
                    {"extraction": {"page_errors": errors}, "document": {"full_text": "usable"}})
+    rows = {key: {"file_id": key, "employee": "Test", "doc_json": f"docs/{key}.json"}
+            for key in ("good", "partial")}
+    write_text_extraction_rows(c.paths.documents_dir, rows)
     audit = document_audit(c)
     assert audit["file_ids"] == ["partial", "missing"]
+    write_text_extraction_rows(c.paths.documents_dir, {"partial": rows["partial"]})
+    assert document_audit(c)["reasons"]["good"] == "missing_or_inconsistent_csv"
+
+
+def test_coverage_requires_csv_and_at_least_one_page_per_indexed_document(tmp_path):
+    p = config(tmp_path).paths
+    files = {key: {"outputs": {"doc_json": f"docs/{key}.json"}} for key in ("a", "b")}
+    write_json(str(p.scan_included_index), {"files": {**files, "excluded": {}}})
+    write_json(str(p.documents_excluded_index), {"files": {"excluded": {}}})
+    write_json(str(p.documents_included_index), {"files": files})
+    rows, pages = {}, []
+    for key in files:
+        rel = files[key]["outputs"]["doc_json"]
+        write_json(str(p.documents_dir / rel), {})
+        rows[key] = {"employee": "Test", "file_id": key, "doc_json": rel}
+        pages.append({"source_file_id": key, "source_doc_json": str(p.documents_dir / rel)})
+    write_text_extraction_rows(p.documents_dir, {"a": rows["a"]})
+    with pytest.raises(ValueError, match="Documents/CSV"):
+        verify_inputs(p.pipeline_root)
+    write_text_extraction_rows(p.documents_dir, rows)
+    with pytest.raises(ValueError, match="CSV/Parsed"):
+        verify_inputs(p.pipeline_root, pages[:1])
+    verify_inputs(p.pipeline_root, pages)
 
 
 def test_fresh_filter_is_skipped_but_modified_input_triggers_update(tmp_path):

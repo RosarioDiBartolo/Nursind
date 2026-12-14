@@ -50,7 +50,7 @@ def final_report(pages, baseline):
         for gap in page['gaps']:
             source = old.get(gap['gap_id'], 'NEW')
             transitions[source + '->' + gap['status']] += 1
-            if gap['status'] == 'RESOLVED':
+            if gap['status'] in ('RESOLVED', 'COVERED'):
                 methods[gap['resolution_method']] += 1
         q = page['quality']
         if old != new or q['state_history'] or q['effective_state'] != q['parser_state']:
@@ -58,6 +58,7 @@ def final_report(pages, baseline):
     return dict(quality_by_page=quality,
                 gap_resolution=dict(transitions=dict(transitions), methods=dict(methods),
                                     newly_resolved=transitions['OPEN->RESOLVED'],
-                                    reopened=transitions['RESOLVED->OPEN'],
+                                    newly_covered=transitions['OPEN->COVERED'],
+                                    reopened=transitions['RESOLVED->OPEN'] + transitions['COVERED->OPEN'],
                                     new_historical=sum(len(after[r])-len(before[r]) for r in before)),
                 **{k:dict(parsed=v, effective=effective[k]) for k,v in parsed.items()})

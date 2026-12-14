@@ -1,9 +1,13 @@
 """Conservative resume decisions from existing V2 artifacts, not V1 state files."""
+import csv
+
 from core.drive.io_json import load_json
 from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_extraction_rows
 from core.events.extraction.selective_pages import input_identities
 from core.events.extraction.versioning import current_parser, parser_config
 from core.semantic.source import current_parsed, parser_manifest, verify_parsed, source_receipt
+from core.semantic.input_coverage import verify_inputs
+from core.semantic.publication import generation
 from core.tools.consegna.resume_plan import document_audit
 
 
@@ -41,6 +45,9 @@ def decision(config, step):
                                                  str(p.documents_dir))
                     if prior.get('input_fingerprint') == digest:
                         verify_parsed(p.pipeline_root, info)
+                        pages = generation(p.pipeline_root, 'parsed', info) / 'pages.csv'
+                        with pages.open(encoding='utf-8-sig', newline='') as stream:
+                            verify_inputs(p.pipeline_root, csv.DictReader(stream))
                         return 'reuse', 'sealed parser generation matches document inputs, configuration and parser fingerprint'
         elif step in ('merge_integrations', 'filter_events'):
             return 'run', 'canonical stage verifies and reuses matching generations internally'

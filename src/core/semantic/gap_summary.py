@@ -1,0 +1,104 @@
+"""Aggregate published semantic evidence without retaining document content."""
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.models import event_pairing_status
+from core.semantic.diagnostics import POLICY
+from core.semantic.delivery_gaps import DeliveryGaps, POLICY as DELIVERY_POLICY
+
+VERSION = 2
+FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery')
+
+
+def payload(info, summary, report=None, parsed=None):
+    result = dict(schema_version=VERSION, stage=info['stage'], generation=info['generation'],
+                  diagnostic_policy=POLICY, delivery_policy=DELIVERY_POLICY,
+                  delivery_revision=info['delivery_revision'], **summary)
+    if info['stage'] == 'effective':
+        if report['gap_states'] != summary['gap_states']:
+            raise ValueError('Stati delle lacune incoerenti con il merge')
+        result['resolution'] = dict(summary['resolution'],
+                                    ai_decisions=report.get('ai_review', {}).get('counts', {}))
+        result.update(policy=info.get('ai_gap_policy'), merge_algorithm=info['merge_algorithm'],
+                      generations=dict(parsed=info['parsed_generation'], effective=info['generation']),
+                      comparison=comparison(parsed, summary))
+    return result
+
+
+@dataclass
+class Scope:
+    gaps: int = 0
+    pages: int = 0
+    documents: set = field(default_factory=set)
+    employees: set = field(default_factory=set)
+
+    def add_page(self, count, document, employee):
+        self.gaps += count
+        self.pages += 1
+        self.documents.add(document)
+        if employee:
+            self.employees.add(employee)
+
+    def counts(self):
+        return dict(gaps=self.gaps, pages=self.pages, documents=len(self.documents),
+                    employees=len(self.employees))
+
+
+def summarize(documents, failed=None):
+    states, methods = Counter(), Counter()
+    categories = defaultdict(Scope)
+    priorities = {level: Scope() for level in ('critical', 'high', 'medium', 'low')}
+    coverage, residual = Scope(), Scope()
+    delivery = DeliveryGaps(failed or {})
+    ready = unnamed = 0
+    for doc in documents:
+        key = doc['document_id']
+        coverage.documents.add(key)
+        for ordinal, page in enumerate(doc['pages'], 1):
+            employee = page['page_record'].get('source_employee')
+            unnamed += int(not employee)
+            coverage.add_page(len(page['gaps']), key, employee)
+            count_ready = sum(e['type'] == 'event' and event_pairing_status(e) == 'READY'
+                              for e in page['entities'])
+            ready += count_ready
+            for gap in page['gaps']:
+                states[gap['status']] += 1
+                if gap['status'] in ('RESOLVED', 'COVERED'):
+                    methods[gap.get('resolution_method') or 'unknown'] += 1
+            opened = classify_gaps(page)
+            delivery.add(page, key, opened, count_ready, ordinal)
+            if not opened:
+                continue
+            residual.add_page(len(opened), key, employee)
+            levels = Counter(p for _, p, _ in opened.values())
+            for level, count in levels.items():
+                priorities[level].add_page(count, key, employee)
+            for category, count in Counter(c for c, _, _ in opened.values()).items():
+                categories[category].add_page(count, key, employee)
+    if residual.gaps != states['OPEN']:
+        raise ValueError('Totale lacune aperte incoerente')
+    selected, files = delivery.finish()
+    return dict(coverage=dict(**coverage.counts(), ready_events=ready, pages_without_employee=unnamed),
+                gap_states=dict(states), resolution=dict(methods=dict(methods)),
+                priorities={k:v.counts() for k,v in priorities.items()},
+                categories={k:v.counts() for k,v in sorted(categories.items())},
+                residual=residual.counts(), delivery=selected, delivery_files=files)
+
+
+def totals(rows):
+    """Lot is the identity namespace, even for equal display names across lots."""
+    groups = defaultdict(list)
+    for row in rows:
+        for key, value in row.items():
+            groups[key].append(value)
+    return {k:totals(values) if isinstance(values[0], dict) else sum(values)
+            for k, values in groups.items()}
+
+
+def comparison(parsed, effective):
+    def metrics(summary):
+        return dict(ready_events=summary['coverage']['ready_events'],
+                    open_gaps=summary['residual']['gaps'], **summary['delivery'])
+    before, after = metrics(parsed), metrics(effective)
+    return dict(parsed=before, effective=after, delta={k:after[k]-v for k,v in before.items()})

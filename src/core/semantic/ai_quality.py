@@ -6,21 +6,23 @@ from core.integration.revision_values import event_attributes
 from core.integration.service import closed_by_integrations
 from core.semantic.models import event_pairing_status
 from core.semantic.gap_evidence import final_evidence
+from core.semantic.gap_coverage import indirect_proofs
 
-POLICY = 'ai-gap-v2'
+POLICY = 'ai-gap-v3'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
-def _resolve(gaps, proofs, live, revisions):
+def _resolve(gaps, proofs, live, revisions, indirect):
     """Only proven dependencies unlock children. Missing references and cycles stay open."""
-    uses = Counter((g['type'], ident) for g in gaps for ident in proofs.get(g['gap_id'], []))
+    uses = Counter((g['type'], ident) for g in gaps if g['gap_id'] not in indirect
+                   for ident in proofs.get(g['gap_id'], []))
     pending = {}
     for gap in gaps:
-        if gap['type'] == 'page_review' or gap['status'] not in ('OPEN', 'RESOLVED', 'REDUNDANT'):
+        if gap['type'] == 'page_review' or gap['status'] not in ('OPEN', 'RESOLVED', 'COVERED', 'REDUNDANT'):
             continue
         key = gap['gap_id']
         ids = proofs.get(key, [])
-        if gap['status'] == 'RESOLVED':
+        if gap['status'] in ('RESOLVED', 'COVERED'):
             gap['status'] = 'OPEN'
             for field in ('resolved_by', 'resolution_method', 'resolution_origin'):
                 gap.pop(field, None)
@@ -36,6 +38,9 @@ def _resolve(gaps, proofs, live, revisions):
             ids = proofs[key]
             if gap['status'] == 'REDUNDANT':
                 gap['resolved_by'] = ids
+            elif key in indirect:
+                gap.update(status='COVERED', resolved_by=ids, resolution_method=indirect[key],
+                           resolution_origin='ai_integration')
             else:
                 revision = revisions.get(ids[0])
                 origin = revision['source_origin'] if revision else live[ids[0]]['provenance']['origin']
@@ -80,12 +85,13 @@ def reassess(page, decisions):
                 proofs[key] = ids
             continue
         target = view['targets'].get(gap.get('integration_target'))
-        if target and gap['reviewable'] and gap['status'] in ('OPEN','REDUNDANT','RESOLVED'):
+        if target and gap['reviewable'] and gap['status'] in ('OPEN','REDUNDANT','RESOLVED','COVERED'):
             if gap['status'] == 'REDUNDANT':
                 proofs[key] = final_evidence(page, gap, target, events, ready, live)
             elif has_evidence:
                 proofs[key] = final_evidence(page, gap, target, events, eligible, live)
-    done = _resolve(gaps, proofs, live, revisions)
+    indirect = indirect_proofs(page, events, accepted, live, proofs)
+    done = _resolve(gaps, proofs, live, revisions, indirect)
     for gap in gaps:
         if gap['gap_id'] in done and gap['gap_id'] in historical:
             gap.update(historical[gap['gap_id']])

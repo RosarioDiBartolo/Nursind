@@ -1,6 +1,7 @@
 """Immutable artifact generations, made visible by one atomic manifest switch."""
 import json
-from collections import Counter
+from core.semantic.gap_summary import VERSION, payload, summarize
+from core.semantic.delivery_gaps import failures, revision
 from shutil import copyfile
 
 from core.drive.io_json import write_json, load_json
@@ -77,7 +78,40 @@ def expected_files(info):
     return files
 
 
+def published_summary(root, info):
+    stage = info['stage']
+    failed = failures(root)
+    if info.get('gap_summary_version') != VERSION or info.get('delivery_revision') != revision(root, failed):
+        return summarize(read_documents(root, stage, info), failed)
+    folder = generation(root, stage, info)
+    path = folder / 'gap_summary.json'
+    checks = receipt_files(folder, info, expected_files(info))
+    if checks[path.name] != file_digest(path):
+        raise ValueError('Checksum gap_summary non valido')
+    data = load_json(str(path))
+    if (data.get('generation'), data.get('stage'), data.get('schema_version')) != (
+            info['generation'], stage, VERSION):
+        raise ValueError('Riepilogo non coerente con la generazione')
+    return data
+
+
+def write_summary(root, out, info, docs, report):
+    current_operation().phase(f"{info['stage']} | classificazione lacune")
+    parsed = None
+    if info['stage'] == 'effective':
+        source = manifest(root, 'parsed')
+        if source['generation'] != info['parsed_generation']:
+            raise ValueError('Parsed cambiato durante il merge')
+        parsed = published_summary(root, source)
+    failed = failures(root)
+    if revision(root, failed) != info['delivery_revision']:
+        raise ValueError('Inventario errori cambiato durante la pubblicazione')
+    summary = summarize(track_progress(docs, total=len(docs), stage='Riepilogo lacune'), failed)
+    write_json(str(out/'gap_summary.json'), payload(info, summary, report, parsed))
+
+
 def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
+    metadata = dict(metadata, gap_summary_version=VERSION, delivery_revision=revision(root))
     docs = sorted(documents, key=lambda d: d['document_id'])
     reuse = reuse or {}
     hashes = {}
@@ -145,7 +179,7 @@ def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
         with atomic_output(out/'gap_report.jsonl', encoding='utf-8') as stream:
             for gap in track_progress(gaps, total=len(gaps), stage=f'{stage} | scrittura lacune'):
                 stream.write(json.dumps(gap, ensure_ascii=False)+'\n')
-        write_json(str(out/'gap_summary.json'),dict(Counter(g['status'] for g in gaps)))
+        write_summary(root, out, info, docs, report)
         if report is not None:
             write_json(str(out/'merge_report.json'),report)
         return copied

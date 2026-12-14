@@ -51,7 +51,7 @@ def diagnose(page, decisions=()):
         residual = reasons or {'unknown_page_quality'}
         # A stale parser warning can be discounted only for a documented
         # recovery. Unknown causes and unproven absences stay visible.
-        recovered = any(g['type']=='unresolved_event' and g['status']=='RESOLVED'
+        recovered = any(g['type']=='unresolved_event' and g['status'] in ('RESOLVED', 'COVERED')
                         and set(g.get('resolved_by', [])) & ready for g in page['gaps'])
         if ready and not blockers and (recovered or categories['INFERRED_DIRECTION']):
             residual = residual - SIGNALS

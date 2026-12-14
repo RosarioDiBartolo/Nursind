@@ -62,6 +62,17 @@ no Drive access.
 
 ## Pipeline
 
+### Regola fondamentale di Effective
+
+Una timbratura valida può giustificare più segnalazioni dello stesso evento.
+Il merge conserva le lacune originali e distingue la risoluzione diretta
+(`RESOLVED`) dalla copertura indiretta documentata (`COVERED`). Entrambe
+escono dalle lacune aperte. La validità della timbratura per l'abbinamento
+rimane indipendente dalla completezza della pagina.
+
+Leggere il [contratto di riconciliazione dei gap](docs/riconciliazione_gap.md)
+prima di modificare merge, diagnostica, revisione o consegne.
+
 Run from the repository root with the Python interpreter:
 
 ```powershell

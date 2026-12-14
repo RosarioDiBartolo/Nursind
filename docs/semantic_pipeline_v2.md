@@ -43,17 +43,22 @@ manual review, unresolved AI decisions and validation errors remain visible.
 Explorer derives the same classification from the selected generation, even
 for older reports. It never writes a resolution while displaying a page.
 
-## Effective diagnostics (merge algorithm 7)
+## Effective diagnostics (merge algorithm 8)
+
+The [gap reconciliation contract](riconciliazione_gap.md) defines direct and
+indirect proofs. Both RESOLVED and COVERED leave the open queue. Count
+OPEN to COVERED separately using gap_resolution.newly_covered.
 
 Run `python src/scripts/merge_integrations.py --run $run --lot $lot` to replay
 accepted history and the saved AI observations. When AI input exists the
-manifest also requires `ai_gap_policy=ai-gap-v2`. Old generations remain
+manifest also requires `ai_gap_policy=ai-gap-v3`. Old generations remain
 readable by explicit ID. Consumers requiring current inputs must remerge first.
 No new parser or model run is needed for unchanged inputs. Check downstream
 generation references before using earlier filtered outputs.
 
 After collision rollback, only unique, eligible final events can support AI
-matches. A missing dependency, cycle, contradictory date or competing event
+matches. Multiple aliases of the same punch may share one witness.
+A missing dependency, cycle, contradictory date or competing event
 keeps the affected gap open. A protected exact match preserves independent
 proof without providing new evidence. Manual page state takes precedence
 over computed state. Graphical warnings alone do not change completeness.

@@ -1,6 +1,7 @@
 """Audit existing source lots and identify necessary ordinary-pipeline work."""
 
 from core.drive.io_json import load_json
+from core.drive.text_extraction_csv import load_text_extraction_rows
 from core.pipeline.fingerprints import code_digest, fingerprint
 from core.tools.consegna.coverage import extraction_errors
 
@@ -13,6 +14,7 @@ def document_audit(config):
     included = load_json(str(paths.documents_included_index)).get("files", {}) \
         if paths.documents_included_index.is_file() else {}
     candidates, files, reasons = [], [], {}
+    rows = load_text_extraction_rows(paths.documents_dir)
     for file_id, item in scan["files"].items():
         if item.get("type") == "folder":
             continue
@@ -21,6 +23,8 @@ def document_audit(config):
         reason = None
         if path is None or not path.is_file():
             reason = "missing_document"
+        elif rows.get(file_id, {}).get("doc_json") != relative:
+            reason = "missing_or_inconsistent_csv"
         else:
             files.append(path)
             try:

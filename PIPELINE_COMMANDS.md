@@ -81,6 +81,8 @@ quando occorre completare un lotto. Per preparare i lotti del Blocco 2:
 
 ```powershell
 python src/scripts/run_pipeline.py --run $run --from merge_integrations --through filter_events
+# Aggiorna solo i riepiloghi v2, anche su generazioni già pubblicate.
+python src/scripts/rebuild_gap_summary.py --run $run
 ```
 
 Lo step legge le voci `runs` di `indice.json`, verifica il percorso degli

@@ -11,6 +11,7 @@ from core.drive.io_json import load_json, write_json
 from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 from core.semantic.parsing import publish_from_directory
+from core.semantic.input_coverage import verify_inputs
 from core.semantic.publication import generation, read_documents, manifest
 from core.semantic.source import (
     current_parsed, parser_lock, parser_manifest, parser_work, pending_path,
@@ -72,6 +73,8 @@ def parse_config(config, verbose):
     with progress_operation(f'Parse Documents | {root}') as progress:
         progress.phase('Parse Documents | acquisizione lock canonico')
         with run_lease(parser_lock(root)):
+            progress.phase('Parse Documents | controllo inventario e CSV')
+            verify_inputs(root)
             if pending.exists():
                 phase = load_json(str(pending))['phase']
                 if phase == 'ready':

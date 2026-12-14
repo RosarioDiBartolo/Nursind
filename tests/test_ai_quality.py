@@ -32,7 +32,7 @@ def test_reassess_after_merge_updates_publications_and_preserves_input(tmp_path)
         assert next(csv.DictReader(stream))['review_required']=='False'
     summary = json.loads((folder/'gap_summary.json').read_bytes())
     merged = json.loads((folder/'merge_report.json').read_bytes())
-    assert merged['gap_states']==summary=={'RESOLVED':2}
+    assert merged['gap_states']==summary['gap_states']=={'RESOLVED':2}
     assert merged['effective_complete']==1
     assert merged['gap_resolution']['newly_resolved'] == 2
     assert merged['gap_categories']['parsed']['reviewable'] == {'OPEN':2}

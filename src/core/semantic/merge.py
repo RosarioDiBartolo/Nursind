@@ -22,6 +22,8 @@ from core.semantic.quality_report import snapshot, final_report
 from core.semantic.diagnostics import POLICY as DIAGNOSTIC_POLICY, diagnostics_report
 from core.semantic.diagnostic_publication import refresh_report
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
+from core.semantic.gap_summary import VERSION as SUMMARY_VERSION
+from core.semantic.delivery_gaps import revision as delivery_revision
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, entity_id
 from dataclasses import asdict, replace
 from core.semantic.publication import manifest, read_documents, publish, generation, expected_files
@@ -30,7 +32,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 7
+MERGE_ALGORITHM = 8
 
 
 def history_revision(root):
@@ -253,7 +255,9 @@ def _merge_integrations(root):
                     verify_generation(generation(root,'parsed',parsed), parsed, expected_files(parsed))
                 else:
                     list(read_documents(root,'parsed',parsed))
-                if previous_report.get('diagnostics', {}).get('policy') != DIAGNOSTIC_POLICY:
+                if (previous_report.get('diagnostics', {}).get('policy') != DIAGNOSTIC_POLICY
+                        or previous.get('gap_summary_version') != SUMMARY_VERSION
+                        or previous.get('delivery_revision') != delivery_revision(root)):
                     result = refresh_report(root, previous, previous_folder, checksums, old_metadata, previous_report)
                     progress.finish(status='partial' if previous_report['counts'].get('conflicting') or review_has_issues(previous_report) else 'success',
                         details=f"diagnostica aggiornata | pagine={previous_report['total_pages']} | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")

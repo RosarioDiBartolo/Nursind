@@ -29,6 +29,8 @@ def _clock(target):
 
 def _classify(gap, target, blocking):
     status = gap['status']
+    if status == 'COVERED':
+        return 'resolved', 'Coperto indirettamente da timbrature AI verificate'
     if status == 'RESOLVED':
         return 'resolved', 'Risolto nella generazione pubblicata'
     if gap.get('reviewable') is False or status in ('NOT_REVIEWABLE', 'REDUNDANT'):

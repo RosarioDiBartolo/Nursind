@@ -265,7 +265,7 @@ def snapshot(root, *, review_pages=None, documentary=False):
             quality = (revised_pages[ref]['quality'] if ref in revised_pages else
                        page_quality(page['quality_state'], recovered, revisions_by_page[ref]))
             if ref in revised_pages:
-                resolved={g.get('integration_target') for g in revised_pages[ref]['gaps'] if g['status'] in {'RESOLVED','REDUNDANT'}}
+                resolved={g.get('integration_target') for g in revised_pages[ref]['gaps'] if g['status'] in {'RESOLVED','COVERED','REDUNDANT'}}
             effective += quality['effective_complete']
             if not documentary and not policies[ref]['can_review']:
                 continue

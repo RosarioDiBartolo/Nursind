@@ -8,6 +8,7 @@ from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
 from core.pipeline.task_store import run_lease
 from core.semantic.convert import build_page
+from core.semantic.input_coverage import verify_inputs
 from core.semantic.models import ParsedDocument
 from core.semantic.publication import input_revision, publish
 
@@ -18,6 +19,7 @@ def publish_from_directory(root, directory):
         current_operation().phase('Parse Documents | verifica revisione e catalogo')
         revision = input_revision(root, directory=directory)
         views = catalogue(root, include_semantic=True, verify_pdf=False, directory=directory)
+        verify_inputs(root, (view['page'] for view in views.values()))
         with (directory/'events.csv').open(encoding='utf-8-sig',newline='') as stream:
             order = {}
             for i,row in enumerate(track_progress(csv.DictReader(stream), total=None, stage='Parse Documents | indicizzazione eventi')):

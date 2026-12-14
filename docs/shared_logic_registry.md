@@ -1,5 +1,9 @@
 # Shared Logic Registry
 
+The [Effective gap contract](riconciliazione_gap.md) is authoritative for
+reconciliation. `semantic/gap_coverage.py` projects indirect event, row and
+month evidence before dependency traversal. Test with `test_gap_coverage.py`.
+
 M4.5 residual categories live in `semantic/gap_diagnostics.py`.
 `semantic/diagnostics.py` owns the shared page evaluation, spatial warnings
 and counters for the report and Explorer. `semantic/diagnostic_publication.py`

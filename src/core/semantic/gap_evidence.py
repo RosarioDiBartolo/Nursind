@@ -3,9 +3,10 @@ from datetime import datetime
 import re
 
 
-def _matches(page, gap, target, events):
+def _matches(page, gap, target, events, *, indirect=False):
     evidence = target.get('evidence') or {}
-    if evidence.get('status') == 'conflict' or evidence.get('weekday_mismatch'):
+    if (evidence.get('status') == 'conflict' or evidence.get('weekday_mismatch')
+            or evidence.get('reason') in ('engine_conflict', 'error_day_weekday_mismatch')):
         return []
     text = evidence.get('text') or ''
     dates = set(re.findall(r'\b\d{2}/\d{2}/\d{4}\b', text))
@@ -16,8 +17,7 @@ def _matches(page, gap, target, events):
     if evidence.get('date'):
         dates.add(evidence['date'])
     clocks = set(re.findall(r'\b\d{2}:\d{2}\b', text))
-    if evidence.get('time'):
-        clocks.add(evidence['time'])
+    clocks.update(t for t in (target.get('time'), evidence.get('time')) if t)
     direction = target.get('direction') or evidence.get('direction')
     line = target.get('line')
     row = page['integration_context'].get('row_dates', {}).get(line) or {}
@@ -25,11 +25,12 @@ def _matches(page, gap, target, events):
         return []
     if row.get('date'):
         dates.add(row['date'])
+    days = {str(d).zfill(2) for d in (row.get('day'), evidence.get('day')) if d}
     if len(dates) > 1 or len(clocks) > 1 or not line:
         return []
     result = []
     for event, attrs in events:
-        if dates and attrs['date'] not in dates:
+        if (dates and attrs['date'] not in dates) or (days and days != {attrs['date'][-2:]}):
             continue
         same = line == event['value'].get('source_line_id') or line in event['anchor'].get('line_ids', [])
         # Movement lists may print the date on the line immediately before a clock.
@@ -45,13 +46,16 @@ def _matches(page, gap, target, events):
                 continue
             if ((same or adjacent) and (direction or clocks)) or (dates and clocks and direction):
                 result.append(event['id'])
+            elif indirect and clocks and (direction or days or dates) and (
+                    evidence.get('time') or target.get('time') or evidence.get('kind') == 'movement_record'):
+                result.append(event['id'])
             elif (dates and clocks and not direction and evidence.get('kind') in ('movement_record','punch_candidate')):
                 # Count every competing final punch before checking the AI decision.
                 result.append(event['id'])
     return result
 
 
-def final_evidence(page, gap, target, events, accepted, live):
+def final_evidence(page, gap, target, events, accepted, live, *, indirect=False):
     kind = gap['type']
     if kind == 'unresolved_period':
         periods = [e for e in live.values() if e['type'] == 'period']
@@ -67,7 +71,7 @@ def final_evidence(page, gap, target, events, accepted, live):
         if all(d and d[:7] == month for d in dates):
             return [periods[0]['id']]
         return []
-    ids = _matches(page, gap, target, events)
+    ids = _matches(page, gap, target, events, indirect=indirect)
     if kind == 'unresolved_event':
         if len(ids) != 1 or ids[0] not in accepted:
             return []
