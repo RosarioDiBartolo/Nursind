@@ -2,6 +2,14 @@
 from datetime import datetime
 import re
 
+from core.semantic.gap_diagnostics import inferred
+
+
+def direction_inferred(entity):
+    """Either AI record can rule out a documentary direction for gap closure."""
+    proof = entity.get('ai_evidence') or {}
+    return inferred(entity) or (proof.get('direction_method') or {}).get('method') == 'page_alternation'
+
 
 def _matches(page, gap, target, events, *, indirect=False):
     evidence = target.get('evidence') or {}
@@ -77,8 +85,7 @@ def final_evidence(page, gap, target, events, accepted, live, *, indirect=False)
             return []
         evidence = target.get('evidence') or {}
         if not (target.get('direction') or evidence.get('direction')):
-            proof = live[ids[0]].get('ai_evidence') or {}
-            if (proof.get('direction_method') or {}).get('method') == 'page_alternation':
+            if direction_inferred(live[ids[0]]):
                 return []
         return ids
     if kind != 'unresolved_date' or not target.get('line'):

@@ -2,7 +2,8 @@
 from collections import defaultdict
 from datetime import datetime
 
-from core.semantic.gap_diagnostics import CLOCK, DAY, inferred
+from core.semantic.gap_diagnostics import CLOCK, DAY
+from core.semantic.gap_evidence import direction_inferred
 
 
 def observed(entity, attrs):
@@ -72,7 +73,7 @@ def associate(view, target, events, accepted, projected=None):
     if len(matches) != 1:
         return None
     entity, attrs = matches[0]
-    if entity['id'] not in accepted or inferred(entity):
+    if entity['id'] not in accepted or direction_inferred(entity):
         return None
     if line and physical_lines(entity) and line not in physical_lines(entity):
         return None
@@ -124,7 +125,7 @@ def revised_witness(view, target, events, accepted):
     if len(candidates) != 1:
         return None
     entity, attrs, field = candidates[0]
-    if entity['id'] in accepted and observed(entity, attrs) and not inferred(entity):
+    if entity['id'] in accepted and observed(entity, attrs) and not direction_inferred(entity):
         return entity['id'], 'ai_revised_' + field
     return None
 

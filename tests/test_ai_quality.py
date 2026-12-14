@@ -147,6 +147,11 @@ def test_unique_clock_requires_documentary_direction_and_matching_day(tmp_path):
     reassess(page,report['decisions'])
     assert all(g['status']=='OPEN' for g in page['gaps'])
     entity['ai_evidence']['direction_method'] = dict(method='observed')
+    provenance = entity['attribute_provenance']['direction']['ai_evidence']
+    provenance['direction_method'] = dict(method='page_alternation')
+    reassess(page,report['decisions'])
+    assert all(g['status']=='OPEN' for g in page['gaps'])
+    provenance['direction_method'] = dict(method='observed')
     reassess(page,report['decisions'])
     assert all(g['status']=='RESOLVED' for g in page['gaps'])
     entity['excluded'] = True

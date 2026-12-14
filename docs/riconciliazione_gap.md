@@ -58,7 +58,8 @@ marzo è confermato. La data della riga e le segnalazioni equivalenti
 dell'entrata possono essere coperte dallo stesso evento. L'uscita resta
 indipendente. Due entrate indistinguibili su giorni diversi richiedono
 ulteriori elementi. Un verso dedotto per alternanza da solo non prova un
-verso sconosciuto. Due date finali incompatibili sulla stessa riga impediscono la propagazione.
+verso sconosciuto. Se la prova AI dell’evento o la provenienza del verso indica
+`page_alternation`, il merge non considera il verso documentato. Due date finali incompatibili sulla stessa riga impediscono la propagazione.
 
 ## Prove aggiuntive in v4
 
@@ -81,7 +82,7 @@ invariato da solo non garantisce l’identità delle timbrature.
 
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=9` e, in presenza di input AI,
+Il contratto è versionato con `merge_algorithm=10` e, in presenza di input AI,
 `ai_gap_policy=ai-gap-v4`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
