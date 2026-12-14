@@ -145,10 +145,12 @@ e `runs/benchmark-v5/summary.json`. La suite mirata ha superato 62 test,
 inclusi i casi di revoca, ambiguità, conflitto e calendario senza eventi.
 La simulazione non sostituisce un merge completo a partire da Parsed.
 
+La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai frammenti di movimento. Vedi [ai-gap-v6](ai_gap_v6.md) per i vincoli e il benchmark in memoria.
+
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=12` e, in presenza di input AI,
-`ai_gap_policy=ai-gap-v5`. Per applicarlo a un lotto con Parsed aggiornato
+Il contratto è versionato con `merge_algorithm=13` e, in presenza di input AI,
+`ai_gap_policy=ai-gap-v6`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
 ```powershell

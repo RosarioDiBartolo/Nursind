@@ -4,7 +4,7 @@ from collections import Counter
 from core.integration.revision_values import event_attributes
 
 
-def _dependencies(gaps, proofs, live, view):
+def _dependencies(gaps, proofs, live, view, indirect):
     """A fully dated punch can stand alone if only the document header is missing."""
     optional = set()
     for gap in gaps:
@@ -23,6 +23,17 @@ def _dependencies(gaps, proofs, live, view):
             attrs = event_attributes(event)
             if (evidence.get('date') == attrs['date'] and evidence.get('time') == attrs['time']
                     and evidence.get('direction') == attrs['direction']):
+                deps -= optional
+        # A v6 row with independently observed full dates does not depend on
+        # an empty, unresolved page period. Never remove other dependencies.
+        if (deps & optional and proofs.get(key) and indirect.get(key, '').startswith('ai_row_')
+                and gap['type'] in ('unresolved_date', 'unresolved_event')):
+            witnesses = [live[i] for i in proofs[key]]
+            if all(e['type'] == 'event' and any(
+                    a.get('observed_date') == event_attributes(e)['date']
+                    and (a.get('direction_method') or {}).get('method') == 'observed'
+                    for a in [e.get('ai_evidence') or {}, *e.get('ai_confirmations', ())])
+                    for e in witnesses):
                 deps -= optional
         yield key, deps
 
@@ -43,7 +54,7 @@ def resolve_proofs(gaps, proofs, live, revisions, indirect, view):
                 gap.pop(field, None)
         if ids and not (gap['type'] == 'unresolved_event' and uses[gap['type'], ids[0]] > 1):
             pending[key] = gap
-    required = dict(_dependencies(gaps, proofs, live, view))
+    required = dict(_dependencies(gaps, proofs, live, view, indirect))
     done = set()
     while pending:
         ready = [key for key in pending if done.issuperset(required[key])]

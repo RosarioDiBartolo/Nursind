@@ -8,8 +8,9 @@ from core.semantic.gap_evidence import final_evidence
 from core.semantic.gap_dependencies import resolve_proofs
 from core.semantic.gap_coverage import indirect_proofs, add_final_proofs
 from core.semantic.effective_calendar import calendar_proofs
+from core.semantic.gap_rows import row_proofs
 
-POLICY = 'ai-gap-v5'
+POLICY = 'ai-gap-v6'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
@@ -56,11 +57,15 @@ def reassess(page, decisions):
             elif has_evidence:
                 proofs[key] = final_evidence(page, gap, target, events, eligible, live)
     indirect = indirect_proofs(page, events, accepted, live, proofs)
+    row_audit = row_proofs(page, events, accepted, live, proofs, indirect)
     add_final_proofs(page, events, accepted, eligible, live, proofs, indirect)
     audit = calendar_proofs(page, events, accepted, live, proofs, indirect)
     done = resolve_proofs(gaps, proofs, live, revisions, indirect, view)
     for gap in gaps:
         gap.pop('calendar_proof', None)
+        gap.pop('row_proof', None)
+        if gap['gap_id'] in done and gap['gap_id'] in row_audit:
+            gap['row_proof'] = row_audit[gap['gap_id']]
         if gap['gap_id'] in done and gap['gap_id'] in audit:
             gap['calendar_proof'] = audit[gap['gap_id']]
         if gap['gap_id'] in done and gap['gap_id'] in historical:

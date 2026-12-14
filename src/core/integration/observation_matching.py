@@ -7,7 +7,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.semantic.anchors import Anchors, item_box, normalize_box
 
 
-def refine_position(observation, layout):
+def refine_position(observation, layout, *, anchors=None, include_tokens=True):
     saved = observation.get('spatial_anchor') or {}
     if saved.get('coordinate_space') != PDF or not layout:
         return None
@@ -22,9 +22,9 @@ def refine_position(observation, layout):
         corners=[turn(p) for p in ((x0,y0),(x0,y1),(x1,y0),(x1,y1))]
         boxes.append([min(p[0] for p in corners), min(p[1] for p in corners),
                       max(p[0] for p in corners), max(p[1] for p in corners)])
-    anchors=Anchors(layout)
+    anchors = anchors if anchors is not None else Anchors(layout)
     indices=[]
-    for i,word in anchors.words.items():
+    for i,word in (anchors.words.items() if include_tokens else ()):
         box=normalize_box(item_box(word),anchors.geom)
         if box and ((point and box[0]<=point[0]<=box[2] and box[1]<=point[1]<=box[3]) or
                     any(overlap(box,b) for b in boxes)):
