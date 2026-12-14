@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from core.semantic.ai_quality import reassess
 from core.semantic.gap_summary import summarize
-from core.semantic.diagnostics import diagnostics_report
+from core.semantic.diagnostics import diagnose, diagnostics_report
 
 
 def punch(key, day, time, direction):
@@ -135,3 +135,81 @@ def test_unrelated_blockers_and_manual_state_survive_recovery():
         assert page['page_record']['review_required'], mode
         if mode in ('cycle', 'missing', 'conflict'):
             assert all(g['status'] == 'OPEN' for g in page['gaps']), mode
+
+
+def test_parser_punch_and_calendar_without_review_are_reversible():
+    page, _ = sample()
+    for e in page['entities']:
+        e['provenance']['origin'] = 'parser'
+        del e['ai_evidence']
+        if e['id'] != 'c':
+            e['value']['source_line_id'] = 'L'
+    original = deepcopy(page['entities'])
+    reassess(page, [])
+    assert [g.get('resolution_method') for g in page['gaps']] == [
+        'parser_ready', 'parser_ready', 'parser_calendar', 'page_quality']
+    assert page['entities'] == original
+    saved = deepcopy(page)
+    reassess(page, [])
+    assert saved == page
+    page['entities'][0]['excluded'] = True
+    reassess(page, [])
+    assert page['gaps'][0]['status'] == page['gaps'][-1]['status'] == 'OPEN'
+
+
+def test_inferred_ready_requires_consistency_and_unique_calendar():
+    page, decisions = sample()
+    view = page['integration_context']
+    view['row_dates']['L'] = dict(date='2020-11-12')
+    view['targets']['start']['evidence'].pop('direction')
+    method = dict(method='page_alternation')
+    page['entities'][0]['ai_evidence']['direction_method'] = method
+    reassess(page, decisions)
+    assert page['gaps'][0]['resolution_method'] == 'inferred_ready'
+    assert diagnose(page, decisions)[1]['inferred_events'] == 1
+    page['entities'].append(punch('d', 12, '08:00', 'U'))
+    reassess(page, decisions)
+    assert page['gaps'][0]['status'] == 'OPEN'
+
+
+def test_explicit_punch_does_not_depend_on_an_empty_period_header():
+    page, decisions = sample()
+    page['entities'] = page['entities'][:1]
+    view = page['integration_context']
+    view['targets']['start']['evidence']['date'] = '2020-11-12'
+    view['targets']['month'] = dict(kind='period')
+    punch_gap = page['gaps'][0]
+    punch_gap['depends_on'] = ['month']
+    page['gaps'] = [punch_gap, dict(gap_id='month', integration_target='month',
+                                   type='unresolved_period', status='OPEN', reviewable=True)]
+    reassess(page, decisions[:1])
+    assert [g['status'] for g in page['gaps']] == ['RESOLVED', 'OPEN']
+    page['gaps'][1]['depends_on'] = ['start']
+    reassess(page, decisions[:1])
+    assert all(g['status'] == 'OPEN' for g in page['gaps'])
+
+
+def test_direct_ai_proof_is_revoked_when_value_changes():
+    page, decisions = sample()
+    page['integration_context']['row_dates']['L'] = dict(date='2020-11-12')
+    page['entities'][0]['value']['source_line_id'] = 'L'
+    reassess(page, decisions)
+    assert page['gaps'][0]['status'] == 'RESOLVED'
+    page['entities'][0] = punch('a', 13, '08:00', 'E')
+    reassess(page, decisions)
+    assert page['gaps'][0]['status'] == 'OPEN'
+
+
+def test_period_needs_two_distinct_parser_dates_and_one_month():
+    page, _ = sample()
+    page['integration_context']['targets'] = {'month': dict(kind='period')}
+    page['gaps'] = [dict(gap_id='month', integration_target='month',
+                         type='unresolved_period', status='OPEN', reviewable=True)]
+    for e in page['entities']:
+        e['provenance']['origin'] = 'parser'
+        del e['ai_evidence']
+    reassess(page, [])
+    assert page['gaps'][0]['resolution_method'] == 'parser_calendar'
+    page['entities'].pop()
+    reassess(page, [])
+    assert page['gaps'][0]['status'] == 'OPEN'

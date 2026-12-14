@@ -1,55 +1,16 @@
 """Reconcile gaps against final, collision-checked AI events, without changing events."""
-from collections import Counter
 
 from core.integration.page_revisions import page_quality
 from core.integration.revision_values import event_attributes
 from core.integration.service import closed_by_integrations
 from core.semantic.models import event_pairing_status
 from core.semantic.gap_evidence import final_evidence
-from core.semantic.gap_coverage import indirect_proofs
+from core.semantic.gap_dependencies import resolve_proofs
+from core.semantic.gap_coverage import indirect_proofs, add_final_proofs
+from core.semantic.effective_calendar import calendar_proofs
 
-POLICY = 'ai-gap-v4'
+POLICY = 'ai-gap-v5'
 ACCEPTED = {'added', 'updated', 'confirmed'}
-
-
-def _resolve(gaps, proofs, live, revisions, indirect):
-    """Only proven dependencies unlock children. Missing references and cycles stay open."""
-    uses = Counter((g['type'], ident) for g in gaps if g['gap_id'] not in indirect
-                   for ident in proofs.get(g['gap_id'], []))
-    pending = {}
-    for gap in gaps:
-        if gap['type'] == 'page_review' or gap['status'] not in ('OPEN', 'RESOLVED', 'COVERED', 'REDUNDANT'):
-            continue
-        key = gap['gap_id']
-        ids = proofs.get(key, [])
-        if gap['status'] in ('RESOLVED', 'COVERED'):
-            gap['status'] = 'OPEN'
-            for field in ('resolved_by', 'resolution_method', 'resolution_origin'):
-                gap.pop(field, None)
-        if ids and not (gap['type'] == 'unresolved_event' and uses[gap['type'], ids[0]] > 1):
-            pending[key] = gap
-    done = set()
-    while pending:
-        ready = [key for key,g in pending.items() if done.issuperset(g.get('depends_on', ()))]
-        if not ready:
-            break
-        for key in ready:
-            gap = pending.pop(key)
-            ids = proofs[key]
-            if gap['status'] == 'REDUNDANT':
-                gap['resolved_by'] = ids
-            elif key in indirect:
-                gap.update(status='COVERED', resolved_by=ids, resolution_method=indirect[key],
-                           resolution_origin='ai_integration')
-            else:
-                revision = revisions.get(ids[0])
-                origin = revision['source_origin'] if revision else live[ids[0]]['provenance']['origin']
-                method = 'ai_event_match' if gap['type']=='unresolved_event' else 'final_entity'
-                gap.update(status='RESOLVED', resolved_by=ids,
-                           resolution_method='revision_match' if revision else method,
-                           resolution_origin='ai_integration' if origin == 'parser' else origin)
-            done.add(key)
-    return done
 
 
 def reassess(page, decisions):
@@ -70,6 +31,8 @@ def reassess(page, decisions):
                  if r['status']=='active' and r.get('effective_entity_id') in ready
                  and {'time','direction','date'}.intersection(r.get('changes', {}))}
     eligible = accepted | revisions.keys()
+    protected = {d.get('entity_id') for d in decisions
+                 if d['action'] == 'protected' and d.get('association') == 'exact'}
     historical, proofs = {}, {}
     has_evidence = eligible or quality.get('active_integrations')
     for gap in gaps:
@@ -78,7 +41,9 @@ def reassess(page, decisions):
             continue
         # A manual correction can retain the ID while changing the date or
         # punch. Check the corrected value against the target again.
-        if gap['status'] == 'RESOLVED' and revisions.keys().isdisjoint(gap.get('resolved_by', [])):
+        recheck = (gap.get('resolution_method') in ('ai_event_match', 'revision_match', 'final_entity')
+                   and not protected.intersection(gap.get('resolved_by', ())))
+        if gap['status'] == 'RESOLVED' and not recheck and revisions.keys().isdisjoint(gap.get('resolved_by', [])):
             ids = gap.get('resolved_by', [])
             if ids and all(i in live and (live[i]['type'] != 'event' or i in ready) for i in ids):
                 historical[key] = dict(gap)
@@ -91,8 +56,13 @@ def reassess(page, decisions):
             elif has_evidence:
                 proofs[key] = final_evidence(page, gap, target, events, eligible, live)
     indirect = indirect_proofs(page, events, accepted, live, proofs)
-    done = _resolve(gaps, proofs, live, revisions, indirect)
+    add_final_proofs(page, events, accepted, eligible, live, proofs, indirect)
+    audit = calendar_proofs(page, events, accepted, live, proofs, indirect)
+    done = resolve_proofs(gaps, proofs, live, revisions, indirect, view)
     for gap in gaps:
+        gap.pop('calendar_proof', None)
+        if gap['gap_id'] in done and gap['gap_id'] in audit:
+            gap['calendar_proof'] = audit[gap['gap_id']]
         if gap['gap_id'] in done and gap['gap_id'] in historical:
             gap.update(historical[gap['gap_id']])
     covered = {g.get('integration_target') for g in gaps if g['gap_id'] in done}
@@ -107,10 +77,10 @@ def reassess(page, decisions):
     # Discount only parser signals explained by final witnesses. Preserve
     # every unrelated validation failure and the original review workspace.
     explained = set()
-    if accepted and not blocked and any(g['type'] == 'unresolved_event' and
-            accepted.intersection(g.get('resolved_by', [])) for g in gaps):
+    if not blocked and any(g['type'] == 'unresolved_event' and
+            ready.intersection(g.get('resolved_by', [])) for g in gaps):
         explained = {'error_unresolved_movements'}
-        if 'ai_verified_calendar' in indirect.values():
+        if 'ai_verified_calendar' in indirect.values() or audit:
             explained.add('error_day_weekday_mismatch')
         blocked = any(e['type'] == 'event' and e['id'] not in ready for e in live.values())
     recovered = bool(not blocked and covered and closed_by_integrations(view, covered, recovered_reasons=explained)

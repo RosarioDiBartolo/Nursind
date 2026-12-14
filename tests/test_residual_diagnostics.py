@@ -126,3 +126,15 @@ def test_only_explained_parser_signals_are_discounted():
     assert summary['residual_reasons'] == ['absence_not_proven_for_all_daily_rows', 'other']
     assert summary['blockers'] == ['PAGE_REVIEW']
     assert summary['extraction'] == 'partial'
+
+
+def test_other_day_clock_is_not_a_date_conflict():
+    page = fixture()
+    evidence = page['integration_context']['targets']['t']['evidence']
+    evidence.update(direction='U')
+    page['integration_context']['row_dates']['l']['date'] = '2020-11-13'
+    gaps, quality = diagnose(page)
+    assert gaps['t'][0] == 'MISSING_EVENT'
+    assert quality['operational_impact'] == {'missing': 1, 'page': 1}
+    evidence.update(weekday_mismatch=True)
+    assert diagnose(page)[1]['date_causes'] == {'weekday_mismatch': 1}

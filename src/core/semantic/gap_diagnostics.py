@@ -47,8 +47,6 @@ def _event(target, row, by_time):
     if not date:
         return 'UNRESOLVED_DATE', 'high', None
     matches = [(e,a) for e,a in same if a['date'] == date]
-    if not matches and same:
-        return 'DATE_CONFLICT', 'high', None
     if not matches:
         return ('MISSING_EVENT', 'critical', None) if direction in ('E','U') else ('UNKNOWN_DIRECTION','high',None)
     if direction and not any(a['direction'] == direction for _,a in matches):
@@ -67,7 +65,7 @@ def classify_gaps(page):
     targets = view['targets']
     by_time = defaultdict(list)
     for entity in page['entities']:
-        if entity['type'] == 'event' and event_pairing_status(entity) == 'READY':
+        if entity['type'] == 'event' and not entity.get('excluded') and event_pairing_status(entity) == 'READY':
             attrs = event_attributes(entity)
             by_time[attrs['time']].append((entity, attrs))
     result = {}

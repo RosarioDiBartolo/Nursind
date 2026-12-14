@@ -32,7 +32,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 10
+MERGE_ALGORITHM = 12
 
 
 def history_revision(root):
@@ -138,7 +138,7 @@ def merge_page(page, view, items):
         page['observations'] = [i for i in evaluated if i.get('type') != 'page']
         page['agent_reviews'] = [i for i in evaluated if i.get('type') == 'page']
         page['revision_proposals'] = revision_proposals(page['observations'],page['entities'])
-    if items or entity_revisions:
+    if items or entity_revisions or page["gaps"]:
         reassess(page, [])
     page['page_record']['events_extracted'] = sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
     return page
@@ -169,7 +169,8 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     by_page = _by_page(entries)
     old_by_page = _by_page(previous_report['history']) if previous_report else {}
     previous_inputs = previous.get('merge_inputs', {}) if previous else {}
-    same_parser = bool(previous and previous['parsed_generation'] == parsed['generation'])
+    same_parser = bool(previous and previous.get('merge_algorithm') == MERGE_ALGORITHM
+                       and previous['parsed_generation'] == parsed['generation'])
     docs, inputs, reuse = [], {}, {}
     affected = 0
     for doc in track_progress(documents, total=len(documents), stage='Merge Integrations | documenti interessati'):

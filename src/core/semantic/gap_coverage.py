@@ -1,11 +1,11 @@
 """Indirect proofs from final AI events. Never mutate events or fabricate calendar entities."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from core.semantic.gap_association import associate, observed, physical_lines, revised_witness, row_calendar
-from core.semantic.gap_evidence import final_evidence
+from core.semantic.gap_evidence import final_evidence, independent_proof
 
 
-def _period(page, events, accepted, live):
+def period_witnesses(page, events, accepted, live):
     if any(e['type'] == 'period' for e in live.values()):
         return []
     dates = {a['date'] for _, a in events}
@@ -122,7 +122,7 @@ def indirect_proofs(page, events, accepted, live, proofs):
         if evidence.get('status') == 'conflict' and not mismatch:
             continue
         if gap['type'] == 'unresolved_period':
-            ids = _period(page, events, accepted, live)
+            ids = period_witnesses(page, events, accepted, live)
             method = 'consistent_ai_month'
         elif gap['type'] == 'unresolved_date' and line in links:
             # Project the association only for the existing date consistency check.
@@ -149,3 +149,34 @@ def indirect_proofs(page, events, accepted, live, proofs):
             proofs[key] = ids
             methods[key] = method
     return methods
+
+
+def add_final_proofs(page, events, accepted, eligible, live, proofs, indirect):
+    """Check independent final evidence even outside the AI payload."""
+    gaps = page['gaps']
+    view = page['integration_context']
+    ready = {e['id'] for e, _ in events}
+    claimed = {i for g in gaps if g['type'] == 'unresolved_event'
+               for i in proofs.get(g['gap_id'], ())}
+    additional = {}
+    parser = {i for i in ready if live[i]['provenance']['origin'] == 'parser'} - eligible
+    for gap in gaps:
+        key = gap['gap_id']
+        target = view['targets'].get(gap.get('integration_target'))
+        if (not target or proofs.get(key) or not gap['reviewable']
+                or gap['status'] not in ('OPEN', 'COVERED')):
+            continue
+        if (gap['type'] == 'unresolved_period' and not target.get('evidence')
+                and len({a['date'] for e, a in events if e['id'] in parser}) >= 2):
+            ids = period_witnesses(page, events, parser, live)
+            if ids:
+                additional[key] = ids, 'parser_calendar'
+            continue
+        result = independent_proof(page, gap, target, events, parser, accepted, live)
+        if result:
+            additional[key] = result
+    uses = Counter(i for ids, method in additional.values() if method != 'parser_calendar' for i in ids)
+    for key, (ids, method) in additional.items():
+        if method == 'parser_calendar' or (ids[0] not in claimed and uses[ids[0]] == 1):
+            proofs[key] = ids
+            indirect[key] = method

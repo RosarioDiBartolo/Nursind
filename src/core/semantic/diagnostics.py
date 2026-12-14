@@ -3,9 +3,10 @@ from collections import Counter, defaultdict
 
 from core.semantic.gap_diagnostics import classify_gaps, inferred
 from core.semantic.gap_resolution import spatial_status
+from core.semantic.gap_impact import impacts
 from core.semantic.models import event_pairing_status
 
-POLICY = 'residual-v1'
+POLICY = 'residual-v2'
 SOFT = {'EXPECTED_EVENT', 'EXPECTED_DATE', 'INFERRED_DIRECTION', 'PAGE_REVIEW'}
 SIGNALS = {'unmatched_punch_candidates', 'uncertain_clock_signals', 'error_unresolved_movements'}
 
@@ -32,7 +33,7 @@ def diagnose(page, decisions=()):
     inferred_count = sum(e['id'] in ready and inferred(e) for e in events)
     superseded = Counter(g['resolution_method'] for g in page['gaps']
                          if g['status'] == 'COVERED' and g.get('resolution_method', '').startswith(
-                             ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar')))
+                             ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar', 'ai_calendar_')))
     issues = Counter(d['action'] for d in decisions if d['action'] not in ('added','confirmed','updated')
                      and not (d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready))
     blockers = set(categories) - SOFT
@@ -77,7 +78,10 @@ def diagnose(page, decisions=()):
                    'unknown' if extraction == 'unknown' else 'not_applicable' if extraction == 'not_applicable' else 'no_alerts')
     if superseded and reliability == 'no_alerts':
         reliability = 'unverified'
-    return gaps, dict(extraction=extraction, reliability=reliability, superseded_evidence=dict(superseded),
+    impact = impacts(page, gaps)
+    return gaps, dict(operational_impact=dict(Counter(i for i, _ in impact.values())),
+                      date_causes=dict(Counter(c for _, c in impact.values() if c)),
+                      extraction=extraction, reliability=reliability, superseded_evidence=dict(superseded),
                       traceability='warnings' if warnings else 'no_alerts' if page['entities'] else 'unknown',
                       spatial_issues=dict(warnings), inferred_events=inferred_count,
                       categories=dict(categories), blockers=sorted(blockers),
@@ -89,7 +93,7 @@ def diagnostics_report(pages, report):
     for d in report.get('ai_review', {}).get('decisions', []):
         decisions[d['page_ref']].append(d)
     totals = {k:Counter() for k in ('extraction','reliability','traceability','categories',
-                                   'priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues')}
+                                   'operational_impact','date_causes','priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues')}
     by_page = {}
     inferred_count = 0
     for page in pages:

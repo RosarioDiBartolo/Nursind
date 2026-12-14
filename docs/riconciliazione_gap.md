@@ -65,6 +65,9 @@ verso sconosciuto. Se la prova AI dell’evento o la provenienza del verso indic
 
 | Metodo | Prova richiesta |
 |---|---|
+| `parser_ready` | Evento finale univoco del parser sulla riga o identificato da data e ora. |
+| `parser_calendar` | Data coerente sulla riga o almeno due giornate distinte del parser nello stesso mese compatibile. |
+| `inferred_ready` | Evento READY univoco con data e orario coerenti. Il verso rimane inferito e viene segnalato in diagnostica. |
 | `ai_semantic_match` | Data e orario individuano un solo evento finale anche senza riferimenti di riga. |
 | `ai_propagated_date` | Una prima associazione univoca stabilisce la data di riga e distingue un secondo evento tra giorni diversi. |
 | `ai_revised_time`, `ai_revised_date`, `ai_revised_direction` | La riga fisica e lo storico della modifica AI collegano il valore precedente a quello finale. Gli altri due attributi coincidono. |
@@ -80,10 +83,72 @@ confrontare gli eventi READY per identità e valori, i metodi di copertura,
 le priorità residue e le pagine ancora da verificare. Un totale READY
 invariato da solo non garantisce l’identità delle timbrature.
 
+Un periodo senza evidenze e senza dipendenze può restare aperto mentre si chiude
+una timbratura già identificata da data, ora e verso espliciti. La pagina continua
+a richiedere verifica. Un conflitto fra le fonti del verso impedisce di usare
+l’alternanza per completare un verso sconosciuto.
+
+La diagnostica `residual-v2` espone `operational_impact` e `date_causes`
+per pagina e lotto nel Merge Report. Un orario presente solo in giornate
+diverse lascia la timbratura mancante o il verso sconosciuto. Le cause di
+conflitto di data sono giorno della settimana, date discordanti o data invalida.
+Vedere [implementazione e confronto](ai_gap_v4.md).
+
+## Calendario Effective v5
+
+Il modulo `effective_calendar.py` proietta il periodo di una sola osservazione
+mensile univoca su una pagina AI con stato `ok`. La proiezione è temporanea.
+Non riscrive il periodo del parser, le righe o le timbrature. I giorni duplicati
+sono esclusi. Le date devono essere valide, conservare il giorno numerico,
+cambiare il mese o l'anno e risultare coerenti con il giorno della settimana.
+
+La soglia scelta è di almeno cinque righe concordi e due terzi dei giorni
+univoci con indicazione settimanale. Servono due date distinte confermate
+da eventi READY accettati nel calendario proposto. In assenza di questo
+riscontro si richiedono almeno dieci concordanze e il 90% dei giorni.
+Un mese AI ambiguo, una revisione conflittuale o eventi AI accettati in
+un altro mese bloccano la proiezione. Un evento READY fisicamente associato
+a una riga con data differente impedisce di correggere quella riga.
+
+| Metodo | Evidenza richiesta |
+|---|---|
+| `ai_calendar_date` | Eventi accettati della giornata oppure una singola entità di riga nel calendario verificato. |
+| `ai_calendar_event` | Un evento READY accettato, univoco nella data corretta per orario e coerente con il verso. Senza orario serve un unico evento del verso richiesto, non inferito. |
+
+I metodi producono `COVERED` solo dopo la verifica delle dipendenze.
+Il campo `calendar_proof` del gap conserva data originale, data proposta e
+fonte. Gli ID dei testimoni restano in `resolved_by`. La diagnostica conta
+le prove in `superseded_evidence`. Il ricalcolo revoca le prove decadute.
+
+### Verifica locale del 15 dicembre 2026
+
+Blocco 2 escluso Catanzaro. Confronto con il [benchmark v4](ai_gap_v4.md)
+sulle entità già materializzate. Ricalcolate due volte 2.555 pagine con lacune
+nei documenti candidati, incluse 20 pagine di controllo a Latina. Verificati
+hash delle entità rispetto a v4 e stabilità di gap, record e qualità.
+Le pagine invariate fuori dal perimetro conservano la classificazione v4.
+Le consegne sono state ricalcolate con DeliveryGaps e i fallimenti di
+estrazione sui 15 lotti. Nessuna generazione attiva sostituita.
+
+| Indicatore | v4 | v5 |
+|---|---:|---:|
+| OPEN | 89.772 | 76.089 |
+| DATE_CONFLICT | 15.863 | 2.220 |
+| Alte e critiche | 23.707 | 10.064 |
+| Pagine di consegna | 2.988 | 2.796 |
+
+Su 242 pagine modificate risultano 6.987 coperture di data e 6.696 di evento.
+Roma 4 recupera 11.880 conflitti, Ravenna 1.244, Verona 485 e Lecce 34.
+Le altre 40 coperture riguardano posizioni attese a bassa priorità.
+Restano 62 lacune critiche. Dettagli locali in `runs/benchmark-v5/calendar.json`
+e `runs/benchmark-v5/summary.json`. La suite mirata ha superato 62 test,
+inclusi i casi di revoca, ambiguità, conflitto e calendario senza eventi.
+La simulazione non sostituisce un merge completo a partire da Parsed.
+
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=10` e, in presenza di input AI,
-`ai_gap_policy=ai-gap-v4`. Per applicarlo a un lotto con Parsed aggiornato
+Il contratto è versionato con `merge_algorithm=12` e, in presenza di input AI,
+`ai_gap_policy=ai-gap-v5`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
 ```powershell
