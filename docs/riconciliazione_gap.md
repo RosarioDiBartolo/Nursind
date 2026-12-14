@@ -58,12 +58,31 @@ marzo è confermato. La data della riga e le segnalazioni equivalenti
 dell'entrata possono essere coperte dallo stesso evento. L'uscita resta
 indipendente. Due entrate indistinguibili su giorni diversi richiedono
 ulteriori elementi. Un verso dedotto per alternanza da solo non prova un
-verso sconosciuto. Le contraddizioni di calendario restano da verificare.
+verso sconosciuto. Due date finali incompatibili sulla stessa riga impediscono la propagazione.
+
+## Prove aggiuntive in v4
+
+| Metodo | Prova richiesta |
+|---|---|
+| `ai_semantic_match` | Data e orario individuano un solo evento finale anche senza riferimenti di riga. |
+| `ai_propagated_date` | Una prima associazione univoca stabilisce la data di riga e distingue un secondo evento tra giorni diversi. |
+| `ai_revised_time`, `ai_revised_date`, `ai_revised_direction` | La riga fisica e lo storico della modifica AI collegano il valore precedente a quello finale. Gli altri due attributi coincidono. |
+| `ai_superseded_conflict` | Una sola alternativa compatibile con la data e l’orario, con data completa e verso osservati. Per un verso discordante è necessaria anche la stessa riga fisica. |
+| `ai_verified_calendar` | La data esplicita concorda con il giorno e con le altre date disponibili, anche se il parser segnala un giorno della settimana incoerente. |
+
+I metodi di revisione e superamento dei conflitti richiedono data e verso
+osservati. Restano tracciati in `diagnostics.superseded_evidence` anche
+quando la pagina è completa. Explorer, riepilogo e consegna leggono gli
+stati pubblicati. La selezione iniziale dei batch resta invariata.
+Per confrontare v3 e v4 sullo stesso input conservare i due report e
+confrontare gli eventi READY per identità e valori, i metodi di copertura,
+le priorità residue e le pagine ancora da verificare. Un totale READY
+invariato da solo non garantisce l’identità delle timbrature.
 
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=8` e, in presenza di input AI,
-`ai_gap_policy=ai-gap-v3`. Per applicarlo a un lotto con Parsed aggiornato
+Il contratto è versionato con `merge_algorithm=9` e, in presenza di input AI,
+`ai_gap_policy=ai-gap-v4`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
 ```powershell
@@ -111,8 +130,8 @@ Ripetere il comando dopo un cambio delle generazioni indicate nei riepiloghi.
 
 `coverage` conta i documenti canonici e gli eventi READY. `residual` include
 tutti i gap OPEN. `delivery` calcola l'unione critica e alta, deduplicando
-pagine, documenti e dipendenti. Non comprende i file mai estratti e non
-modifica la consegna. Per ogni lotto si usa il campo `source_employee`,
+pagine, documenti e dipendenti. Include anche i file con errori di estrazione privi di eventi READY.
+Il riepilogo non modifica la consegna. Per ogni lotto si usa il campo `source_employee`,
 escludendo gli identificativi vuoti e riportando le pagine senza dipendente
 in `pages_without_employee`. I totali del blocco sommano i lotti separatamente.
 In `comparison`, i campi gaps, pages, documents ed employees si riferiscono

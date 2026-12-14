@@ -1,6 +1,7 @@
 """Indirect proofs from final AI events. Never mutate events or fabricate calendar entities."""
 from collections import defaultdict
 
+from core.semantic.gap_association import associate, observed, physical_lines, revised_witness, row_calendar
 from core.semantic.gap_evidence import final_evidence
 
 
@@ -37,6 +38,18 @@ def _alias_key(target, gap):
     return line, clock, words or (evidence.get('word_index'), evidence.get('char_start'))
 
 
+def _unique_claims(claims, live):
+    for ident, candidates in claims.items():
+        keys = {_alias_key(target, gap) for gap, target in candidates}
+        if len(candidates) > 1 and (len(keys) != 1 or None in keys):
+            continue
+        line = candidates[0][1].get('line')
+        physical = physical_lines(live[ident])
+        if line and physical and line not in physical:
+            continue
+        yield ident, line, candidates
+
+
 def indirect_proofs(page, events, accepted, live, proofs):
     """Return methods for covered gaps and add their witnesses before dependency traversal."""
     methods = {}
@@ -46,6 +59,8 @@ def indirect_proofs(page, events, accepted, live, proofs):
     targets = view['targets']
     claims = defaultdict(list)
     calendar = []
+    unmatched = []
+    fallback = {}
     for gap in page['gaps']:
         key = gap['gap_id']
         target = targets.get(gap.get('integration_target'))
@@ -58,25 +73,42 @@ def indirect_proofs(page, events, accepted, live, proofs):
         ids = proofs.get(key) or final_evidence(page, gap, target, events, accepted, live, indirect=True)
         if len(ids) == 1 and ids[0] in accepted:
             claims[ids[0]].append((gap, target))
+        elif not ids:
+            unmatched.append((gap, target))
 
+    # First collect independent associations, then use established row dates
+    # to disambiguate repeated clocks. Never bootstrap from a guessed day.
+    for gap, target in unmatched:
+        result = revised_witness(view, target, events, accepted) or associate(view, target, events, accepted)
+        if result:
+            ident, method = result
+            fallback[gap['gap_id']] = method
+            claims[ident].append((gap, target))
     links = defaultdict(set)
-    for ident, candidates in claims.items():
-        keys = {_alias_key(target, gap) for gap, target in candidates}
-        if len(candidates) > 1 and (len(keys) != 1 or None in keys):
+    for ident, line, _ in _unique_claims(claims, live):
+        if line:
+            links[line].add(ident)
+    seeds = set(claims)
+    projected = row_calendar(events, links)
+    for gap, target in unmatched:
+        line = target.get('line')
+        if gap['gap_id'] in fallback or line not in links or line not in projected:
             continue
-        line = candidates[0][1].get('line')
-        entity = live[ident]
-        physical = set(entity['anchor'].get('line_ids', []))
-        if entity['value'].get('source_line_id'):
-            physical.add(entity['value']['source_line_id'])
-        if not line or (physical and line not in physical):
-            continue
-        links[line].add(ident)
+        result = associate(view, target, events, accepted, projected[line])
+        if result and result[0] not in seeds:
+            ident, method = result
+            fallback[gap['gap_id']] = method
+            claims[ident].append((gap, target))
+
+    links.clear()
+    for ident, line, candidates in _unique_claims(claims, live):
+        if line:
+            links[line].add(ident)
         for gap, _ in candidates:
             key = gap['gap_id']
             if not proofs.get(key):
                 proofs[key] = [ident]
-                methods[key] = 'unique_ai_clock'
+                methods[key] = fallback.get(key, 'unique_ai_clock')
             elif len(candidates) > 1:
                 methods[key] = 'same_punch_alias'
 
@@ -84,7 +116,10 @@ def indirect_proofs(page, events, accepted, live, proofs):
         key = gap['gap_id']
         line = target.get('line')
         evidence = target.get('evidence') or {}
-        if evidence.get('status') == 'conflict' or evidence.get('weekday_mismatch'):
+        row = view.get('row_dates', {}).get(line) or {}
+        mismatch = (row.get('weekday_mismatch') or evidence.get('weekday_mismatch')
+                    or evidence.get('reason') == 'error_day_weekday_mismatch')
+        if evidence.get('status') == 'conflict' and not mismatch:
             continue
         if gap['type'] == 'unresolved_period':
             ids = _period(page, events, accepted, live)
@@ -97,8 +132,17 @@ def indirect_proofs(page, events, accepted, live, proofs):
                 continue
             virtual = [(dict(e, value=dict(e['value'], source_line_id=line))
                         if e['id'] in linked else e, a) for e, a in events]
-            ids = final_evidence(page, gap, target, virtual, accepted, live)
+            check = page
             method = 'ai_row_date'
+            if mismatch:
+                if not any(e['id'] in linked and observed(e, a) for e, a in events):
+                    continue
+                rows = dict(view.get('row_dates', {}))
+                rows[line] = dict(row, weekday_mismatch=False)
+                check = dict(page, integration_context=dict(view, row_dates=rows))
+                target = dict(target, evidence=dict(evidence, weekday_mismatch=False))
+                method = 'ai_verified_calendar'
+            ids = final_evidence(check, gap, target, virtual, accepted, live)
         else:
             continue
         if ids:

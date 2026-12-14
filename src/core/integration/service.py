@@ -213,7 +213,7 @@ def submit(root, path, **options):
         return submit_batch(path, **options)
 
 
-def closed_by_integrations(view, active):
+def closed_by_integrations(view, active, *, recovered_reasons=()):
     targets = view["targets"]
     if not active or targets.keys() - active or view.get("pdf_row_targets", False) or view["validation"].get("issues"):
         return False
@@ -221,6 +221,7 @@ def closed_by_integrations(view, active):
     events = [v for v in targets.values() if v["kind"] == "event"]
     if not events:
         return False
+    explained.update(recovered_reasons)
     conflicts = view["engine_conflicts"]
     if conflicts and all(any(conflict_anchor(v["evidence"], c) for v in events) for c in conflicts):
         explained.update({"conflicting_source_event", "parser_disagreement"})
@@ -285,4 +286,3 @@ def snapshot(root, *, review_pages=None, documentary=False):
             from core.semantic.publication import manifest
             result["parsed_generation"] = manifest(root, "parsed")["generation"]
         return result
-

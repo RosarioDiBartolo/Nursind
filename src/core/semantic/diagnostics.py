@@ -30,6 +30,9 @@ def diagnose(page, decisions=()):
     events = [e for e in page['entities'] if e['type']=='event' and not e.get('excluded')]
     ready = {e['id'] for e in events if event_pairing_status(e)=='READY'}
     inferred_count = sum(e['id'] in ready and inferred(e) for e in events)
+    superseded = Counter(g['resolution_method'] for g in page['gaps']
+                         if g['status'] == 'COVERED' and g.get('resolution_method', '').startswith(
+                             ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar')))
     issues = Counter(d['action'] for d in decisions if d['action'] not in ('added','confirmed','updated')
                      and not (d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready))
     blockers = set(categories) - SOFT
@@ -72,7 +75,9 @@ def diagnose(page, decisions=()):
     reliability = ('review' if blockers else 'inferred' if inferred_count else
                    'unverified' if categories['EXPECTED_EVENT'] or categories['EXPECTED_DATE'] else
                    'unknown' if extraction == 'unknown' else 'not_applicable' if extraction == 'not_applicable' else 'no_alerts')
-    return gaps, dict(extraction=extraction, reliability=reliability,
+    if superseded and reliability == 'no_alerts':
+        reliability = 'unverified'
+    return gaps, dict(extraction=extraction, reliability=reliability, superseded_evidence=dict(superseded),
                       traceability='warnings' if warnings else 'no_alerts' if page['entities'] else 'unknown',
                       spatial_issues=dict(warnings), inferred_events=inferred_count,
                       categories=dict(categories), blockers=sorted(blockers),
@@ -84,7 +89,7 @@ def diagnostics_report(pages, report):
     for d in report.get('ai_review', {}).get('decisions', []):
         decisions[d['page_ref']].append(d)
     totals = {k:Counter() for k in ('extraction','reliability','traceability','categories',
-                                   'priorities','spatial_issues','residual_reasons','blockers','ai_issues')}
+                                   'priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues')}
     by_page = {}
     inferred_count = 0
     for page in pages:

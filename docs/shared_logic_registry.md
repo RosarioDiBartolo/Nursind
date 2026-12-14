@@ -2,7 +2,7 @@
 
 The [Effective gap contract](riconciliazione_gap.md) is authoritative for
 reconciliation. `semantic/gap_coverage.py` projects indirect event, row and
-month evidence before dependency traversal. Test with `test_gap_coverage.py`.
+month evidence before dependency traversal. Use `semantic/gap_association.py` for secondary matches and audited AI edits. Test with `test_gap_coverage.py` and `test_gap_v4.py`.
 
 M4.5 residual categories live in `semantic/gap_diagnostics.py`.
 `semantic/diagnostics.py` owns the shared page evaluation, spatial warnings

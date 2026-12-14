@@ -8,7 +8,7 @@ from core.semantic.models import event_pairing_status
 from core.semantic.gap_evidence import final_evidence
 from core.semantic.gap_coverage import indirect_proofs
 
-POLICY = 'ai-gap-v3'
+POLICY = 'ai-gap-v4'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
@@ -104,7 +104,16 @@ def reassess(page, decisions):
                or any(r['status']=='conflicting' for r in page.get('entity_revisions', []))
                or any(g['status'] in ('CONFLICTING','NOT_REVIEWABLE') or
                       (g['type'] != 'page_review' and g['gap_id'] not in done) for g in gaps))
-    recovered = bool(not blocked and covered and closed_by_integrations(view, covered)
+    # Discount only parser signals explained by final witnesses. Preserve
+    # every unrelated validation failure and the original review workspace.
+    explained = set()
+    if accepted and not blocked and any(g['type'] == 'unresolved_event' and
+            accepted.intersection(g.get('resolved_by', [])) for g in gaps):
+        explained = {'error_unresolved_movements'}
+        if 'ai_verified_calendar' in indirect.values():
+            explained.add('error_day_weekday_mismatch')
+        blocked = any(e['type'] == 'event' and e['id'] not in ready for e in live.values())
+    recovered = bool(not blocked and covered and closed_by_integrations(view, covered, recovered_reasons=explained)
                      and all(done.issuperset(g.get('depends_on', ())) for g in gaps))
     for gap in gaps:
         if gap['type'] != 'page_review' or gap['status'] not in ('OPEN','RESOLVED'):
