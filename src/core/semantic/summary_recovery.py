@@ -31,7 +31,7 @@ def _lot(root, lot):
             for stage in STAGES:
                 path = generation(root, stage) / 'gap_summary.json'
                 retire_external_summary(root, manifest(root, stage))
-                logger.info('%s | %s | pagine critiche/alte=%d | output=%s',
+                logger.info('%s | %s | pagine critiche=%d | output=%s',
                             lot, stage, reports[stage]['delivery']['pages'], path)
         progress.finish(details=f'manifest aggiornati={len(changed)} | riepiloghi=2 | output={root}')
     return dict(schema_version=2, lot=lot, generations=data['generations'], diagnostic_policy=POLICY,
@@ -64,7 +64,7 @@ def recover(run, lots=None):
             output = run / 'gap_summary.json'
             write_json(str(output), block)
         message = (f'lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | '
-                   f'pagine critiche/alte Effective={sum(v["effective"]["delivery"]["pages"] for v in results.values())} | '
+                   f'pagine critiche Effective={sum(v["effective"]["delivery"]["pages"] for v in results.values())} | '
                    f'output={output or run}')
         if output is None:
             message += ' | riepilogo blocco invariato'

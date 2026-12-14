@@ -24,7 +24,7 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--verifica', action='store_true', help='Mostra gruppi, criteri e artefatti mancanti senza scrivere file')
     modes.add_argument("--solo-lacune", action="store_true",
-                        help="Aggiorna solo lacune CSV/PDF dalla copertura esistente")
+                        help="Aggiorna solo lacune CSV/PDF (Effective attivo in modalità semantica)")
     parser.add_argument("--semantic-v2", action="store_true", help="Usa esclusivamente gli eventi effettivi filtrati v2")
     parser.add_argument("--verbose", action="store_true")
     add_json_option(parser)
@@ -54,7 +54,7 @@ def main(argv=None):
                 if issues:
                     parser.exit(1, "\n".join(issues) + "\n")
             elif args.solo_lacune:
-                regenerate(target)
+                regenerate(target, groups=discover(base) if semantic else None)
                 progress.finish(details=f"lacune aggiornate | output={target}")
                 print_result(dict(output=str(target)), f"Lacune aggiornate | {target}", full_json=args.json)
             else:

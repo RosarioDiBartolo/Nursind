@@ -197,8 +197,11 @@ Usare `--json` per l'esito strutturato, `--verbose` per i log diagnostici.
 Ripetere il comando dopo un cambio delle generazioni indicate nei riepiloghi.
 
 `coverage` conta i documenti canonici e gli eventi READY. `residual` include
-tutti i gap OPEN. `delivery` calcola l'unione critica e alta, deduplicando
-pagine, documenti e dipendenti. Include anche i file con errori di estrazione privi di eventi READY.
+tutti i gap OPEN. `delivery` seleziona esclusivamente i gap OPEN con priorità
+`critical`, deduplicando pagine, documenti e dipendenti. La consegna semantica
+usa `delivery_files` di Effective per selezionare gli stessi file e pagine.
+Gli errori tecnici di estrazione e i file senza eventi non sono inclusi
+automaticamente: restano nella copertura e nei report tecnici.
 Il riepilogo non modifica la consegna. Per ogni lotto si usa il campo `source_employee`,
 escludendo gli identificativi vuoti e riportando le pagine senza dipendente
 in `pages_without_employee`. I totali del blocco sommano i lotti separatamente.

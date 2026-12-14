@@ -12,6 +12,7 @@ from core.events.extraction.writers import write_rows_csv
 from core.tools.recupero_lacune.counts import recount
 from core.tools.consegna.reports import finish_reports
 from .coverage import inventory
+from .lacune import critical_selection
 from .plan import discover, prerequisites
 
 
@@ -63,7 +64,8 @@ def build(block: Path, target: Path, workers: int, *, semantic=False):
                 else:
                     for ext in ("csv", "xlsx"):
                         copyfile(cache / f"conteggi.{ext}", folder / f"conteggi.{ext}")
-                total = finish_reports(scope, folder, files, links, cache)
+                critical = critical_selection(scope, sources) if semantic else None
+                total = finish_reports(scope, folder, files, links, cache, critical=critical)
             result = "criterio in attesa" if total is None else f"{total} turni"
             logger.info("Gruppo %d/%d | %s | %d file, %s | durata %s", index, len(groups),
                         group, len(files), result, timedelta(seconds=round(monotonic() - group_started)))

@@ -11,7 +11,7 @@ from core.tools.turni_custom_counts.delivery_pdf import export_counts_pdf
 from core.tools.consegna.lacune import export_lacune
 
 
-def finish_reports(scope, folder, files, links, cache):
+def finish_reports(scope, folder, files, links, cache, *, critical=None):
     group = scope.name
     used = set()
     paired_times = set()
@@ -49,7 +49,7 @@ def finish_reports(scope, folder, files, links, cache):
             r["esito"] += " / Timbrature senza coppia"
     write_rows_csv(rows=files, columns=list(files[0]), out_csv=folder / "copertura_file.csv")
     logging.getLogger(__name__).info("%s | Scrittura rapporti e PDF", group)
-    export_lacune(group, folder, files)
+    export_lacune(group, folder, files, critical=critical)
     if scope.rule == "in_attesa":
         total = None
         status = "Conteggio sospeso in attesa del criterio confermato."
@@ -60,7 +60,10 @@ def finish_reports(scope, folder, files, links, cache):
     (folder / "verifica_copertura.md").write_text(
         f"# Copertura di {group}\n\n{len(files)} file indicizzati, {sum(bool(r['eventi']) for r in files)} con eventi. "
         f"I turni sono attribuiti all'anno di ingresso. Il criterio di conteggio è riportato in QUESITO.md.\n\n"
-        "Il CSV delle lacune indica soltanto file a zero eventi ed errori di parsing o estrazione. "
+        + ("Il CSV delle lacune indica soltanto file e pagine con lacune critiche aperte in Effective. "
+           if critical is not None else
+           "Il CSV delle lacune indica soltanto file a zero eventi ed errori di parsing o estrazione. ")
+        +
         "Timbrature identiche dello stesso dipendente, verso e istante sono coperte dalla stessa coppia.\n\n"
         + "\n".join(links)
         + "\n",

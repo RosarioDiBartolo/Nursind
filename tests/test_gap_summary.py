@@ -64,7 +64,7 @@ def test_stalled_summary_reports_wait(tmp_path, monkeypatch, caplog):
     assert 'heartbeat' in caplog.text and 'stato=failed' in caplog.text
 
 
-def test_scope_deduplicates_priority_union_and_excludes_covered():
+def test_delivery_selects_only_open_critical_gaps():
     page = dict(page_record={'source_employee':'test'}, entities=[],
                 integration_context={'targets':{'p':dict(kind='event', line='l',
                     evidence=dict(date='2024-01-01', time='10:00', direction='E'))}},
@@ -72,10 +72,17 @@ def test_scope_deduplicates_priority_union_and_excludes_covered():
                       dict(gap_id='2', type='unresolved_period', status='OPEN'),
                       dict(gap_id='3', type='unresolved_date', status='COVERED',
                            resolution_method='ai_row_date')])
-    result = summarize([dict(document_id='d', pages=[page, page])])
-    assert result['delivery'] == dict(gaps=4, pages=2, documents=1, employees=1)
-    assert result['priorities']['high']['pages'] == result['priorities']['critical']['pages'] == 2
-    assert result['resolution']['methods'] == {'ai_row_date':2}
+    high_only = dict(page, gaps=[page['gaps'][1]])
+    covered_only = dict(page, gaps=[dict(page['gaps'][0], status='COVERED',
+                                         resolution_method='ai_row_date')])
+    result = summarize([dict(document_id='d', pages=[page, page, high_only, covered_only]),
+                        dict(document_id='high', pages=[high_only])],
+                       failed={'failed': dict(employee='test', pages=[1])})
+    assert result['delivery'] == dict(gaps=2, pages=2, documents=1, employees=1)
+    assert result['delivery_files'] == {'d': dict(pages=[1, 2], counts={'critical': 2})}
+    assert result['priorities']['high']['pages'] == 4
+    assert result['priorities']['critical']['pages'] == 2
+    assert result['resolution']['methods'] == {'ai_row_date':3}
 
 
 def test_recovery_cli_only_writes_summaries(tmp_path):

@@ -23,13 +23,17 @@ def extraction_errors(path):
     return [str(item["page_no"]) for item in metadata.get("extraction", {}).get("page_errors", [])]
 
 
+def lot_name(group, root):
+    return root.parent.name if root.name == "artifacts" and root.parent.name != group else group
+
+
 def inventory(group, roots, folder, additions=None, *, semantic_sources=None):
     files, folders, links = [], {}, []
     additions = additions or Counter()
     for index, root in enumerate(roots, 1):
         scan = json.loads((root / "scan/included.index.json").read_bytes())
         root_id = scan["root_id"]
-        lot = root.parent.name if root.name == "artifacts" and root.parent.name != group else group
+        lot = lot_name(group, root)
         links.append(f"- [{lot}](https://drive.google.com/drive/folders/{root_id})")
         inc = json.loads((root / "documents/included_documents.index.json").read_bytes())["files"]
         exc = json.loads((root / "documents/excluded_documents.index.json").read_bytes())["files"]

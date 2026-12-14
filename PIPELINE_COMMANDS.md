@@ -104,7 +104,9 @@ gruppo. Durante il calcolo una cartella temporanea contiene gli abbinamenti
 e i report in preparazione. Viene rimossa a fine esecuzione o in caso di errore.
 Una consegna esistente è protetta. Per conservarne due usare
 `--destinazione NomeCartella`. Per aggiornare solo i PDF e CSV delle lacune
-dalla copertura già pubblicata usare `--solo-lacune`.
+usare `--solo-lacune`: in modalità `--run` legge la copertura già pubblicata
+e le lacune critiche della generazione Effective attiva, senza ricalcolare i turni.
+In modalità legacy usa soltanto la copertura.
 
 ## Osservazioni e revisioni
 

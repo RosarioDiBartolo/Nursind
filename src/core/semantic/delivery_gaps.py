@@ -5,7 +5,7 @@ from pathlib import Path
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import code_digest, fingerprint
 
-PRIORITIES = ('critical', 'high')
+PRIORITIES = ('critical',)
 POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py')])
 
 
@@ -33,8 +33,6 @@ def revision(root, failed=None):
 class DeliveryGaps:
     def __init__(self, failed):
         self.files = {}
-        self.failed = failed
-        self.with_events = set()
         self.employees = {}
 
     def add(self, page, document, opened, ready, ordinal):
@@ -42,12 +40,6 @@ class DeliveryGaps:
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
         self.employees[fid] = record.get('source_employee')
-        if ready:
-            self.with_events.add(fid)
-        state = page.get('quality', {}).get('parser')
-        if (state in ('EXTRACTION_ERROR', 'FAILED') or record.get('parse_error')
-                or str(record.get('decision')).startswith('error')):
-            self.failed.setdefault(fid, dict(employee=None, pages=[]))['pages'].append(number)
         counts = Counter(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
         if counts:
             item = self.files.setdefault(fid, dict(pages=[], counts=Counter()))
@@ -55,13 +47,6 @@ class DeliveryGaps:
             item['counts'].update(counts)
 
     def finish(self):
-        for fid, failure in self.failed.items():
-            if fid in self.with_events:
-                continue
-            item = self.files.setdefault(fid, dict(pages=[], counts=Counter()))
-            item['extraction_failure'] = True
-            item['pages'].extend(failure['pages'])
-            self.employees.setdefault(fid, failure['employee'])
         for item in self.files.values():
             item['pages'] = sorted(set(item['pages']))
             item['counts'] = dict(item['counts'])

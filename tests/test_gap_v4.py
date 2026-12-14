@@ -46,7 +46,8 @@ def test_propagation_is_reversible_and_delivery_uses_residuals():
     assert saved == page
     reassess(page, decisions[1:])
     assert all(g['status'] == 'OPEN' for g in page['gaps'])
-    assert summarize(docs)['delivery']['gaps'] == 3
+    assert summarize(docs)['priorities']['high']['gaps'] == 3
+    assert summarize(docs)['delivery']['gaps'] == 0
 
 
 def test_calendar_requires_explicit_observation_and_consistent_day():

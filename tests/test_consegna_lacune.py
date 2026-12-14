@@ -40,3 +40,22 @@ def test_regenerate_only_changes_gap_files(tmp_path, write_csv):
     assert all(p.read_bytes() == content for p, content in before.items())
     assert list(read_rows(folder / "lacune_file.csv")) == []
     assert "Nessuna lacuna" in extract_text(folder / "lacune_file.pdf")
+
+
+def test_semantic_export_selects_only_critical_files_and_pages(tmp_path):
+    base = dict(lotto="LOT", dipendente="Persona", nome="cartellino.pdf", eventi="2",
+                pagine_errori="9", pagine_errori_estrazione="8", pagine_senza_coppia="7",
+                esito="Errore di parsing pagina")
+    rows = [dict(base, id="high"), dict(base, id="critical"),
+            dict(base, lotto="OTHER", id="critical")]
+    before = deepcopy(rows)
+    selected = {("LOT", "critical"): dict(pages=[2, 4], counts={"critical": 3})}
+    assert export_lacune("Gruppo", tmp_path, rows, critical=selected) == 1
+    result = list(read_rows(tmp_path / "lacune_file.csv"))
+    assert len(result) == 1 and result[0]["id"] == "critical" and result[0]["lotto"] == "LOT"
+    assert result[0]["pagine_lacune_critiche"] == "2, 4"
+    assert result[0]["lacune_critiche"] == "3"
+    assert "pagine_errori" not in result[0] and rows == before
+    assert "pagine 2, 4" in extract_text(tmp_path / "lacune_file.pdf")
+    assert export_lacune("Gruppo", tmp_path, rows, critical={}) == 0
+    assert list(read_rows(tmp_path / "lacune_file.csv")) == []
