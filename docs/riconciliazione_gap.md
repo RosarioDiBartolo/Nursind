@@ -245,3 +245,7 @@ all'unione critica e alta. Il delta è Effective meno Parsed.
 Codice di riferimento in `src/core/semantic/` — `gap_evidence.py` verifica
 i candidati, `gap_coverage.py` raccoglie le prove indirette, `ai_quality.py`
 risolve le dipendenze e `quality_report.py` misura le transizioni.
+
+## Calendario Effective v7
+
+Vedi [ai-gap-v7](ai_gap_v7.md). Le prove spaziali o semantiche univoche con data AI esplicita possono superare un weekday errato senza modificare gli eventi; i periodi multipli sono valutati per riga.

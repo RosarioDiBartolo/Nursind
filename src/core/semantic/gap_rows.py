@@ -376,8 +376,6 @@ def row_proofs(page, events, accepted, live, proofs, methods):
 
     periods = {o.get('value') for o in (page.get('ai_review') or {}).get('observations', ())
                if o.get('type') == 'period'}
-    if len(periods) > 1:
-        return {}
     proposals, possible_owners, occupied = {}, defaultdict(set), defaultdict(set)
     for gap in page['gaps']:
         if gap['type'] == 'unresolved_event':
@@ -391,7 +389,11 @@ def row_proofs(page, events, accepted, live, proofs, methods):
         possible, proposal = result
         for ident in possible:
             possible_owners[ident].add(line)
-        if proposal and (not periods or proposal[0][:7] in periods):
+        if (proposal and (not periods or proposal[0][:7] in periods)
+                and (len(periods) <= 1 or all(
+                    any(ev.get('observed_date') == attrs['date'] for ev in
+                        [entity.get('ai_evidence') or {}, *entity.get('ai_confirmations', ())])
+                    for entity, attrs, _ in proposal[1].values()))):
             proposals[line] = proposal
 
     audit = {}

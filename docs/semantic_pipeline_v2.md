@@ -51,7 +51,7 @@ OPEN to COVERED separately using gap_resolution.newly_covered.
 
 Run `python src/scripts/merge_integrations.py --run $run --lot $lot` to replay
 accepted history and the saved AI observations. When AI input exists the
-manifest also requires `ai_gap_policy=ai-gap-v6`. Old generations remain
+manifest also requires `ai_gap_policy=ai-gap-v7`. Old generations remain
 readable by explicit ID. Consumers requiring current inputs must remerge first.
 No new parser or model run is needed for unchanged inputs. Check downstream
 generation references before using earlier filtered outputs.

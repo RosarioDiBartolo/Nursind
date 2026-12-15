@@ -33,7 +33,7 @@ def diagnose(page, decisions=()):
     inferred_count = sum(e['id'] in ready and inferred(e) for e in events)
     superseded = Counter(g['resolution_method'] for g in page['gaps']
                          if g['status'] == 'COVERED' and g.get('resolution_method', '').startswith(
-                             ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar', 'ai_calendar_')))
+                             ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar', 'ai_calendar_', 'ai_spatial_calendar_')))
     issues = Counter(d['action'] for d in decisions if d['action'] not in ('added','confirmed','updated')
                      and not (d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready))
     blockers = set(categories) - SOFT

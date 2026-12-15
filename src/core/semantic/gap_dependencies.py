@@ -26,7 +26,7 @@ def _dependencies(gaps, proofs, live, view, indirect):
                 deps -= optional
         # A v6 row with independently observed full dates does not depend on
         # an empty, unresolved page period. Never remove other dependencies.
-        if (deps & optional and proofs.get(key) and indirect.get(key, '').startswith('ai_row_')
+        if (deps & optional and proofs.get(key) and indirect.get(key, '').startswith(('ai_row_', 'ai_calendar_', 'ai_spatial_calendar_'))
                 and gap['type'] in ('unresolved_date', 'unresolved_event')):
             witnesses = [live[i] for i in proofs[key]]
             if all(e['type'] == 'event' and any(

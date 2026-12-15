@@ -42,7 +42,7 @@ def test_spatial_clock_only_recovery_and_revocation():
     page, decisions = row_page(spatial=True)
     before = deepcopy(page)
     reassess(page, decisions)
-    assert POLICY == 'ai-gap-v6'
+    assert POLICY == 'ai-gap-v7'
     assert states(page) == ['COVERED', 'COVERED']
     assert page['gaps'][1]['resolution_method'] == 'ai_row_spatial'
     assert page['gaps'][1]['row_proof']['date'] == '2020-11-12'

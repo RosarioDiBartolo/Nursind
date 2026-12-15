@@ -9,8 +9,9 @@ from core.semantic.gap_dependencies import resolve_proofs
 from core.semantic.gap_coverage import indirect_proofs, add_final_proofs
 from core.semantic.effective_calendar import calendar_proofs
 from core.semantic.gap_rows import row_proofs
+from core.semantic.gap_calendar_override import calendar_override_proofs
 
-POLICY = 'ai-gap-v6'
+POLICY = 'ai-gap-v7'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
@@ -60,6 +61,7 @@ def reassess(page, decisions):
     row_audit = row_proofs(page, events, accepted, live, proofs, indirect)
     add_final_proofs(page, events, accepted, eligible, live, proofs, indirect)
     audit = calendar_proofs(page, events, accepted, live, proofs, indirect)
+    audit.update(calendar_override_proofs(page, events, accepted, live, proofs, indirect))
     done = resolve_proofs(gaps, proofs, live, revisions, indirect, view)
     for gap in gaps:
         gap.pop('calendar_proof', None)
