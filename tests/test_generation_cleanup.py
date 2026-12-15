@@ -1,0 +1,109 @@
+"""Retention never deletes current publications, sources or integration input."""
+from pathlib import Path
+
+import pytest
+
+from core.drive.io_json import write_json
+from core.pipeline.task_store import run_lease
+from core.semantic import generation_cleanup as cleanup
+from core.semantic.downstream import filter_effective
+from core.semantic.merge import merge_integrations
+from core.semantic.parsing import publish_parsed
+from core.semantic.publication import generation, manifest
+from core.semantic.source import adopt_existing, parser_lock, source_receipt
+from test_semantic_pipeline import publish
+
+
+def prepared(root):
+    publish(root)
+    publish_parsed(root)
+    adopt_existing(root)
+    merge_integrations(root)
+    filter_effective(root)
+    return {stage: generation(root, stage) for stage in cleanup.STAGES}
+
+
+def obsolete(root, stage):
+    path = root / stage / 'generations' / ('f' * 64)
+    path.mkdir()
+    (path / 'old.csv').write_bytes(b'old')
+    return path
+
+
+def test_cleanup_plan_and_delete(tmp_path):
+    active = prepared(tmp_path)
+    old = [obsolete(tmp_path, stage) for stage in cleanup.STAGES]
+    old_source = tmp_path / 'parsed/sources' / ('f' * 64 + '.json')
+    old_source.write_bytes(b'old')
+    integration = tmp_path / 'integration/history.json'
+    integration.parent.mkdir(exist_ok=True)
+    integration.write_text('[]')
+    unknown = tmp_path / 'parsed/generations/keep-me'
+    unknown.mkdir()
+    before = {p: p.read_bytes() for folder in active.values() for p in folder.rglob('*') if p.is_file()}
+    receipt = source_receipt(tmp_path, manifest(tmp_path, 'parsed'))
+    before[receipt] = receipt.read_bytes()
+    plan = cleanup.cleanup_lot(tmp_path, dry_run=True)
+    assert len(plan['candidates']) == 4 and plan['planned_bytes'] == 12
+    assert all(p.exists() for p in old + [old_source])
+    result = cleanup.cleanup_lot(tmp_path)
+    assert len(result['removed']) == 4 and result['removed_bytes'] == 12
+    assert not any(p.exists() for p in old + [old_source])
+    assert unknown.is_dir() and integration.read_text() == '[]'
+    assert all(p.read_bytes() == value for p, value in before.items())
+    assert not cleanup.cleanup_lot(tmp_path)['candidates']
+
+
+def test_corrupt_active_fails_closed(tmp_path):
+    active = prepared(tmp_path)
+    old = obsolete(tmp_path, 'parsed')
+    (active['effective'] / 'events.csv').write_bytes(b'corrupt')
+    with pytest.raises(ValueError, match='Corrupt'):
+        cleanup.cleanup_lot(tmp_path)
+    assert old.is_dir()
+
+
+def test_pending_and_busy_fail_closed(tmp_path):
+    prepared(tmp_path)
+    old = obsolete(tmp_path, 'parsed')
+    with run_lease(parser_lock(tmp_path)):
+        with pytest.raises(RuntimeError):
+            cleanup.cleanup_lot(tmp_path)
+    write_json(str(tmp_path / 'parsed/.parse-pending.json'), {'phase': 'ready'})
+    with pytest.raises(ValueError, match='pendente'):
+        cleanup.cleanup_lot(tmp_path)
+    assert old.is_dir()
+
+
+def test_missing_manifest_fails_closed(tmp_path):
+    prepared(tmp_path)
+    old = obsolete(tmp_path, 'filtered')
+    (tmp_path / 'filtered/run_manifest.json').unlink()
+    with pytest.raises(ValueError, match='Manifest filtered mancante'):
+        cleanup.cleanup_lot(tmp_path)
+    assert old.is_dir()
+
+
+def test_stale_downstream_parent_is_preserved(tmp_path):
+    prepared(tmp_path)
+    old = obsolete(tmp_path, 'parsed')
+    info = manifest(tmp_path, 'effective')
+    info['parsed_generation'] = 'f' * 64
+    write_json(str(tmp_path / 'effective/run_manifest.json'), info)
+    with pytest.raises(ValueError, match='disallineati'):
+        cleanup.cleanup_lot(tmp_path)
+    assert old.is_dir()
+
+
+def test_partial_removal_is_retryable(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    old = obsolete(tmp_path, 'effective')
+    (old / '.complete.json').write_text('{}')
+    def denied(path):
+        raise PermissionError('busy')
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup.shutil, 'rmtree', denied)
+        result = cleanup.cleanup_lot(tmp_path)
+    assert len(result['deferred']) == 1
+    assert not (old / '.complete.json').exists()
+    assert cleanup.cleanup_lot(tmp_path)['removed']
