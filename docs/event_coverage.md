@@ -36,3 +36,15 @@ La consegna e il Gap Summary condividono la stessa selezione: osservazioni non r
 Le associazioni delle date recuperate non correggono eventi esistenti solo perché hanno lo stesso orario o giorno numerico in un altro mese: conferma esatta o evidenza spaziale, altrimenti nuova entità. Le identità degli eventi precedentemente materializzati restano nello stesso namespace.
 
 Nel dettaglio Effective, il selettore **Mostra → Solo lacune della consegna** visualizza gli ID dei gap selezionati e gli indici delle osservazioni residue restituiti dalla politica comune. Gli errori tecnici senza posizione appaiono nel pannello senza box inventate. È il filtro predefinito entrando da Lavoro residuo (consegna); le altre viste restano consultabili.
+
+## Priorità operative (residual-v3)
+
+La severità di un'osservazione AI dipende dalla presenza della chiave completa
+in Effective, non dall'azione storica del merge. Ogni occorrenza non rappresentata
+è critica; revisione incompleta è alta; errori di estrazione o sorgente sono
+critici. Gli avvisi di posizione sono informativi. Il backend fornisce la stessa
+priorità in tutte le viste dell'Inspector. `delivery_priorities` nel Gap Summary
+conta le segnalazioni operative selezionate, separatamente da `priorities`
+(lacune semantiche OPEN). L'ammissione in consegna non cambia: solo categoria
+MISSING_EVENT per gap non revisionati, oltre a osservazioni residue, stato di
+revisione e problemi tecnici. L'ammissione iniziale alla review non cambia.

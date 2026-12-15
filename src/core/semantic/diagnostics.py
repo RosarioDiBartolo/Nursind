@@ -5,8 +5,10 @@ from core.semantic.gap_diagnostics import classify_gaps, inferred
 from core.semantic.gap_resolution import spatial_status
 from core.semantic.gap_impact import impacts
 from core.semantic.models import event_pairing_status
+from core.semantic.event_coverage import page_coverage
+from core.semantic.issue_priorities import observation_priority, page_issue_priority
 
-POLICY = 'residual-v2'
+POLICY = 'residual-v3'
 SOFT = {'EXPECTED_EVENT', 'EXPECTED_DATE', 'INFERRED_DIRECTION', 'PAGE_REVIEW'}
 SIGNALS = {'unmatched_punch_candidates', 'uncertain_clock_signals', 'error_unresolved_movements'}
 
@@ -36,6 +38,14 @@ def diagnose(page, decisions=()):
                              ('ai_revised_', 'ai_superseded_', 'ai_verified_calendar', 'ai_calendar_', 'ai_spatial_calendar_')))
     issues = Counter(d['action'] for d in decisions if d['action'] not in ('added','confirmed','updated')
                      and not (d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready))
+    coverage = page_coverage(page, decisions) if page.get('ai_review') is not None else None
+    ai_priorities = Counter(observation_priority(i) for i in (coverage or {}).get('unrecovered', ()))
+    if coverage and coverage['review_status'] != 'ok':
+        ai_priorities[page_issue_priority('review_pending')] += 1
+    if coverage is not None:
+        issues = Counter(coverage['not_recovered_reasons'])
+        if coverage['review_status'] != 'ok':
+            issues['review_pending'] += 1
     blockers = set(categories) - SOFT
     if issues:
         blockers.add('AI_REVIEW')
@@ -85,7 +95,7 @@ def diagnose(page, decisions=()):
                       traceability='warnings' if warnings else 'no_alerts' if page['entities'] else 'unknown',
                       spatial_issues=dict(warnings), inferred_events=inferred_count,
                       categories=dict(categories), blockers=sorted(blockers),
-                      residual_reasons=sorted(residual), ai_issues=dict(issues))
+                      residual_reasons=sorted(residual), ai_issues=dict(issues), ai_priorities=dict(ai_priorities))
 
 
 def diagnostics_report(pages, report):
@@ -93,7 +103,7 @@ def diagnostics_report(pages, report):
     for d in report.get('ai_review', {}).get('decisions', []):
         decisions[d['page_ref']].append(d)
     totals = {k:Counter() for k in ('extraction','reliability','traceability','categories',
-                                   'operational_impact','date_causes','priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues')}
+                                   'operational_impact','date_causes','priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues','ai_priorities')}
     by_page = {}
     inferred_count = 0
     for page in pages:

@@ -86,9 +86,10 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const stage=mode==='parsed' ? 'parsed' : r.stage
   const items=viewItems(data,stage)
   const observations=viewItems(data,'ai')
-  const allGroups=classify(items,observations,stage==='effective'?data.decisions:[])
+  const selection=stage==='effective'?data.delivery_selection:null
+  const allGroups=classify(items,observations,stage==='effective'?data.decisions:[],selection)
   const activeScope=mode==='effective' && (scope!=='delivery'||data.delivery_selection) ? scope : mode==='parsed' && scope!=='delivery'?scope:'all'
-  const groups=scopedGroups(allGroups,activeScope,data.delivery_selection,observations,data.decisions)
+  const groups=scopedGroups(allGroups,activeScope,selection)
   const overlay=['parsed','effective'].includes(mode)
     ? activeScope==='all'?visibleItems(groups,filters):Object.values(groups).flat()
     : viewItems(data,mode)
@@ -103,8 +104,8 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   }
   useEffect(()=>{
     if(r.query.focusItem==null)return
-    const base=classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[])
-    const deliveryFocused=findFocusedItem(scopedGroups(base,'delivery',data.delivery_selection,observations,data.decisions),r.query)
+    const base=classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[],r.stage==='effective'?data.delivery_selection:null)
+    const deliveryFocused=findFocusedItem(scopedGroups(base,'delivery',data.delivery_selection),r.query)
     const focused=deliveryFocused||findFocusedItem(base,r.query)
     if(focused){setScope(deliveryFocused?'delivery':'all');setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
     else setNotice('Elemento non presente nella pubblicazione corrente.')

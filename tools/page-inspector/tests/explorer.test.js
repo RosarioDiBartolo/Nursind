@@ -104,16 +104,18 @@ test('delivery scope contains exact residual observation indices and gap ids onl
   const observations=[{label:'E 07:30'},{label:'U 20:06',bbox:[1,2,3,4]}]
   const decisions=[{input_index:1,action:'confirmed'},
     {input_index:2,action:'unresolved',priority:'medium',date_method:'missing_day'}]
-  const groups=classify(items,observations,decisions)
-  const selection={gap_ids:['selected'],unrecovered:[{input_index:2,reason:'missing_day'}],
-    page_issues:{extraction_error:1}}
-  const scoped=scopedGroups(groups,'delivery',selection,observations,decisions)
+  const selection={gap_ids:['selected'],unrecovered:[{input_index:2,reason:'missing_day',priority:'critical'}],
+    page_issues:{extraction_error:1,review_pending:1},page_priorities:{extraction_error:'critical',review_pending:'high'}}
+  const groups=classify(items,observations,decisions,selection)
+  const scoped=scopedGroups(groups,'delivery',selection)
   const visible=Object.values(scoped).flat()
-  assert.deepEqual(visible.map(i=>i.id),['selected','decision-1','delivery-page-extraction_error'])
+  assert.deepEqual(visible.map(i=>i.id),['selected','decision-1','delivery-page-extraction_error','delivery-page-review_pending'])
   assert.deepEqual(visible[1].bbox,[1,2,3,4])
   assert.equal(visible[1].decision.reason,'missing_day')
   assert.equal(visible[2].bbox,undefined)
-  assert.equal(scopedGroups(groups,'open',selection,observations,decisions).critical.length,2)
+  assert.equal(scopedGroups(groups,'open',selection).critical.length,4)
+  assert.equal(groups.critical.find(i=>i.id==='decision-1').category,'critical')
+  assert.equal(scoped.high[0].category,'high')
   assert.equal(scopedGroups(groups,'resolved',selection,observations,decisions).resolved.length,1)
   assert.equal(scopedGroups(groups,'all',selection,observations,decisions),groups)
   assert.equal(itemReference({scope:'L'},{row:{key:'d',page:1,ref:'p'}},'effective',visible[1]).reason,'missing_day')

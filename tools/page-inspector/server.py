@@ -24,6 +24,8 @@ from core.explorer.priorities import annotate, decision_priority
 from core.semantic.diagnostics import diagnose
 from core.semantic.delivery_gaps import page_selection
 from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.event_coverage import page_coverage
+from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.explorer.storage import DocumentCache, file_version
 from core.explorer.review import ReviewIndex, resolve
 from core.integration.ai_review_state import INPUT as AI_INPUT
@@ -361,8 +363,11 @@ class Catalog:
                 semantic[name]['diagnostics'] = summary
             annotate(semantic[name]['items'], current['integration_context']['targets'], diagnostics)
         if stage == 'effective':
+            coverage = page_coverage(current, detail['decisions'])
+            residual = {i['input_index']: dict(i, priority=observation_priority(i))
+                        for i in coverage['unrecovered']}
             if row.get('operational_issues') is not None:
-                selected = page_selection(current, classify_gaps(current), reviews)
+                selected = page_selection(current, classify_gaps(current), reviews, coverage)
                 # Extraction failures are selected from the document inventory,
                 # not from semantic gaps. Keep them as unlocated page issues.
                 technical = {i['kind']: i['count'] for i in row['operational_issues']
@@ -371,7 +376,8 @@ class Catalog:
                                if k not in ('critical', 'ai_not_recovered')}
                 page_issues.update(technical)
                 detail['delivery_selection'] = dict(gap_ids=selected['gap_ids'],
-                    unrecovered=selected['unrecovered'], page_issues=page_issues)
+                    unrecovered=list(residual.values()), page_issues=page_issues,
+                    page_priorities={k: page_issue_priority(k) for k in page_issues})
             def previous():
                 item = index.pages.get((row['doc'], row['page']-1))
                 if item and item['key'] == row['key']:
@@ -379,7 +385,7 @@ class Catalog:
             detail['continuation'] = continuation(current, detail['decisions'], previous)
             detail['decisions'] = [dict(d, priority=priority, priority_reason=reason)
                                    for d in detail['decisions']
-                                   for priority, reason in [decision_priority(d)]]
+                                   for priority, reason in [decision_priority(d, residual.get(d.get('input_index')))]]
         detail['historical'] = 'files' in index.info
         return dict(**detail, semantic=semantic, overlays=words,
                     width=layout.get('width'), height=layout.get('height'),

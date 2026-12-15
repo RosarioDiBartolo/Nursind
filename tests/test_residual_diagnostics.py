@@ -115,7 +115,7 @@ def test_current_direction_provenance_takes_precedence_over_original_ai():
     page = fixture()
     page['entities'][0]['attribute_provenance'] = {'direction': {'origin': 'manual'}}
     gaps, summary = diagnose(page)
-    assert gaps['t'] == ('UNASSOCIATED_EVENT', 'high', 'e')
+    assert gaps['t'] == ('UNASSOCIATED_EVENT', 'medium', 'e')
     assert summary['inferred_events'] == 0
 
 
@@ -138,3 +138,20 @@ def test_other_day_clock_is_not_a_date_conflict():
     assert quality['operational_impact'] == {'missing': 1, 'page': 1}
     evidence.update(weekday_mismatch=True)
     assert diagnose(page)[1]['date_causes'] == {'weekday_mismatch': 1}
+
+
+def test_ai_severity_uses_final_representation_not_decision_action(tmp_path):
+    from core.semantic.issue_priorities import observation_priority, page_issue_priority
+    from core.explorer.priorities import decision_priority
+    payload = setup(tmp_path, [event(), event('18:00', 'U', day=None)], resolved=False)
+    _, report = apply_lot(tmp_path, payload)
+    page = next(read_documents(tmp_path, 'effective'))['pages'][0]
+    _, summary = diagnose(page, report['decisions'])
+    assert summary['ai_priorities'] == {'critical': 1}
+    assert summary['ai_issues'] == {'missing_day': 1}
+    assert decision_priority(dict(action='unresolved', input_index=1)) == (None, None)
+    for reason in ('missing_day', 'missing_period', 'missing_direction', 'protected', 'ambiguous'):
+        assert observation_priority(dict(reason=reason)) == 'critical'
+        assert decision_priority(dict(action='protected', input_index=2), dict(reason=reason)) == ('critical', reason)
+    assert page_issue_priority('review_pending') == 'high'
+    assert page_issue_priority('extraction_error') == 'critical'

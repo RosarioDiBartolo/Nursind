@@ -14,7 +14,7 @@ export function paint(item,category) {
   const [,color,opacity,weight]=categories[category]
   return {...item,category,color,opacity,weight,dashed:category==='info'||item.unverified}
 }
-export function classify(items,observations,decisions) {
+export function classify(items,observations,decisions,selection=null) {
   const groups={critical:[],high:[],medium:[],low:[],info:[],resolved:[],events:[],other:[]}
   for(const item of items) {
     if(item.kind==='semantic_gap') {
@@ -29,11 +29,27 @@ export function classify(items,observations,decisions) {
     if(item.warning) groups.info.push(paint({...item,id:'warning-'+item.id,kind:'semantic_gap',
       priority_reason:item.warning,warningOnly:true},'info'))
   }
+  const residual=new Map((selection?.unrecovered||[]).map(i=>[i.input_index,i]))
+  const emitted=new Set()
   for(const [index,d] of decisions.entries()) {
-    if(!d.priority) continue
+    const issue=residual.get(d.input_index)
+    if(issue) {
+      if(!emitted.has(issue.input_index)) groups[issue.priority].push(residualItem(issue,observations,d,index))
+      emitted.add(issue.input_index)
+      continue
+    }
+    if(!d.priority || (selection && d.input_index==null && d.action==='skipped')) continue
     const o=observations[d.input_index-1]
     groups[d.priority].push(paint({...o,kind:'semantic_gap',id:'decision-'+index,decision:d,
       label:o?.label || d.action,priority_reason:d.priority_reason},d.priority))
+  }
+  for(const issue of residual.values())
+    if(!emitted.has(issue.input_index)) groups[issue.priority].push(residualItem(issue,observations,null,-1))
+  for(const [reason,count] of Object.entries(selection?.page_issues||{})) {
+    const priority=selection.page_priorities[reason]
+    groups[priority].push(paint({id:'delivery-page-'+reason,kind:'semantic_gap',
+      label:reason+' · '+count,priority_reason:reason,deliveryReason:reason,
+      pageIssue:true,detail:{reason,count}},priority))
   }
   return groups
 }
@@ -47,34 +63,25 @@ export function visibleItems(groups,filters) {
 }
 
 
-// The server supplies the exact selected IDs from the delivery policy.
-// Never infer delivery membership from display priorities or bounding boxes.
-export function scopedGroups(groups, scope, selection, observations, decisions) {
+// Severity and membership come from the backend, not from the display filter.
+function residualItem(issue,observations,decision,index) {
+  const o=observations[issue.input_index-1]
+  return paint({...o,kind:'semantic_gap',
+    id:index>=0?'decision-'+index:'delivery-observation-'+issue.input_index,
+    label:o?.label||[issue.direction,issue.time].filter(Boolean).join(' '),
+    decision:{...(decision||{input_index:issue.input_index,action:'unresolved'}),
+      reason:issue.reason,date_method:issue.date_method||decision?.date_method},
+    deliveryReason:issue.reason,priority_reason:issue.reason},issue.priority)
+}
+export function scopedGroups(groups, scope, selection) {
   if(scope==='all') return groups
   const result=Object.fromEntries(Object.keys(groups).map(k=>[k,[]]))
   if(scope==='resolved') {result.resolved=groups.resolved;return result}
-  if(scope==='open') {
-    for(const k of ['critical','high','medium','low','info'])
-      result[k]=groups[k].filter(i=>i.gap_status==='OPEN'||i.decision)
-    return result
+  const ids=new Set(selection?.gap_ids||[])
+  for(const k of ['critical','high','medium','low','info']) {
+    result[k]=groups[k].filter(i=>scope==='open'
+      ? !i.warningOnly&&(i.gap_status==='OPEN'||i.decision||i.pageIssue)
+      : !!selection&&(i.deliveryReason||(!i.decision&&!i.warningOnly&&ids.has(i.id))))
   }
-  if(!selection) return result
-  const ids=new Set(selection.gap_ids)
-  for(const k of ['critical','high','medium','low','info','resolved'])
-    result[k]=groups[k].filter(i=>!i.decision&&!i.warningOnly&&ids.has(i.id))
-  for(const issue of selection.unrecovered) {
-    const index=decisions.findIndex(d=>d.input_index===issue.input_index)
-    const d=index>=0?decisions[index]:{input_index:issue.input_index,action:'unresolved'}
-    const o=observations[issue.input_index-1]
-    result.critical.push(paint({...o,kind:'semantic_gap',
-      id:index>=0?'decision-'+index:'delivery-observation-'+issue.input_index,
-      label:o?.label||[issue.direction,issue.time].filter(Boolean).join(' '),
-      decision:{...d,reason:issue.reason},deliveryReason:issue.reason,
-      priority_reason:issue.reason},'critical'))
-  }
-  for(const [reason,count] of Object.entries(selection.page_issues))
-    result.critical.push(paint({id:'delivery-page-'+reason,kind:'semantic_gap',
-      label:reason+' · '+count,priority_reason:reason,deliveryReason:reason,
-      pageIssue:true,detail:{reason,count}},'critical'))
   return result
 }

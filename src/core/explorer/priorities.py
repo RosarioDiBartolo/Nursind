@@ -2,6 +2,7 @@
 import re
 from core.semantic.diagnostics import spatial_warning
 from core.semantic.gap_diagnostics import inferred
+from core.semantic.issue_priorities import observation_priority, page_issue_priority
 
 LABELS = {
     'EXPECTED_EVENT': 'Entrata o uscita ipotizzata sulla riga, senza una timbratura identificata',
@@ -80,9 +81,10 @@ def annotate(items, targets, diagnostics=None):
                 item['warning'] = 'Posizione non disponibile'
 
 
-def decision_priority(decision):
-    if decision['action'] == 'global_conflict':
-        return 'high', 'Collisione con un’altra timbratura'
-    if decision['action'] in ('ambiguous', 'unresolved', 'skipped'):
-        return 'medium', 'Osservazione AI da verificare'
+def decision_priority(decision, residual=None):
+    """A historical action is not evidence that a punch is still missing."""
+    if residual is not None:
+        return observation_priority(residual), residual['reason']
+    if decision.get('input_index') is None and decision['action'] == 'skipped':
+        return page_issue_priority('review_pending'), 'Revisione AI da completare'
     return None, None

@@ -88,6 +88,7 @@ def test_delivery_selects_only_open_critical_gaps():
     assert selected['counts'] == {'critical': 1}
     assert selected['unrecovered'] == []
     assert result['delivery_files']['failed']['counts'] == {'extraction_error': 1}
+    assert result['delivery_priorities'] == {'critical': 3, 'high': 0, 'medium': 0, 'low': 0}
     assert result['priorities']['high']['pages'] == 4
     assert result['priorities']['critical']['pages'] == 2
     assert result['resolution']['methods'] == {'ai_row_date':3}

@@ -5,6 +5,7 @@ import re
 
 from core.integration.revision_values import event_attributes
 from core.semantic.models import event_pairing_status
+from core.semantic.issue_priorities import gap_priority
 
 CLOCK = re.compile(r'(?<!\d)(?:[01]?\d|2[0-4])[:.,][0-5]\d(?!\d)')
 DAY = re.compile(r'\b\d{2}/\d{2}/\d{4}\b')
@@ -104,4 +105,6 @@ def classify_gaps(page):
                 result[key] = ('UNRESOLVED_DATE', 'high', None)
         else:
             result[key] = ('PAGE_REVIEW', 'medium', None)
-    return result
+    return {key: (category, gap_priority(category, uncertain_association=(
+        category == 'UNASSOCIATED_EVENT' and (priority == 'medium' or ref is not None))), ref)
+        for key, (category, priority, ref) in result.items()}

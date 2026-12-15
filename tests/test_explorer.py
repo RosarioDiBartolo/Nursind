@@ -134,6 +134,9 @@ def test_detail_returns_only_delivery_evidence(tmp_path):
     selection = detail['delivery_selection']
     assert selection['gap_ids'] == []
     assert selection['page_issues'] == {}
+    assert selection['unrecovered'][0]['priority'] == 'critical'
+    assert next(d for d in detail['decisions'] if d.get('input_index') == 2)['priority'] == 'critical'
+    assert next(d for d in detail['decisions'] if d.get('input_index') == 1)['priority'] is None
     assert [(i['input_index'], i['reason']) for i in selection['unrecovered']] == [(2, 'missing_day')]
     assert detail['semantic']['effective']['event_coverage']['not_recovered'] == 1
     assert published_summary(root, info)['delivery']['gaps'] == 1

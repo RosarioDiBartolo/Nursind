@@ -6,9 +6,10 @@ from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.diagnostics import POLICY
 from core.semantic.delivery_gaps import DeliveryGaps, POLICY as DELIVERY_POLICY
 from core.semantic.event_coverage import page_coverage, COUNTS
+from core.semantic.issue_priorities import LEVELS, page_issue_priority
 
 VERSION = 2
-FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery', 'event_coverage')
+FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery', 'event_coverage', 'delivery_priorities')
 
 
 def payload(info, summary, report=None, parsed=None):
@@ -48,7 +49,7 @@ class Scope:
 def summarize(documents, failed=None, *, reviewed=None):
     states, methods = Counter(), Counter()
     categories = defaultdict(Scope)
-    priorities = {level: Scope() for level in ('critical', 'high', 'medium', 'low')}
+    priorities = {level: Scope() for level in LEVELS}
     coverage, residual = Scope(), Scope()
     delivery = DeliveryGaps(failed or {}, reviewed=reviewed)
     ready = unnamed = 0
@@ -83,11 +84,16 @@ def summarize(documents, failed=None, *, reviewed=None):
     if residual.gaps != states['OPEN']:
         raise ValueError('Totale lacune aperte incoerente')
     selected, files = delivery.finish()
+    delivery_priorities = Counter(dict.fromkeys(LEVELS, 0))
+    for item in files.values():
+        for kind, count in item['counts'].items():
+            delivery_priorities[page_issue_priority(kind)] += count
     return dict(coverage=dict(**coverage.counts(), ready_events=ready, pages_without_employee=unnamed),
                 gap_states=dict(states), resolution=dict(methods=dict(methods)),
                 priorities={k:v.counts() for k,v in priorities.items()},
                 categories={k:v.counts() for k,v in sorted(categories.items())},
                 residual=residual.counts(), delivery=selected, delivery_files=files,
+                delivery_priorities=dict(delivery_priorities),
                 event_coverage=dict(**observed, not_recovered_reasons=dict(reasons)))
 
 

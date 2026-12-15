@@ -114,7 +114,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
       <a className="underline" href={open({...row,page:suggestion.page})}>Controlla pagina {suggestion.page}</a>
     </div>}
     {['critical','high','medium','low','info'].filter(k=>all||groups[k].length).map(k=><AccordionSection key={k} defaultOpen={['critical','high','medium'].includes(k)}
-      title={<span className="flex gap-2 items-center"><Dot name={k}/>{delivery?'Motivi della consegna':categories[k][0]} · {groups[k].reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)}</span>}>
+      title={<span className="flex gap-2 items-center"><Dot name={k}/>{categories[k][0]} · {groups[k].reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)}</span>}>
       {groups[k].map(i=><Row key={i.id} item={i} {...{choose,selected,onContextMenu}}/>)}
     </AccordionSection>)}
     {all && <AccordionSection title={'Timbrature · '+groups.events.length}>

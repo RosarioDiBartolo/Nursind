@@ -5,6 +5,10 @@ reconciliation. `semantic/gap_coverage.py` projects indirect event, row and
 month evidence before dependency traversal. Use `semantic/gap_association.py` for secondary matches and audited AI edits. Test with `test_gap_coverage.py` and `test_gap_v4.py`.
 
 M4.5 residual categories live in `semantic/gap_diagnostics.py`.
+`semantic/issue_priorities.py` owns the operational severity mapping; final
+observation representation comes from `event_coverage.py`, and membership in
+the delivery remains in `delivery_gaps.py`. Explorer uses backend priorities
+without reclassifying residual observations in its filters.
 `semantic/diagnostics.py` owns the shared page evaluation, spatial warnings
 and counters for the report and Explorer. `semantic/diagnostic_publication.py`
 updates a report only when its input generation is already current. Bump

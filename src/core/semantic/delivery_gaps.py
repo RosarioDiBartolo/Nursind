@@ -9,9 +9,10 @@ from core.semantic.event_coverage import page_coverage
 from core.semantic.models import CLOSED
 from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
 
-PRIORITIES = ('critical',)
+DELIVERY_GAP_CATEGORIES = frozenset({'MISSING_EVENT'})
 POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py'),
-                      Path(__file__).with_name('event_coverage.py')])
+                      Path(__file__).with_name('event_coverage.py'),
+                      Path(__file__).with_name('issue_priorities.py')])
 
 
 def failures(root):
@@ -38,7 +39,7 @@ def manual_pages(root, stage):
 
 def revision(root, failed=None, *, stage='effective', reviewed=None):
     reviewed = manual_pages(root, stage) if reviewed is None else reviewed
-    return fingerprint([POLICY, PRIORITIES, failures(root) if failed is None else failed,
+    return fingerprint([POLICY, sorted(DELIVERY_GAP_CATEGORIES), failures(root) if failed is None else failed,
                         sorted(reviewed)])
 
 
@@ -61,8 +62,11 @@ def page_selection(page, opened, reviewed=None, coverage=None):
     elif not manual:
         if reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
             opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
-        gap_ids = [ident for ident, (_, priority, _) in opened.items() if priority in PRIORITIES]
-        counts.update(opened[ident][1] for ident in gap_ids)
+        gap_ids = [ident for ident, (category, _, _) in opened.items()
+                   if category in DELIVERY_GAP_CATEGORIES]
+        counts['critical'] += len(gap_ids)
+        if not gap_ids:
+            counts.pop('critical', None)
         quality = page.get('quality') or {}
         parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
         if parser and parser not in CLOSED and not counts:

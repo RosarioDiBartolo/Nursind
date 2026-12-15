@@ -9,7 +9,7 @@ export function itemReference(r,data,stage,item) {
     event_id:item.kind==='semantic_event' ? d.event_id ?? item.id : d.event_id,
     integration_target:d.integration_target, type:d.type, reason:item.deliveryReason || item.decision?.reason || d.reason,
     date_method:item.decision?.date_method,
-    status:item.gap_status, label:item.label,
+    status:item.gap_status, label:item.label, priority:item.category,
     warning:item.warningOnly ? item.priority_reason : undefined,
     decision_index:item.decision?.input_index,
     bbox:item.bbox, point:item.point, boxes:item.boxes
