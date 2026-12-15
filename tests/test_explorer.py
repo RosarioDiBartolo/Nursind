@@ -140,3 +140,23 @@ def test_detail_returns_only_delivery_evidence(tmp_path):
     assert [(i['input_index'], i['reason']) for i in selection['unrecovered']] == [(2, 'missing_day')]
     assert detail['semantic']['effective']['event_coverage']['not_recovered'] == 1
     assert published_summary(root, info)['delivery']['gaps'] == 1
+
+
+def test_reviewed_parser_critical_is_demoted_without_closing_gap():
+    from core.semantic.gap_diagnostics import classify_gaps
+    from core.semantic.delivery_gaps import page_selection
+    page = dict(page_ref='p', page_record={}, entities=[],
+                integration_context={'targets':{'t':{'evidence':{
+                    'date':'2024-01-01','time':'10:00','direction':'E'}}}},
+                gaps=[dict(gap_id='g', type='unresolved_event', status='OPEN',
+                           integration_target='t')])
+    assert classify_gaps(page)['g'][1] == 'critical'
+    assert page_selection(page, classify_gaps(page))['gap_ids'] == ['g']
+    for status, level in [('ok','medium'),('partial','high')]:
+        reviewed = dict(page, ai_review={'status':status,'observations':[]})
+        gaps = classify_gaps(reviewed)
+        assert gaps['g'] == ('MISSING_EVENT',level,None)
+        assert not page_selection(reviewed, gaps)['gap_ids']
+        assert reviewed['gaps'][0]['status'] == 'OPEN'
+    assert classify_gaps(page, reviewed={'p'})['g'][1] == 'medium'
+    assert classify_gaps(page, reviewed=set())['g'][1] == 'critical'

@@ -359,9 +359,9 @@ class Catalog:
             if not semantic.get(name):
                 continue
             current = reader(root, name, row['key'], row['ref'], layers[name])
-            diagnostics = None
+            diagnostics = classify_gaps(current) if name == 'parsed' else None
             if name == 'effective':
-                diagnostics, summary = diagnose(current, detail['decisions'])
+                diagnostics, summary = diagnose(current, detail['decisions'], reviewed=reviews)
                 semantic[name]['diagnostics'] = summary
             annotate(semantic[name]['items'], current['integration_context']['targets'], diagnostics)
         if stage == 'effective':
@@ -369,7 +369,7 @@ class Catalog:
             residual = {i['input_index']: dict(i, priority=observation_priority(i))
                         for i in coverage['unrecovered']}
             if row.get('operational_issues') is not None:
-                selected = page_selection(current, classify_gaps(current), reviews, coverage)
+                selected = page_selection(current, classify_gaps(current, reviewed=reviews), reviews, coverage)
                 # Extraction failures are selected from the document inventory,
                 # not from semantic gaps. Keep them as unlocated page issues.
                 technical = {i['kind']: i['count'] for i in row['operational_issues']

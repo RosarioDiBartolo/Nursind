@@ -134,3 +134,22 @@ test('checkboxes separate unchanged, manually changed and AI changed punches',as
   assert.equal(filteredGroups(groups,toggleGroup(defaults,eventLevels,false)).events.length,0)
   assert.equal(filteredGroups(groups,{...defaults,critical:false}).critical.length,0)
 })
+
+
+test('delivery preset selects only populated delivery levels and hides punches',async()=>{
+  const {classify,deliveryPreset,filteredGroups}=await import('../src/explorer-priorities.js')
+  const selection={gap_ids:['g'],unrecovered:[],page_issues:{review_pending:1},
+    page_priorities:{review_pending:'high'}}
+  const groups=classify([{kind:'semantic_gap',id:'g',priority:'critical',gap_status:'OPEN'},
+    {kind:'semantic_gap',id:'extra',priority:'high',gap_status:'OPEN'},
+    {kind:'semantic_event',id:'e',origin:'parser'}],[],[],selection)
+  const preset=deliveryPreset(groups,selection)
+  assert.equal(preset.filters.parser,false)
+  assert.equal(preset.filters.critical,true)
+  assert.equal(preset.filters.high,true)
+  assert.equal(preset.filters.medium,false)
+  assert.deepEqual(Object.values(filteredGroups(preset.available,preset.filters)).flat().map(i=>i.id),
+    ['g','delivery-page-review_pending'])
+  assert.deepEqual(Object.values(filteredGroups(groups,{...preset.filters,parser:true})).flat().map(i=>i.id),
+    ['g','extra','delivery-page-review_pending','e'])
+})

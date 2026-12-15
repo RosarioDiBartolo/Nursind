@@ -202,9 +202,12 @@ def test_delivery_excludes_reviewed_pages_but_keeps_residual_and_partial_reviews
     result = summarize([dict(document_id='d', pages=pages)], reviewed={'d#p2'})
     assert result['residual']['gaps'] == 7
     assert result['gap_states'] == {'OPEN': 7}
-    assert result['priorities']['critical']['pages'] == 7
+    assert result['priorities']['critical']['pages'] == 1
+    assert result['priorities']['medium']['pages'] == 2
+    assert result['priorities']['high']['pages'] == 4
     assert result['delivery_files']['d']['pages'] == [3, 4, 5, 6, 7]
     assert result['delivery_files']['d']['counts'] == {'review_pending': 4, 'critical': 1}
+    assert result['delivery_priorities'] == {'critical':1, 'high':4, 'medium':0, 'low':0}
     assert pages == before
 
 

@@ -69,7 +69,7 @@ def summarize(documents, failed=None, *, reviewed=None):
                 states[gap['status']] += 1
                 if gap['status'] in ('RESOLVED', 'COVERED'):
                     methods[gap.get('resolution_method') or 'unknown'] += 1
-            opened = classify_gaps(page)
+            opened = classify_gaps(page, reviewed=reviewed)
             observed.update({k:punch_coverage[k] for k in COUNTS})
             reasons.update(punch_coverage['not_recovered_reasons'])
             delivery.add(page, key, opened, count_ready, ordinal, punch_coverage)

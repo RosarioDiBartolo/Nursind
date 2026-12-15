@@ -61,3 +61,16 @@ lacune_file.csv associando lotto e ID sorgente, mostra i totali documentali e
 l'inclusione della pagina nelle lacune, senza fingere un confronto di singole
 timbrature che i CSV di consegna non contengono. Più cartelle di consegna sono
 mostrate separatamente; nessuna viene scelta implicitamente.
+
+
+### Priorità e filtro operativo (residual-v4)
+
+Un gap euristico MISSING_EVENT resta OPEN per audit, ma se la pagina ha una
+revisione AI completa o un riscontro manuale perde la priorità critica
+(media); se la revisione AI è incompleta diventa alta. Le osservazioni AI
+non rappresentate restano critiche. Le regole di ammissione in consegna non
+cambiano. Le priorità semantiche del Gap Summary e del dettaglio usano la
+stessa classificazione. Il pulsante Solo lacune della consegna, nel gruppo
+checkbox Problematiche / Lacune, seleziona le priorità effettivamente
+presenti e i soli elementi inclusi. Una modifica manuale delle checkbox
+torna alla selezione libera; il menu Mostra è rimosso.

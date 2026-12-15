@@ -1,4 +1,5 @@
 import React from 'react'
+import { Button } from './explorer-ui'
 import { categories,eventLevels,gapLevels,filterCounts,toggleGroup } from './explorer-priorities'
 
 function Check({checked,mixed=false,onChange,children}) {
@@ -8,7 +9,7 @@ function Check({checked,mixed=false,onChange,children}) {
     {children}
   </label>
 }
-export function DisplayChecks({groups,filters,change,mode}) {
+export function DisplayChecks({groups,filters,change,mode,presetActive,toggleDelivery,canPreset}) {
   const counts=filterCounts(groups)
   const events=mode==='parsed'?['parser']:eventLevels
   function section(title,keys) {
@@ -28,5 +29,9 @@ export function DisplayChecks({groups,filters,change,mode}) {
   return <div className="space-y-2">
     {section('Timbrature',events)}
     {section('Problematiche / Lacune',gapLevels)}
+    {canPreset && <div className="space-y-1">
+      <Button className="w-full text-xs" primary={presetActive} aria-pressed={presetActive} onClick={toggleDelivery}>Solo lacune della consegna</Button>
+      {presetActive && <p className="text-[11px] text-slate-500">Filtro rapido attivo · modifica una checkbox per tornare alla selezione libera.</p>}
+    </div>}
   </div>
 }

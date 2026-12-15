@@ -5,7 +5,7 @@ import re
 
 from core.integration.revision_values import event_attributes
 from core.semantic.models import event_pairing_status
-from core.semantic.issue_priorities import gap_priority
+from core.semantic.issue_priorities import gap_priority, residual_gap_priority
 
 CLOCK = re.compile(r'(?<!\d)(?:[01]?\d|2[0-4])[:.,][0-5]\d(?!\d)')
 DAY = re.compile(r'\b\d{2}/\d{2}/\d{4}\b')
@@ -60,7 +60,7 @@ def _event(target, row, by_time):
     return 'UNASSOCIATED_EVENT', 'high', entity['id']
 
 
-def classify_gaps(page):
+def classify_gaps(page, *, reviewed=None):
     """Map each open gap to its category, priority and optional matching event ID."""
     view = page['integration_context']
     targets = view['targets']
@@ -105,6 +105,7 @@ def classify_gaps(page):
                 result[key] = ('UNRESOLVED_DATE', 'high', None)
         else:
             result[key] = ('PAGE_REVIEW', 'medium', None)
-    return {key: (category, gap_priority(category, uncertain_association=(
-        category == 'UNASSOCIATED_EVENT' and (priority == 'medium' or ref is not None))), ref)
+    return {key: (category, residual_gap_priority(page, gap_priority(category,
+        uncertain_association=(category == 'UNASSOCIATED_EVENT' and
+                               (priority == 'medium' or ref is not None))), reviewed), ref)
         for key, (category, priority, ref) in result.items()}

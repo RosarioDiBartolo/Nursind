@@ -8,7 +8,7 @@ from core.semantic.models import event_pairing_status
 from core.semantic.event_coverage import page_coverage
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 
-POLICY = 'residual-v3'
+POLICY = 'residual-v4'
 SOFT = {'EXPECTED_EVENT', 'EXPECTED_DATE', 'INFERRED_DIRECTION', 'PAGE_REVIEW'}
 SIGNALS = {'unmatched_punch_candidates', 'uncertain_clock_signals', 'error_unresolved_movements'}
 
@@ -24,8 +24,8 @@ def spatial_warning(entity):
     return None
 
 
-def diagnose(page, decisions=()):
-    gaps = classify_gaps(page)
+def diagnose(page, decisions=(), *, reviewed=None):
+    gaps = classify_gaps(page, reviewed=reviewed)
     record, quality = page['page_record'], page['quality']
     state = quality.get('effective_state', quality['parser'])
     categories = Counter(category for category, _, _ in gaps.values())

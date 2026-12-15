@@ -7,6 +7,7 @@ from core.pipeline.fingerprints import code_digest, fingerprint
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.event_coverage import page_coverage
 from core.semantic.models import CLOSED
+from core.semantic.issue_priorities import manually_reviewed
 from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
 
 DELIVERY_GAP_CATEGORIES = frozenset({'MISSING_EVENT'})
@@ -46,8 +47,7 @@ def revision(root, failed=None, *, stage='effective', reviewed=None):
 def page_selection(page, opened, reviewed=None, coverage=None):
     """Single operational selection, including exact evidence identities."""
     record = page['page_record']
-    manual = (page.get('page_ref') in reviewed if reviewed is not None
-              else any(g['status'] == MANUAL for g in page['gaps']))
+    manual = manually_reviewed(page, reviewed)
     review = page.get('ai_review')
     counts = Counter()
     gap_ids = []
@@ -61,7 +61,7 @@ def page_selection(page, opened, reviewed=None, coverage=None):
             counts['review_pending'] = 1
     elif not manual:
         if reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
-            opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
+            opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]), reviewed=reviewed)
         gap_ids = [ident for ident, (category, _, _) in opened.items()
                    if category in DELIVERY_GAP_CATEGORIES]
         counts['critical'] += len(gap_ids)

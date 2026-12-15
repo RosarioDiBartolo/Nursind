@@ -64,10 +64,12 @@ def annotate(items, targets, diagnostics=None):
     for item in items:
         entity = item['detail']
         if item['kind'] == 'semantic_gap':
-            if diagnostics and item['id'] in diagnostics and entity.get('reviewable', True):
+            if diagnostics and item['id'] in diagnostics and (entity.get('reviewable', True) or diagnostics[item['id']][1] == 'critical'):
                 category, priority, candidate = diagnostics[item['id']]
                 item.update(diagnostic_category=category, priority=priority,
-                            priority_reason=LABELS[category], candidate_id=candidate)
+                            priority_reason=('Segnalazione euristica residua, non confermata come lacuna operativa'
+                                             if category == 'MISSING_EVENT' and priority != 'critical'
+                                             else LABELS[category]), candidate_id=candidate)
                 continue
             target = targets.get(entity.get('integration_target'), {})
             item['priority'], item['priority_reason'] = _classify(entity, target, blocking)

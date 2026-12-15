@@ -10,7 +10,7 @@ import { ItemContextMenu } from './explorer-context-menu'
 import { Button, Switcher } from './explorer-ui'
 import { viewItems } from './explorer-layers'
 import { Panel } from './explorer-panel'
-import { classify, defaults, filteredGroups, scopedGroups } from './explorer-priorities'
+import { classify, defaults, filteredGroups, scopedGroups, deliveryPreset } from './explorer-priorities'
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker
 
@@ -50,8 +50,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [copied,setCopied]=useState('')
   const [menu,setMenu]=useState(null)
   const [notice,setNotice]=useState('')
-  const [filters,setFilters]=useState(()=>review && r.stage==='effective' && (!r.query.source||r.query.source==='review')?{...defaults,parser:false,manual:false,ai:false}:defaults)
-  const [scope,setScope]=useState(()=>r.stage==='effective' && review && (!r.query.source || r.query.source==='review')?'delivery':'all')
+  const [visibility,setVisibility]=useState(()=>({filters:defaults,delivery:r.stage==='effective' && review && (!r.query.source || r.query.source==='review')}))
   const [saving,setSaving]=useState(false)
   const [pendingChecked,setPendingChecked]=useState(null)
   const [reviewError,setReviewError]=useState('')
@@ -81,22 +80,28 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
     window.addEventListener('keydown',key)
     return ()=>window.removeEventListener('keydown',key)
   })
-  const change=next=>{select(null);setFilters(next || defaults)}
-  const stage=mode==='parsed' ? 'parsed' : r.stage
+  const stage=mode==='parsed' ? 'parsed' : mode==='effective'?'effective':r.stage
   const items=viewItems(data,stage)
   const observations=viewItems(data,'ai')
   const selection=stage==='effective'?data.delivery_selection:null
   const allGroups=classify(items,observations,stage==='effective'?data.decisions:[],selection)
-  const activeScope=mode==='effective' && (scope!=='delivery'||data.delivery_selection) ? scope : mode==='parsed' && scope!=='delivery'?scope:'all'
-  const availableGroups=activeScope==='all'?allGroups:{...scopedGroups(allGroups,activeScope,selection),events:allGroups.events,other:allGroups.other}
+  const presetActive=mode==='effective' && !!selection && visibility.delivery
+  const preset=presetActive?deliveryPreset(allGroups,selection):null
+  const availableGroups=preset?.available||allGroups
+  const filters=preset?.filters||visibility.filters
   const groups=filteredGroups(availableGroups,filters)
   const overlay=['parsed','effective'].includes(mode)?Object.values(groups).flat():[]
-  const changeScope=value=>{select(null);setMenu(null);setScope(value);if(value==='delivery')setMode('effective');if(value==='resolved')setFilters(old=>({...old,resolved:true}));if(value==='delivery')setFilters(old=>({...old,critical:true,high:true}))}
+  const change=next=>{select(null);setMenu(null);setVisibility({filters:next||defaults,delivery:false})}
+  const toggleDelivery=()=>{
+    select(null);setMenu(null)
+    setVisibility(old=>({...old,delivery:!presetActive}))
+  }
   const choose=item=>{
     if(item.kind==='ai') {setMode('effective');setNotice('Osservazione AI originale; non necessariamente integrata.')}
     else {
       setMode(stage)
-      if(item.category && !filters[item.category]) setFilters({...filters,[item.category]:true})
+      if(item.category && (!filters[item.category] || (presetActive&&!Object.values(availableGroups).flat().some(i=>i.id===item.id&&i.kind===item.kind))))
+        setVisibility({filters:{...filters,[item.category]:true},delivery:false})
     }
     select({...item})
   }
@@ -105,7 +110,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
     const base=classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[],r.stage==='effective'?data.delivery_selection:null)
     const deliveryFocused=findFocusedItem(scopedGroups(base,'delivery',data.delivery_selection),r.query)
     const focused=deliveryFocused||findFocusedItem(base,r.query)
-    if(focused){setScope(deliveryFocused?'delivery':'all');setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
+    if(focused){setVisibility(old=>({delivery:!!deliveryFocused,filters:{...old.filters,[focused.category]:true}}));setMode(r.stage);select({...focused})}
     else setNotice('Elemento non presente nella pubblicazione corrente.')
   },[r.query.focusItem,r.query.focusKind,r.stage,data.row.ref,data.generation])
   const onContextMenu=(e,item)=>{
@@ -154,15 +159,10 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
       <div className="grid grid-rows-[auto_minmax(0,1fr)] gap-2 min-w-0 min-h-0 max-lg:h-[75vh]">
         <div className="flex flex-wrap gap-2 items-center">
           <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMenu(null);setMode(v)}}/>
-          {['parsed','effective'].includes(mode) && <label className="text-xs flex gap-2 items-center">Mostra
-            <select className="rounded border border-slate-200 bg-white p-2" value={activeScope} onChange={e=>changeScope(e.target.value)}>
-              {mode==='effective' && data.delivery_selection && <option value="delivery">Solo lacune della consegna</option>}
-              <option value="open">Tutte le lacune aperte</option><option value="resolved">Lacune risolte</option><option value="all">Tutte</option>
-            </select></label>}
         </div>
         <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
       </div>
-      <Panel key={stage} {...{data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,scope:activeScope}}/>
+      <Panel key={stage} {...{data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset:mode==='effective'&&!!selection}}/>
       {menu && <ItemContextMenu menu={menu} close={()=>setMenu(null)} actions={menuActions}/>}
     </div>
   </>

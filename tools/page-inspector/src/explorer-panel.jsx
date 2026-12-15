@@ -55,7 +55,7 @@ function DiagnosticSummary({summary}) {
   </div>
 }
 
-export function Panel({data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,scope='all'}) {
+export function Panel({data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset}) {
   const {row,semantic,continuation:suggestion}=data
   const published=semantic[stage]
   const aiIssues=stage==='effective' ? data.decisions.filter(d=>d.priority).length : 0
@@ -63,12 +63,12 @@ export function Panel({data,stage,mode,groups,availableGroups,items,observations
   const pending=items.filter(i=>i.gap_status==='OPEN').length
   const manuallyClosed=items.filter(i=>i.gap_status==='MANUAL_CLOSED').length
   const state=published.quality?.effective_state || row.state
-  const all=scope==='all'
-  const delivery=scope==='delivery'
+  const all=!presetActive
+  const delivery=presetActive
   const selectedCount=['critical','high','medium','low','info','resolved'].flatMap(k=>groups[k]).reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
     <PageComparison comparison={data.comparison} delivery={data.delivery_comparison}/>
-    {mode!=='original' && <DisplayChecks groups={availableGroups} {...{filters,change,mode}}/>}
+    {mode!=='original' && <DisplayChecks groups={availableGroups} {...{filters,change,mode,presetActive,toggleDelivery,canPreset}}/>}
     {mode==='original' ? <p className="text-xs text-slate-500">Documento originale, senza sovrapposizioni.</p> : <>
     <div className="space-y-2 text-xs">
       <h2 className="text-sm font-semibold">{row.employee} · {state}</h2>
@@ -109,7 +109,7 @@ export function Panel({data,stage,mode,groups,availableGroups,items,observations
           {label(d.action)} · {o?.label} {label(d.reason||d.association)}</button>
       })}
     </AccordionSection>}
-    {groups.resolved.length>0 && <AccordionSection title={'Gap risolti · '+groups.resolved.length} defaultOpen={scope==='resolved'}>
+    {groups.resolved.length>0 && <AccordionSection title={'Gap risolti · '+groups.resolved.length} defaultOpen={filters.resolved}>
       {groups.resolved.map(item=><Row key={item.id} {...{item,choose,selected,onContextMenu}}/>)}
     </AccordionSection>}
     </>}

@@ -106,3 +106,13 @@ export function filterCounts(groups) {
 export function toggleGroup(filters,keys,checked) {
   return {...filters,...Object.fromEntries(keys.map(k=>[k,checked]))}
 }
+
+
+// A delivery preset is an exact membership filter plus ordinary visibility
+// checkboxes. Derive its checks for each page (including pages with no gaps).
+export function deliveryPreset(groups, selection) {
+  const available=selection?scopedGroups(groups,'delivery',selection):groups
+  const filters=Object.fromEntries([...eventLevels,...gapLevels].map(k=>[k,
+    gapLevels.includes(k)&&available[k].length>0]))
+  return {available,filters}
+}
