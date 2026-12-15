@@ -36,6 +36,7 @@ def _days(target, row):
 class Positions:
     """Compare only boxes in the same current upright layout revision."""
     def __init__(self, page, events):
+        self.rows = page['integration_context'].get('row_dates', {})
         self.layout = page['integration_context'].get('spatial_context') or {}
         self.anchors = Anchors(self.layout)
         self.revision = self.anchors.geom['layout_revision']
@@ -111,8 +112,17 @@ def _candidate(gap, target, row, events, positions):
     entity, attrs = candidates[0]
     # Without a token match require physical line identity or independent day
     # and direction; a bare clock alone is not a documentary identity.
-    if not spatial and not (line and line in physical_lines(entity) or days and direction):
-        return None
+    explicit_conflict = (gap.get('reason') == 'error_day_weekday_mismatch'
+                         or evidence.get('reason') == 'error_day_weekday_mismatch'
+                         or evidence.get('weekday_mismatch'))
+    if not spatial and not (line and line in physical_lines(entity)):
+        if not (explicit_conflict and days and direction):
+            return None
+        # A page-wide calendar error alone is not evidence that a specific
+        # occurrence belongs to this row. Require the candidate's own signal.
+        if any(other != line and _days({}, candidate_row) == days
+               for other, candidate_row in positions.rows.items()):
+            return None
     return entity, attrs, bool(spatial)
 
 

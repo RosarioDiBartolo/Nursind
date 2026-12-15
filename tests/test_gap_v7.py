@@ -92,3 +92,32 @@ def test_competing_same_clock_without_position_is_not_covered():
     decisions.append(dict(entity_id='rival', action='added'))
     reassess(page, decisions)
     assert states(page) == ['OPEN', 'OPEN']
+
+
+def test_independent_months_cover_empty_header_when_rows_are_accounted_for():
+    from test_gap_v4 import punch
+    page, decisions = conflict_page()
+    view = page['integration_context']
+    other = punch('other', 13, '14:35', 'U')
+    other['value'].update(date='2020-12-13', event_ts='2020-12-13 14:35:00',
+                          source_line_id='M')
+    other['ai_evidence']['observed_date'] = '2020-12-13'
+    page['entities'].append(other)
+    decisions.append(dict(entity_id='other', action='added'))
+    view['row_dates']['M'] = dict(date='2020-12-13', day=13)
+    view['targets']['other'] = dict(kind='event', line='M',
+                                   evidence=dict(time='14:35', direction='U'))
+    view['targets']['month'] = dict(kind='period')
+    page['gaps'].extend([
+        dict(gap_id='other', integration_target='other', type='unresolved_event',
+             status='OPEN', reviewable=True, depends_on=['month']),
+        dict(gap_id='month', integration_target='month', type='unresolved_period',
+             status='OPEN', reviewable=True, depends_on=[])])
+    for gap in page['gaps'][:2]:
+        gap['depends_on'].append('month')
+    page['ai_review']['observations'] = [
+        dict(type='period', value='2020-11'), dict(type='period', value='2020-12')]
+    reassess(page, decisions)
+    assert states(page) == ['COVERED', 'COVERED', 'RESOLVED', 'COVERED']
+    assert page['gaps'][-1]['resolution_method'] == 'ai_calendar_multi_period'
+    assert page['gaps'][-1]['calendar_proof']['periods'] == ['2020-11', '2020-12']
