@@ -27,6 +27,8 @@
 - Prefer a net reduction in code when replacing workflows. Delete superseded commands, implementations and obsolete tests rather than adding compatibility paths, unless explicitly required.
 - Preserve operational data and accepted integrations; regenerable intermediate artifacts may be replaced.
 - Never weaken validation, integrity or regression coverage just to reduce line count.
+- Treat one-off implementation probes, testing scripts and version-specific benchmarks as temporary. Prefer temporary directories and existing test/diagnostic entry points. Remove temporary scripts, outputs and obsolete command references once the experiment has been evaluated or superseded; retain only reusable operational diagnostics and regression tests that protect current behavior.
+- Review related scripts and documentation for obsolete or duplicated tooling when changing a workflow; remove verified dead tools as part of the change, without deleting operational inputs, accepted integrations or active diagnostics. Preserve reproducibility through Git history and concise result notes, not permanent one-off executables.
 
  
 ## Operational Shift Counts

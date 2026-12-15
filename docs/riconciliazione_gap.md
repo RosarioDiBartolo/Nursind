@@ -164,7 +164,7 @@ e `runs/benchmark-v5/summary.json`. La suite mirata ha superato 62 test,
 inclusi i casi di revoca, ambiguità, conflitto e calendario senza eventi.
 La simulazione non sostituisce un merge completo a partire da Parsed.
 
-La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai frammenti di movimento. Vedi [ai-gap-v6](ai_gap_v6.md) per i vincoli e il benchmark in memoria.
+La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai frammenti di movimento. Vedi [ai-gap-v6](ai_gap_v6.md) per i vincoli e la verifica storica.
 
 ## Verifica e aggiornamento
 

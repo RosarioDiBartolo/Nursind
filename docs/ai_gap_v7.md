@@ -4,9 +4,8 @@ M1: confronto degli orari e delle direzioni con eventi READY accettati, ignorand
 
 M2: propagazione della data alla stessa riga solo se tutti i testimoni concordano. M3: il periodo pagina vuoto, senza dipendenze, non blocca una prova indipendente con data completa; cicli e altri prerequisiti restano vincolanti. M4: periodi espliciti multipli non escludono una riga con date direttamente osservate; un gap di periodo vuoto è coperto solo con più mesi attestati e righe/eventi riconciliati. Nessun evento o evidenza sorgente è modificato. La copertura viene rivalutata a ogni merge.
 
-M5 (sola lettura):
+## Verifica conclusa (M5)
 
     python -m pytest -q tests/test_gap_v7.py tests/test_gap_v6.py tests/test_gap_v4.py tests/test_gap_v5.py tests/test_gap_coverage.py tests/test_gap_summary.py
-    python src/scripts/benchmark_gap_v7.py --run "runs/Blocco 2-input" --lot BENEVENTO CATANZARO --json
 
-Omettere --lot per tutti. Il benchmark confronta le generazioni attive (la politica di partenza è nel report) e ricalcola in memoria, senza pubblicare; verifica identità di entità e contesto, conteggi READY, categorie, priorità e nuovi metodi. Le 3492 osservazioni non materializzate sono fuori perimetro. Il merge_algorithm 17 impedisce il riuso delle vecchie prove. La rigenerazione Effective/Filtered (M6) è separata.
+Il benchmark locale sulle generazioni attive v6 di BENEVENTO e CATANZARO ha rilevato rispettivamente 29 e 0 lacune chiuse, tutte EXPECTED_EVENT, nessuna lacuna critica/alta chiusa e nessuna modifica alle 150121 timbrature READY complessive. Il benchmark temporaneo è stato rimosso; il codice esatto rimane nella cronologia Git al commit 773f9efd. La priorità passa alla [copertura delle timbrature](event_coverage.md). La rigenerazione operativa esclusivamente per v7 non è stata eseguita.

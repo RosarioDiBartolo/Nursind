@@ -34,13 +34,7 @@ avanzati e la riammissione delle osservazioni restano fuori da v6.
 Prima di rigenerare Effective, dalla radice del repository:
 
     python -m pytest tests/test_gap_v4.py tests/test_gap_v5.py tests/test_gap_v6.py tests/test_gap_coverage.py tests/test_gap_summary.py
-    python src/scripts/benchmark_gap_v6.py --run "runs/ai-review-blocco-2" --lot BENEVENTO --json
-
-Il benchmark legge la generazione Effective v5 attiva e le decisioni
-pubblicate, ricalcola v6 in memoria, confronta categorie e priorità, e
-verifica l'identità delle entità e delle evidenze. Non modifica gli
-artefatti; il risultato reale dipende dai dati locali. Per gli altri
-lotti indicare il run effettivo e omettere --lot per tutti.
+Il benchmark storico v5/v6 è stato rimosso dal ramo attivo dopo il suo utilizzo; resta recuperabile dalla cronologia Git. Per la diagnostica operativa corrente vedere [copertura timbrature](event_coverage.md).
 
 Dopo la verifica usare il normale merge_integrations.py. L'incremento
 dell'algoritmo di merge invalida la generazione precedente; non serve
