@@ -171,3 +171,76 @@ def test_recovery_rejects_corruption_beyond_summary(tmp_path):
     assert 'LOT' in result['errors']
     assert manifest(root, 'effective') == pointer
     assert (old / 'gap_summary.json').read_text() == '{}'
+
+
+def test_delivery_excludes_reviewed_pages_but_keeps_residual_and_partial_reviews():
+    from copy import deepcopy
+
+    def page(number, status=None):
+        result = dict(page_ref=f'd#p{number}',
+                      page_record=dict(source_employee='test', source_file_id='d', page_no=number),
+                      entities=[], integration_context={'targets':{'p':dict(kind='event', line='l',
+                          evidence=dict(date='2024-01-01', time='10:00', direction='E'))}},
+                      gaps=[dict(gap_id=f'g{number}', type='unresolved_event',
+                                 integration_target='p', status='OPEN')])
+        if status:
+            result['ai_review'] = {'status': status, 'observations': []}
+        return result
+
+    pages = [page(1, 'ok'), page(2), page(3, 'partial'), page(4, 'truncated'),
+             page(5, 'error'), page(6, 'skipped'), page(7)]
+    before = deepcopy(pages)
+    result = summarize([dict(document_id='d', pages=pages)], reviewed={'d#p2'})
+    assert result['residual']['gaps'] == 7
+    assert result['gap_states'] == {'OPEN': 7}
+    assert result['priorities']['critical']['pages'] == 7
+    assert result['delivery_files'] == {'d': dict(pages=[3, 4, 5, 6, 7], counts={'critical': 5})}
+    assert pages == before
+
+
+def test_manual_delivery_filter_updates_without_merge_and_can_be_reversed(tmp_path):
+    from core.semantic.manual_gap_review import submit_review
+    from core.semantic.publication import manifest, published_summary, read_documents, generation
+
+    root = tmp_path
+    publish(root)
+    publish_parsed(root)
+    info = merge_integrations(root)
+    doc = next(read_documents(root, 'effective', info))
+    ref = doc['pages'][0]['page_ref']
+    before = published_summary(root, info)
+    assert before['delivery']['gaps'] > 0
+    events = (generation(root, 'effective', info) / 'events.csv').read_bytes()
+
+    def check(value, current):
+        submit_review(root, document_id=doc['document_id'], page_ref=ref,
+                      expected_generation=current['generation'], checked=value)
+
+    check(True, info)
+    marked = published_summary(root, info)
+    assert marked['delivery']['gaps'] == 0
+    assert marked['gap_states'] == before['gap_states']
+    assert marked['residual'] == before['residual']
+    assert manifest(root, 'effective') == info
+    parsed = manifest(root, 'parsed')
+    assert published_summary(root, parsed)['delivery']['gaps'] > 0
+
+    closed = merge_integrations(root)
+    assert published_summary(root, closed)['delivery']['gaps'] == 0
+    check(False, closed)
+    unmarked = published_summary(root, closed)
+    assert unmarked['delivery'] == before['delivery']
+    assert (generation(root, 'effective', closed) / 'events.csv').read_bytes() == events
+    assert manifest(root, 'effective') == closed
+
+
+def test_completed_ai_review_excluded_from_delivery_even_with_open_gaps(tmp_path):
+    from core.integration.ai_review_apply import apply_lot
+    from core.semantic.publication import published_summary
+    from test_ai_review_apply import setup
+
+    payload = setup(tmp_path, [])
+    info, _ = apply_lot(tmp_path, payload)
+    result = published_summary(tmp_path, info)
+    assert result['residual']['gaps'] > 0
+    assert result['delivery']['gaps'] == 0

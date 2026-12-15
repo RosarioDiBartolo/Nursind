@@ -1,7 +1,7 @@
 """Immutable artifact generations, made visible by one atomic manifest switch."""
 import json
 from core.semantic.gap_summary import VERSION, payload, summarize
-from core.semantic.delivery_gaps import failures, revision
+from core.semantic.delivery_gaps import failures, revision, manual_pages
 from shutil import copyfile
 
 from core.drive.io_json import write_json, load_json
@@ -81,8 +81,10 @@ def expected_files(info):
 def published_summary(root, info):
     stage = info['stage']
     failed = failures(root)
-    if info.get('gap_summary_version') != VERSION or info.get('delivery_revision') != revision(root, failed):
-        return summarize(read_documents(root, stage, info), failed)
+    reviewed = manual_pages(root, stage)
+    if (info.get('gap_summary_version') != VERSION or
+            info.get('delivery_revision') != revision(root, failed, stage=stage, reviewed=reviewed)):
+        return summarize(read_documents(root, stage, info), failed, reviewed=reviewed)
     folder = generation(root, stage, info)
     path = folder / 'gap_summary.json'
     checks = receipt_files(folder, info, expected_files(info))
@@ -104,14 +106,16 @@ def write_summary(root, out, info, docs, report):
             raise ValueError('Parsed cambiato durante il merge')
         parsed = published_summary(root, source)
     failed = failures(root)
-    if revision(root, failed) != info['delivery_revision']:
-        raise ValueError('Inventario errori cambiato durante la pubblicazione')
-    summary = summarize(track_progress(docs, total=len(docs), stage='Riepilogo lacune'), failed)
+    reviewed = manual_pages(root, info['stage'])
+    if revision(root, failed, stage=info['stage'], reviewed=reviewed) != info['delivery_revision']:
+        raise ValueError('Inventario errori o revisioni manuali cambiato durante la pubblicazione')
+    summary = summarize(track_progress(docs, total=len(docs), stage='Riepilogo lacune'),
+                        failed, reviewed=reviewed)
     write_json(str(out/'gap_summary.json'), payload(info, summary, report, parsed))
 
 
 def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
-    metadata = dict(metadata, gap_summary_version=VERSION, delivery_revision=revision(root))
+    metadata = dict(metadata, gap_summary_version=VERSION, delivery_revision=revision(root, stage=stage))
     docs = sorted(documents, key=lambda d: d['document_id'])
     reuse = reuse or {}
     hashes = {}

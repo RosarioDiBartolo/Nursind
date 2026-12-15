@@ -4,6 +4,8 @@ from pathlib import Path
 
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import code_digest, fingerprint
+from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
 
 PRIORITIES = ('critical',)
 POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py')])
@@ -26,20 +28,39 @@ def failures(root):
     return failed
 
 
-def revision(root, failed=None):
-    return fingerprint([POLICY, PRIORITIES, failures(root) if failed is None else failed])
+def manual_pages(root, stage):
+    """Use the current operator checkbox, never apply it to Parsed."""
+    return frozenset(load_reviews(root)) if stage == 'effective' else frozenset()
+
+
+def revision(root, failed=None, *, stage='effective', reviewed=None):
+    reviewed = manual_pages(root, stage) if reviewed is None else reviewed
+    return fingerprint([POLICY, PRIORITIES, failures(root) if failed is None else failed,
+                        sorted(reviewed)])
 
 
 class DeliveryGaps:
-    def __init__(self, failed):
+    def __init__(self, failed, reviewed=None):
         self.files = {}
         self.employees = {}
+        self.reviewed = reviewed
 
     def add(self, page, document, opened, ready, ordinal):
         record = page['page_record']
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
         self.employees[fid] = record.get('source_employee')
+        # A completed review is an operational exclusion, not proof of
+        # semantic resolution. Keep the published gaps and residual counts.
+        manual = (page.get('page_ref') in self.reviewed if self.reviewed is not None
+                  else any(g['status'] == MANUAL for g in page['gaps']))
+        ai = (page.get('ai_review') or {}).get('status') == 'ok'
+        if not record.get('source_mismatch') and (manual or ai):
+            return
+        if self.reviewed is not None and not manual and any(g['status'] == MANUAL for g in page['gaps']):
+            # The operator may have unchecked a page after the last merge.
+            # Reopen only for the delivery projection, without editing Effective.
+            opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
         counts = Counter(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
         if counts:
             item = self.files.setdefault(fid, dict(pages=[], counts=Counter()))

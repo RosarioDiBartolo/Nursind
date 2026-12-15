@@ -222,8 +222,18 @@ si interrompe. Filtered già allineato viene riusato senza ricalcolare gli event
 
 `coverage` conta i documenti canonici e gli eventi READY. `residual` include
 tutti i gap OPEN. `delivery` seleziona esclusivamente i gap OPEN con priorità
-`critical`, deduplicando pagine, documenti e dipendenti. La consegna semantica
-usa `delivery_files` di Effective per selezionare gli stessi file e pagine.
+`critical` delle pagine non revisionate, deduplicando pagine, documenti e
+dipendenti. Una pagina AI con stato `ok` o contrassegnata come revisionata
+manualmente nell'Explorer è esclusa integralmente dalla consegna lacune,
+anche se contiene ancora lacune OPEN. Una revisione AI parziale, troncata,
+fallita o saltata non basta. Un'incoerenza della sorgente impedisce
+l'esclusione per revisione. Il filtro non cambia stati, prove, eventi o
+conteggi: la riconciliazione semantica resta indipendente. Per Effective
+la selezione segue la spunta manuale corrente, anche prima di un nuovo merge;
+togliere la spunta ripristina le lacune manualmente chiuse nella sola
+proiezione di consegna (a meno di una revisione AI completa).
+La consegna semantica usa `delivery_files` di Effective per selezionare
+gli stessi file e pagine. Parsed non applica le spunte manuali.
 Gli errori tecnici di estrazione e i file senza eventi non sono inclusi
 automaticamente: restano nella copertura e nei report tecnici.
 Il riepilogo non modifica la consegna. Per ogni lotto si usa il campo `source_employee`,

@@ -8,7 +8,7 @@ from core.pipeline.fingerprints import file_digest
 from core.pipeline.progress import current_operation
 from core.semantic.downstream import FILTERED_FILES
 from core.semantic.gap_summary import FIELDS, VERSION, payload, summarize
-from core.semantic.delivery_gaps import failures, revision
+from core.semantic.delivery_gaps import failures, revision, manual_pages
 from core.semantic.generation_storage import generation_identity, publish_generation, receipt_files, verify_generation
 from core.semantic.publication import expected_files, generation, manifest, published_summary, read_documents
 from core.semantic.source import _source_record, current_parsed, source_receipt
@@ -73,7 +73,7 @@ def _upgrade(root, old, parsed=None):
     if identity() != old['generation']:
         raise ValueError('Identità della generazione non valida')
     metadata['gap_summary_version'] = VERSION
-    metadata['delivery_revision'] = revision(root)
+    metadata['delivery_revision'] = revision(root, stage=stage)
     if parsed:
         metadata['parsed_generation'] = parsed['generation']
     if repair and identity() == old['generation']:
@@ -83,11 +83,14 @@ def _upgrade(root, old, parsed=None):
     new = dict(old, **metadata, generation=identity())
     if repair:
         failed = failures(root)
-        if revision(root, failed) != new['delivery_revision']:
-            raise ValueError('Inventario errori cambiato durante il recupero')
-        summary = summarize(read_documents(root, stage, old), failed)
+        reviewed = manual_pages(root, stage)
+        if revision(root, failed, stage=stage, reviewed=reviewed) != new['delivery_revision']:
+            raise ValueError('Inventario errori o revisioni manuali cambiato durante il recupero')
+        summary = summarize(read_documents(root, stage, old), failed, reviewed=reviewed)
     else:
         summary = published_summary(root, old)
+    if revision(root, stage=stage) != new['delivery_revision']:
+        raise ValueError('Inventario errori o revisioni manuali cambiato durante il recupero')
     if new == old:
         return old, summary
     summary = payload(new, {k:summary[k] for k in (*FIELDS, 'delivery_files')}, report, parsed)

@@ -45,12 +45,12 @@ class Scope:
                     employees=len(self.employees))
 
 
-def summarize(documents, failed=None):
+def summarize(documents, failed=None, *, reviewed=None):
     states, methods = Counter(), Counter()
     categories = defaultdict(Scope)
     priorities = {level: Scope() for level in ('critical', 'high', 'medium', 'low')}
     coverage, residual = Scope(), Scope()
-    delivery = DeliveryGaps(failed or {})
+    delivery = DeliveryGaps(failed or {}, reviewed=reviewed)
     ready = unnamed = 0
     for doc in documents:
         key = doc['document_id']
