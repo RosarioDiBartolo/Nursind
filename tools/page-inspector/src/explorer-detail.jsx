@@ -10,11 +10,11 @@ import { ItemContextMenu } from './explorer-context-menu'
 import { Button, Switcher } from './explorer-ui'
 import { viewItems } from './explorer-layers'
 import { LayerControls, Panel } from './explorer-panel'
-import { classify, defaults, visibleItems } from './explorer-priorities'
+import { classify, defaults, visibleItems, scopedGroups } from './explorer-priorities'
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker
 
-function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,change}) {
+function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,change,scope}) {
   const [pdf,setPdf] = useState(null)
   const [failed,setFailed] = useState(false)
   const [zoom,setZoom] = useState(100)
@@ -36,7 +36,7 @@ function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,cha
       {failed?'PDF non disponibile · ricostruzione':!pdf?'Caricamento PDF…':<Button onClick={()=>setReconstruction(!reconstruction)}>{reconstruction?'Mostra PDF':'Ricostruzione'}</Button>}
       {mode==='ai' && <span>Posizioni AI non verificate{!aligned?' · overlay non disponibile':''}</span>}
       {showPdf&&!data.source_sha256 && <span>PDF senza impronta · overlay disattivato</span>}
-      {['parsed','effective'].includes(mode) && <LayerControls {...{filters,change}}/>}
+      {['parsed','effective'].includes(mode) && scope==='all' && <LayerControls {...{filters,change}}/>}
       <Button aria-label="Riduci zoom" className="ml-auto"  onClick={()=>setZoom(Math.max(60,zoom-20))}>−</Button>{zoom}%<Button aria-label="Aumenta zoom" onClick={()=>setZoom(Math.min(300,zoom+20))}>+</Button>
     </div>
     <div className="p-3" style={{width:zoom+'%'}}>
@@ -52,6 +52,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [menu,setMenu]=useState(null)
   const [notice,setNotice]=useState('')
   const [filters,setFilters]=useState(defaults)
+  const [scope,setScope]=useState(()=>r.stage==='effective' && review && (!r.query.source || r.query.source==='review')?'delivery':'all')
   const [saving,setSaving]=useState(false)
   const [pendingChecked,setPendingChecked]=useState(null)
   const [reviewError,setReviewError]=useState('')
@@ -85,8 +86,13 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const stage=mode==='parsed' ? 'parsed' : r.stage
   const items=viewItems(data,stage)
   const observations=viewItems(data,'ai')
-  const groups=classify(items,observations,stage==='effective'?data.decisions:[])
-  const overlay=['parsed','effective'].includes(mode) ? visibleItems(groups,filters) : viewItems(data,mode)
+  const allGroups=classify(items,observations,stage==='effective'?data.decisions:[])
+  const activeScope=mode==='effective' && (scope!=='delivery'||data.delivery_selection) ? scope : mode==='parsed' && scope!=='delivery'?scope:'all'
+  const groups=scopedGroups(allGroups,activeScope,data.delivery_selection,observations,data.decisions)
+  const overlay=['parsed','effective'].includes(mode)
+    ? activeScope==='all'?visibleItems(groups,filters):Object.values(groups).flat()
+    : viewItems(data,mode)
+  const changeScope=value=>{select(null);setMenu(null);setScope(value);if(value==='delivery')setMode('effective')}
   const choose=item=>{
     if(item.kind==='ai') setMode('ai')
     else {
@@ -98,7 +104,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   useEffect(()=>{
     if(r.query.focusItem==null)return
     const focused=findFocusedItem(classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[]),r.query)
-    if(focused){setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
+    if(focused){setScope('all');setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
     else setNotice('Elemento non presente nella pubblicazione corrente.')
   },[r.query.focusItem,r.query.focusKind,r.stage,data.row.ref,data.generation])
   const onContextMenu=(e,item)=>{
@@ -145,10 +151,17 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
           <div className="font-medium">Pag. {item.page} · {item.events} eventi{item.manual_reviewed && <span className="block text-xs font-semibold text-emerald-700">✓ {item.manual_remaining?'Nuove lacune':'Revisionata manualmente'}</span>}</div></a>)}
       </aside>
       <div className="grid grid-rows-[auto_minmax(0,1fr)] gap-2 min-w-0 min-h-0 max-lg:h-[75vh]">
-        <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMenu(null);setMode(v)}}/>
-        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
+        <div className="flex flex-wrap gap-2 items-center">
+          <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMenu(null);setMode(v)}}/>
+          {['parsed','effective'].includes(mode) && <label className="text-xs flex gap-2 items-center">Mostra
+            <select className="rounded border border-slate-200 bg-white p-2" value={activeScope} onChange={e=>changeScope(e.target.value)}>
+              {mode==='effective' && data.delivery_selection && <option value="delivery">Solo lacune della consegna</option>}
+              <option value="open">Tutte le lacune aperte</option><option value="resolved">Lacune risolte</option><option value="all">Tutte</option>
+            </select></label>}
+        </div>
+        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change,scope:activeScope}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
       </div>
-      <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu}}/>
+      <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu,scope:activeScope}}/>
       {menu && <ItemContextMenu menu={menu} close={()=>setMenu(null)} actions={menuActions}/>}
     </div>
   </>

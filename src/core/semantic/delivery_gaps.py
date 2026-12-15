@@ -42,6 +42,35 @@ def revision(root, failed=None, *, stage='effective', reviewed=None):
                         sorted(reviewed)])
 
 
+def page_selection(page, opened, reviewed=None, coverage=None):
+    """Single operational selection, including exact evidence identities."""
+    record = page['page_record']
+    manual = (page.get('page_ref') in reviewed if reviewed is not None
+              else any(g['status'] == MANUAL for g in page['gaps']))
+    review = page.get('ai_review')
+    counts = Counter()
+    gap_ids = []
+    coverage = coverage if coverage is not None else page_coverage(page)
+    if coverage['not_recovered']:
+        counts['ai_not_recovered'] = coverage['not_recovered']
+    if record.get('source_mismatch'):
+        counts['source_mismatch'] = 1
+    if review is not None:
+        if review.get('status') != 'ok' and not manual:
+            counts['review_pending'] = 1
+    elif not manual:
+        if reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
+            opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
+        gap_ids = [ident for ident, (_, priority, _) in opened.items() if priority in PRIORITIES]
+        counts.update(opened[ident][1] for ident in gap_ids)
+        quality = page.get('quality') or {}
+        parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
+        if parser and parser not in CLOSED and not counts:
+            counts['review_pending'] = 1
+    return dict(counts=dict(counts), gap_ids=gap_ids, unrecovered=coverage['unrecovered'],
+                reasons=coverage['not_recovered_reasons'])
+
+
 class DeliveryGaps:
     def __init__(self, failed, reviewed=None):
         self.files = {}
@@ -73,27 +102,8 @@ class DeliveryGaps:
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
         self.employees[fid] = record.get('source_employee') or self.employees.get(fid)
-        manual = (page.get('page_ref') in self.reviewed if self.reviewed is not None
-                  else any(g['status'] == MANUAL for g in page['gaps']))
-        review = page.get('ai_review')
-        counts = Counter()
-        coverage = coverage if coverage is not None else page_coverage(page)
-        if coverage['not_recovered']:
-            counts['ai_not_recovered'] = coverage['not_recovered']
-        if record.get('source_mismatch'):
-            counts['source_mismatch'] = 1
-        if review is not None:
-            if review.get('status') != 'ok' and not manual:
-                counts['review_pending'] = 1
-        elif not manual:
-            if self.reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
-                opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
-            counts.update(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
-            quality = page.get('quality') or {}
-            parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
-            if parser and parser not in CLOSED and not counts:
-                counts['review_pending'] = 1
-        self._add(fid, number, counts, coverage['not_recovered_reasons'])
+        selected = page_selection(page, opened, self.reviewed, coverage)
+        self._add(fid, number, selected['counts'], selected['reasons'])
 
     def finish(self):
         for item in self.files.values():

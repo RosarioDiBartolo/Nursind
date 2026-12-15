@@ -18,7 +18,10 @@ export function Switcher({value, onChange, options, label}) {
   </Tabs.Root>
 }
 
-const labels = { ambiguous:'Associazione ambigua', global_conflict:'Conflitto globale', unresolved:'Non risolta',
+const labels = { missing_day:'Giorno mancante', missing_period:'Periodo mancante',
+  missing_direction:'Verso mancante', ambiguous_period:'Periodo ambiguo',
+  not_in_effective:'Non rappresentata in Effective', extraction_error:'Errore di estrazione',
+  review_pending:'Revisione da completare', source_mismatch:'Sorgente non coerente', ambiguous:'Associazione ambigua', global_conflict:'Conflitto globale', unresolved:'Non risolta',
   skipped:'Pagina ignorata', protected:'Dato protetto', added:'Aggiunta', confirmed:'Confermata', updated:'Aggiornata' }
 export const label = key => labels[key] || key?.replaceAll('_',' ')
 export function Issues({items}) {

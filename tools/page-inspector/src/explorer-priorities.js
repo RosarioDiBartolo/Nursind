@@ -45,3 +45,36 @@ export function visibleItems(groups,filters) {
   }
   return visible
 }
+
+
+// The server supplies the exact selected IDs from the delivery policy.
+// Never infer delivery membership from display priorities or bounding boxes.
+export function scopedGroups(groups, scope, selection, observations, decisions) {
+  if(scope==='all') return groups
+  const result=Object.fromEntries(Object.keys(groups).map(k=>[k,[]]))
+  if(scope==='resolved') {result.resolved=groups.resolved;return result}
+  if(scope==='open') {
+    for(const k of ['critical','high','medium','low','info'])
+      result[k]=groups[k].filter(i=>i.gap_status==='OPEN'||i.decision)
+    return result
+  }
+  if(!selection) return result
+  const ids=new Set(selection.gap_ids)
+  for(const k of ['critical','high','medium','low','info','resolved'])
+    result[k]=groups[k].filter(i=>!i.decision&&!i.warningOnly&&ids.has(i.id))
+  for(const issue of selection.unrecovered) {
+    const index=decisions.findIndex(d=>d.input_index===issue.input_index)
+    const d=index>=0?decisions[index]:{input_index:issue.input_index,action:'unresolved'}
+    const o=observations[issue.input_index-1]
+    result.critical.push(paint({...o,kind:'semantic_gap',
+      id:index>=0?'decision-'+index:'delivery-observation-'+issue.input_index,
+      label:o?.label||[issue.direction,issue.time].filter(Boolean).join(' '),
+      decision:{...d,reason:issue.reason},deliveryReason:issue.reason,
+      priority_reason:issue.reason},'critical'))
+  }
+  for(const [reason,count] of Object.entries(selection.page_issues))
+    result.critical.push(paint({id:'delivery-page-'+reason,kind:'semantic_gap',
+      label:reason+' · '+count,priority_reason:reason,deliveryReason:reason,
+      pageIssue:true,detail:{reason,count}},'critical'))
+  return result
+}

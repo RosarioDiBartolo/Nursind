@@ -22,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.explorer.diagnostics import continuation
 from core.explorer.priorities import annotate, decision_priority
 from core.semantic.diagnostics import diagnose
+from core.semantic.delivery_gaps import page_selection
+from core.semantic.gap_diagnostics import classify_gaps
 from core.explorer.storage import DocumentCache, file_version
 from core.explorer.review import ReviewIndex, resolve
 from core.integration.ai_review_state import INPUT as AI_INPUT
@@ -359,6 +361,17 @@ class Catalog:
                 semantic[name]['diagnostics'] = summary
             annotate(semantic[name]['items'], current['integration_context']['targets'], diagnostics)
         if stage == 'effective':
+            if row.get('operational_issues') is not None:
+                selected = page_selection(current, classify_gaps(current), reviews)
+                # Extraction failures are selected from the document inventory,
+                # not from semantic gaps. Keep them as unlocated page issues.
+                technical = {i['kind']: i['count'] for i in row['operational_issues']
+                             if i['kind'] == 'extraction_error'}
+                page_issues = {k: v for k, v in selected['counts'].items()
+                               if k not in ('critical', 'ai_not_recovered')}
+                page_issues.update(technical)
+                detail['delivery_selection'] = dict(gap_ids=selected['gap_ids'],
+                    unrecovered=selected['unrecovered'], page_issues=page_issues)
             def previous():
                 item = index.pages.get((row['doc'], row['page']-1))
                 if item and item['key'] == row['key']:

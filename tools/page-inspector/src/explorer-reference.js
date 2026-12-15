@@ -5,9 +5,10 @@ export function itemReference(r,data,stage,item) {
   return {
     lot:r.scope, stage, document_id:data.row.key, page_no:data.row.page,
     page_ref:data.row.ref, kind:item.kind, id:item.id,
-    gap_id:item.kind==='semantic_gap' && !item.warningOnly && !item.decision ? d.gap_id ?? item.id : undefined,
+    gap_id:item.kind==='semantic_gap' && !item.warningOnly && !item.decision && !item.pageIssue ? d.gap_id ?? item.id : undefined,
     event_id:item.kind==='semantic_event' ? d.event_id ?? item.id : d.event_id,
-    integration_target:d.integration_target, type:d.type, reason:d.reason,
+    integration_target:d.integration_target, type:d.type, reason:item.deliveryReason || item.decision?.reason || d.reason,
+    date_method:item.decision?.date_method,
     status:item.gap_status, label:item.label,
     warning:item.warningOnly ? item.priority_reason : undefined,
     decision_index:item.decision?.input_index,
