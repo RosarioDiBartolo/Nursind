@@ -34,9 +34,9 @@ export function LayerControls({filters,change}) {
 const nameOf = item => item.diagnostic_category ? item.priority_reason : item.decision ? 'AI · '+label(item.decision.action)+' · '+item.label :
   item.detail?.reason ? label(item.detail.reason) : item.label
 const located = i=>!!(i?.bbox||i?.point||i?.boxes?.length)
-function Row({item,choose,selected}) {
+function Row({item,choose,selected,onContextMenu}) {
   const active=selected?.id===item.id && selected.kind===item.kind
-  return <button onClick={()=>choose(item)} aria-pressed={active}
+  return <button onClick={()=>choose(item)} onContextMenu={e=>onContextMenu(e,item)} aria-pressed={active}
     className="text-left text-xs p-2 rounded-md hover:bg-slate-50 aria-pressed:bg-teal-50 focus-visible:outline-teal-600">
     <span className="block font-medium">{nameOf(item)}</span>
     <span className="block text-slate-600 mt-1">{item.diagnostic_category ? label(item.detail?.reason) : label(item.decision?.reason)||item.priority_reason}</span>
@@ -77,7 +77,7 @@ function DiagnosticSummary({summary}) {
   </div>
 }
 
-export function Panel({data,stage,mode,groups,items,observations,selected,choose,open,filters}) {
+export function Panel({data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu}) {
   const {row,semantic,continuation:suggestion}=data
   const published=semantic[stage]
   const aiIssues=stage==='effective' ? data.decisions.filter(d=>d.priority).length : 0
@@ -110,10 +110,10 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
     </div>}
     {['critical','high','medium','low','info'].map(k=><AccordionSection key={k} defaultOpen={['critical','high','medium'].includes(k)}
       title={<span className="flex gap-2 items-center"><Dot name={k}/>{categories[k][0]} · {groups[k].length}</span>}>
-      {groups[k].map(i=><Row key={i.id} item={i} {...{choose,selected}}/>)}
+      {groups[k].map(i=><Row key={i.id} item={i} {...{choose,selected,onContextMenu}}/>)}
     </AccordionSection>)}
     <AccordionSection title={'Timbrature · '+groups.events.length}>
-      {groups.events.map(i=><button key={i.id} onClick={()=>choose(i)} className="flex gap-2 items-center text-left text-xs hover:underline">
+      {groups.events.map(i=><button key={i.id} onClick={()=>choose(i)} onContextMenu={e=>onContextMenu(e,i)} className="flex gap-2 items-center text-left text-xs hover:underline">
         <Dot name={i.category}/>{i.detail.value.event_ts?.slice(0,10)} {i.label} · {i.origin==='ai_integration'?'AI':i.origin}{i.inferred_direction?' · verso inferito':''}{i.unverified?' · posizione non verificata':''}</button>)}
     </AccordionSection>
     {stage==='effective' && <AccordionSection title={'Decisioni AI · '+data.decisions.length}>
@@ -128,7 +128,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
         {o.label} · {label(decisions.get(i+1)?.action)||'Senza esito'}</button>)}
     </AccordionSection>}
     <AccordionSection title={'Gap risolti · '+groups.resolved.length}>
-      {groups.resolved.map(item=><Row key={item.id} {...{item,choose,selected}}/>)}
+      {groups.resolved.map(item=><Row key={item.id} {...{item,choose,selected,onContextMenu}}/>)}
     </AccordionSection>
   </aside>
 }

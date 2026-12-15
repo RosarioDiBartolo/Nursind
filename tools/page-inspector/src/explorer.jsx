@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { apiUrl } from './inspector-cache'
 import { routeFor, link } from './explorer-route'
+import { withoutItemFocus } from './explorer-reference'
 import { Button, Switcher, Issues, label } from './explorer-ui'
 import { Detail } from './explorer-detail'
 import './explorer.css'
@@ -65,9 +66,9 @@ function Artifact({r,lots}) {
     ...(detail && {focus:r.doc, number:r.number,limit:21})}), revision)
   const data = list.data
   const page = useData(detail && data ? apiUrl('explorer',{...base, generation:data.generation,doc:r.doc,page:r.number}) : null, revision)
-  const open = row => link(r.scope,r.stage,row,{...q,from:review?'review':'pages'})
+  const open = row => link(r.scope,r.stage,row,{...withoutItemFocus(q),from:review?'review':'pages'})
   const update = changes => navigate(link(r.scope,r.stage,null,{...q,...changes},review))
-  const changeManual = manual => navigate(link(r.scope,r.stage,{doc:r.doc,page:r.number},{...q,manual,offset:null},review))
+  const changeManual = manual => navigate(link(r.scope,r.stage,{doc:r.doc,page:r.number},{...withoutItemFocus(q),manual,offset:null},review))
   if (detail && data && page.data) last.current={r,open,review,list:data,data:page.data}
   if (detail && last.current && !list.error && !page.error) {
     const loading = !data || !page.data

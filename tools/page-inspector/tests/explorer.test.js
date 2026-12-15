@@ -65,3 +65,30 @@ test('display filters keep high and medium issues separate from events and warni
   assert.equal(groups.resolved.length,1)
   assert.ok(groups.high[0].opacity>groups.medium[0].opacity && groups.medium[0].opacity>groups.low[0].opacity)
 })
+
+import { itemReference,itemLink,findFocusedItem,withoutItemFocus } from '../src/explorer-reference.js'
+
+test('individual gap reference contains canonical identity and a round-trip focused link',()=>{
+  const r={scope:'Block/Lot',doc:'a #.json',number:'2'}
+  const data={row:{key:'document-id',page:2,ref:'page-ref'}}
+  const gap={kind:'semantic_gap',id:'gap:1',gap_status:'OPEN',detail:{gap_id:'gap:1',integration_target:'target',reason:'missing_event'}}
+  const ref=itemReference(r,data,'effective',gap)
+  assert.equal(ref.gap_id,'gap:1')
+  assert.equal(ref.page_ref,'page-ref')
+  assert.equal(ref.integration_target,'target')
+  assert.equal(ref.document_id,'document-id')
+  const url=new URL(itemLink(r,'effective',gap),'http://localhost')
+  const route=routeFor(url.pathname,url.search,['Block/Lot/artifacts'])
+  assert.equal(route.doc,r.doc)
+  assert.equal(route.number,'2')
+  const groups=classify([gap],[],[])
+  assert.equal(findFocusedItem(groups,route.query).id,gap.id)
+  assert.equal(findFocusedItem(groups,{...route.query,focusKind:'semantic_event'}),null)
+  assert.deepEqual(withoutItemFocus(route.query),{from:'pages'})
+})
+test('warning references do not claim a canonical gap id',()=>{
+  const data={row:{key:'d',page:1,ref:'p'}}
+  const warning={kind:'semantic_gap',id:'warning-e',warningOnly:true,detail:{event_id:'e'}}
+  assert.equal(itemReference({scope:'L'},data,'effective',warning).gap_id,undefined)
+  assert.equal(itemReference({scope:'L'},data,'effective',warning).event_id,'e')
+})

@@ -5,6 +5,8 @@ import { PdfCanvas, Reconstruction } from './document-canvas'
 import { apiUrl } from './inspector-cache'
 import { copyText } from './inspector-shared'
 import { link } from './explorer-route'
+import { itemReference,itemLink,findFocusedItem,withoutItemFocus } from './explorer-reference'
+import { ItemContextMenu } from './explorer-context-menu'
 import { Button, Switcher } from './explorer-ui'
 import { viewItems } from './explorer-layers'
 import { LayerControls, Panel } from './explorer-panel'
@@ -12,7 +14,7 @@ import { classify, defaults, visibleItems } from './explorer-priorities'
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker
 
-function Document({r,data,mode,selected,onSelect,items,filters,change}) {
+function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,change}) {
   const [pdf,setPdf] = useState(null)
   const [failed,setFailed] = useState(false)
   const [zoom,setZoom] = useState(100)
@@ -27,7 +29,7 @@ function Document({r,data,mode,selected,onSelect,items,filters,change}) {
   const layer=data.semantic[mode==='ai'?'effective':mode]
   const showPdf=pdf && !reconstruction
   const aligned=layer?.layout_matches
-  const props={data,onSelect,selected,overlays:[...data.overlays,...(aligned?items||[]:[])],
+  const props={data,onSelect,onContextMenu,selected,overlays:[...data.overlays,...(aligned?items||[]:[])],
     enabled:{semantic_event:true,semantic_date:true,semantic_gap:true,ai:true}}
   return <section data-document-scroll className="min-w-0 overflow-auto bg-slate-200/70 rounded-lg">
     <div className="sticky top-0 z-10 flex flex-wrap gap-2 items-center p-2 text-xs bg-white border-b border-slate-200">
@@ -47,6 +49,8 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [mode,setMode]=useState(r.stage)
   const [selected,select]=useState(null)
   const [copied,setCopied]=useState('')
+  const [menu,setMenu]=useState(null)
+  const [notice,setNotice]=useState('')
   const [filters,setFilters]=useState(defaults)
   const [saving,setSaving]=useState(false)
   const [pendingChecked,setPendingChecked]=useState(null)
@@ -54,7 +58,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const busy=saving || refreshing
   const writable=r.stage==='effective' && !data.historical
   const checked=busy && pendingChecked!==null ? pendingChecked : !!data.row.manual_reviewed
-  useEffect(()=>{select(null);setCopied('');setReviewError('');setPendingChecked(null)},[data.row.ref,data.generation])
+  useEffect(()=>{select(null);setCopied('');setReviewError('');setPendingChecked(null);setMenu(null);setNotice('')},[data.row.ref,data.generation])
   async function toggleReview(checked) {
     if(busy || loading || !writable) return
     setPendingChecked(checked);setSaving(true); setReviewError('')
@@ -68,7 +72,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   }
   useEffect(()=>{
     const key=e=>{
-      if(loading || busy || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat ||
+      if(menu || loading || busy || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat ||
           e.target?.closest?.('input, textarea, select, button, [contenteditable], [role="slider"], [role="combobox"]')) return
       const target=e.key==='ArrowLeft'?list.previous:e.key==='ArrowRight'?list.next:null
       if(target){e.preventDefault();history.pushState(null,'',open(target));window.dispatchEvent(new Event('popstate'))}
@@ -91,15 +95,38 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
     }
     select({...item})
   }
+  useEffect(()=>{
+    if(r.query.focusItem==null)return
+    const focused=findFocusedItem(classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[]),r.query)
+    if(focused){setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
+    else setNotice('Elemento non presente nella pubblicazione corrente.')
+  },[r.query.focusItem,r.query.focusKind,r.stage,data.row.ref,data.generation])
+  const onContextMenu=(e,item)=>{
+    if(loading || !['semantic_gap','semantic_event','semantic_date'].includes(item.kind))return
+    e.preventDefault();e.stopPropagation()
+    setMenu({item,stage,x:e.clientX,y:e.clientY,trigger:e.currentTarget})
+  }
+  const copyItem=async(value)=>{
+    try{await copyText(value);setNotice('Copiato negli appunti')}
+    catch{setNotice('Copia non riuscita')}
+  }
+  const menuActions=menu ? [
+    ['Copia riferimento',()=>copyItem(JSON.stringify(itemReference(r,data,menu.stage,menu.item),null,2))],
+    ['Copia ID',()=>copyItem(String(menu.item.id))],
+    ['Copia link diretto',()=>copyItem(new URL(itemLink(r,menu.stage,menu.item),location.origin).href)],
+    ['Mostra nel documento',()=>choose(menu.item)],
+    ['Copia dettagli JSON',()=>copyItem(JSON.stringify(menu.item.detail || menu.item.decision || menu.item,null,2))]
+  ] : []
   const options=[['original','Originale'],['parsed','Parsed'],['effective','Effective'],['ai','Osservazioni AI']]
     .filter(([id])=>id==='original'||data.semantic[id])
   const {row}=data
   const action = (target,text)=>target && !busy?<Button asChild><a href={open(target)}>{text}</a></Button>:<Button disabled>{text}</Button>
   return <>
     <div className="flex items-center flex-wrap gap-2 mb-4">
-      <Button asChild><a href={link(r.scope,r.stage,null,{...r.query,from:null},review)}>← Elenco</a></Button>
+      <Button asChild><a href={link(r.scope,r.stage,null,{...withoutItemFocus(r.query),from:null},review)}>← Elenco</a></Button>
       <h1 className="truncate max-w-sm font-semibold">{row.name} · p. {row.page}</h1>
       {r.stage==='effective' && <label className="flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><input type="checkbox" className="size-4 accent-emerald-700" checked={checked} disabled={busy || loading || !writable} onChange={e=>toggleReview(e.target.checked)}/>Revisionata manualmente <kbd className="text-[10px] text-emerald-700">R</kbd>{busy && <span role="status" className="text-xs">Salvataggio…</span>} {row.manual_reviewed && '· '+row.manual_closed+' lacune chiuse'}{row.manual_reviewed && !!row.manual_remaining && ' · '+row.manual_remaining+' nuove da verificare'}</label>}
+      {notice && <span role="status" className="text-teal-800 text-xs">{notice}</span>}
       {reviewError && <span role="alert" className="text-red-700 text-sm">{reviewError}</span>}
       <div className="ml-auto flex flex-wrap gap-2">{action(list.previous,'← Precedente')}
         {action(list.next,'Successiva →')}
@@ -116,10 +143,11 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
           <div className="font-medium">Pag. {item.page} · {item.events} eventi{item.manual_reviewed && <span className="block text-xs font-semibold text-emerald-700">✓ {item.manual_remaining?'Nuove lacune':'Revisionata manualmente'}</span>}</div></a>)}
       </aside>
       <div className="grid grid-rows-[auto_minmax(0,1fr)] gap-2 min-w-0 min-h-0 max-lg:h-[75vh]">
-        <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMode(v)}}/>
-        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change}} items={overlay} onSelect={select}/>
+        <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMenu(null);setMode(v)}}/>
+        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
       </div>
-      <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters}}/>
+      <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu}}/>
+      {menu && <ItemContextMenu menu={menu} close={()=>setMenu(null)} actions={menuActions}/>}
     </div>
   </>
 }
