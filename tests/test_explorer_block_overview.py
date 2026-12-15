@@ -1,7 +1,6 @@
 """The block dashboard uses operational summary counts, including partial states."""
-import io
-import json
-from unittest.mock import Mock
+from fastapi.testclient import TestClient
+from api.server import create_app
 
 from core.explorer.block_overview import workload
 from core.semantic.manual_gap_review import submit_review
@@ -47,14 +46,10 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     assert updated['totals']['recovery_pages'] == 1
     assert updated['lots'][0]['counts']['recovery_pages'] == 1
 
-    handler = server.make_handler(catalog)
-    sock = Mock()
-    sock.makefile.return_value = io.BytesIO(b'GET /api/block-overview?block=Block HTTP/1.0\r\n\r\n')
-    handler(sock, ('127.0.0.1', 42), Mock())
-    response = b''.join(call.args[0] for call in sock.sendall.call_args_list)
-    head, body = response.split(b'\r\n\r\n',1)
-    assert int(head.split()[1]) == 200
-    assert json.loads(body) == updated
+    with TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost") as client:
+        response = client.get("/api/block-overview?block=Block")
+        assert response.status_code == 200
+        assert response.json() == updated
 
 
 def test_pending_periods_keep_last_published_counts(tmp_path):

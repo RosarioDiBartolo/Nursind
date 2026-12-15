@@ -1,11 +1,12 @@
 """Live inspector reloads published outputs without restarting its catalog."""
 import csv
 import json
-from pathlib import Path
 
 import pytest
 
 from api import inspector as server
+from api.server import create_app, logger as api_logger
+from fastapi.testclient import TestClient
 
 
 def replace_csv(path, row):
@@ -122,10 +123,6 @@ def test_uncertain_signals_keep_identity_and_fallback_geometry(tmp_path):
 
 def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
     import logging
-    from threading import Thread
-    from time import monotonic, sleep
-    from urllib.error import HTTPError
-    from urllib.request import urlopen
 
     base = tmp_path / "lot"
     docs = base / "documents/docs"
@@ -134,32 +131,18 @@ def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
         layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
     publish(base, "parsed", "08:00")
     catalog = server.Catalog(tmp_path)
-    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(catalog))
-    worker = Thread(target=httpd.serve_forever, daemon=True)
-    worker.start()
-    root = f"http://127.0.0.1:{httpd.server_port}"
+    with TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost") as client:
+        def request(path):
+            route = path.split("?", 1)[0]
+            before = len(caplog.records)
+            response = client.get(path)
+            status = response.status_code
+            if route != "/api/revision" or api_logger.isEnabledFor(logging.DEBUG):
+                assert any("http_request" in record.message and f"route={route} | status={status}" in record.message
+                           for record in caplog.records[before:]), "Missing HTTP request log"
+            return status
 
-    def request(path):
-        route = path.split("?", 1)[0]
-        before = len(caplog.records)
-        try:
-            with urlopen(root + path, timeout=5) as response:
-                response.read()
-                status = response.status
-        except HTTPError as exc:
-            with exc:
-                exc.read()
-                status = exc.code
-        if route != "/api/revision" or server.logger.isEnabledFor(logging.DEBUG):
-            deadline = monotonic() + 2
-            while not any("http_request" in record.message and f"route={route} | status={status}" in record.message
-                          for record in caplog.records[before:]):
-                assert monotonic() < deadline, "Missing HTTP request log"
-                sleep(0.01)
-        return status
-
-    try:
-        caplog.set_level(logging.INFO, logger=server.logger.name)
+        caplog.set_level(logging.INFO, logger=api_logger.name)
         assert request("/api/lots") == 200
         assert request("/api/revision?lot=lot") == 200
         assert "route=/api/lots | status=200" in caplog.text
@@ -168,7 +151,7 @@ def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
         assert "route=/api/page | status=404" in caplog.text
         assert "PRIVATE_EMPLOYEE" not in caplog.text
 
-        caplog.set_level(logging.DEBUG, logger=server.logger.name)
+        caplog.set_level(logging.DEBUG, logger=api_logger.name)
         assert request("/api/revision?lot=lot") == 200
         assert "route=/api/revision | status=200" in caplog.text
         journal = base / ".publication/pending.json"
@@ -188,10 +171,6 @@ def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
         assert "route=/api/page | status=500" in caplog.text
         assert "PRIVATE_EXCEPTION_CONTENT" not in caplog.text
         assert "duration_ms=" in caplog.text
-    finally:
-        httpd.shutdown()
-        worker.join(timeout=5)
-        httpd.server_close()
 
 
 def test_catalog_uses_adopted_semantic_projections_without_events(tmp_path):

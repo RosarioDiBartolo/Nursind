@@ -3,7 +3,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY src ./src
+COPY src/core ./src/core
+COPY src/api ./src/api
+COPY src/scripts ./src/scripts
+COPY pipeline.schema.json pipeline.example.json ./
 COPY pyproject.toml .
 RUN pip install --no-cache-dir --no-deps -e . && useradd --create-home --uid 10001 nursind && mkdir /data && chown nursind:nursind /data
 USER nursind

@@ -57,7 +57,7 @@ In a second terminal:
     npm run dev
 
 Open http://localhost:5173. The server and Vite listen on loopback only.
-No PDF or operational output should be committed to Git. The default mode is local only. Remote access requires explicit Cloudflare Access configuration; see ../../docs/backend_deploy.md.
+No PDF or operational output should be committed to Git. The default mode is local only. Remote access requires explicit Cloudflare Access configuration; see backend_deploy.md.
 
 Saving a page classification, event revision or revocation only appends the
 decision to history. It does not publish the whole lot. The editor displays

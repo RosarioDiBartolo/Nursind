@@ -1,7 +1,7 @@
 # Healthcare Shift Processing Pipeline
 
 This repository is a set of directly runnable Python scripts backed by shared
-implementation modules. It is not a distributable Python package.
+implementation modules. The source checkout also provides an installable backend entry point, `nursind serve`; existing pipeline scripts remain the canonical operator commands.
 
 ## Synthetic portfolio demo
 
@@ -152,3 +152,7 @@ for worker settings, checkpoint recovery and compatibility limits.
 See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
 migration, Parse Documents, Generate Review, Merge Integrations, effective
 filtering, Inspector and delivery commands. V2 is the operational path. The historical supervisor entry points are removed; existing V2 generations can be adopted without reparsing, then checked for legacy artifact retirement.
+
+## Explorer and backend
+
+The frontend is the separate private NursindExplorer repository, pinned as a Git submodule at `tools/page-inspector`. Initialize it with `git submodule update --init --recursive` when you need the frontend. The backend runs independently. See [backend deployment](docs/backend_deploy.md) and [Explorer usage](docs/explorer_usage.md).

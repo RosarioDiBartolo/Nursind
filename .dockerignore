@@ -1,6 +1,13 @@
 **
 !src/
-!src/**
+!src/core/
+!src/core/**
+!src/api/
+!src/api/**
+!src/scripts/
+!src/scripts/**
+!pipeline.schema.json
+!pipeline.example.json
 !requirements.txt
 !pyproject.toml
 **/__pycache__/

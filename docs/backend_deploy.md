@@ -14,13 +14,16 @@ nursind serve --runs runs
 python src/scripts/serve.py --runs runs
 ```
 
-In another terminal: `npm --prefix tools/page-inspector install`, then
+The frontend is the private RosarioDiBartolo/NursindExplorer repository, pinned at tools/page-inspector. For a fresh clone, run `git submodule update --init --recursive` with an account authorized for the private repository. The backend does not require the submodule. In another terminal: `npm --prefix tools/page-inspector install`, then
 `npm --prefix tools/page-inspector run dev`. Open the Vite URL at /runs.
 The default API binds to 127.0.0.1:8765; do not tunnel the unauthenticated mode.
 The backend state is in .nursind-server by default; use --state-dir to override.
-If migrating old annotations, stop the old server and copy (do not overwrite
-existing state) tools/page-inspector/local-annotations.json into the state
-directory. The previous PDF cache is optional and can be copied while stopped.
+If migrating from the former in-tree frontend, stop the old server and Vite
+before updating. Preserve the old directory's ignored files (especially
+local-annotations.json and .pdf-cache) outside tools/page-inspector before
+initializing the submodule. Copy local-annotations.json into the backend
+state directory only if no annotations file already exists there. The PDF
+cache may also be copied while stopped. Never commit these files.
 
 ## Cloudflare: private API on a local PC
 
@@ -76,3 +79,27 @@ No remote filesystem synchronization is implemented.
 python -m pytest tests/test_backend_api.py tests/test_inspector_refresh.py tests/test_explorer.py tests/test_explorer_block_overview.py
 python -m compileall -q src
 ```
+
+
+## Frontend deploy (independent from the backend)
+
+Connect the NursindExplorer GitHub repository (not the Nursind parent) to a
+Cloudflare Pages project. Configure:
+
+- production branch: main
+- root directory: repository root
+- build command: npm run build
+- output directory: dist
+- Node version: 22
+- VITE_API_BASE_URL: https://YOUR-API-HOSTNAME
+
+Connect the frontend custom domain and configure its exact origin in
+NURSIND_ALLOWED_ORIGINS. Git pushes to NursindExplorer/main rebuild Pages
+automatically after Git integration is configured; updating the submodule
+pointer is not required for deployment. No credentials in VITE_* variables.
+Restrict the frontend hostname where appropriate and review Cloudflare logs
+and data handling before using real personnel data. The API's Access policy
+is required even if the frontend is also protected.
+
+The Cloudflare account, domains, Access policy and named tunnel must be
+configured by the operator. They are not provisioned by this repository.

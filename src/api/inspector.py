@@ -8,14 +8,11 @@ import re
 import traceback
 from hashlib import sha256
 from time import perf_counter
-from uuid import uuid4
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import RLock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
 
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
@@ -31,7 +28,6 @@ from core.semantic.issue_priorities import observation_priority, page_issue_prio
 from core.explorer.storage import DocumentCache, file_version
 from core.explorer.review import ReviewIndex, resolve
 from core.integration.ai_review_state import INPUT as AI_INPUT
-from core.drive.logging_utils import setup_logging
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
@@ -44,7 +40,7 @@ from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page, s
 from core.semantic.publication import generation, read_page, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.pipeline.fingerprints import file_digest
-from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
+from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
@@ -314,9 +310,6 @@ class Catalog:
         # Filename-only matches are never used.
         return None
 
-    def remote_pdf(self, lot, key):
-        payload, _ = self.payload(lot, key)
-        return remote_pdf_cache.get(payload)
 
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
@@ -751,122 +744,3 @@ class InspectorService:
             return error_reply(503, "Artifact writer busy")
         except OSError:
             return error_reply(500, "Storage unavailable")
-
-
-def make_handler(catalog):
-    # Compatibility transport for the existing raw HTTP regression tests only.
-    service = InspectorService(catalog, catalog.root / ".explorer-state")
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            # The standard HTTP logger includes raw URLs and query strings.
-            pass
-
-        def send_response(self, code, message=None):
-            self._response_status = code
-            super().send_response(code, message)
-
-        def do_POST(self):
-            route = urlparse(self.path).path
-            if route not in POST_ROUTES:
-                self.send_error(404)
-                return
-            if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
-                self.send_error(403)
-                return
-            try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if self.headers.get_content_type() != "application/json" or not 0 < size <= 1024 * 1024:
-                    raise ValueError("Invalid request")
-                payload = json.loads(self.rfile.read(size))
-            except (ValueError, TypeError):
-                self.send_error(400)
-                return
-            self._emit(service.post(route, payload))
-
-        def do_GET(self):
-            started = perf_counter()
-            self._response_status = None
-            request_id = uuid4().hex[:12]
-            route = "<unknown>"
-            outcome = "ok"
-            try:
-                url = urlparse(self.path)
-                route = url.path if url.path in ROUTES else "<unknown>"
-                q = {k: v[0] for k, v in parse_qs(url.query).items()}
-                with progress_operation(f"Inspector | GET {route} | request={request_id}", quiet=True) as progress:
-                    self._dispatch(route, q)
-                    if self._response_status is not None and self._response_status >= 400:
-                        progress.finish(status="partial", details=f"HTTP {self._response_status}")
-                if self._response_status == 404:
-                    outcome = "not_found"
-            except SourcePDFError as exc:
-                outcome = "pdf_unavailable"
-                logger.warning("pdf_unavailable | request=%s | reason=%s", request_id, exc.code)
-                self._error_if_unsent(exc.status, exc.code)
-            except PublicationChanged:
-                outcome = "publishing"
-                self._error_if_unsent(503, "Event publication in progress; retry shortly")
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                outcome = "client_disconnected"
-                self.close_connection = True
-            except (ArtifactUnavailable, FileNotFoundError) as exc:
-                outcome = type(exc).__name__
-                self._error_if_unsent(404, "Artifact unavailable")
-            except Exception as exc:
-                outcome = type(exc).__name__
-                log_failure(request_id, route, exc)
-                self._error_if_unsent(500, "Internal server error")
-            finally:
-                elapsed = (perf_counter() - started) * 1000
-                status = self._response_status
-                if outcome == "client_disconnected":
-                    level = logging.DEBUG
-                elif outcome not in ("ok", "not_found", "publishing", "ArtifactUnavailable", "FileNotFoundError") or (status is not None and status >= 500 and status != 503):
-                    level = logging.ERROR
-                elif elapsed >= SLOW_REQUEST_MS or status == 404:
-                    level = logging.WARNING
-                elif route in POLL_ROUTES:
-                    level = logging.DEBUG
-                else:
-                    level = logging.INFO
-                logger.log(level, "http_request | request=%s | method=GET | route=%s | status=%s | duration_ms=%.1f | outcome=%s",
-                           request_id, route, status, elapsed, outcome)
-                if route in ("/api/documents", "/api/page") and logger.isEnabledFor(logging.DEBUG):
-                    logger.debug("cache_stats | request=%s | documents=%s | evidence=%s | events=%s",
-                                 request_id, catalog._documents.cache_info(),
-                                 catalog.evidence.cache_info(), catalog.events.cache_info())
-
-        def _error_if_unsent(self, status, message):
-            if self._response_status is not None:
-                # A response has already started: never append a second one.
-                self.close_connection = True
-                return
-            try:
-                self.send_error(status, message)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                self.close_connection = True
-
-        def _dispatch(self, route, q):
-            self._emit(service.get(route, q))
-
-        def _emit(self, reply):
-            data = (b"" if reply.body is None else
-                    json.dumps(reply.body, ensure_ascii=False).encode("utf-8"))
-            self.send_response(reply.status)
-            self.send_header("Cache-Control", "no-store")
-            for key, value in reply.headers.items():
-                self.send_header(key, value)
-            if reply.pdf is not None:
-                self.send_header("Content-Type", "application/pdf")
-                self.send_header("Content-Length", str(reply.pdf.stat().st_size))
-                self.end_headers()
-                with reply.pdf.open("rb") as stream:
-                    while chunk := stream.read(1024 * 1024):
-                        self.wfile.write(chunk)
-            else:
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-    return Handler

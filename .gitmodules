@@ -1,0 +1,4 @@
+[submodule "tools/page-inspector"]
+	path = tools/page-inspector
+	url = https://github.com/RosarioDiBartolo/NursindExplorer.git
+	branch = main

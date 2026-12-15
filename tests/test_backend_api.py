@@ -6,7 +6,7 @@ from api.server import create_app
 
 
 def test_local_api_contract(tmp_path):
-    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings())) as client:
+    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings()), base_url="http://localhost") as client:
         assert client.get("/api/health").json() == {"status": "ok", "api_version": 1}
         assert client.get("/api/lots").json() == []
         assert client.get("/api/explorer?lot=missing").status_code == 404
@@ -44,3 +44,55 @@ def test_remote_requires_auth():
         SecuritySettings().validate_bind("0.0.0.0")
     with pytest.raises(ValueError):
         SecuritySettings(issuer="https://evil.example.org", audience="aud")
+
+
+def test_review_and_merge_use_canonical_pipeline(tmp_path):
+    from test_semantic_pipeline import publish
+    from core.semantic.parsing import publish_parsed
+    from core.semantic.merge import merge_integrations
+    from core.semantic.publication import read_documents
+    from core.semantic.manual_gap_review import load_reviews
+
+    root = tmp_path / "lot"
+    publish(root)
+    publish_parsed(root)
+    info = merge_integrations(root)
+    doc = next(read_documents(root, "effective"))
+    page = doc["pages"][0]
+    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings()),
+                    base_url="http://localhost") as client:
+        payload = {"lot": "lot", "document_id": doc["document_id"],
+                   "page_ref": page["page_ref"], "generation": info["generation"], "checked": True}
+        response = client.post("/api/manual-gap-review", json=payload)
+        assert response.status_code == 201
+        assert response.json()["manual_reviewed"] is True
+        assert page["page_ref"] in load_reviews(root)
+        assert client.post("/api/manual-gap-review", json=dict(payload, generation="0"*64)).status_code == 409
+        published = client.post("/api/merge", json={"lot": "lot"})
+        assert published.status_code == 201
+        assert published.json()["published"] is True
+        effective = next(read_documents(root, "effective"))
+        assert effective["document_id"] == doc["document_id"]
+
+
+def test_access_signature_issuer_audience_and_expiry(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from api.security import AccessVerifier
+
+    security = SecuritySettings(("https://explorer.example.org",), "https://team.cloudflareaccess.com", "aud")
+    verifier = AccessVerifier(security)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(verifier.keys, "get_signing_key_from_jwt",
+                        lambda token: SimpleNamespace(key=key.public_key()))
+    claims = {"iss": security.issuer, "aud": [security.audience], "sub": "reviewer",
+              "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}
+    sign = lambda values: jwt.encode(values, key, algorithm="RS256")
+    assert verifier(sign(claims))
+    assert not verifier(sign(dict(claims, aud=["wrong"])))
+    assert not verifier(sign(dict(claims, iss="https://other.cloudflareaccess.com")))
+    assert not verifier(sign(dict(claims, exp=datetime.now(timezone.utc) - timedelta(minutes=1))))
+    assert not verifier(jwt.encode(claims, "fake", algorithm="HS256"))
+    assert not verifier("")

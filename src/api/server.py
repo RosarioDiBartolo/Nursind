@@ -61,26 +61,31 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
     def execute(route, action, method):
         started = perf_counter()
         request_id = uuid4().hex[:12]
+        outcome = "ok"
         try:
             with progress_operation(f"Nursind API | {method} {route} | request={request_id}", quiet=True) as progress:
                 reply = action()
                 if reply.status >= 400:
                     progress.finish(status="partial", details=f"HTTP {reply.status}")
         except SourcePDFError as exc:
+            outcome = "pdf_unavailable"
             reply = error_reply(exc.status, exc.code)
         except PublicationChanged:
+            outcome = "publishing"
             reply = error_reply(503, "Event publication in progress; retry shortly")
         except (ArtifactUnavailable, FileNotFoundError):
+            outcome = "not_found"
             reply = error_reply(404, "Artifact unavailable")
         except Exception as exc:
+            outcome = type(exc).__name__
             log_failure(request_id, route, exc)
             reply = error_reply(500, "Internal server error")
         elapsed = (perf_counter() - started) * 1000
         level = (logging.ERROR if reply.status >= 500 and reply.status != 503 else
                  logging.WARNING if reply.status >= 400 or elapsed >= 1000 else
                  logging.DEBUG if route in POLL_ROUTES else logging.INFO)
-        logger.log(level, "http_request | request=%s | method=%s | route=%s | status=%s | duration_ms=%.1f",
-                   request_id, method, route, reply.status, elapsed)
+        logger.log(level, "http_request | request=%s | method=%s | route=%s | status=%s | duration_ms=%.1f | outcome=%s",
+                   request_id, method, route, reply.status, elapsed, outcome)
         return render(reply)
 
     @app.get("/api/health")
@@ -116,7 +121,7 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
     # Local mode must not be exposed via a public hostname; remote mode verifies
     # every request independently, even if an origin is reachable directly.
     if not security.remote:
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
     # Outermost: valid browser OPTIONS preflights contain no Access credential.
     app.add_middleware(CORSMiddleware, allow_origins=list(security.origins),
         allow_credentials=True, allow_methods=["GET", "POST", "OPTIONS"],

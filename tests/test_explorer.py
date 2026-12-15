@@ -1,9 +1,9 @@
 """Read-only Explorer contracts."""
-import io
 import json
-from unittest.mock import Mock
 
 import pytest
+from fastapi.testclient import TestClient
+from api.server import create_app
 
 from test_inspector_refresh import server
 from test_semantic_pipeline import publish
@@ -22,16 +22,11 @@ def test_explorer_http_and_refresh(tmp_path):
     catalog.last_scan -= 31
     assert catalog.list_lots() == ["lot"]
     assert catalog.locks['lot'] is not catalog.locks['other']
-    handler = server.make_handler(catalog)
+    client = TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost")
 
     def get(query):
-        sock = Mock()
-        sock.makefile.return_value = io.BytesIO(
-            f'GET /api/explorer?lot=lot&{query} HTTP/1.0\r\n\r\n'.encode())
-        handler(sock, ('127.0.0.1', 42), Mock())
-        response = b''.join(call.args[0] for call in sock.sendall.call_args_list)
-        head, body = response.split(b'\r\n\r\n',1)
-        return int(head.split()[1]), body
+        response = client.get('/api/explorer?lot=lot&' + query)
+        return response.status_code, response.content
 
     for stage, info in [('parsed',parsed), ('effective',effective)]:
         code, body = get('stage='+stage)
