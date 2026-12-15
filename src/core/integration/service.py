@@ -64,15 +64,20 @@ def owner(page):
     return page["source_employee"] or page["source_file_id"]
 
 
+def collision_key(page, timestamp, direction):
+    """A simultaneous entry and exit are distinct punches."""
+    return owner(page), timestamp[:16], direction
+
+
 def event_key(page, item):
-    return owner(page), event_minute(item)
+    return collision_key(page, event_minute(item), item['direction'])
 
 
 def protected_times(pages):
     index = defaultdict(set)
     for ref, view in track_progress(pages.items(), total=len(pages), stage="Integrazioni | indice eventi protetti"):
         for event in view["protected_events"]:
-            index[owner(view["page"]), event["event_ts"][:16]].add(ref)
+            index[collision_key(view["page"], event["event_ts"], event["event_kind"])].add(ref)
     return index
 
 

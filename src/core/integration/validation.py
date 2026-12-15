@@ -157,8 +157,13 @@ def parser_status(item, page):
             return "conflicting"
         if kind == "event":
             same_time = timestamp[:16] == event_minute(item)
-            if same_time or occupies(item["evidence"], event):
-                return "redundant" if same_time and event["event_kind"] == item["direction"] else "conflicting"
+            same_direction = event["event_kind"] == item["direction"]
+            if same_time and same_direction:
+                return "redundant"
+            # Opposite directions at the same minute are not a collision.
+            # Keep conflicts supported by the same explicit word/column anchor.
+            if occupies(item["evidence"], event, allow_time_fallback=not same_time):
+                return "conflicting"
         if same_line and not resolved:
             resolved = timestamp[:10]
     if kind == "period" and any(r.get("date") and not r.get("weekday_mismatch") and
@@ -201,7 +206,7 @@ def incompatible(a, b):
         return True
     if a["kind"] != "event" or b["kind"] != "event":
         return False
-    if (a["date"], a["time"]) == (b["date"], b["time"]):
+    if (a["date"], a["time"], a["direction"]) == (b["date"], b["time"], b["direction"]):
         return True
     if a["line"] == b["line"]:
         for field in ("word_index", "char_start"):

@@ -1,6 +1,6 @@
-"""Protect cross-page chronology when internal revisions change an event timestamp."""
+"""Protect cross-page punch identity when internal revisions change timestamp or direction."""
 from collections import defaultdict
-from core.integration.service import owner
+from core.integration.service import collision_key
 from core.pipeline.completion import track_progress
 from core.semantic.models import event_pairing_status
 
@@ -13,12 +13,15 @@ def enforce_integrity(documents, by_page, rebuild):
         for page in track_progress(pages,total=len(pages),stage='Revision Engine | integrita cronologica'):
             for e in page['entities']:
                 if e['type']=='event' and event_pairing_status(e)=='READY':
-                    groups[owner(page['page_record']),e['value']['event_ts'][:16]].append((page,e))
+                    value=e['value']
+                    groups[collision_key(page['page_record'],value['event_ts'],value['event_kind'])].append((page,e))
         found=set()
         for peers in groups.values():
             if len(peers)<2: continue
             for page,e in peers:
-                if not e.get('revision_ids') or e.get('base_value',{}).get('event_ts')==e['value'].get('event_ts'): continue
+                base=e.get('base_value',{})
+                value=e['value']
+                if not e.get('revision_ids') or (base.get('event_ts'),base.get('event_kind')) == (value.get('event_ts'),value.get('event_kind')): continue
                 active={r['revision_id'] for r in page.get('entity_revisions',[]) if r['status']=='active' and r['action']!='REVOKE'}
                 found.update(active.intersection(e['revision_ids']))
         found-=blocked

@@ -5,7 +5,7 @@ from copy import deepcopy
 from core.integration.ai_review_matching import candidates, event_date, protected
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
-from core.integration.service import canonical_views, owner
+from core.integration.service import canonical_views, collision_key
 from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.models import event_pairing_status
@@ -122,7 +122,8 @@ def guard_collisions(documents, changes):
             for page in doc['pages']:
                 for entity in page['entities']:
                     if entity['type'] == 'event' and event_pairing_status(entity) == 'READY':
-                        groups[owner(page['page_record']), entity['value']['event_ts'][:16]].append(entity['id'])
+                        value = entity['value']
+                        groups[collision_key(page['page_record'], value['event_ts'], value['event_kind'])].append(entity['id'])
         blocked = {ident for group in groups.values() if len(group) > 1 for ident in group if ident in changes}
         if not blocked:
             return

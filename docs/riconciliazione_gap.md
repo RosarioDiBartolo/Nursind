@@ -12,6 +12,10 @@ La riconciliazione non aggiunge, elimina o corregge timbrature.
    `confirmed` possono fornire nuove prove AI dopo il controllo delle collisioni.
    `protected` conserva eventuali prove indipendenti. `global_conflict`,
    `ambiguous` e `unresolved` non forniscono nuove prove.
+   La collisione globale confronta dipendente, timestamp al minuto e direzione:
+   E e U allo stesso minuto sono ammesse. Rimangono invariati il matching AI,
+   i conflitti sulla stessa evidenza documentale e il trattamento dei duplicati
+   dello stesso verso. La stessa chiave vale per le revisioni e lo storico CSV.
 2. La riconciliazione valuta ogni gap sulla stessa pagina. Lo stato del gap
    non esclude un evento valido dall'abbinamento. Filtri e regole di conteggio
    si applicano separatamente.

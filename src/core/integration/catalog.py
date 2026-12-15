@@ -43,7 +43,7 @@ def conflict_anchor(item, conflict):
     return False
 
 
-def occupies(candidate, event):
+def occupies(candidate, event, *, allow_time_fallback=True):
     if line_key(candidate) != line_key(event):
         return False
     ref = event["source_event_ref"]
@@ -54,7 +54,7 @@ def occupies(candidate, event):
     col = re.search(r":col=?(\d+)$", ref)
     if col and candidate.get("char_start") is not None:
         return int(col[1]) == candidate["char_start"] + 1
-    return bool(candidate.get("time") and candidate["time"] == event["event_time_hhmm"])
+    return bool(allow_time_fallback and candidate.get("time") and candidate["time"] == event["event_time_hhmm"])
 
 
 def page_catalog(page, evidence, events, layout):
