@@ -44,7 +44,7 @@ function Filters({r, kinds, source, update, lots}) {
     <label className="flex-1">Dipendente<input name="employee" defaultValue={q.employee} placeholder="Cerca…"/></label>
     <label className="flex-1">Documento<input name="name" defaultValue={q.name} placeholder="Nome file"/></label>
     {review && <><label className="flex-1">Provenienza<select value={source} onChange={e=>update({source:e.target.value,kind:null,offset:null})}>
-      {r.stage==='effective' && <><option value="review">AI da verificare</option><option value="ai">AI incluse protette</option></>}
+      {r.stage==='effective' && <><option value="review">Lavoro residuo (consegna)</option><option value="ai">AI incluse protette</option></>}
       <option value="gap">Gap aperti</option><option value="page">Stato pagina</option><option value="all">Tutte</option></select></label>
       <label className="flex-1">Problema<select name="kind" defaultValue={q.kind}><option value="">Tutti</option>{kinds.map(k=><option key={k} value={k}>{label(k)}</option>)}</select></label>
       <label className="xl:w-20">Min. problemi<input name="min" type="number" defaultValue={q.min} min="0" placeholder="1"/></label></>}

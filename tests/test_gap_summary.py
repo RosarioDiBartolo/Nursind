@@ -78,8 +78,10 @@ def test_delivery_selects_only_open_critical_gaps():
     result = summarize([dict(document_id='d', pages=[page, page, high_only, covered_only]),
                         dict(document_id='high', pages=[high_only])],
                        failed={'failed': dict(employee='test', pages=[1])})
-    assert result['delivery'] == dict(gaps=2, pages=2, documents=1, employees=1)
-    assert result['delivery_files'] == {'d': dict(pages=[1, 2], counts={'critical': 2})}
+    assert result['delivery'] == dict(gaps=3, pages=3, documents=2, employees=1)
+    assert result['delivery_files']['d']['pages'] == [1, 2]
+    assert result['delivery_files']['d']['counts'] == {'critical': 2}
+    assert result['delivery_files']['failed']['counts'] == {'extraction_error': 1}
     assert result['priorities']['high']['pages'] == 4
     assert result['priorities']['critical']['pages'] == 2
     assert result['resolution']['methods'] == {'ai_row_date':3}
@@ -194,7 +196,8 @@ def test_delivery_excludes_reviewed_pages_but_keeps_residual_and_partial_reviews
     assert result['residual']['gaps'] == 7
     assert result['gap_states'] == {'OPEN': 7}
     assert result['priorities']['critical']['pages'] == 7
-    assert result['delivery_files'] == {'d': dict(pages=[3, 4, 5, 6, 7], counts={'critical': 5})}
+    assert result['delivery_files']['d']['pages'] == [3, 4, 5, 6, 7]
+    assert result['delivery_files']['d']['counts'] == {'review_pending': 4, 'critical': 1}
     assert pages == before
 
 

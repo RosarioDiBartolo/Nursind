@@ -57,3 +57,25 @@ def test_partial_review_does_not_certify_document_completeness():
     assert row['represented'] == 1
     assert row['complete_review_pages'] == 0
     assert row['incomplete_review_pages'] == 1
+
+
+def test_publication_date_resolutions_are_used_without_reinferring():
+    p = page([event(day=None)], [punch('a', 12, '08:00', 'E')])
+    p['ai_review']['date_resolutions'] = {'1': dict(date='2020-11-12', method='documentary_row_date')}
+    assert page_coverage(p)['represented'] == 1
+    p['entities'][0]['excluded'] = True
+    assert page_coverage(p)['not_recovered_reasons'] == {'not_in_effective': 1}
+
+
+def test_ai_residual_is_in_delivery_even_when_review_ok_and_manually_checked():
+    from core.semantic.gap_summary import summarize
+    p = page([event(day=None), event(full='2020-11-12')], [punch('a', 12, '08:00', 'E')])
+    p.update(page_record=dict(source_file_id='file', source_employee='test', page_no=2),
+             gaps=[], integration_context=dict(targets={}))
+    result = summarize([dict(document_id='d', pages=[p])], reviewed={'p'})
+    assert result['event_coverage']['not_recovered'] == 1
+    assert result['event_coverage']['pages_with_unrecovered'] == 1
+    assert result['delivery_files']['file']['counts'] == {'ai_not_recovered': 1}
+    assert result['delivery_files']['file']['page_details']['2']['reasons'] == {'missing_day': 1}
+    p['ai_review']['observations'].pop(0)
+    assert summarize([dict(document_id='d', pages=[p])])['delivery']['pages'] == 0

@@ -99,7 +99,9 @@ class CalendarRecovery:
         matches = []
         for line, physical in self.anchors.lines.items():
             box = normalize_box(item_box(physical), self.anchors.geom)
-            if box and any(_position_overlap(b, box) for b in refined['boxes']):
+            point = refined.get('point')
+            if box and (any(_position_overlap(b, box) for b in refined['boxes']) or
+                        point and box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]):
                 matches.append(line)
         return matches
 

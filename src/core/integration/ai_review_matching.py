@@ -23,7 +23,7 @@ def event_date(item, entities, periods):
         return None, 'invalid_calendar_date'
 
 
-def candidates(item, full, entities, view):
+def candidates(item, full, entities, view, *, spatial_only=False):
     available = [e for e in entities if e['type'] == 'event']
     exact = [e for e in available if all(event_attributes(e)[k] == v for k, v in
              dict(time=item['time'], direction=item['direction'], date=full).items())]
@@ -31,12 +31,12 @@ def candidates(item, full, entities, view):
         return exact, 'exact'
     temporal = [e for e in available if event_attributes(e)['date'] == full
                 and event_attributes(e)['time'] == item['time']]
-    if temporal:
+    if temporal and not spatial_only:
         return temporal, 'date_time'
     calendar = [e for e in available if event_attributes(e)['date']
                 and event_attributes(e)['date'][8:10] == full[8:10]
                 and event_attributes(e)['time'] == item['time']]
-    if calendar:
+    if calendar and not spatial_only:
         return calendar, 'day_time_period_change'
     refined = refine_position(item, view.get('spatial_context'))
     if not refined:

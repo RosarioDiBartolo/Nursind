@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from core.integration.ai_review_matching import candidates, protected
+from core.integration.ai_review_matching import candidates, event_date, protected
 from core.integration.ai_calendar_recovery import CalendarRecovery
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
@@ -68,6 +68,7 @@ def observation_evidence(item, decision, original, source):
     evidence = dict(source=source, observation_id=item['observation_id'],
                     input_index=item['input_index'], date_method=decision['date_method'],
                     observed_date=item.get('date'), observed_day=item.get('day'),
+                    resolved_date=decision.get('resolved_date'),
                     reported_bbox=item.get('bbox'), position_verification='unverified')
     inference = ((original.get('metadata') or {}).get('direction_inference') or {}).get('events', [])
     evidence['direction_method'] = next((dict(method='page_alternation', **r) for r in inference
@@ -83,13 +84,19 @@ def materialize_page(page, entries, view, original, source):
     observed punch. Equal document dates, clocks and directions share one
     representative. Do not remove existing parser entities without evidence.
     """
-    calendar = CalendarRecovery(page, entries, view)
+    periods = {i['value'] for i in entries if i['type'] == 'period'}
+    calendar = None
     date_resolutions = {}
     decisions, groups = [], defaultdict(list)
     for item in entries:
         if item['type'] != 'event':
             continue
-        full, method = calendar.resolve(item)
+        full, method = event_date(item, page['entities'], periods)
+        recovered = not full
+        if recovered:
+            if calendar is None:
+                calendar = CalendarRecovery(page, entries, view)
+            full, method = calendar.resolve(item)
         date_resolutions[str(item['input_index'])] = dict(date=full, method=method)
         decision = dict(page_ref=page['page_ref'], observation_id=item['observation_id'],
                         input_index=item['input_index'], date_method=method, resolved_date=full, action='unresolved')
@@ -97,7 +104,7 @@ def materialize_page(page, entries, view, original, source):
         if not full or not item.get('direction'):
             decision['reason'] = method if not full else 'missing_direction'
             continue
-        found, association = candidates(item, full, page['entities'], view)
+        found, association = candidates(item, full, page['entities'], view, spatial_only=recovered)
         decision['association'] = association
         groups[(full, item['time'], item['direction'])].append((item, decision, found))
 
@@ -140,7 +147,7 @@ def materialize_page(page, entries, view, original, source):
         previous = event_attributes(target) if target else {}
         delta = {k: v for k, v in attrs.items() if previous.get(k) != v}
         evidence = observation_evidence(item, decision, original, source)
-        revision = dict(revision_id=fingerprint([ALGORITHM, item['observation_id'], delta]),
+        revision = dict(revision_id=fingerprint(['ai-review-v2', item['observation_id'], delta]),
                         changes=dict(delta), source_origin='ai_integration',
                         observation_ids=[item['observation_id']], accepted_at=None,
                         reason='Direct AI review policy, not an operator revision')

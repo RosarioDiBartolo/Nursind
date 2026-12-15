@@ -59,3 +59,16 @@ def test_semantic_export_selects_only_critical_files_and_pages(tmp_path):
     assert "pagine 2, 4" in extract_text(tmp_path / "lacune_file.pdf")
     assert export_lacune("Gruppo", tmp_path, rows, critical={}) == 0
     assert list(read_rows(tmp_path / "lacune_file.csv")) == []
+
+
+def test_ai_only_residual_export(tmp_path):
+    base = dict(lotto="LOT", id="a", dipendente="Persona", nome="file.pdf", eventi="3",
+                esito="Con eventi")
+    selected = {("LOT", "a"): dict(pages=[2], counts={"ai_not_recovered": 3},
+        page_details={"2": dict(counts={"ai_not_recovered": 3}, reasons={"missing_period": 3})})}
+    assert export_lacune("Gruppo", tmp_path, [base], critical=selected) == 1
+    row = list(read_rows(tmp_path / "lacune_file.csv"))[0]
+    assert row["pagine_osservazioni_non_integrate"] == "2"
+    assert row["osservazioni_ai_non_integrate"] == "3"
+    assert row["lacune_critiche"] == "0"
+    assert "missing_period: 3" in row["motivi_osservazioni"]

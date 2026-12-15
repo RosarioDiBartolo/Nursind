@@ -89,7 +89,8 @@ class DeliveryGaps:
             if self.reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
                 opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
             counts.update(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
-            parser = (page.get('quality') or {}).get('parser') or record.get('quality_state')
+            quality = page.get('quality') or {}
+            parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
             if parser and parser not in CLOSED and not counts:
                 counts['review_pending'] = 1
         self._add(fid, number, counts, coverage['not_recovered_reasons'])

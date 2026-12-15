@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from core.semantic.gap_diagnostics import classify_gaps
-from core.semantic.models import event_pairing_status
 from core.semantic.diagnostics import POLICY
 from core.semantic.delivery_gaps import DeliveryGaps, POLICY as DELIVERY_POLICY
 from core.semantic.event_coverage import page_coverage, COUNTS
@@ -62,15 +61,14 @@ def summarize(documents, failed=None, *, reviewed=None):
             employee = page['page_record'].get('source_employee')
             unnamed += int(not employee)
             coverage.add_page(len(page['gaps']), key, employee)
-            count_ready = sum(e['type'] == 'event' and event_pairing_status(e) == 'READY'
-                              for e in page['entities'])
+            punch_coverage = page_coverage(page)
+            count_ready = punch_coverage['effective_ready']
             ready += count_ready
             for gap in page['gaps']:
                 states[gap['status']] += 1
                 if gap['status'] in ('RESOLVED', 'COVERED'):
                     methods[gap.get('resolution_method') or 'unknown'] += 1
             opened = classify_gaps(page)
-            punch_coverage = page_coverage(page)
             observed.update({k:punch_coverage[k] for k in COUNTS})
             reasons.update(punch_coverage['not_recovered_reasons'])
             delivery.add(page, key, opened, count_ready, ordinal, punch_coverage)

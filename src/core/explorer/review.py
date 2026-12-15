@@ -9,7 +9,7 @@ from pathlib import PureWindowsPath
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.generation_storage import PROTOCOL, RECEIPT
-from core.semantic.publication import generation
+from core.semantic.publication import generation, published_summary
 from core.semantic.manual_gap_review import MANUAL, original_gap
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ class ReviewIndex:
         self.open_gaps = defaultdict(list)
         self.published_manual = Counter()
         coverage = {}
+        work = None
         counts = defaultdict(Counter)
         folder = generation(root, stage, info)
         logger.info("Explorer | indicizzazione %s | generazione=%s", stage, info['generation'][:12])
@@ -69,6 +70,11 @@ class ReviewIndex:
         if stage == 'effective':
             report = load_json(str(checked('merge_report.json')))
             coverage = report.get('event_coverage_by_page', {})
+            if 'event_coverage_by_page' in report:
+                if 'files' in info:
+                    work = load_json(str(checked('gap_summary.json'))).get('delivery_files', {})
+                elif 'delivery_revision' in info:
+                    work = published_summary(root, info)['delivery_files']
             for decision in report.get('ai_review', {}).get('decisions', []):
                 ref = decision['page_ref']
                 self.decisions[ref].append(decision)
@@ -105,9 +111,17 @@ class ReviewIndex:
                     if punch_coverage['review_status'] != 'ok':
                         counts[ref]['ai', 'review_pending'] += 1
                 issues = [dict(source=s, kind=k, count=n) for (s,k),n in counts[ref].items()]
+                operational = None
+                if work is not None:
+                    detail = work.get(row.get('source_file_id') or key, {}).get('page_details', {}).get(str(number), {})
+                    operational = [dict(source='review', kind=k, count=n)
+                                   for k, n in detail.get('counts', {}).items() if k != 'ai_not_recovered']
+                    operational.extend(dict(source='review', kind=k, count=n)
+                                       for k, n in detail.get('reasons', {}).items())
                 self.pages[doc,number] = dict(doc=doc, key=key, ref=ref, page=number,
                     name=row.get('source_file_name') or doc, employee=row.get('source_employee') or '',
-                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues, event_coverage=punch_coverage)
+                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues, event_coverage=punch_coverage,
+                    operational_issues=operational)
         self.rows = sorted(self.pages.values(), key=row_order)
         logger.info("Explorer | indice pronto | pagine=%d", len(self.rows))
 
@@ -153,10 +167,12 @@ class ReviewIndex:
             manual = q.get('manual', 'all')
             if manual == 'closed' and not row['manual_reviewed']:
                 continue
-            if manual == 'open' and row['manual_reviewed'] and not row['manual_remaining']:
+            if manual == 'open' and row['manual_reviewed'] and not row['manual_remaining'] and not row.get('operational_issues'):
                 continue
             issues = [i for i in row['issues'] if source in ('all', i['source'])
                       or (source == 'review' and i['source'] == 'ai' and i['kind'] != 'protected')]
+            if source == 'review' and row.get('operational_issues') is not None:
+                issues = row['operational_issues']
             kinds.update(i['kind'] for i in issues)
             if kind:
                 issues = [i for i in issues if i['kind'] == kind]
