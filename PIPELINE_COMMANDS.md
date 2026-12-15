@@ -120,3 +120,12 @@ Il report misura la rappresentazione delle osservazioni AI e non il numero di ga
 o notebook con `review.py adapt`, acquisirle con collect e approvare le correzioni
 con `review.py revise`. `--legacy-csv` conserva i pacchetti contestuali precedenti.
 Contratto, campi e comandi: [agent_observations.md](docs/agent_observations.md).
+
+### Indici persistenti dell'Explorer
+
+    python src/scripts/rebuild_explorer_index.py --run "runs/Blocco 2-input"
+
+Solo proiezioni SQLite Parsed/Effective, con `--lot`, `--force` e `--json`.
+La pipeline li produce automaticamente; questo comando serve per artefatti già
+pubblicati, cambi del contratto dell'indice o riparazione. Non modifica i manifest
+semantici, le integrazioni, Filtered o le consegne.

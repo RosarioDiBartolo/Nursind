@@ -115,3 +115,27 @@ anche se la richiesta non lo contiene. Se il gap_summary pubblicato non è
 aggiornato, la prima lettura ricostruisce il riepilogo in memoria dai documenti;
 per evitare questo costo al riavvio, usare rebuild_gap_summary.py dopo gli
 aggiornamenti delle politiche. La cache non modifica gli artefatti.
+
+### Indici persistenti Explorer (SQLite)
+
+`artifacts/explorer/parsed.sqlite` e `effective.sqlite` sono proiezioni
+rigenerabili, una per stadio, legate alla generazione e alla versione del
+contratto. Non contengono i documenti canonici né sostituiscono le generations.
+La pipeline li produce al termine della pubblicazione Parsed/Effective;
+anche il recupero dei riepiloghi li aggiorna. Una revisione manuale cambia la
+selezione operativa usando le due varianti già calcolate dalla politica comune,
+senza riscrivere il database o rileggere i documenti. Gli errori di estrazione
+correnti sono aggregati dalla stessa logica di consegna.
+
+Per popolare gli indici dei lotti esistenti, senza ripubblicare artefatti:
+
+    python src/scripts/rebuild_explorer_index.py --run "runs/Blocco 2-input"
+
+Si può specificare `--lot CATANZARO`, `--force` per ricostruire gli indici
+correnti e `--json` per il risultato strutturato. Gli indici sono sostituiti
+atomicamente; non modificare i file SQLite a mano. Il backend carica righe
+compatte per lista e dashboard; le decisioni AI dettagliate sono lette solo
+per la pagina aperta. Per generazioni storiche o non ancora indicizzate rimane
+la lettura delle proiezioni precedenti: eseguire il recupero per evitare la
+ricostruzione dei riepiloghi a partire dai documenti. Nessun OCR, parsing o
+merge è necessario per il backfill.

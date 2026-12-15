@@ -10,6 +10,13 @@ Explorer's deferred publication exception is limited to a verified suffix of
 these entries; downstream freshness checks remain unchanged. AI date resolution
 records the manually established month and keeps observed time/verso provenance.
 
+Explorer persistent read model: `explorer/index_projection.py` projects canonical
+page data once; `explorer/index_store.py` owns the atomic SQLite derivative,
+schema/policy identity and read cache. It uses `delivery_gaps.page_selection`
+for both manual states and `DeliveryGaps.add_selection` for current aggregation.
+The list and block dashboard share this projection. Existing generations can
+be indexed by `rebuild_explorer_index.py` without semantic publication.
+
 M4.5 residual categories live in `semantic/gap_diagnostics.py`.
 `semantic/issue_priorities.py` owns the operational severity mapping; final
 observation representation comes from `event_coverage.py`, and membership in

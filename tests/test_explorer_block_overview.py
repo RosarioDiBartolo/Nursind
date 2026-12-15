@@ -101,4 +101,5 @@ def test_block_and_page_requests_share_one_operational_summary(tmp_path, monkeyp
     implicit = catalog.index(lot, 'effective', None, version)
     explicit = catalog.index(lot, 'effective', effective['generation'], version)
     assert implicit is explicit
-    assert calls == [effective['generation']]
+    assert calls == []
+    assert implicit.persistent
