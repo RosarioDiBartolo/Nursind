@@ -178,6 +178,20 @@ def _remove_file(path):
     return size
 
 
+def _remove_directory(path):
+    """Clear the Windows ReadOnly attribute only on obsolete directories.
+
+    Windows chmod toggles the ReadOnly attribute; it does not change ACLs.
+    Reparse points and non-directories must never be modified.
+    """
+    if not _plain(path, directory=True):
+        raise ValueError(f'Unsafe cleanup directory: {path}')
+    mode = path.lstat()
+    if getattr(mode, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY:
+        path.chmod(mode.st_mode | stat.S_IWRITE)
+    path.rmdir()
+
+
 def _remove_candidate(path, directory):
     """Remove all obsolete files before pruning directories, even if rmdir fails."""
     if not directory:
@@ -214,9 +228,7 @@ def _remove_candidate(path, directory):
                 errors.append(dict(path=str(child), error=str(exc)))
     for folder in reversed(directories):
         try:
-            if not _plain(folder, directory=True):
-                raise ValueError(f'Unsafe cleanup directory: {folder}')
-            _retry_remove(folder.rmdir)
+            _retry_remove(lambda: _remove_directory(folder))
         except (OSError, ValueError) as exc:
             errors.append(dict(path=str(folder), error=str(exc)))
     return removed, errors

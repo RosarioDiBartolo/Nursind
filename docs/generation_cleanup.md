@@ -39,9 +39,11 @@ riporta le fasi direttamente disallineate in stale_stages. Merge/filter
 restano necessari prima del consumo delle fasi obsolete, non per il cleanup;
 non occorre rieseguire OCR. Directory sconosciute, symlink e junction non
 sono seguite. I file obsoleti vengono rimossi indipendentemente prima di
-rimuovere le directory vuote. Accessi negati temporanei vengono ritentati;
+rimuovere le directory vuote. Su Windows viene rimosso l'attributo ReadOnly
+delle sole directory obsolete candidate alla cancellazione; le directory
+attive non sono modificate. Accessi negati temporanei vengono ritentati;
 un errore persistente lascia soltanto i residui non rimovibili, segnalati
-come rinviati. Il comando può essere ripetuto e non modifica ACL o permessi.
+come rinviati. Il comando può essere ripetuto e non modifica le ACL.
 Il conteggio dei byte include i file effettivamente rimossi anche da una
 generazione parzialmente eliminata: è la dimensione logica dei file, non
 lo spazio fisico misurato dal filesystem.

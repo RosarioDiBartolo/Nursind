@@ -1,5 +1,7 @@
 """Retention never deletes current publications, sources or integration input."""
 from pathlib import Path
+import os
+import stat
 
 import pytest
 
@@ -184,3 +186,54 @@ def test_cli_post_run_preserves_pipeline_result_on_cleanup_failure(tmp_path, mon
     assert result['lots']['L']['steps'] == ['filter_events']
     assert result['errors'] == {}
     assert result['cleanup_errors'] == {'L': 'cleanup blocked'}
+
+
+def test_windows_readonly_directory_attribute_is_cleared(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    path = Mock()
+    mode = stat.S_IFDIR | stat.S_IREAD
+    path.lstat.return_value = SimpleNamespace(
+        st_mode=mode, st_file_attributes=stat.FILE_ATTRIBUTE_READONLY)
+    cleanup._remove_directory(path)
+    path.chmod.assert_called_once_with(mode | stat.S_IWRITE)
+    path.rmdir.assert_called_once_with()
+
+
+def test_directory_reparse_point_is_never_modified():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    path = Mock()
+    path.lstat.return_value = SimpleNamespace(
+        st_mode=stat.S_IFDIR | stat.S_IREAD,
+        st_file_attributes=stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    with pytest.raises(ValueError, match='Unsafe cleanup directory'):
+        cleanup._remove_directory(path)
+    path.chmod.assert_not_called()
+    path.rmdir.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows ReadOnly directory attribute')
+def test_cleanup_removes_readonly_windows_directories(tmp_path):
+    active = prepared(tmp_path)
+    old = obsolete(tmp_path, 'effective')
+    docs = old / 'docs'
+    docs.mkdir()
+    (docs / 'doc.json').write_bytes(b'data')
+    active_dir = active['effective'] / 'docs'
+    paths = (docs, old, active_dir)
+    try:
+        for path in paths:
+            path.chmod(stat.S_IREAD)
+            assert path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        preview = cleanup.cleanup_lot(tmp_path, dry_run=True)
+        assert preview['candidates']
+        assert all(p.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY for p in paths)
+        result = cleanup.cleanup_lot(tmp_path)
+        assert not result['deferred'] and not old.exists()
+        assert result['removed_bytes'] == 7
+        assert active_dir.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    finally:
+        for path in paths:
+            if path.exists():
+                path.chmod(stat.S_IWRITE)
