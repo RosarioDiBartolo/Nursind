@@ -117,3 +117,57 @@ def test_recovery_cli_only_writes_summaries(tmp_path):
     partial = run('--json')
     assert partial.returncode == 1 and 'missing' in json.loads(partial.stdout)['errors']
     assert b'stato=partial' in partial.stderr and block.read_bytes() == saved
+
+
+def test_recover_corrupt_effective_summary_preserves_verified_artifacts(tmp_path):
+    from core.semantic.downstream import current_filtered, filter_effective
+    from core.semantic.publication import generation, manifest
+    from core.semantic.summary_recovery import recover
+
+    root = tmp_path / 'LOT' / 'artifacts'
+    publish(root)
+    publish_parsed(root)
+    merge_integrations(root)
+    filter_effective(root)
+    old = generation(root, 'effective')
+    expected = json.loads((old / 'gap_summary.json').read_bytes())
+    original = {p.relative_to(old): p.read_bytes() for p in old.rglob('*')
+                if p.is_file() and p.name not in ('gap_summary.json', '.complete.json')}
+    receipt = (old / '.complete.json').read_bytes()
+    cleaned = (current_filtered(root) / 'events.cleaned.csv').read_bytes()
+    (old / 'gap_summary.json').write_text('{}', encoding='utf-8')
+
+    result, _ = recover(tmp_path)
+    assert not result['errors']
+    new = generation(root, 'effective')
+    assert new != old
+    assert (old / '.complete.json').read_bytes() == receipt
+    assert (old / 'gap_summary.json').read_text() == '{}'
+    assert all((new / p).read_bytes() == data and (old / p).read_bytes() == data
+               for p, data in original.items())
+    repaired = json.loads((new / 'gap_summary.json').read_bytes())
+    assert repaired['delivery'] == expected['delivery']
+    assert repaired['gap_states'] == expected['gap_states']
+    assert repaired['generation'] == new.name
+    assert (current_filtered(root) / 'events.cleaned.csv').read_bytes() == cleaned
+    assert manifest(root, 'filtered')['effective_generation'] == new.name
+    assert recover(tmp_path)[0] == result
+
+
+def test_recovery_rejects_corruption_beyond_summary(tmp_path):
+    from core.semantic.publication import generation, manifest
+    from core.semantic.summary_recovery import recover
+
+    root = tmp_path / 'LOT' / 'artifacts'
+    publish(root)
+    publish_parsed(root)
+    merge_integrations(root)
+    old = generation(root, 'effective')
+    pointer = manifest(root, 'effective')
+    (old / 'gap_summary.json').write_text('{}', encoding='utf-8')
+    events = old / 'events.csv'
+    events.write_bytes(events.read_bytes() + b'\n')
+    result, _ = recover(tmp_path)
+    assert 'LOT' in result['errors']
+    assert manifest(root, 'effective') == pointer
+    assert (old / 'gap_summary.json').read_text() == '{}'

@@ -1,15 +1,42 @@
 """Prepare verified replacements of active generations under the parser lease."""
+import logging
 from shutil import copyfile
 
 from core.drive.io_json import load_json, write_json
 from core.pipeline.completion import track_progress
+from core.pipeline.fingerprints import file_digest
 from core.pipeline.progress import current_operation
 from core.semantic.downstream import FILTERED_FILES
-from core.semantic.gap_summary import FIELDS, VERSION, payload
-from core.semantic.delivery_gaps import revision
+from core.semantic.gap_summary import FIELDS, VERSION, payload, summarize
+from core.semantic.delivery_gaps import failures, revision
 from core.semantic.generation_storage import generation_identity, publish_generation, receipt_files, verify_generation
-from core.semantic.publication import expected_files, generation, manifest, published_summary
+from core.semantic.publication import expected_files, generation, manifest, published_summary, read_documents
 from core.semantic.source import _source_record, current_parsed, source_receipt
+
+
+logger = logging.getLogger(__name__)
+
+
+def _verify_summary_source(folder, info):
+    """Only summary recovery may rebuild an invalid derivative, never source data."""
+    expected = expected_files(info)
+    try:
+        return verify_generation(folder, info, expected), False
+    except (ValueError, FileNotFoundError):
+        # The receipt must still describe the entire generation. Independently
+        # verify every other artifact before allowing summary reconstruction.
+        checks = receipt_files(folder, info, expected)
+        summary = folder / 'gap_summary.json'
+        if summary.is_file() and file_digest(summary) == checks['gap_summary.json']:
+            raise
+        for name in track_progress(sorted(set(checks) - {'gap_summary.json'}),
+                                   total=len(checks) - 1,
+                                   stage=f"{info['stage']} | verifica sorgenti recupero"):
+            if file_digest(folder / name) != checks[name]:
+                raise ValueError(f'Corrupt completed semantic generation: {folder}')
+        logger.warning('%s | solo gap_summary.json non integro; ricostruzione dai documenti verificati',
+                       info['stage'])
+        return checks, True
 
 
 def _prepare(root, old, new, checks, summary=None):
@@ -37,7 +64,7 @@ def _upgrade(root, old, parsed=None):
     stage = old['stage']
     current_operation().phase(f'{stage} | verifica generazione attiva')
     folder = generation(root, stage, old)
-    checks = verify_generation(folder, old, expected_files(old))
+    checks, repair = _verify_summary_source(folder, old)
     report = load_json(str(folder/'merge_report.json')) if parsed else None
     metadata = {k:v for k,v in old.items() if k not in
                 ('schema_version','stage','generation','document_hashes','publication_protocol')}
@@ -49,8 +76,18 @@ def _upgrade(root, old, parsed=None):
     metadata['delivery_revision'] = revision(root)
     if parsed:
         metadata['parsed_generation'] = parsed['generation']
+    if repair and identity() == old['generation']:
+        # A new identity is necessary even when the policy has not changed.
+        # Never rewrite a completed generation or accept its altered receipt.
+        metadata['summary_recovery_from'] = old['generation']
     new = dict(old, **metadata, generation=identity())
-    summary = published_summary(root, old)
+    if repair:
+        failed = failures(root)
+        if revision(root, failed) != new['delivery_revision']:
+            raise ValueError('Inventario errori cambiato durante il recupero')
+        summary = summarize(read_documents(root, stage, old), failed)
+    else:
+        summary = published_summary(root, old)
     if new == old:
         return old, summary
     summary = payload(new, {k:summary[k] for k in (*FIELDS, 'delivery_files')}, report, parsed)

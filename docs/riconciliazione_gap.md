@@ -195,6 +195,11 @@ di blocco si aggiorna soltanto con una selezione completa riuscita. In caso
 di errore il comando restituisce 1 e conserva i risultati dei lotti riusciti.
 Usare `--json` per l'esito strutturato, `--verbose` per i log diagnostici.
 Ripetere il comando dopo un cambio delle generazioni indicate nei riepiloghi.
+Se il solo `gap_summary.json` è mancante o ha un checksum non valido, il
+recupero verifica tutti gli altri file rispetto alla ricevuta, ricalcola il
+riepilogo dai documenti canonici e pubblica una nuova generazione senza
+alterare quella precedente. Se anche un altro file non è integro, il recupero
+si interrompe. Filtered già allineato viene riusato senza ricalcolare gli eventi.
 
 `coverage` conta i documenti canonici e gli eventi READY. `residual` include
 tutti i gap OPEN. `delivery` seleziona esclusivamente i gap OPEN con priorità
