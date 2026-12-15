@@ -103,8 +103,10 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   }
   useEffect(()=>{
     if(r.query.focusItem==null)return
-    const focused=findFocusedItem(classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[]),r.query)
-    if(focused){setScope('all');setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
+    const base=classify(viewItems(data,r.stage),viewItems(data,'ai'),r.stage==='effective'?data.decisions:[])
+    const deliveryFocused=findFocusedItem(scopedGroups(base,'delivery',data.delivery_selection,observations,data.decisions),r.query)
+    const focused=deliveryFocused||findFocusedItem(base,r.query)
+    if(focused){setScope(deliveryFocused?'delivery':'all');setMode(r.stage);select({...focused});if(focused.category)setFilters(old=>({...old,[focused.category]:true}))}
     else setNotice('Elemento non presente nella pubblicazione corrente.')
   },[r.query.focusItem,r.query.focusKind,r.stage,data.row.ref,data.generation])
   const onContextMenu=(e,item)=>{

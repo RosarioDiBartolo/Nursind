@@ -88,7 +88,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
   const decisions=new Map(data.decisions.map(d=>[d.input_index,d]))
   const all=scope==='all'
   const delivery=scope==='delivery'
-  const selectedCount=Object.values(groups).reduce((n,g)=>n+g.length,0)
+  const selectedCount=Object.values(groups).flat().reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
     <div className="space-y-2 text-xs">
       <h2 className="text-sm font-semibold">{row.employee} · {state}</h2>
@@ -114,7 +114,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
       <a className="underline" href={open({...row,page:suggestion.page})}>Controlla pagina {suggestion.page}</a>
     </div>}
     {['critical','high','medium','low','info'].filter(k=>all||groups[k].length).map(k=><AccordionSection key={k} defaultOpen={['critical','high','medium'].includes(k)}
-      title={<span className="flex gap-2 items-center"><Dot name={k}/>{categories[k][0]} · {groups[k].length}</span>}>
+      title={<span className="flex gap-2 items-center"><Dot name={k}/>{delivery?'Motivi della consegna':categories[k][0]} · {groups[k].reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)}</span>}>
       {groups[k].map(i=><Row key={i.id} item={i} {...{choose,selected,onContextMenu}}/>)}
     </AccordionSection>)}
     {all && <AccordionSection title={'Timbrature · '+groups.events.length}>

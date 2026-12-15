@@ -117,3 +117,23 @@ def test_review_queue_matches_delivery_for_ai_residual(tmp_path):
     assert result['total'] == summary['delivery']['pages'] == 1
     assert result['rows'][0]['issues'] == [dict(source='review', kind='missing_day', count=1)]
     assert result['rows'][0]['event_coverage']['not_recovered'] == 1
+
+
+def test_detail_returns_only_delivery_evidence(tmp_path):
+    from core.integration.ai_review_apply import apply_lot
+    from core.semantic.publication import published_summary
+    from test_ai_review_apply import event, setup
+
+    root = tmp_path / 'lot'
+    payload = setup(root, [event(), event('18:00', 'U', day=None,
+                                          bbox=[.5,.1,.7,.125])], resolved=False)
+    info, _ = apply_lot(root, payload)
+    catalog = server.Catalog(tmp_path)
+    detail = catalog.explore(dict(lot='lot', stage='effective', doc='card.json', page='1'),
+                             catalog.revision('lot'))
+    selection = detail['delivery_selection']
+    assert selection['gap_ids'] == []
+    assert selection['page_issues'] == {}
+    assert [(i['input_index'], i['reason']) for i in selection['unrecovered']] == [(2, 'missing_day')]
+    assert detail['semantic']['effective']['event_coverage']['not_recovered'] == 1
+    assert published_summary(root, info)['delivery']['gaps'] == 1

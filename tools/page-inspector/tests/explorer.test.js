@@ -46,7 +46,7 @@ test('effective overlays retain canonical positions and isolate unverified AI ev
   assert.deepEqual(viewItems(data,'effective')[0].bbox,event.bbox)
 })
 
-import { classify, defaults, important, visibleItems } from '../src/explorer-priorities.js'
+import { classify, defaults, important, visibleItems, scopedGroups } from '../src/explorer-priorities.js'
 
 test('critical missing punch candidates stay visible over inferred and expected signals',()=>{
   const items=['critical','medium','low'].map(priority=>({kind:'semantic_gap',priority}))
@@ -91,4 +91,31 @@ test('warning references do not claim a canonical gap id',()=>{
   const warning={kind:'semantic_gap',id:'warning-e',warningOnly:true,detail:{event_id:'e'}}
   assert.equal(itemReference({scope:'L'},data,'effective',warning).gap_id,undefined)
   assert.equal(itemReference({scope:'L'},data,'effective',warning).event_id,'e')
+})
+
+
+test('delivery scope contains exact residual observation indices and gap ids only',()=>{
+  const items=[
+    {kind:'semantic_gap',id:'selected',priority:'critical',gap_status:'OPEN'},
+    {kind:'semantic_gap',id:'other',priority:'critical',gap_status:'OPEN'},
+    {kind:'semantic_gap',id:'resolved',priority:'resolved',gap_status:'COVERED'},
+    {kind:'semantic_event',id:'e',origin:'parser',warning:'Unverified'}
+  ]
+  const observations=[{label:'E 07:30'},{label:'U 20:06',bbox:[1,2,3,4]}]
+  const decisions=[{input_index:1,action:'confirmed'},
+    {input_index:2,action:'unresolved',priority:'medium',date_method:'missing_day'}]
+  const groups=classify(items,observations,decisions)
+  const selection={gap_ids:['selected'],unrecovered:[{input_index:2,reason:'missing_day'}],
+    page_issues:{extraction_error:1}}
+  const scoped=scopedGroups(groups,'delivery',selection,observations,decisions)
+  const visible=Object.values(scoped).flat()
+  assert.deepEqual(visible.map(i=>i.id),['selected','decision-1','delivery-page-extraction_error'])
+  assert.deepEqual(visible[1].bbox,[1,2,3,4])
+  assert.equal(visible[1].decision.reason,'missing_day')
+  assert.equal(visible[2].bbox,undefined)
+  assert.equal(scopedGroups(groups,'open',selection,observations,decisions).critical.length,2)
+  assert.equal(scopedGroups(groups,'resolved',selection,observations,decisions).resolved.length,1)
+  assert.equal(scopedGroups(groups,'all',selection,observations,decisions),groups)
+  assert.equal(itemReference({scope:'L'},{row:{key:'d',page:1,ref:'p'}},'effective',visible[1]).reason,'missing_day')
+  assert.equal(itemReference({scope:'L'},{row:{key:'d',page:1,ref:'p'}},'effective',visible[2]).gap_id,undefined)
 })

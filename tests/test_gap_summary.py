@@ -81,6 +81,12 @@ def test_delivery_selects_only_open_critical_gaps():
     assert result['delivery'] == dict(gaps=3, pages=3, documents=2, employees=1)
     assert result['delivery_files']['d']['pages'] == [1, 2]
     assert result['delivery_files']['d']['counts'] == {'critical': 2}
+    from core.semantic.delivery_gaps import page_selection
+    from core.semantic.gap_diagnostics import classify_gaps
+    selected = page_selection(page, classify_gaps(page))
+    assert selected['gap_ids'] == ['1']
+    assert selected['counts'] == {'critical': 1}
+    assert selected['unrecovered'] == []
     assert result['delivery_files']['failed']['counts'] == {'extraction_error': 1}
     assert result['priorities']['high']['pages'] == 4
     assert result['priorities']['critical']['pages'] == 2
