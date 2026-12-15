@@ -9,8 +9,8 @@ import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
+import time
 
 from core.drive.io_json import load_json
 from core.pipeline.task_store import run_lease
@@ -156,6 +156,72 @@ def plan_cleanup(root):
     return {stage: info['generation'] for stage, info in infos.items()}, plan, stale
 
 
+def _retry_remove(action):
+    """Retry transient access-denied errors, without changing filesystem ACLs."""
+    for attempt in range(4):
+        try:
+            action()
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(0.05 * 2 ** attempt)
+
+
+def _remove_file(path):
+    if not _plain(path, directory=False):
+        raise ValueError(f'Unsafe cleanup entry: {path}')
+    size = path.stat().st_size
+    _retry_remove(path.unlink)
+    return size
+
+
+def _remove_candidate(path, directory):
+    """Remove all obsolete files before pruning directories, even if rmdir fails."""
+    if not directory:
+        return _remove_file(path), []
+    _directory(path)
+    errors, removed = [], 0
+    receipt = path / RECEIPT
+    # Invalidate the completion receipt first. If it cannot be removed,
+    # do not modify any other contents of this publication.
+    if receipt.exists():
+        removed += _remove_file(receipt)
+
+    def record(exc):
+        errors.append(dict(path=str(exc.filename or path), error=str(exc)))
+
+    # Plan validation has already rejected nested reparse points. Walk top-down
+    # again to avoid following any newly encountered link; prune bottom-up only
+    # after all files have been processed.
+    directories = [path]
+    for folder, dirs, names in os.walk(path, topdown=True, followlinks=False, onerror=record):
+        base = Path(folder)
+        for name in list(dirs):
+            child = base / name
+            if not _plain(child, directory=True):
+                dirs.remove(name)
+                errors.append(dict(path=str(child), error='Unsafe cleanup directory'))
+            else:
+                directories.append(child)
+        for name in names:
+            child = base / name
+            try:
+                removed += _remove_file(child)
+            except (OSError, ValueError) as exc:
+                errors.append(dict(path=str(child), error=str(exc)))
+    for folder in reversed(directories):
+        try:
+            if not _plain(folder, directory=True):
+                raise ValueError(f'Unsafe cleanup directory: {folder}')
+            _retry_remove(folder.rmdir)
+        except (OSError, ValueError) as exc:
+            errors.append(dict(path=str(folder), error=str(exc)))
+    return removed, errors
+
+
 def cleanup_lot(root, *, dry_run=False):
     """Retain the active publications; offline readers are a precondition."""
     root = Path(root).absolute()
@@ -181,17 +247,17 @@ def cleanup_lot(root, *, dry_run=False):
         for item in plan:
             path = root / item['path']
             try:
-                # A partially removed directory must never retain a completion
-                # receipt: a future identical publication can then rebuild it.
-                if item['directory']:
-                    (path / RECEIPT).unlink(missing_ok=True)
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-            except OSError as exc:
-                result['deferred'].append(dict(item, error=type(exc).__name__))
-                logger.warning('Cleanup | rimozione rinviata: %s | %s', path, exc)
+                removed, errors = _remove_candidate(path, item['directory'])
+            except (OSError, ValueError) as exc:
+                removed, errors = 0, [dict(path=str(path), error=str(exc))]
+            result['removed_bytes'] += removed
+            if errors:
+                # Count the bytes actually removed even if empty directories
+                # or individual locked files could not be deleted.
+                result['deferred'].append(dict(item, removed_bytes=removed, errors=errors))
+                logger.warning('Cleanup | rimozione parziale/rinviata: %s | byte eliminati=%d | '
+                               'elementi non rimossi=%d | primo errore=%s',
+                               path, removed, len(errors), errors[0]['error'])
             else:
                 result['removed'].append(item)
-                result['removed_bytes'] += item['bytes']
         return result

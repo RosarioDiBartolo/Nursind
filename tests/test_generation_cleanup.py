@@ -128,14 +128,46 @@ def test_partial_removal_is_retryable(tmp_path, monkeypatch):
     prepared(tmp_path)
     old = obsolete(tmp_path, 'effective')
     (old / '.complete.json').write_text('{}')
+    docs = old / 'docs'
+    docs.mkdir()
+    (docs / 'doc.json').write_bytes(b'data')
+    original = Path.rmdir
+
     def denied(path):
-        raise PermissionError('busy')
+        if path in (old, docs):
+            raise PermissionError('busy')
+        return original(path)
+
     with monkeypatch.context() as patch:
-        patch.setattr(cleanup.shutil, 'rmtree', denied)
+        patch.setattr(Path, 'rmdir', denied)
+        patch.setattr(cleanup.time, 'sleep', lambda _: None)
         result = cleanup.cleanup_lot(tmp_path)
     assert len(result['deferred']) == 1
-    assert not (old / '.complete.json').exists()
+    assert result['removed_bytes'] == 9
+    assert old.is_dir() and docs.is_dir()
+    assert not any(p.is_file() for p in old.rglob('*'))
     assert cleanup.cleanup_lot(tmp_path)['removed']
+
+
+def test_transient_directory_denial_is_retried(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    old = obsolete(tmp_path, 'effective')
+    original = Path.rmdir
+    attempts = []
+
+    def denied_once(path):
+        if path == old:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise PermissionError('busy')
+        return original(path)
+
+    monkeypatch.setattr(Path, 'rmdir', denied_once)
+    monkeypatch.setattr(cleanup.time, 'sleep', lambda _: None)
+    result = cleanup.cleanup_lot(tmp_path)
+    assert len(attempts) == 2
+    assert result['removed_bytes'] == 3 and not result['deferred']
+    assert not old.exists()
 
 
 def test_cli_post_run_preserves_pipeline_result_on_cleanup_failure(tmp_path, monkeypatch, capsys):

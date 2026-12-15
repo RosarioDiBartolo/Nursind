@@ -38,9 +38,13 @@ ai parent obsoleti sono soltanto indicatori di freshness. Il report JSON
 riporta le fasi direttamente disallineate in stale_stages. Merge/filter
 restano necessari prima del consumo delle fasi obsolete, non per il cleanup;
 non occorre rieseguire OCR. Directory sconosciute, symlink e junction non
-sono seguite. Un errore di cancellazione è segnalato come rinviato e il
-comando può essere ripetuto. I byte sono la dimensione logica dei file,
-non lo spazio fisico misurato dal filesystem.
+sono seguite. I file obsoleti vengono rimossi indipendentemente prima di
+rimuovere le directory vuote. Accessi negati temporanei vengono ritentati;
+un errore persistente lascia soltanto i residui non rimovibili, segnalati
+come rinviati. Il comando può essere ripetuto e non modifica ACL o permessi.
+Il conteggio dei byte include i file effettivamente rimossi anche da una
+generazione parzialmente eliminata: è la dimensione logica dei file, non
+lo spazio fisico misurato dal filesystem.
 
 L'Explorer non offre più navigazione o pin delle generazioni storiche.
 I vecchi URL dell'interfaccia risolvono lo stato corrente; gli hash interni
