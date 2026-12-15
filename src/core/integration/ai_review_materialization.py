@@ -2,7 +2,8 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from core.integration.ai_review_matching import candidates, event_date, protected
+from core.integration.ai_review_matching import candidates, protected
+from core.integration.ai_calendar_recovery import CalendarRecovery
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
 from core.integration.service import canonical_views
@@ -82,14 +83,16 @@ def materialize_page(page, entries, view, original, source):
     observed punch. Equal document dates, clocks and directions share one
     representative. Do not remove existing parser entities without evidence.
     """
-    periods = {i['value'] for i in entries if i['type'] == 'period'}
+    calendar = CalendarRecovery(page, entries, view)
+    date_resolutions = {}
     decisions, groups = [], defaultdict(list)
     for item in entries:
         if item['type'] != 'event':
             continue
-        full, method = event_date(item, page['entities'], periods)
+        full, method = calendar.resolve(item)
+        date_resolutions[str(item['input_index'])] = dict(date=full, method=method)
         decision = dict(page_ref=page['page_ref'], observation_id=item['observation_id'],
-                        input_index=item['input_index'], date_method=method, action='unresolved')
+                        input_index=item['input_index'], date_method=method, resolved_date=full, action='unresolved')
         decisions.append(decision)
         if not full or not item.get('direction'):
             decision['reason'] = method if not full else 'missing_direction'
@@ -173,4 +176,5 @@ def materialize_page(page, entries, view, original, source):
     for key, group in groups.items():
         if key not in represented and any(d['action'] != 'protected' for _, d, _ in group):
             raise ValueError(f'Complete AI punch missing from Effective: {page["page_ref"]}')
+    page['ai_review']['date_resolutions'] = date_resolutions
     return decisions

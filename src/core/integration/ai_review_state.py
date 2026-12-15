@@ -4,7 +4,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.integration.review_directions import POLICY
 
 INPUT = 'integration/ai-observations.json'
-ALGORITHM = 'ai-review-v2'
+ALGORITHM = 'ai-review-v3'
 
 
 def review_metadata(root):

@@ -7,7 +7,7 @@ from core.integration.revision_values import event_attributes
 from core.semantic.models import event_pairing_status
 
 COUNTS = ('pages', 'reviewed_pages', 'complete_review_pages', 'incomplete_review_pages',
-          'unreviewed_pages', 'pages_with_observations', 'effective_ready',
+          'unreviewed_pages', 'pages_with_observations', 'pages_with_unrecovered', 'effective_ready',
           'observed_ai', 'represented', 'not_recovered', 'unique_complete',
           'duplicate_complete_observations', 'represented_unique',
           'represented_inferred_direction')
@@ -21,7 +21,8 @@ def page_coverage(page, decisions=()):
     """Count observation occurrences; separately count distinct complete punch keys.
 
     A decision is not proof of representation: inspect the final READY entities.
-    Date completion uses the current merge policy, not a new calendar inference.
+    Use the date resolved at publication. Older generations use their original
+    scalar period rule; never credit a speculative future recovery.
     """
     review = page.get('ai_review')
     status = review.get('status') if review is not None else 'not_reviewed'
@@ -50,7 +51,11 @@ def page_coverage(page, decisions=()):
             continue
         item = normalize_observation(raw_item)
         counts['observed_ai'] += 1
-        full, method = event_date(item, entities, periods)
+        saved = (review or {}).get('date_resolutions', {}).get(str(index))
+        if saved is not None:
+            full, method = saved['date'], saved['method']
+        else:
+            full, method = event_date(item, entities, periods)
         direction = item['direction']
         decision = by_index.get(index, {})
         if not full:
@@ -88,9 +93,10 @@ def page_coverage(page, decisions=()):
     counts['unique_complete'] = len(complete)
     counts['represented_unique'] = len(represented_keys)
     counts['not_recovered'] = len(unrecovered)
+    counts['pages_with_unrecovered'] = int(bool(unrecovered))
     if counts['represented'] + counts['not_recovered'] != counts['observed_ai']:
         raise ValueError('Observation coverage identity violated')
-    return dict(page_ref=page['page_ref'], review_status=status, **counts,
+    return dict(page_ref=page.get('page_ref'), review_status=status, **counts,
                 not_recovered_reasons=dict(reasons), missing_attributes=dict(missing),
                 complete_date_methods=dict(dates), unrecovered=unrecovered)
 
