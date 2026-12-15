@@ -249,3 +249,7 @@ risolve le dipendenze e `quality_report.py` misura le transizioni.
 ## Calendario Effective v7
 
 Vedi [ai-gap-v7](ai_gap_v7.md). Le prove spaziali o semantiche univoche con data AI esplicita possono superare un weekday errato senza modificare gli eventi; i periodi multipli sono valutati per riga.
+
+## Copertura delle timbrature
+
+La [copertura operativa delle osservazioni AI](event_coverage.md) è indipendente dai gap e dalla qualità semantica. Il numero di lacune non misura il numero di timbrature mancanti.
