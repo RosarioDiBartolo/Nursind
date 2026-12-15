@@ -221,25 +221,22 @@ alterare quella precedente. Se anche un altro file non è integro, il recupero
 si interrompe. Filtered già allineato viene riusato senza ricalcolare gli eventi.
 
 `coverage` conta i documenti canonici e gli eventi READY. `residual` include
-tutti i gap OPEN. `delivery` seleziona esclusivamente i gap OPEN con priorità
-`critical` delle pagine non revisionate, deduplicando pagine, documenti e
-dipendenti. Una pagina AI con stato `ok` o contrassegnata come revisionata
-manualmente nell'Explorer è esclusa integralmente dalla consegna lacune,
-anche se contiene ancora lacune OPEN. Una revisione AI parziale, troncata,
-fallita o saltata non basta. Un'incoerenza della sorgente impedisce
-l'esclusione per revisione. Il filtro non cambia stati, prove, eventi o
-conteggi: la riconciliazione semantica resta indipendente. Per Effective
-la selezione segue la spunta manuale corrente, anche prima di un nuovo merge;
-togliere la spunta ripristina le lacune manualmente chiuse nella sola
-proiezione di consegna (a meno di una revisione AI completa).
-La consegna semantica usa `delivery_files` di Effective per selezionare
-gli stessi file e pagine. Parsed non applica le spunte manuali.
-La consegna include gli errori di estrazione e le osservazioni AI non rappresentate. Le pagine non revisionate con problemi restano segnalate; una review AI completa senza osservazioni residue esclude i soli gap del parser. I file senza eventi non sono automaticamente prova di assenze: contano lo stato di revisione e le evidenze.
+tutti i gap OPEN per audit. `event_coverage` conta le osservazioni AI
+e la loro rappresentazione effettiva, indipendentemente dai gap.
+`delivery` seleziona il lavoro operativo residuo: osservazioni non
+rappresentate, review incomplete, pagine problematiche non revisionate,
+errori di estrazione e sorgente. Una revisione AI ok con tutte le osservazioni
+rappresentate esclude i soli gap semantici del parser. Una spunta manuale
+esclude il lavoro di revisione della pagina ma non nasconde le osservazioni
+AI ancora non rappresentate né gli errori tecnici. I file senza eventi non
+sono automaticamente prova di assenze: contano lo stato e le evidenze.
+La consegna e Explorer usano la selezione `delivery_files` di Effective;
+Parsed non applica le spunte manuali. Gli stati semantici non vengono cambiati.
 Il riepilogo non modifica la consegna. Per ogni lotto si usa il campo `source_employee`,
 escludendo gli identificativi vuoti e riportando le pagine senza dipendente
 in `pages_without_employee`. I totali del blocco sommano i lotti separatamente.
 In `comparison`, i campi gaps, pages, documents ed employees si riferiscono
-all'unione critica e alta. Il delta è Effective meno Parsed.
+al lavoro operativo selezionato. Il delta è Effective meno Parsed; non misura il numero di timbrature recuperate.
 
 Codice di riferimento in `src/core/semantic/` — `gap_evidence.py` verifica
 i candidati, `gap_coverage.py` raccoglie le prove indirette, `ai_quality.py`

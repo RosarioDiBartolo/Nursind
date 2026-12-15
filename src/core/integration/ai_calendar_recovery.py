@@ -1,6 +1,7 @@
 """Complete missing AI dates from existing, corroborated page evidence only."""
 from collections import defaultdict
 from datetime import date
+import re
 
 from core.integration.ai_review_matching import event_date
 from core.integration.observation_matching import refine_position
@@ -48,10 +49,13 @@ class CalendarRecovery:
                             (page.get('geometry') or {}).get('layout_revision') == fingerprint(self.layout))
         self.raw_dates = defaultdict(set)
         self.explicit_dates = set()
+        printed_dates = set()
         for evidence in view.get('date_evidence', ()):
             if not isinstance(evidence, dict):
                 continue
             full = _date(evidence.get('raw_date'))
+            if full:
+                printed_dates.add(full)
             line = evidence.get('line_id')
             row = self.rows.get(line) or {}
             if full and line and _compatible(row, full) and _compatible(evidence, full):
@@ -62,8 +66,9 @@ class CalendarRecovery:
                          item.get('value') if item['type'] == 'date' else None)
             if full:
                 self.explicit_dates.add(full)
-                for line in self._lines(item):
-                    self.raw_dates[line].add(full)
+                lines = self._lines(item)
+                if len(lines) == 1:
+                    self.raw_dates[lines[0]].add(full)
         self.headers = set(self.periods)
         evidence = view.get('period_evidence') or {}
         month = _period(evidence)
@@ -78,14 +83,13 @@ class CalendarRecovery:
                 resolvers = [infer_year_month_from_header, workflow_year_month]
                 if 'situazione mensile' in text or 'cartellino mensile' in text:
                     resolvers.append(monthly_title_year_month)
-                if any(label in text for label in ('riepilogo presenze/assenze', 'elenco timbrature -',
-                                                   'rilevazione del mese di')):
+                if re.search(r'(?:riepilogo presenze/assenze|elenco timbrature)\s*-\s*[a-z]+\s+\d{4}\b', text):
                     resolvers.append(infer_year_month_from_text)
                 for fn in resolvers:
                     year, month = fn(raw)
                     if year and month:
                         self.headers.add(f'{year:04d}-{month:02d}')
-        self.months = self.headers | {d.strftime('%Y-%m') for d in self.explicit_dates}
+        self.months = self.headers | {d.strftime('%Y-%m') for d in self.explicit_dates | printed_dates}
         for row in self.rows.values():
             full = _date(row.get('date'))
             if full and not row.get('weekday_mismatch') and _compatible(row, full):
@@ -93,6 +97,16 @@ class CalendarRecovery:
         self.single = next(iter(self.months)) if len(self.months) == 1 and not any(
             len(values) > 1 for values in self.raw_dates.values()) and (
             self.headers or len(self.explicit_dates) >= 2) else None
+        observed_days = {i.get('day') for i in entries if i['type'] == 'event' and i.get('day')}
+        if self.single and not self.headers:
+            corroborated = {d.day for d in self.explicit_dates}
+            for row in self.rows.values():
+                if row.get('day') and row.get('dow'):
+                    full = _date(f"{self.single}-{str(row['day']).zfill(2)}")
+                    if full and _compatible(row, full):
+                        corroborated.add(full.day)
+            if not observed_days <= corroborated:
+                self.single = None
         self.adjacent = False
         if not self.single and adjacent_month and self.months <= {adjacent_month} and not any(
                 len(values) > 1 for values in self.raw_dates.values()):
@@ -107,7 +121,6 @@ class CalendarRecovery:
                         contradictory = True
                         break
                     checked.add(full.day)
-            observed_days = {i.get('day') for i in entries if i['type'] == 'event' and i.get('day')}
             if len(checked) >= 5 and observed_days and observed_days <= checked and not contradictory:
                 self.single = adjacent_month
                 self.adjacent = True
@@ -191,6 +204,10 @@ def adjacent_period(pages, index, entries_by_page):
         if not candidates and len(explicit) < 2:
             return None
         candidates.update(d.strftime('%Y-%m') for d in explicit)
+        for row in view.get('date_evidence', ()):
+            full = _date(row.get('raw_date'))
+            if full:
+                candidates.add(full.strftime('%Y-%m'))
         if len(candidates) != 1:
             return None
         months.append(next(iter(candidates)))

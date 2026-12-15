@@ -105,8 +105,14 @@ e i report in preparazione. Viene rimossa a fine esecuzione o in caso di errore.
 Una consegna esistente è protetta. Per conservarne due usare
 `--destinazione NomeCartella`. Per aggiornare solo i PDF e CSV delle lacune
 usare `--solo-lacune`: in modalità `--run` legge la copertura già pubblicata
-e le lacune critiche della generazione Effective attiva, senza ricalcolare i turni.
+e il lavoro residuo della generazione Effective attiva (osservazioni non integrate, revisioni da completare, errori tecnici), senza ricalcolare i turni.
 In modalità legacy usa soltanto la copertura.
+
+## Copertura delle timbrature AI
+
+    python src/scripts/event_coverage.py --run $run --json
+
+Il report misura la rappresentazione delle osservazioni AI e non il numero di gap. Dopo il merge, rieseguire la diagnostica; nessuna nuova estrazione o review è richiesta.
 
 ## Osservazioni e revisioni
 

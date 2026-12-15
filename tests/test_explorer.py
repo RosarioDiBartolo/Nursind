@@ -104,3 +104,16 @@ def test_display_priorities_do_not_edit_published_gaps():
     annotate(items, {'a': {'evidence': {'text':'ora 14:07'}}})
     assert [i['priority'] for i in items] == ['high','high','low','info']
     assert [i['detail'] for i in items] == [i['detail'] for i in original]
+
+
+def test_review_queue_matches_delivery_for_ai_residual(tmp_path):
+    from core.integration.ai_review_apply import apply_lot
+    from core.semantic.publication import published_summary
+    from test_ai_review_apply import event, setup
+    payload = setup(tmp_path, [event('18:00', 'U', day=None)], resolved=False)
+    info, _ = apply_lot(tmp_path, payload)
+    result = ReviewIndex(tmp_path, 'effective', info).query(dict(view='to-review', source='review'))
+    summary = published_summary(tmp_path, info)
+    assert result['total'] == summary['delivery']['pages'] == 1
+    assert result['rows'][0]['issues'] == [dict(source='review', kind='missing_day', count=1)]
+    assert result['rows'][0]['event_coverage']['not_recovered'] == 1

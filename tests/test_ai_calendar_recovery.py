@@ -83,3 +83,9 @@ def test_bracketed_period_requires_all_observed_weekdays():
     assert CalendarRecovery(page, [observation(30)], view, month).resolve(observation(30))[0] is None
     entries['3'][0]['value'] = '2020-12'
     assert adjacent_period(records, 1, entries) is None
+
+
+def test_sparse_dates_do_not_supply_unverified_days():
+    page, view = fixture()
+    item = observation(30)
+    assert CalendarRecovery(page, [item], view).resolve(item)[0] is None

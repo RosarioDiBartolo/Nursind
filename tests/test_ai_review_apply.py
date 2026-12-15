@@ -201,3 +201,20 @@ def test_cli_trial_publishes_isolated_effective_with_inference_and_concise_outpu
     assert added['ai_evidence']['direction_method']['method']=='page_alternation'
     assert apply_review(run,package,response,out_run=output)['status']=='success'
     filter_effective(trial)
+
+
+def test_missing_period_recovered_in_actual_merge_without_changing_original(tmp_path):
+    from core.semantic.event_coverage import page_coverage
+    payload = setup(tmp_path, [event('18:00', 'U')], resolved=False)
+    documents = list(read_documents(tmp_path, 'parsed'))
+    page = documents[0]['pages'][0]
+    page['entities'] = [e for e in page['entities'] if e['type'] != 'period']
+    page['integration_context']['period_evidence'] = dict(year=2020, month=11, source='header',
+                                                          anchors=[dict(text='Mese di novembre 2020')])
+    original = deepcopy(documents)
+    result, report = merge_ai_documents(documents, payload)
+    assert report['counts'] == {'added': 1}
+    effective = result[0]['pages'][0]
+    assert effective['ai_review']['date_resolutions']['1']['date'] == '2020-11-12'
+    assert page_coverage(effective, report['decisions'])['represented'] == 1
+    assert documents == original
