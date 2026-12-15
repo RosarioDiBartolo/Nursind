@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 from core.semantic.manual_gap_review import MANUAL, apply_page, reviewed_gaps
+from core.explorer.review import navigation
 
 
 def gap(key, status='OPEN', **fields):
@@ -29,3 +30,14 @@ def test_new_or_changed_gaps_are_not_implicitly_closed():
     closed = apply_page(current, review)
     assert [g['status'] for g in closed['gaps']] == [MANUAL, 'OPEN', 'OPEN', 'RESOLVED']
     assert apply_page(closed, None) == current
+
+
+def test_navigation_survives_current_page_leaving_the_review_filter():
+    def row(page):
+        return dict(employee='e', name='n', doc='d', page=page)
+    rows = [row(1), row(3), row(5)]
+    assert navigation(rows, row(3)) == (1, 1, row(1), row(5))
+    assert navigation(rows, row(2)) == (None, 1, row(1), row(3))
+    assert navigation(rows, row(0)) == (None, 0, None, row(1))
+    assert navigation(rows, row(6)) == (None, 3, row(5), None)
+    assert navigation([], row(2)) == (None, 0, None, None)

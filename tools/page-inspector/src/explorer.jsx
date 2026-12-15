@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { apiUrl } from './inspector-cache'
 import { routeFor, link } from './explorer-route'
@@ -11,7 +11,7 @@ function navigate(url) {
   window.dispatchEvent(new Event('popstate'))
 }
 
-function useData(url) {
+function useData(url, revision=0) {
   const [result, set] = useState({})
   useEffect(() => {
     if (!url) return
@@ -22,10 +22,10 @@ function useData(url) {
       if (!r.ok) throw Error(({409:'Generazione non disponibile o non aggiornata. Verifica il manifest e il merge.',
         503:'Pubblicazione in corso. Riprova tra poco.',404:'Risorsa non trovata.'})[r.status] || 'Errore HTTP ' + r.status)
       return r.json()
-    }).then(data => {if (!controller.signal.aborted) set({url,data})})
-      .catch(e => {if (!controller.signal.aborted) set({url,error:e.message,stale:e.stale})})
+    }).then(data => {if (!controller.signal.aborted) set({url,data,revision})})
+      .catch(e => {if (!controller.signal.aborted) set({url,error:e.message,stale:e.stale,revision})})
     return () => controller.abort()
-  }, [url])
+  }, [url,revision])
   return result.url === url ? result : {}
 }
 
@@ -52,25 +52,38 @@ function Filters({r, kinds, source, update, lots}) {
       <label className="flex-1">Problema<select name="kind" defaultValue={q.kind}><option value="">Tutti</option>{kinds.map(k=><option key={k} value={k}>{label(k)}</option>)}</select></label>
       <label className="xl:w-20">Min. problemi<input name="min" type="number" defaultValue={q.min} min="0" placeholder="1"/></label></>}
     <label className="flex items-center gap-2 h-9"><input className="size-4 accent-teal-700" type="checkbox" name="zero" value="1" defaultChecked={q.zero==='1'}/>Senza eventi</label>
-    {r.stage==='effective' && <label className="flex-1">Revisione manuale<select name="manual" defaultValue={q.manual || 'all'}><option value="all">Tutte</option><option value="open">Da revisionare / nuove lacune</option><option value="closed">Revisionate manualmente</option></select></label>}
+    {r.stage==='effective' && <label className="flex-1">Revisione manuale<select name="manual" value={q.manual || 'all'} onChange={e=>update({manual:e.target.value,offset:null})}><option value="all">Tutte</option><option value="open">Da revisionare / nuove lacune</option><option value="closed">Revisionate manualmente</option></select></label>}
     <Button primary type="submit">Filtra</Button><Button type="button" onClick={()=>navigate(link(r.scope,r.stage,null,{generation:q.generation},review))}>Reset</Button>
   </form>
 }
 
 function Artifact({r,lots}) {
+  const [revision, setRevision] = useState(0)
+  const last = useRef(null)
   const detail = !!r.doc, q = r.query
   const review = r.view==='to-review' || (detail && q.from!=='pages')
   const source = q.source || (review && r.stage==='effective' ? 'review' : 'all')
   const base = {lot:r.lot,stage:r.stage, ...(q.generation && {generation:q.generation})}
   const params = Object.fromEntries(['name','employee','min','kind','zero','offset','manual'].filter(k=>q[k]).map(k=>[k,q[k]]))
   const list = useData(apiUrl('explorer',{...base,...params,source,view:review?'to-review':'pages',
-    ...(detail && {focus:r.doc, number:r.number,limit:21})}))
+    ...(detail && {focus:r.doc, number:r.number,limit:21})}), revision)
   const data = list.data
-  const page = useData(detail && data ? apiUrl('explorer',{...base, generation:data.generation,doc:r.doc,page:r.number}) : null)
+  const page = useData(detail && data ? apiUrl('explorer',{...base, generation:data.generation,doc:r.doc,page:r.number}) : null, revision)
   const open = row => link(r.scope,r.stage,row,{...q,from:review?'review':'pages'})
   const update = changes => navigate(link(r.scope,r.stage,null,{...q,...changes},review))
+  const changeManual = manual => navigate(link(r.scope,r.stage,{doc:r.doc,page:r.number},{...q,manual,offset:null},review))
+  if (detail && data && page.data) last.current={r,open,review,list:data,data:page.data}
+  if (detail && last.current && !list.error && !page.error) {
+    const loading = !data || !page.data
+    const refreshing = list.revision!==revision || page.revision!==revision
+    return <div className="relative" aria-busy={loading || refreshing}>
+      <div inert={loading ? true : undefined}><Detail {...last.current} loading={loading} refreshing={refreshing}
+        onSaved={()=>setRevision(n=>n+1)} onManualFilter={changeManual}/></div>
+      {loading && <div className="absolute inset-0 z-30 bg-white/40 flex justify-center items-start pt-16 pointer-events-auto"><span role="status" className="rounded bg-white px-4 py-2 shadow text-sm">Caricamento pagina…</span></div>}
+    </div>
+  }
   if (!data) return <Pending error={list.error} stale={list.stale}/>
-  if (detail) return page.data ? <Detail key={r.doc+r.number+data.generation} {...{r,open,review}} list={data} data={page.data}/> : <Pending error={page.error}/>
+  if (detail) return <Pending error={page.error}/>
   return <>
     <div className="flex items-center justify-between flex-wrap gap-3 mb-5">
       <div><h1 className="text-2xl font-semibold tracking-tight">{review?'Da revisionare':'Pagine'} <span className="text-slate-400">{data.total}</span></h1>
@@ -121,13 +134,14 @@ function Explorer() {
       {r.block && <a href={link(r.block)}> / {r.block}</a>}
       {r.lot && <a href={link(r.scope)}> / {r.scope.split('/').slice(1).join('/')}</a>}
       {r.stage && <a href={link(r.scope,r.stage,null,{generation:r.query.generation})}> / {r.stage}</a>}
-      <a className="ml-auto text-xs text-slate-500 hover:underline" href="/inspector.html">Page Inspector ↗</a>
+
     </header>
     <main className="p-4 md:p-6 max-w-[1900px] mx-auto">
-      {r.stage?<Artifact {...{r,lots}}/>:<><h1 className="text-2xl font-semibold mb-5">{r.lot?'Artifact':r.block?'Lotti':'Blocchi'}</h1>
+      {r.stage?<Artifact key={r.lot+':'+r.stage} {...{r,lots}}/>:<><h1 className="text-2xl font-semibold mb-5">{r.lot?'Artifact':r.block?'Lotti':'Blocchi'}</h1>
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">{children.map(c=><div key={c} className="flex items-center justify-between gap-2 p-5 rounded-xl border border-slate-200 bg-white hover:border-teal-600">
           <a className="flex-1 font-medium break-all" href={r.lot?link(r.scope,c):link(c)}>{r.block&&!r.lot?c.slice(r.block.length+1):c} →</a>
-          {r.lot && <Button asChild primary><a href={link(r.scope,c,null,{},true)}>Da revisionare</a></Button>}</div>)}</div></>}
+          {r.lot && <Button asChild primary><a href={link(r.scope,c,null,{},true)}>Da revisionare</a></Button>}
+          {r.lot && c==='effective' && <Button asChild><a href={link(r.scope,c,null,{source:'gap',manual:'open'},true)}>Revisiona lacune</a></Button>}</div>)}</div></>}
     </main>
   </div>
 }

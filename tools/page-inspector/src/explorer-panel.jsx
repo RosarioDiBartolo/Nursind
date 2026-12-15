@@ -83,6 +83,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
   const aiIssues=stage==='effective' ? data.decisions.filter(d=>d.priority).length : 0
   const original=semantic.parsed?.items.filter(i=>i.gap_status==='OPEN').length
   const pending=items.filter(i=>i.gap_status==='OPEN').length
+  const manuallyClosed=items.filter(i=>i.gap_status==='MANUAL_CLOSED').length
   const state=published.quality?.effective_state || row.state
   const decisions=new Map(data.decisions.map(d=>[d.input_index,d]))
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
@@ -91,7 +92,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
       {data.historical && <p className="text-amber-800">Generazione storica · {data.generation.slice(0,12)}</p>}
       {original!=null && stage==='effective' && <p>Gap originali Parsed · {original}</p>}
       <DiagnosticSummary summary={published.diagnostics}/>
-      <p className="font-semibold">{stage==='parsed'?'Parsed':'Effective pubblicato'} · {pending} aperti · {groups.resolved.length} risolti</p>
+      <p className="font-semibold">{stage==='parsed'?'Parsed':'Effective pubblicato'} · {pending} aperti · {groups.resolved.length-manuallyClosed} risolti{manuallyClosed>0 && ' · '+manuallyClosed+' chiusi manualmente'}</p>
       {aiIssues>0 && <p>Le priorità includono anche {aiIssues} {aiIssues===1?'decisione AI da verificare':'decisioni AI da verificare'}.</p>}
       <div className="flex gap-3 items-center"><Dot name="parser"/>Parser <Dot name="ai"/>Evento AI</div>
       <p className="text-slate-500">Tratteggio · posizione non verificata o avviso grafico</p>

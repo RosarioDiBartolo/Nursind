@@ -23,7 +23,7 @@ export function PdfCanvas({ pdf, page, data, overlays, enabled, selected, onSele
     return () => { live = false; task?.cancel() };
   }, [pdf, page, scale, data?.rotation_ccw]);
   const aligned = rendered?.page === page && data?.width && data?.height && Math.abs(rendered.width / rendered.height - data.width / data.height) < .015;
-  return <>{error && <p>{error}</p>}<div className="semantic-pdf"><canvas ref={ref} />{allowOverlay && aligned && <div className="semantic-pdf-overlay"><SemanticOverlay {...{ data, overlays, enabled, selected, onSelect }} /></div>}</div>{allowOverlay && rendered && !aligned && <small>Overlay non disponibile: geometria incompatibile.</small>}</>;
+  return <>{error && <p>{error}</p>}<div className="semantic-pdf"><canvas ref={ref} style={{visibility: rendered?.page === page ? 'visible' : 'hidden'}} />{allowOverlay && aligned && <div className="semantic-pdf-overlay"><SemanticOverlay {...{ data, overlays, enabled, selected, onSelect }} /></div>}</div>{allowOverlay && rendered && !aligned && <small>Overlay non disponibile: geometria incompatibile.</small>}</>;
 }
 export function Reconstruction({ data, overlays, enabled, selected, onSelect }) {
   if (!data?.width || !data?.height) return <p>Coordinate non disponibili.</p>;

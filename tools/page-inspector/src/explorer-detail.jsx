@@ -18,6 +18,7 @@ function Document({r,data,mode,selected,onSelect,items,filters,change}) {
   const [zoom,setZoom] = useState(100)
   const [reconstruction,setReconstruction] = useState(false)
   useEffect(()=>{
+    setPdf(null); setFailed(false)
     const task = pdfjs.getDocument(apiUrl('pdf',{lot:r.lot,doc:r.doc}))
     let live = true
     task.promise.then(value=>{if(live)setPdf(value)},()=>{if(live)setFailed(true)})
@@ -42,22 +43,40 @@ function Document({r,data,mode,selected,onSelect,items,filters,change}) {
   </section>
 }
 
-export function Detail({r,data,list,open,review}) {
+export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onManualFilter}) {
   const [mode,setMode]=useState(r.stage)
   const [selected,select]=useState(null)
   const [copied,setCopied]=useState('')
   const [filters,setFilters]=useState(defaults)
   const [saving,setSaving]=useState(false)
+  const [pendingChecked,setPendingChecked]=useState(null)
   const [reviewError,setReviewError]=useState('')
+  const busy=saving || refreshing
+  const writable=r.stage==='effective' && !data.historical && !r.query.generation
+  const checked=busy && pendingChecked!==null ? pendingChecked : !!data.row.manual_reviewed
+  useEffect(()=>{select(null);setCopied('');setReviewError('');setPendingChecked(null)},[data.row.ref,data.generation])
   async function toggleReview(checked) {
-    setSaving(true); setReviewError('')
+    if(busy || loading || !writable) return
+    setPendingChecked(checked);setSaving(true); setReviewError('')
     try {
       const response=await fetch('/api/manual-gap-review',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({lot:r.lot,document_id:data.row.key,page_ref:data.row.ref,generation:data.generation,checked})})
       if(!response.ok) throw Error('HTTP '+response.status)
-      location.reload()
-    } catch(e) {setReviewError('Salvataggio non riuscito: '+e.message);setSaving(false)}
+      onSaved()
+    } catch(e) {setPendingChecked(null);setReviewError('Salvataggio non riuscito: '+e.message)}
+    finally {setSaving(false)}
   }
+  useEffect(()=>{
+    const key=e=>{
+      if(loading || busy || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat ||
+          e.target?.closest?.('input, textarea, select, button, [contenteditable], [role="slider"], [role="combobox"]')) return
+      const target=e.key==='ArrowLeft'?list.previous:e.key==='ArrowRight'?list.next:null
+      if(target){e.preventDefault();history.pushState(null,'',open(target));window.dispatchEvent(new Event('popstate'))}
+      if(e.key.toLowerCase()==='r' && writable){e.preventDefault();toggleReview(!checked)}
+    }
+    window.addEventListener('keydown',key)
+    return ()=>window.removeEventListener('keydown',key)
+  })
   const change=next=>{select(null);setFilters(next || defaults)}
   const stage=mode==='parsed' ? 'parsed' : r.stage
   const items=viewItems(data,stage)
@@ -75,21 +94,22 @@ export function Detail({r,data,list,open,review}) {
   const options=[['original','Originale'],['parsed','Parsed'],['effective','Effective'],['ai','Osservazioni AI']]
     .filter(([id])=>id==='original'||data.semantic[id])
   const {row}=data
-  const action = (target,text)=>target?<Button asChild><a href={open(target)}>{text}</a></Button>:<Button disabled>{text}</Button>
+  const action = (target,text)=>target && !busy?<Button asChild><a href={open(target)}>{text}</a></Button>:<Button disabled>{text}</Button>
   return <>
     <div className="flex items-center flex-wrap gap-2 mb-4">
       <Button asChild><a href={link(r.scope,r.stage,null,{...r.query,from:null},review)}>← Elenco</a></Button>
       <h1 className="truncate max-w-sm font-semibold">{row.name} · p. {row.page}</h1>
-      {r.stage==='effective' && <label className="flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><input type="checkbox" className="size-4 accent-emerald-700" checked={!!row.manual_reviewed} disabled={saving || data.historical || !!r.query.generation} onChange={e=>toggleReview(e.target.checked)}/>Revisionata manualmente {row.manual_reviewed && '· '+row.manual_closed+' lacune chiuse'}{row.manual_reviewed && !!row.manual_remaining && ' · '+row.manual_remaining+' nuove da verificare'}</label>}
+      {r.stage==='effective' && <label className="flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><input type="checkbox" className="size-4 accent-emerald-700" checked={checked} disabled={busy || loading || !writable} onChange={e=>toggleReview(e.target.checked)}/>Revisionata manualmente <kbd className="text-[10px] text-emerald-700">R</kbd>{busy && <span role="status" className="text-xs">Salvataggio…</span>} {row.manual_reviewed && '· '+row.manual_closed+' lacune chiuse'}{row.manual_reviewed && !!row.manual_remaining && ' · '+row.manual_remaining+' nuove da verificare'}</label>}
       {reviewError && <span role="alert" className="text-red-700 text-sm">{reviewError}</span>}
-      <div className="ml-auto flex flex-wrap gap-2">{action(list.previous,review?'Problema precedente':'Precedente')}
-        {action(list.next,review?'Problema successivo':'Successiva')}
+      <div className="ml-auto flex flex-wrap gap-2">{action(list.previous,'← Precedente')}
+        {action(list.next,'Successiva →')}
         <Button primary onClick={()=>copyText(location.href).then(()=>setCopied('Copiato'),()=>setCopied('Copia non riuscita'))}>{copied||'Copia link'}</Button>
       </div>
     </div>
     <div className="grid gap-3 lg:grid-cols-[200px_minmax(0,1fr)_300px] lg:h-[calc(100dvh-155px)]">
       <aside className="overflow-auto max-lg:max-h-44">
         <h2 className="font-semibold mb-3">{review?'Da revisionare':'Pagine'} · {list.position==null?'Fuori filtro':(list.position+1)+' / '+list.total}</h2>
+        {r.stage==='effective' && <label className="block mb-3 text-xs text-slate-600">Revisione manuale<select className="block w-full mt-1 rounded border border-slate-200 bg-white p-2" disabled={busy || loading} value={r.query.manual || 'all'} onChange={e=>onManualFilter(e.target.value)}><option value="all">Tutte</option><option value="open">Da revisionare</option><option value="closed">Revisionate</option></select></label>}
         {list.rows.map(item=><a key={item.ref} ref={node=>{if(node && item.ref===row.ref)node.scrollIntoView({block:'nearest'})}} href={open(item)} aria-current={item.ref===row.ref?'page':undefined}
           className="block p-3 rounded-lg hover:bg-slate-100 aria-[current]:bg-teal-100 aria-[current]:text-teal-950">
           <div className="truncate text-xs" title={item.name}>{item.name}</div>
@@ -97,7 +117,7 @@ export function Detail({r,data,list,open,review}) {
       </aside>
       <div className="grid grid-rows-[auto_minmax(0,1fr)] gap-2 min-w-0 min-h-0 max-lg:h-[75vh]">
         <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMode(v)}}/>
-        <Document {...{r,data,mode,selected,filters,change}} items={overlay} onSelect={select}/>
+        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change}} items={overlay} onSelect={select}/>
       </div>
       <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters}}/>
     </div>

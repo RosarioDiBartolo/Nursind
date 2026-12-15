@@ -3,16 +3,32 @@ import csv
 import json
 import logging
 from collections import Counter, defaultdict
+from bisect import bisect_left
 from pathlib import PureWindowsPath
 
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.generation_storage import PROTOCOL, RECEIPT
 from core.semantic.publication import generation
-from core.semantic.manual_gap_review import MANUAL, original_gap, apply_gap
+from core.semantic.manual_gap_review import MANUAL, original_gap
 
 logger = logging.getLogger(__name__)
 AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
+
+
+def row_order(row):
+    return row['employee'], row['name'], row['doc'], row['page']
+
+
+def navigation(rows, focus):
+    if focus is None:
+        return None, None, None, None
+    pivot = bisect_left(rows, row_order(focus), key=row_order)
+    present = pivot < len(rows) and row_order(rows[pivot]) == row_order(focus)
+    previous = rows[pivot-1] if pivot else None
+    following = pivot + int(present)
+    return (pivot if present else None, pivot, previous,
+            rows[following] if following < len(rows) else None)
 
 
 def resolve(root, stage, ident, current):
@@ -64,7 +80,8 @@ class ReviewIndex:
                     self.published_manual[ref] += 1
                 base = original_gap(gap) if stage == 'effective' and 'files' not in info else gap
                 if base['status'] == 'OPEN':
-                    self.open_gaps[ref].append(base)
+                    self.open_gaps[ref].append((base['gap_id'], fingerprint(base), base['reason'],
+                                                base.get('reviewable', True)))
                     if base.get('reviewable', True):
                         counts[ref]['gap', base['reason']] += 1
         with checked('pages.csv').open(encoding='utf-8-sig', newline='') as stream:
@@ -83,7 +100,7 @@ class ReviewIndex:
                 self.pages[doc,number] = dict(doc=doc, key=key, ref=ref, page=number,
                     name=row.get('source_file_name') or doc, employee=row.get('source_employee') or '',
                     events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues)
-        self.rows = sorted(self.pages.values(), key=lambda p:(p['employee'],p['name'],p['doc'],p['page']))
+        self.rows = sorted(self.pages.values(), key=row_order)
         logger.info("Explorer | indice pronto | pagine=%d", len(self.rows))
 
     def layers(self, current):
@@ -103,8 +120,8 @@ class ReviewIndex:
                         manual_closed=self.published_manual[ref], manual_remaining=0)
         review = reviews.get(ref)
         gaps = self.open_gaps.get(ref, ())
-        closed = [g for g in gaps if apply_gap(g, review)['status'] == MANUAL]
-        removed = Counter(g['reason'] for g in closed if g.get('reviewable', True))
+        closed = [g for g in gaps if review is not None and review.get(g[0]) == g[1]]
+        removed = Counter(reason for _, _, reason, reviewable in closed if reviewable)
         issues = []
         for issue in row['issues']:
             count = issue['count'] - (removed[issue['kind']] if issue['source'] == 'gap' else 0)
@@ -141,11 +158,10 @@ class ReviewIndex:
             if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
                 continue
             rows.append(dict(row, issues=issues, count=count))
-        pos = next((i for i,r in enumerate(rows) if r['doc']==q.get('focus')
-                    and str(r['page'])==q.get('number')), None)
-        if pos is not None:
-            offset = max(0, pos - limit//2)
+        focus = self.pages.get((q.get('focus'), int(q.get('number') or 0)))
+        pos, pivot, previous, following = navigation(rows, focus)
+        if pivot is not None:
+            offset = max(0, pivot - limit//2)
         return dict(generation=self.info['generation'], total=len(rows), offset=offset,
                     kinds=sorted(kinds), rows=rows[offset:offset+limit], position=pos,
-                    previous=rows[pos-1] if pos else None,
-                    next=rows[pos+1] if pos is not None and pos+1<len(rows) else None)
+                    previous=previous, next=following)
