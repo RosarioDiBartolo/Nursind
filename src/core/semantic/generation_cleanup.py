@@ -78,6 +78,9 @@ def _entries(folder, active, *, sources=False):
 
 
 def _active(root, stage):
+    pointer = root / stage / 'run_manifest.json'
+    if not _plain(pointer, directory=False):
+        raise ValueError(f'Manifest {stage} non sicuro')
     info = manifest(root, stage)
     ident = info['generation']
     if (info.get('stage') != stage or not isinstance(ident, str)

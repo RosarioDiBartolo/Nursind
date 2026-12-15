@@ -11,7 +11,16 @@ artefatti, incluso Explorer, consegne e script esterni.** Il lock del parser e
 i lock di pubblicazione proteggono dai writer concorrenti, ma i lettori
 esistenti non mantengono tutti un lease per la durata della lettura.
 Per questo motivo il cleanup automatico in background o dopo ogni singola
-pubblicazione non è abilitato.
+pubblicazione non è abilitato per impostazione predefinita. Con gli altri
+lettori fermi, è possibile richiedere esplicitamente il cleanup al termine
+di ogni lotto elaborato:
+
+```powershell
+python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --steps merge_integrations,filter_events --cleanup-generations
+python src/scripts/filter_events.py --run "runs/Blocco 2-input" --cleanup-generations
+```
+
+Per liberare spazio senza eseguire le fasi della pipeline:
 
 ```powershell
 python src/scripts/cleanup_generations.py --run "runs/Blocco 2-input" --dry-run
@@ -29,5 +38,8 @@ sono seguite. Un errore di cancellazione è segnalato come rinviato e il
 comando può essere ripetuto. I byte sono la dimensione logica dei file,
 non lo spazio fisico misurato dal filesystem.
 
-I link alle generazioni storiche non sono garantiti dopo il cleanup.
-L'Explorer può continuare a visualizzare gli stati attivi.
+L'Explorer non offre più navigazione o pin delle generazioni storiche.
+I vecchi URL dell'interfaccia risolvono lo stato corrente; gli hash interni
+rimangono token di consistenza tra elenco, dettaglio e revisione manuale.
+Il cleanup non modifica i risultati della pipeline: un errore di cleanup
+successivo alla pubblicazione è riportato separatamente in cleanup_errors.

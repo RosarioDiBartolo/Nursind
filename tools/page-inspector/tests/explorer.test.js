@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { link, routeFor } from '../src/explorer-route.js'
 
-test('nested lots, encoded filenames, filters and pinned generations round trip',()=>{
+test('nested lots, encoded filenames and filters round trip without historical links',()=>{
   const scope = 'Blocco 2-input/COSENZA/Sotto lotto'
   const row = {doc:'a #%+.json',page:4}
   const query = {generation:'a'.repeat(64),zero:'1',employee:'B + C'}
@@ -11,7 +11,9 @@ test('nested lots, encoded filenames, filters and pinned generations round trip'
   assert.equal(r.lot,scope+'/artifacts')
   assert.equal(r.doc,row.doc)
   assert.equal(r.number,'4')
-  assert.deepEqual(r.query,query)
+  assert.deepEqual(r.query,{zero:'1',employee:'B + C'})
+  assert.equal(url.searchParams.has('generation'),false)
+  assert.equal(routeFor(url.pathname,'?generation='+query.generation,[scope+'/artifacts']).query.generation,undefined)
 })
 
 test('direct views and invalid addresses',()=>{

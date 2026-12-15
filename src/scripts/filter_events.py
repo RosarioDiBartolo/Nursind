@@ -5,4 +5,4 @@ from core.semantic.cli import lot_command
 from core.semantic.downstream import filter_effective
 
 if __name__ == "__main__":
-    raise SystemExit(lot_command(__doc__, filter_effective))
+    raise SystemExit(lot_command(__doc__, filter_effective, allow_cleanup=True))

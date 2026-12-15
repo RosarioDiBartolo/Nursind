@@ -17,23 +17,19 @@ function useData(url, revision=0) {
     if (!url) return
     const controller = new AbortController()
     fetch(url, { signal:controller.signal, cache:'no-store' }).then(r => {
-      const stale=r.headers.get('X-Published-Generation')
-      if (r.status===409 && stale) throw Object.assign(Error('La generazione Effective pubblicata non è aggiornata. Serve un nuovo merge.'),{stale})
-      if (!r.ok) throw Error(({409:'Generazione non disponibile o non aggiornata. Verifica il manifest e il merge.',
+      if (r.status===409 && r.headers.get('X-Published-Generation')) throw Error('Effective non è aggiornato. Serve un nuovo merge.')
+      if (!r.ok) throw Error(({409:'Artefatto non disponibile o non aggiornato. Verifica il manifest e il merge.',
         503:'Pubblicazione in corso. Riprova tra poco.',404:'Risorsa non trovata.'})[r.status] || 'Errore HTTP ' + r.status)
       return r.json()
     }).then(data => {if (!controller.signal.aborted) set({url,data,revision})})
-      .catch(e => {if (!controller.signal.aborted) set({url,error:e.message,stale:e.stale,revision})})
+      .catch(e => {if (!controller.signal.aborted) set({url,error:e.message,revision})})
     return () => controller.abort()
   }, [url,revision])
   return result.url === url ? result : {}
 }
 
-function Pending({error,stale}) {
-  const historical=new URL(location.href)
-  if(stale) historical.searchParams.set('generation',stale)
+function Pending({error}) {
   return <div role="status" className="p-8 text-center text-slate-600">{error || 'Caricamento…'}
-    {stale && <Button asChild className="ml-3"><a href={historical.href}>Apri come storica</a></Button>}
     {error && <Button className="ml-3" onClick={()=>location.reload()}>Riprova</Button>}</div>
 }
 
@@ -53,7 +49,7 @@ function Filters({r, kinds, source, update, lots}) {
       <label className="xl:w-20">Min. problemi<input name="min" type="number" defaultValue={q.min} min="0" placeholder="1"/></label></>}
     <label className="flex items-center gap-2 h-9"><input className="size-4 accent-teal-700" type="checkbox" name="zero" value="1" defaultChecked={q.zero==='1'}/>Senza eventi</label>
     {r.stage==='effective' && <label className="flex-1">Revisione manuale<select name="manual" value={q.manual || 'all'} onChange={e=>update({manual:e.target.value,offset:null})}><option value="all">Tutte</option><option value="open">Da revisionare / nuove lacune</option><option value="closed">Revisionate manualmente</option></select></label>}
-    <Button primary type="submit">Filtra</Button><Button type="button" onClick={()=>navigate(link(r.scope,r.stage,null,{generation:q.generation},review))}>Reset</Button>
+    <Button primary type="submit">Filtra</Button><Button type="button" onClick={()=>navigate(link(r.scope,r.stage,null,{},review))}>Reset</Button>
   </form>
 }
 
@@ -63,7 +59,7 @@ function Artifact({r,lots}) {
   const detail = !!r.doc, q = r.query
   const review = r.view==='to-review' || (detail && q.from!=='pages')
   const source = q.source || (review && r.stage==='effective' ? 'review' : 'all')
-  const base = {lot:r.lot,stage:r.stage, ...(q.generation && {generation:q.generation})}
+  const base = {lot:r.lot,stage:r.stage}
   const params = Object.fromEntries(['name','employee','min','kind','zero','offset','manual'].filter(k=>q[k]).map(k=>[k,q[k]]))
   const list = useData(apiUrl('explorer',{...base,...params,source,view:review?'to-review':'pages',
     ...(detail && {focus:r.doc, number:r.number,limit:21})}), revision)
@@ -82,14 +78,13 @@ function Artifact({r,lots}) {
       {loading && <div className="absolute inset-0 z-30 bg-white/40 flex justify-center items-start pt-16 pointer-events-auto"><span role="status" className="rounded bg-white px-4 py-2 shadow text-sm">Caricamento pagina…</span></div>}
     </div>
   }
-  if (!data) return <Pending error={list.error} stale={list.stale}/>
+  if (!data) return <Pending error={list.error}/>
   if (detail) return <Pending error={page.error}/>
   return <>
     <div className="flex items-center justify-between flex-wrap gap-3 mb-5">
       <div><h1 className="text-2xl font-semibold tracking-tight">{review?'Da revisionare':'Pagine'} <span className="text-slate-400">{data.total}</span></h1>
-        <a className="text-xs text-slate-500 hover:underline" title={data.generation} href={link(r.scope,r.stage,null,{...q,generation:q.generation?null:data.generation},review)}>
-          {q.generation?'Generazione fissata · torna all’attiva':'Generazione attiva · fissa'} {data.generation.slice(0,12)}</a></div>
-      <Switcher label="Vista" value={review?'review':'pages'} onChange={v=>navigate(link(r.scope,r.stage,null,{generation:q.generation},v==='review'))}
+        <span className="text-xs text-slate-500">Stato corrente</span></div>
+      <Switcher label="Vista" value={review?'review':'pages'} onChange={v=>navigate(link(r.scope,r.stage,null,{},v==='review'))}
         options={[['pages','Tutte le pagine'],['review','Da revisionare']]}/>
     </div>
     <section className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
@@ -133,7 +128,7 @@ function Explorer() {
       <a href="/runs" className="font-bold text-base text-teal-800">Nursind <span className="font-normal text-slate-500">Explorer</span></a>
       {r.block && <a href={link(r.block)}> / {r.block}</a>}
       {r.lot && <a href={link(r.scope)}> / {r.scope.split('/').slice(1).join('/')}</a>}
-      {r.stage && <a href={link(r.scope,r.stage,null,{generation:r.query.generation})}> / {r.stage}</a>}
+      {r.stage && <a href={link(r.scope,r.stage)}> / {r.stage}</a>}
 
     </header>
     <main className="p-4 md:p-6 max-w-[1900px] mx-auto">

@@ -33,9 +33,16 @@ def print_result(result, summary, *, full_json=False):
     print(json.dumps(result, ensure_ascii=True) if full_json else summary)
 
 
-def lot_command(description, action, argv=None, *, configured=False):
+def add_cleanup_option(parser):
+    parser.add_argument('--cleanup-generations', action='store_true',
+                        help='Pulisce le generazioni obsolete a fine lotto; tutti gli altri lettori devono essere fermi')
+
+
+def lot_command(description, action, argv=None, *, configured=False, allow_cleanup=False):
     parser = argparse.ArgumentParser(description=description)
     add_scope(parser)
+    if allow_cleanup:
+        add_cleanup_option(parser)
     parser.add_argument('--verbose', '-v', action='store_true')
     add_json_option(parser)
     args = parser.parse_args(argv)
@@ -50,7 +57,10 @@ def stage_command(description, stage, argv=None):
 
 
 def run_lots(args, action, *, configured=False, description='Pipeline'):
-    results, errors = {}, {}
+    results, errors, cleanup_errors = {}, {}, {}
+    cleanup_requested = getattr(args, 'cleanup_generations', False)
+    if cleanup_requested:
+        logger.warning('Cleanup a fine lotto: tutti gli altri lettori devono essere fermi')
     with progress_operation(f'{description} | {args.run} | {args.lot or "tutti"}') as progress:
         try:
             roots = select_lots(args.run, args.lot)
@@ -76,12 +86,25 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                     path = root / result['stage'] / 'run_manifest.json'
                     logger.info('%s | %s | generazione=%s | manifest=%s',
                                 lot, result['stage'], result['generation'], path)
+                if cleanup_requested:
+                    from core.semantic.generation_cleanup import cleanup_lot
+                    try:
+                        cleanup = cleanup_lot(root)
+                        results[lot] = dict(result, cleanup=cleanup)
+                        logger.info('%s | cleanup | eliminati=%d | rinviati=%d | byte=%d',
+                                    lot, len(cleanup['removed']), len(cleanup['deferred']),
+                                    cleanup['removed_bytes'])
+                        if cleanup['deferred']:
+                            cleanup_errors[lot] = 'Rimozioni rinviate; ripetere cleanup a lettori fermi'
+                    except (PipelineError, ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+                        cleanup_errors[lot] = str(exc)
+                        logger.warning('%s | elaborazione completata, cleanup non eseguito: %s', lot, exc)
             except (PipelineError, ValueError, KeyError, OSError, RuntimeError) as exc:
                 errors[lot] = str(exc)
                 logger.error('%s | %s', lot, exc)
             finally:
                 progress.advance()
-        progress.finish(status='failed' if errors and not results else 'partial' if errors else None,
+        progress.finish(status='failed' if errors and not results else 'partial' if errors or cleanup_errors else None,
                         details=f"completati={len(results)} | errori={len(errors)} | run={args.run}")
     summary = f"lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | run={args.run}"
     if len(results) == 1 and isinstance(next(iter(results.values())), dict):
@@ -90,5 +113,9 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
             summary += f" | generazione={result['generation']} | manifest={roots[lot] / result['stage'] / 'run_manifest.json'}"
     if getattr(args, 'dry_run', False) and results:
         summary += " | piano: " + (", ".join(next(iter(results.values()))['steps']) or "nessuno step")
-    print_result(dict(lots=results, errors=errors), summary, full_json=args.json)
-    return int(bool(errors))
+    output = dict(lots=results, errors=errors)
+    if cleanup_requested:
+        output['cleanup_errors'] = cleanup_errors
+        summary += f" | errori cleanup={len(cleanup_errors)}"
+    print_result(output, summary, full_json=args.json)
+    return int(bool(errors or cleanup_errors))

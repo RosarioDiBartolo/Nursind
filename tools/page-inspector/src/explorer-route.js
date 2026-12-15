@@ -2,6 +2,8 @@ export function routeFor(pathname, search, lots) {
   const path = pathname.split('/').slice(2).filter(Boolean).map(decodeURIComponent)
   if (path.some(x => /[/\\]/.test(x) || x === '..')) throw Error('Percorso non valido')
   const query = Object.fromEntries(new URLSearchParams(search))
+  // Old links resolve the current publication; hashes are only internal read tokens.
+  delete query.generation
   const key = id => id.replace(/\/artifacts$/, '')
   const marker = path.lastIndexOf('artifacts')
   const scope = path.slice(0, marker < 0 ? path.length : marker).join('/')
@@ -21,6 +23,6 @@ export function link(scope='', stage, row, query={}, review=false) {
   if (stage) path.push('artifacts', stage)
   if (row) path.push('docs', row.doc, 'pages', row.page)
   else if (review) path.push('to-review')
-  const params = new URLSearchParams(Object.entries(query).filter(([,v]) => v != null && v !== ''))
+  const params = new URLSearchParams(Object.entries(query).filter(([k,v]) => k !== 'generation' && v != null && v !== ''))
   return '/' + path.map(encodeURIComponent).join('/') + (params.size ? '?' + params : '')
 }

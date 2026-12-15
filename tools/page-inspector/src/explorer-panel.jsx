@@ -89,7 +89,7 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
     <div className="space-y-2 text-xs">
       <h2 className="text-sm font-semibold">{row.employee} · {state}</h2>
-      {data.historical && <p className="text-amber-800">Generazione storica · {data.generation.slice(0,12)}</p>}
+      {data.historical && <p className="text-amber-800">Stato cambiato durante la lettura · aggiorna la pagina</p>}
       {original!=null && stage==='effective' && <p>Gap originali Parsed · {original}</p>}
       <DiagnosticSummary summary={published.diagnostics}/>
       <p className="font-semibold">{stage==='parsed'?'Parsed':'Effective pubblicato'} · {pending} aperti · {groups.resolved.length-manuallyClosed} risolti{manuallyClosed>0 && ' · '+manuallyClosed+' chiusi manualmente'}</p>

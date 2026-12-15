@@ -15,7 +15,7 @@ from core.drive.logging_utils import setup_logging
 from core.errors import PipelineError
 from core.pipeline.runner import run_pipeline_steps, select_pipeline_steps
 from core.pipeline.progress import progress_operation
-from core.semantic.cli import add_lot_option, add_json_option, print_result, run_lots
+from core.semantic.cli import add_cleanup_option, add_lot_option, add_json_option, print_result, run_lots
 from core.semantic.pipeline import STEPS, run, select_steps
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ def main(argv=None):
     parser.add_argument('--only-incomplete-pages', action='store_true')
     parser.add_argument('--verbose', '-v', action='store_true')
     add_json_option(parser)
+    add_cleanup_option(parser)
     parser.epilog = 'Ordine canonico: ' + ', '.join(STEPS)
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
@@ -46,6 +47,8 @@ def main(argv=None):
         selected.append(args.steps_csv)
 
     try:
+        if args.cleanup_generations and (args.config or args.dry_run or args.verify_retirement):
+            raise ValueError('--cleanup-generations richiede una esecuzione V2 reale con --run')
         if args.verify_retirement:
             if args.config or selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages or args.dry_run:
                 raise ValueError('--verify-retirement richiede --run senza selezione di step')

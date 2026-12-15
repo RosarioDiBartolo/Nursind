@@ -52,7 +52,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [pendingChecked,setPendingChecked]=useState(null)
   const [reviewError,setReviewError]=useState('')
   const busy=saving || refreshing
-  const writable=r.stage==='effective' && !data.historical && !r.query.generation
+  const writable=r.stage==='effective' && !data.historical
   const checked=busy && pendingChecked!==null ? pendingChecked : !!data.row.manual_reviewed
   useEffect(()=>{select(null);setCopied('');setReviewError('');setPendingChecked(null)},[data.row.ref,data.generation])
   async function toggleReview(checked) {

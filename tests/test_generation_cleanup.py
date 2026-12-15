@@ -107,3 +107,19 @@ def test_partial_removal_is_retryable(tmp_path, monkeypatch):
     assert len(result['deferred']) == 1
     assert not (old / '.complete.json').exists()
     assert cleanup.cleanup_lot(tmp_path)['removed']
+
+
+def test_cli_post_run_preserves_pipeline_result_on_cleanup_failure(tmp_path, monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from core.semantic import cli
+    args = SimpleNamespace(run=tmp_path, lot=None, json=True, cleanup_generations=True)
+    monkeypatch.setattr(cli, 'select_lots', lambda *args: {'L': tmp_path})
+    def fail(root):
+        raise ValueError('cleanup blocked')
+    monkeypatch.setattr(cleanup, 'cleanup_lot', fail)
+    assert cli.run_lots(args, lambda root: {'steps': ['filter_events']}) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result['lots']['L']['steps'] == ['filter_events']
+    assert result['errors'] == {}
+    assert result['cleanup_errors'] == {'L': 'cleanup blocked'}
