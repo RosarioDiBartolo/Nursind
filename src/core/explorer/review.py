@@ -9,6 +9,7 @@ from core.drive.io_json import load_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.generation_storage import PROTOCOL, RECEIPT
 from core.semantic.publication import generation
+from core.semantic.manual_gap_review import MANUAL, original_gap, apply_gap
 
 logger = logging.getLogger(__name__)
 AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
@@ -36,6 +37,8 @@ class ReviewIndex:
         self.stage, self.info = stage, info
         self.pages = {}
         self.decisions = defaultdict(list)
+        self.open_gaps = defaultdict(list)
+        self.published_manual = Counter()
         counts = defaultdict(Counter)
         folder = generation(root, stage, info)
         logger.info("Explorer | indicizzazione %s | generazione=%s", stage, info['generation'][:12])
@@ -56,8 +59,14 @@ class ReviewIndex:
         with checked('gap_report.jsonl').open(encoding='utf-8-sig') as stream:
             for line in stream:
                 gap = json.loads(line)
-                if gap['status'] == 'OPEN' and gap.get('reviewable', True):
-                    counts[gap['page_ref']]['gap', gap['reason']] += 1
+                ref = gap['page_ref']
+                if gap['status'] == MANUAL:
+                    self.published_manual[ref] += 1
+                base = original_gap(gap) if stage == 'effective' and 'files' not in info else gap
+                if base['status'] == 'OPEN':
+                    self.open_gaps[ref].append(base)
+                    if base.get('reviewable', True):
+                        counts[ref]['gap', base['reason']] += 1
         with checked('pages.csv').open(encoding='utf-8-sig', newline='') as stream:
             for row in csv.DictReader(stream):
                 ref, key = row['page_ref'], row['source_doc_json']
@@ -87,24 +96,47 @@ class ReviewIndex:
         return dict(status='published', parsed=parsed,
                     effective=self.info if self.stage == 'effective' else None)
 
-    def detail(self, row):
-        return dict(row=row, generation=self.info['generation'], decisions=self.decisions.get(row['ref'], []))
+    def reviewed_row(self, row, reviews):
+        ref = row['ref']
+        if reviews is None:
+            return dict(row, manual_reviewed=bool(self.published_manual[ref]),
+                        manual_closed=self.published_manual[ref], manual_remaining=0)
+        review = reviews.get(ref)
+        gaps = self.open_gaps.get(ref, ())
+        closed = [g for g in gaps if apply_gap(g, review)['status'] == MANUAL]
+        removed = Counter(g['reason'] for g in closed if g.get('reviewable', True))
+        issues = []
+        for issue in row['issues']:
+            count = issue['count'] - (removed[issue['kind']] if issue['source'] == 'gap' else 0)
+            if count:
+                issues.append(dict(issue, count=count))
+        return dict(row, issues=issues, manual_reviewed=review is not None,
+                    manual_closed=len(closed), manual_remaining=len(gaps)-len(closed))
 
-    def query(self, q):
+    def detail(self, row, reviews=None):
+        return dict(row=self.reviewed_row(row, reviews), generation=self.info['generation'], decisions=self.decisions.get(row['ref'], []))
+
+    def query(self, q, reviews=None):
         source, kind = q.get('source', 'all'), q.get('kind')
         minimum = max(0, int(q.get('min', 0)))
         limit = min(100, max(1, int(q.get('limit', 40))))
         offset = max(0, int(q.get('offset', 0)))
         review = q.get('view') == 'to-review'
         rows, kinds = [], set()
-        for row in self.rows:
+        for raw in self.rows:
+            row = self.reviewed_row(raw, reviews)
+            manual = q.get('manual', 'all')
+            if manual == 'closed' and not row['manual_reviewed']:
+                continue
+            if manual == 'open' and row['manual_reviewed'] and not row['manual_remaining']:
+                continue
             issues = [i for i in row['issues'] if source in ('all', i['source'])
                       or (source == 'review' and i['source'] == 'ai' and i['kind'] != 'protected')]
             kinds.update(i['kind'] for i in issues)
             if kind:
                 issues = [i for i in issues if i['kind'] == kind]
             count = sum(i['count'] for i in issues)
-            if count < minimum or (review and not count) or (q.get('zero') == '1' and row['events']):
+            if count < minimum or (review and not count and manual != 'closed') or (q.get('zero') == '1' and row['events']):
                 continue
             if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
                 continue

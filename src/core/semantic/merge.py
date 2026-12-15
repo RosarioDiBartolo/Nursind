@@ -19,6 +19,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.semantic.ai_quality import POLICY as AI_GAP_POLICY, reassess
 from core.semantic.quality_report import snapshot, final_report
+from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page
 from core.semantic.diagnostics import POLICY as DIAGNOSTIC_POLICY, diagnostics_report
 from core.semantic.diagnostic_publication import refresh_report
 from core.semantic.gap_resolution import anchor_for, resolve_page, spatial_status
@@ -234,6 +235,9 @@ def _merge_integrations(root):
         ai = review_metadata(root)
         metadata = _merge_metadata(parsed, fingerprint(history), ai)
         previous = manifest(root,'effective') if (root/'effective/run_manifest.json').is_file() else None
+        manual = load_reviews(root)
+        if (root / REVIEWS).is_file() or (previous and 'manual_gap_revision' in previous):
+            metadata['manual_gap_revision'] = fingerprint(manual)
         previous_folder, previous_report, checksums = None, None, None
         if (previous and previous.get('publication_protocol') == PROTOCOL
                 and previous.get('merge_algorithm') == MERGE_ALGORITHM):
@@ -270,7 +274,8 @@ def _merge_integrations(root):
                     details=f"generazione invariata | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")
                 return previous
         # A previous AI overlay is not a parser/history baseline for incremental replay.
-        if ai is not None or previous and previous.get('ai_review'):
+        if (ai is not None or previous and previous.get('ai_review') or manual
+                or previous_report and previous_report.get('gap_states', {}).get('MANUAL_CLOSED')):
             previous_folder = None
         originals = list(read_documents(root,'parsed',parsed))
         progress.phase('Merge Integrations | inventario lacune Parsed')
@@ -289,6 +294,15 @@ def _merge_integrations(root):
             report.update(_quality_report(pages))
             report.update(final_report(pages, baseline))
             report['ai_review'] = ai_report
+            report['diagnostics'] = diagnostics_report(pages, report)
+            reuse = {}
+        if manual:
+            progress.phase('Merge Integrations | chiusure manuali delle lacune')
+            docs = [dict(doc, pages=[apply_page(p, manual.get(p['page_ref'])) for p in doc['pages']])
+                    for doc in docs]
+            pages = [p for doc in docs for p in doc['pages']]
+            report.update(_quality_report(pages))
+            report.update(final_report(pages, baseline))
             report['diagnostics'] = diagnostics_report(pages, report)
             reuse = {}
         result = publish(root,'effective',docs,{**metadata,'merge_inputs':inputs},report,reuse=reuse)

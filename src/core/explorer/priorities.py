@@ -29,6 +29,8 @@ def _clock(target):
 
 def _classify(gap, target, blocking):
     status = gap['status']
+    if status == 'MANUAL_CLOSED':
+        return 'resolved', 'Chiusa manualmente, senza attestare una correzione della timbratura'
     if status == 'COVERED':
         return 'resolved', 'Coperto indirettamente da timbrature AI verificate'
     if status == 'RESOLVED':

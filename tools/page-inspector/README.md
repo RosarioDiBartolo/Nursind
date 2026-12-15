@@ -121,7 +121,7 @@ When opening PDF or split mode, the API downloads the source by the document's c
 
 For adopted V2 lots the server reads pages and events from the current `parsed` generation, diagnostics from its document JSON, and parser provenance from the generation's source receipt. The evidence view is a visualization of that canonical data, not a second parser publication. An interrupted or stale generation is never substituted silently with raw V1 events.
 
-## Read-only Explorer
+## Explorer
 
 From the repository root, start the API and Vite in separate terminals.
 
@@ -143,7 +143,7 @@ publications return 409. A historical generation requires a matching completion
 receipt and verified file checksums. Historical effective receipts alone do not
 identify a compatible parsed parent, so the comparison is omitted in that case.
 Page layouts and PDFs come from the available source documents. Semantic overlays
-require matching layout geometry. The Explorer performs no writes to the pipeline.
+require matching layout geometry. The Explorer never edits published artifacts. The only write is an explicit manual gap review, saved in the lot's `integration/manual_page_reviews.json`.
 
 For lists, use view=to-review, source=review (AI ambiguous, unresolved, skipped
 or global_conflict), ai (also protected), gap (reviewable OPEN gaps), page
@@ -153,6 +153,10 @@ Lists use offset and limit (default 40, maximum 100). Use focus and number to ce
 the list on a page, or doc and page for the detail. The response includes the
 generation. The client pins the detail to the list generation for that request.
 Page navigation and reload resolve the active generation unless explicitly pinned.
+
+### Revisione manuale delle lacune
+
+In Effective (generazione attiva), la checkbox **Revisionata manualmente** chiude solo i gap OPEN esatti presenti al momento della revisione. Rimuovendola si riaprono soltanto quelli chiusi manualmente; prove, entità, priorità e stati automatici rimangono invariati. Nuove lacune o evidenze modificate non vengono chiuse dalla decisione precedente. La lista dispone del filtro Revisione manuale e di un badge. La decisione è salvata immediatamente e applicata in Explorer senza ricalcolare il lotto o il gap summary. Per pubblicare le decisioni negli artefatti Effective, eseguire il merge del lotto alla fine della revisione; i riepiloghi e le consegne non sono aggiornati dal toggle. Le generazioni storiche sono di sola lettura.
 
 ### AI positions and effective quality
 

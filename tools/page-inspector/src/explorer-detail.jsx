@@ -47,6 +47,17 @@ export function Detail({r,data,list,open,review}) {
   const [selected,select]=useState(null)
   const [copied,setCopied]=useState('')
   const [filters,setFilters]=useState(defaults)
+  const [saving,setSaving]=useState(false)
+  const [reviewError,setReviewError]=useState('')
+  async function toggleReview(checked) {
+    setSaving(true); setReviewError('')
+    try {
+      const response=await fetch('/api/manual-gap-review',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({lot:r.lot,document_id:data.row.key,page_ref:data.row.ref,generation:data.generation,checked})})
+      if(!response.ok) throw Error('HTTP '+response.status)
+      location.reload()
+    } catch(e) {setReviewError('Salvataggio non riuscito: '+e.message);setSaving(false)}
+  }
   const change=next=>{select(null);setFilters(next || defaults)}
   const stage=mode==='parsed' ? 'parsed' : r.stage
   const items=viewItems(data,stage)
@@ -69,6 +80,8 @@ export function Detail({r,data,list,open,review}) {
     <div className="flex items-center flex-wrap gap-2 mb-4">
       <Button asChild><a href={link(r.scope,r.stage,null,{...r.query,from:null},review)}>← Elenco</a></Button>
       <h1 className="truncate max-w-sm font-semibold">{row.name} · p. {row.page}</h1>
+      {r.stage==='effective' && <label className="flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><input type="checkbox" className="size-4 accent-emerald-700" checked={!!row.manual_reviewed} disabled={saving || data.historical || !!r.query.generation} onChange={e=>toggleReview(e.target.checked)}/>Revisionata manualmente {row.manual_reviewed && '· '+row.manual_closed+' lacune chiuse'}{row.manual_reviewed && !!row.manual_remaining && ' · '+row.manual_remaining+' nuove da verificare'}</label>}
+      {reviewError && <span role="alert" className="text-red-700 text-sm">{reviewError}</span>}
       <div className="ml-auto flex flex-wrap gap-2">{action(list.previous,review?'Problema precedente':'Precedente')}
         {action(list.next,review?'Problema successivo':'Successiva')}
         <Button primary onClick={()=>copyText(location.href).then(()=>setCopied('Copiato'),()=>setCopied('Copia non riuscita'))}>{copied||'Copia link'}</Button>
@@ -80,7 +93,7 @@ export function Detail({r,data,list,open,review}) {
         {list.rows.map(item=><a key={item.ref} ref={node=>{if(node && item.ref===row.ref)node.scrollIntoView({block:'nearest'})}} href={open(item)} aria-current={item.ref===row.ref?'page':undefined}
           className="block p-3 rounded-lg hover:bg-slate-100 aria-[current]:bg-teal-100 aria-[current]:text-teal-950">
           <div className="truncate text-xs" title={item.name}>{item.name}</div>
-          <div className="font-medium">Pag. {item.page} · {item.events} eventi</div></a>)}
+          <div className="font-medium">Pag. {item.page} · {item.events} eventi{item.manual_reviewed && <span className="block text-xs font-semibold text-emerald-700">✓ {item.manual_remaining?'Nuove lacune':'Revisionata manualmente'}</span>}</div></a>)}
       </aside>
       <div className="grid grid-rows-[auto_minmax(0,1fr)] gap-2 min-w-0 min-h-0 max-lg:h-[75vh]">
         <Switcher value={mode} label="Livello" options={options} onChange={v=>{select(null);setMode(v)}}/>

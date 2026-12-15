@@ -33,6 +33,7 @@ from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
 from core.semantic.merge import merge_integrations
+from core.semantic.manual_gap_review import load_reviews, apply_page, submit_review
 from core.semantic.publication import generation, read_page, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.pipeline.fingerprints import file_digest
@@ -329,8 +330,9 @@ class Catalog:
             if re.fullmatch('[a-f0-9]{64}', ident):
                 return {'stale_generation': ident}
         index = self.index(lot, stage, q.get('generation'), version)
+        reviews = load_reviews(self.lots[lot]) if stage == 'effective' and 'files' not in index.info else None
         if 'page' not in q:
-            return index.query(q)
+            return index.query(q, reviews)
         row = index.pages.get((q.get('doc'), int(q['page'])))
         if not row:
             raise ArtifactUnavailable()
@@ -339,15 +341,18 @@ class Catalog:
         layout = next((p for p in payload.get('layout', {}).get('pages', [])
                        if int(p['page_no']) == row['page']), {})
         layers = index.layers(self.semantic_generations(lot, version))
+        def reader(root, name, key, ref, info):
+            page = self.cache.page(root, name, key, ref, info)
+            return apply_page(page, reviews.get(ref)) if name == 'effective' and reviews is not None else page
         semantic = page_projection(root, row['key'], row['ref'], layout, layers,
-                                   reader=self.cache.page, published_only=True)
+                                   reader=reader, published_only=True)
         words = [dict(id=i, kind='words', label=w.get('text',''), bbox=box(w))
                  for i,w in enumerate(layout.get('words', []))]
-        detail = index.detail(row)
+        detail = index.detail(row, reviews)
         for name in ('parsed', 'effective'):
             if not semantic.get(name):
                 continue
-            current = self.cache.page(root, name, row['key'], row['ref'], layers[name])
+            current = reader(root, name, row['key'], row['ref'], layers[name])
             diagnostics = None
             if name == 'effective':
                 diagnostics, summary = diagnose(current, detail['decisions'])
@@ -536,7 +541,7 @@ def make_handler(catalog):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge"}:
+            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge", "/api/manual-gap-review"}:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
@@ -560,6 +565,11 @@ def make_handler(catalog):
                             info=merge_integrations(root)
                             progress.finish(details=f"pubblicata=1 | generazione={info['generation']}")
                         result={'published':True,'generation':info['generation']}
+                    elif route=='/api/manual-gap-review':
+                        with catalog.locks[payload['lot']]:
+                            result = submit_review(root, document_id=payload['document_id'],
+                                page_ref=payload['page_ref'], expected_generation=payload['generation'],
+                                checked=payload['checked'])
                     elif route=='/api/entity-revisions':
                         result=submit_entity_revision(root,payload['request'])
                     else:
@@ -573,8 +583,8 @@ def make_handler(catalog):
                         result = {**result, 'published': False, 'merge_required': True}
                 data = json.dumps(result, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError, KeyError, FileNotFoundError):
-                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions'} else 400,
-                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions'} else 'Invalid annotation')
+                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review'} else 400,
+                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review'} else 'Invalid annotation')
                 return
             except RuntimeError:
                 self.send_error(503, 'Artifact writer busy')

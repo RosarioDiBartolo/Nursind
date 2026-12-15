@@ -52,6 +52,7 @@ function Filters({r, kinds, source, update, lots}) {
       <label className="flex-1">Problema<select name="kind" defaultValue={q.kind}><option value="">Tutti</option>{kinds.map(k=><option key={k} value={k}>{label(k)}</option>)}</select></label>
       <label className="xl:w-20">Min. problemi<input name="min" type="number" defaultValue={q.min} min="0" placeholder="1"/></label></>}
     <label className="flex items-center gap-2 h-9"><input className="size-4 accent-teal-700" type="checkbox" name="zero" value="1" defaultChecked={q.zero==='1'}/>Senza eventi</label>
+    {r.stage==='effective' && <label className="flex-1">Revisione manuale<select name="manual" defaultValue={q.manual || 'all'}><option value="all">Tutte</option><option value="open">Da revisionare / nuove lacune</option><option value="closed">Revisionate manualmente</option></select></label>}
     <Button primary type="submit">Filtra</Button><Button type="button" onClick={()=>navigate(link(r.scope,r.stage,null,{generation:q.generation},review))}>Reset</Button>
   </form>
 }
@@ -61,7 +62,7 @@ function Artifact({r,lots}) {
   const review = r.view==='to-review' || (detail && q.from!=='pages')
   const source = q.source || (review && r.stage==='effective' ? 'review' : 'all')
   const base = {lot:r.lot,stage:r.stage, ...(q.generation && {generation:q.generation})}
-  const params = Object.fromEntries(['name','employee','min','kind','zero','offset'].filter(k=>q[k]).map(k=>[k,q[k]]))
+  const params = Object.fromEntries(['name','employee','min','kind','zero','offset','manual'].filter(k=>q[k]).map(k=>[k,q[k]]))
   const list = useData(apiUrl('explorer',{...base,...params,source,view:review?'to-review':'pages',
     ...(detail && {focus:r.doc, number:r.number,limit:21})}))
   const data = list.data
@@ -84,7 +85,7 @@ function Artifact({r,lots}) {
         <thead className="bg-slate-50 text-xs text-slate-500"><tr>{['Documento','Dipendente','Pagina','Eventi',review?'Problemi':'Stato',review?'Quantità':''].map(k=><th className="px-4 py-3 font-medium" key={k}>{k}</th>)}</tr></thead>
         <tbody>{data.rows.map(row=><tr key={row.ref} className="border-t border-slate-100 cursor-pointer hover:bg-teal-50/60 [&>td]:p-4"
           onClick={e=>{if (!e.target.closest('a')) navigate(open(row))}}>
-          <td className="max-w-80 truncate font-medium text-teal-800"><a href={open(row)}>{row.name}</a></td><td>{row.employee}</td><td>{row.page}</td><td>{row.events}</td>
+          <td className="max-w-80 truncate font-medium text-teal-800"><a href={open(row)}>{row.name}</a></td><td>{row.employee}</td><td>{row.page}{row.manual_reviewed && <span className="ml-2 rounded bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">✓ {row.manual_remaining?'Nuove lacune':'Revisionata'}</span>}</td><td>{row.events}</td>
           <td className="max-w-96">{review?<Issues items={row.issues}/>:row.state}</td><td>{review?row.count:'›'}</td>
         </tr>)}</tbody></table></div>
       {!data.rows.length && <p className="p-10 text-center text-slate-500">Nessuna pagina per questi filtri.</p>}
