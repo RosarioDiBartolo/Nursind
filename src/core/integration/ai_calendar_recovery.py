@@ -4,7 +4,9 @@ from datetime import date
 
 from core.integration.ai_review_matching import event_date
 from core.integration.observation_matching import refine_position
-from core.parsing import calendar_dow, infer_year_month_from_header, infer_year_month_from_header_date
+from core.parsing import calendar_dow, infer_year_month_from_header, infer_year_month_from_text, normalize_text
+from core.events.extraction.monthly_header import monthly_title_year_month
+from core.events.extraction.workflow_header import workflow_year_month
 from core.semantic.anchors import Anchors, item_box, normalize_box
 from core.pipeline.fingerprints import fingerprint
 
@@ -36,7 +38,7 @@ def _position_overlap(a, b):
 
 class CalendarRecovery:
     """Immutable page-local context; never use newly added punches as evidence."""
-    def __init__(self, page, entries, view):
+    def __init__(self, page, entries, view, adjacent_month=None):
         self.entities = page['entities']
         self.periods = {i['value'] for i in entries if i['type'] == 'period'}
         self.rows = view.get('row_dates', {})
@@ -65,12 +67,21 @@ class CalendarRecovery:
         self.headers = set(self.periods)
         evidence = view.get('period_evidence') or {}
         month = _period(evidence)
-        if month and evidence.get('anchors') and evidence.get('source') != 'movement_dates':
+        if month and evidence.get('anchors') and evidence.get('source') in (
+                'header', 'monthly_title', 'workflow_header'):
             self.headers.add(month)
         if self.spatial:
             for line in self.layout.get('lines', ()):
                 raw = line.get('text') or ''
-                for fn in (infer_year_month_from_header, infer_year_month_from_header_date):
+                # A print/elaboration date is NOT an attendance period.
+                text = normalize_text(raw)
+                resolvers = [infer_year_month_from_header, workflow_year_month]
+                if 'situazione mensile' in text or 'cartellino mensile' in text:
+                    resolvers.append(monthly_title_year_month)
+                if any(label in text for label in ('riepilogo presenze/assenze', 'elenco timbrature -',
+                                                   'rilevazione del mese di')):
+                    resolvers.append(infer_year_month_from_text)
+                for fn in resolvers:
                     year, month = fn(raw)
                     if year and month:
                         self.headers.add(f'{year:04d}-{month:02d}')
@@ -82,6 +93,24 @@ class CalendarRecovery:
         self.single = next(iter(self.months)) if len(self.months) == 1 and not any(
             len(values) > 1 for values in self.raw_dates.values()) and (
             self.headers or len(self.explicit_dates) >= 2) else None
+        self.adjacent = False
+        if not self.single and adjacent_month and self.months <= {adjacent_month} and not any(
+                len(values) > 1 for values in self.raw_dates.values()):
+            # Both adjacent pages explicitly establish the same month. Require
+            # independent calendar evidence for EVERY numeric day recovered.
+            checked = set()
+            contradictory = False
+            for row in self.rows.values():
+                if row.get('day') and row.get('dow'):
+                    full = _date(f"{adjacent_month}-{str(row['day']).zfill(2)}")
+                    if not full or not _compatible(row, full):
+                        contradictory = True
+                        break
+                    checked.add(full.day)
+            observed_days = {i.get('day') for i in entries if i['type'] == 'event' and i.get('day')}
+            if len(checked) >= 5 and observed_days and observed_days <= checked and not contradictory:
+                self.single = adjacent_month
+                self.adjacent = True
         if self.single:
             for row in self.rows.values():
                 if row.get('day') and row.get('dow'):
@@ -125,5 +154,44 @@ class CalendarRecovery:
         if item.get('day') is not None and self.single and method == 'missing_or_ambiguous_period':
             value = _date(f"{self.single}-{item['day']:02d}")
             if value:
-                return value.isoformat(), 'corroborated_page_period'
+                return value.isoformat(), ('adjacent_period_weekday' if self.adjacent else 'corroborated_page_period')
         return None, method
+
+
+def adjacent_period(pages, index, entries_by_page):
+    """Only bracketed consecutive pages in the same source and employee."""
+    if index == 0 or index + 1 == len(pages):
+        return None
+    triple = pages[index-1:index+2]
+    records = [p['page_record'] for p in triple]
+    try:
+        numbers = [int(r['page_no']) for r in records]
+    except (KeyError, ValueError, TypeError):
+        return None
+    if numbers != list(range(numbers[0], numbers[0]+3)):
+        return None
+    for field in ('source_file_id', 'source_employee'):
+        if not records[1].get(field) or len({r.get(field) for r in records}) != 1:
+            return None
+    if any(r.get('source_mismatch') for r in records):
+        return None
+    months = []
+    for p in (triple[0], triple[2]):
+        entries = entries_by_page.get(p['page_ref'], ())
+        candidates = {i['value'] for i in entries if i['type'] == 'period'}
+        explicit = {_date(i.get('date') if i['type'] == 'event' else
+                          i.get('value') if i['type'] == 'date' else None) for i in entries}
+        explicit.discard(None)
+        view = p.get('integration_context') or {}
+        evidence = view.get('period_evidence') or {}
+        month = _period(evidence)
+        if month and evidence.get('anchors') and evidence.get('source') in (
+                'header', 'monthly_title', 'workflow_header'):
+            candidates.add(month)
+        if not candidates and len(explicit) < 2:
+            return None
+        candidates.update(d.strftime('%Y-%m') for d in explicit)
+        if len(candidates) != 1:
+            return None
+        months.append(next(iter(candidates)))
+    return months[0] if months[0] == months[1] else None

@@ -242,7 +242,7 @@ def test_completed_ai_review_excluded_from_delivery_even_with_open_gaps(tmp_path
     from core.semantic.publication import published_summary
     from test_ai_review_apply import setup
 
-    payload = setup(tmp_path, [])
+    payload = setup(tmp_path, [], resolved=False)
     info, _ = apply_lot(tmp_path, payload)
     result = published_summary(tmp_path, info)
     assert result['residual']['gaps'] > 0

@@ -70,7 +70,7 @@ class ReviewIndex:
         if stage == 'effective':
             report = load_json(str(checked('merge_report.json')))
             coverage = report.get('event_coverage_by_page', {})
-            if 'event_coverage_by_page' in report:
+            if 'event_coverage_by_page' in report or info.get('merge_algorithm', 0) >= 18:
                 if 'files' in info:
                     work = load_json(str(checked('gap_summary.json'))).get('delivery_files', {})
                 elif 'delivery_revision' in info:

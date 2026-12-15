@@ -52,3 +52,34 @@ def test_recovered_date_never_moves_other_month_by_clock_alone():
     item = observation(12)
     found, method = candidates(item, '2020-12-12', [event], {}, spatial_only=True)
     assert found == [] and method == 'new_event'
+
+
+def test_print_date_is_not_attendance_month():
+    page, view = fixture()
+    view['date_evidence'] = []
+    view['row_dates'] = {}
+    view['spatial_context']['lines'].append(dict(line_id='print', text='Data e ora stampa 01/11/2020',
+                                                bbox=[0, 0, 90, 5]))
+    page['geometry'] = geometry(view['spatial_context'])
+    item = observation(12)
+    assert CalendarRecovery(page, [item], view).resolve(item)[0] is None
+
+
+def test_bracketed_period_requires_all_observed_weekdays():
+    from datetime import date
+    from core.parsing import calendar_dow
+    from core.integration.ai_calendar_recovery import adjacent_period
+    records = [dict(page_ref=str(n), page_record=dict(page_no=n, source_file_id='doc',
+                    source_employee='person')) for n in (1, 2, 3)]
+    entries = {'1': [dict(type='period', value='2020-11')],
+               '3': [dict(type='period', value='2020-11')]}
+    month = adjacent_period(records, 1, entries)
+    assert month == '2020-11'
+    page, view = fixture()
+    view['date_evidence'] = []
+    view['row_dates'] = {str(d): dict(day=d, dow=calendar_dow(date(2020,11,d))) for d in range(10, 15)}
+    item = observation(12)
+    assert CalendarRecovery(page, [item], view, month).resolve(item) == ('2020-11-12', 'adjacent_period_weekday')
+    assert CalendarRecovery(page, [observation(30)], view, month).resolve(observation(30))[0] is None
+    entries['3'][0]['value'] = '2020-12'
+    assert adjacent_period(records, 1, entries) is None

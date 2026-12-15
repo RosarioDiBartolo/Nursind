@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 
 from core.integration.ai_review_matching import candidates, event_date, protected
-from core.integration.ai_calendar_recovery import CalendarRecovery
+from core.integration.ai_calendar_recovery import CalendarRecovery, adjacent_period
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
 from core.integration.service import canonical_views
@@ -35,7 +35,7 @@ def merge_ai_documents(documents, payload):
                                    for p in doc['pages']]} for doc in documents]
     decisions = []
     for doc in track_progress(documents, total=len(documents), stage='AI Review | unione documenti'):
-        for page in doc['pages']:
+        for index, page in enumerate(doc['pages']):
             ref = page['page_ref']
             if ref not in pages_input:
                 continue
@@ -46,7 +46,8 @@ def merge_ai_documents(documents, payload):
                 decisions.append(dict(page_ref=ref, action='skipped', reason='incomplete_page'))
                 if original['status'] in {'error', 'skipped'}:
                     continue
-            decisions.extend(materialize_page(page, by_page[ref], views[ref], original, payload['source']))
+            decisions.extend(materialize_page(page, by_page[ref], views[ref], original, payload['source'],
+                                              adjacent_month=adjacent_period(doc['pages'], index, by_page)))
     final = defaultdict(list)
     for decision in decisions:
         final[decision['page_ref']].append(decision)
@@ -76,7 +77,7 @@ def observation_evidence(item, decision, original, source):
     return evidence
 
 
-def materialize_page(page, entries, view, original, source):
+def materialize_page(page, entries, view, original, source, *, adjacent_month=None):
     """Represent complete observed punches, not necessarily parser associations.
 
     Match only against the initial page. Reserve all exact observations before
@@ -95,7 +96,7 @@ def materialize_page(page, entries, view, original, source):
         recovered = not full
         if recovered:
             if calendar is None:
-                calendar = CalendarRecovery(page, entries, view)
+                calendar = CalendarRecovery(page, entries, view, adjacent_month)
             full, method = calendar.resolve(item)
         date_resolutions[str(item['input_index'])] = dict(date=full, method=method)
         decision = dict(page_ref=page['page_ref'], observation_id=item['observation_id'],
