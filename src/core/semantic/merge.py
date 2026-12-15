@@ -305,6 +305,15 @@ def _merge_integrations(root):
             report.update(final_report(pages, baseline))
             report['diagnostics'] = diagnostics_report(pages, report)
             reuse = {}
+        from core.semantic.event_coverage import page_coverage
+        report['event_coverage_by_page'] = {}
+        for doc in docs:
+            for page in doc['pages']:
+                if page.get('ai_review') is not None:
+                    coverage = page_coverage(page)
+                    report['event_coverage_by_page'][page['page_ref']] = {
+                        k:coverage[k] for k in ('review_status', 'observed_ai', 'represented',
+                                                'not_recovered', 'not_recovered_reasons')}
         result = publish(root,'effective',docs,{**metadata,'merge_inputs':inputs},report,reuse=reuse)
         progress.finish(status='partial' if report['counts'].get('conflicting') or review_has_issues(report) else 'success',
             details=f"pagine={report['total_pages']} | pagine integrate ricalcolate={affected} | documenti riusati={len(reuse)} | integrazioni={report['counts']} | lacune={report['gap_states']} | output={root/'effective/run_manifest.json'}")

@@ -5,6 +5,7 @@ from core.semantic.review_preview import preview_page
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision, effective_inputs_match
 from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
+from core.semantic.event_coverage import page_coverage
 from core.semantic.publication import manifest, read_page
 from core.semantic.source import current_parsed, StaleParsed, pending_path
 
@@ -84,6 +85,7 @@ def page_projection(root, document_id, ref, layout, generations, *, reader=read_
         quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
         result[stage] = {'generation':None if stage == 'preview' else info['generation'],
                          'published':stage != 'preview','quality':quality,
+                         'event_coverage':page_coverage(page) if stage == 'effective' else None,
                          'items':items,'layout_matches':valid,
                          'observations':page.get('observations', []), 'agent_reviews':page.get('agent_reviews',[]),
                          'entity_revisions':page.get('entity_revisions',[]),

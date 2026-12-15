@@ -12,8 +12,7 @@ diagnostica delle revisioni AI dirette.
 
 La percentuale è la rappresentazione delle osservazioni disponibili, non la
 completezza certificata del PDF. Le pagine non revisionate, errori, parziali e
-troncamenti sono distinti; senza osservazioni la percentuale è null. Le date
-derivate usano per ora event_date della politica corrente. Il report distingue
+troncamenti sono distinti; senza osservazioni la percentuale è null. Le date derivate usano le risoluzioni conservate al merge; per le vecchie generazioni si usa la regola del periodo originale. Il report distingue
 periodo assente/ambiguo, giorno o verso mancante, conflitto e chiave non presente,
 e conta separatamente gli attributi mancanti anche quando coesistono.
 
@@ -28,7 +27,8 @@ esterna agli artifacts. Lo stdout JSON contiene totali, lotti e percorso report.
 Si leggono solo manifest attivi, report con checksum e documenti canonici.
 Non vengono modificati eventi, integrazioni, lacune, generazioni o consegne.
 
-Prossimo intervento: migliorare la risoluzione delle date dalle evidenze
-esistenti (periodi di sezione, date di riga, sequenze corroborate), poi confrontare
-la copertura prima/dopo e pubblicare la metrica nei riepiloghi e Explorer.
-Nessuna nuova estrazione, OCR, parsing o chiamata AI.
+## Recupero e consegna
+
+Merge ai-review-v3 / algoritmo 18 tenta il recupero dei soli attributi di data irrisolti mediante date complete osservate, date stampate nelle righe, intestazioni riconosciute e coerenza dei giorni della settimana. Una riga fisica univoca consente di completare anche il giorno. Un periodo unico richiede evidenza documentale, non una semplice ipotesi o un mese del file vicino. Non sono inferite date dalla sola successione delle pagine. Le risoluzioni sono registrate senza alterare le osservazioni originarie.
+
+La consegna e il Gap Summary condividono la stessa selezione: osservazioni non rappresentate, review incomplete o mancanti su pagine problematiche, errori di estrazione/sorgente. I gap del parser dopo una review AI ok con tutte le osservazioni rappresentate non sono lavoro residuo. Una spunta manuale non cancella le osservazioni non recuperate. Il campo storico delivery.gaps conta le segnalazioni operative (non necessariamente timbrature); event_coverage.not_recovered conta le osservazioni. Explorer mostra la copertura per pagina e usa i motivi reali nelle nuove pubblicazioni. Nessun OCR, parsing o chiamata AI.

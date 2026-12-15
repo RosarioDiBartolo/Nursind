@@ -5,10 +5,13 @@ from pathlib import Path
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import code_digest, fingerprint
 from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.event_coverage import page_coverage
+from core.semantic.models import CLOSED
 from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
 
 PRIORITIES = ('critical',)
-POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py')])
+POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py'),
+                      Path(__file__).with_name('event_coverage.py')])
 
 
 def failures(root):
@@ -44,34 +47,61 @@ class DeliveryGaps:
         self.files = {}
         self.employees = {}
         self.reviewed = reviewed
+        for fid, item in failed.items():
+            self.employees[fid] = item.get('employee')
+            pages = sorted(set(item.get('pages', ())))
+            if pages:
+                for number in pages:
+                    self._add(fid, number, Counter(extraction_error=1))
+            else:
+                self._add(fid, None, Counter(extraction_error=1))
 
-    def add(self, page, document, opened, ready, ordinal):
+    def _add(self, fid, number, counts, reasons=None):
+        if not counts:
+            return
+        item = self.files.setdefault(fid, dict(pages=[], counts=Counter(), page_details={}))
+        if number is not None:
+            item['pages'].append(number)
+        detail = item['page_details'].setdefault(str(number) if number is not None else 'document',
+                                                dict(counts=Counter(), reasons=Counter()))
+        detail['counts'].update(counts)
+        detail['reasons'].update(reasons or {})
+        item['counts'].update(counts)
+
+    def add(self, page, document, opened, ready, ordinal, coverage=None):
         record = page['page_record']
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
-        self.employees[fid] = record.get('source_employee')
-        # A completed review is an operational exclusion, not proof of
-        # semantic resolution. Keep the published gaps and residual counts.
+        self.employees[fid] = record.get('source_employee') or self.employees.get(fid)
         manual = (page.get('page_ref') in self.reviewed if self.reviewed is not None
                   else any(g['status'] == MANUAL for g in page['gaps']))
-        ai = (page.get('ai_review') or {}).get('status') == 'ok'
-        if not record.get('source_mismatch') and (manual or ai):
-            return
-        if self.reviewed is not None and not manual and any(g['status'] == MANUAL for g in page['gaps']):
-            # The operator may have unchecked a page after the last merge.
-            # Reopen only for the delivery projection, without editing Effective.
-            opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
-        counts = Counter(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
-        if counts:
-            item = self.files.setdefault(fid, dict(pages=[], counts=Counter()))
-            item['pages'].append(number)
-            item['counts'].update(counts)
+        review = page.get('ai_review')
+        counts = Counter()
+        coverage = coverage if coverage is not None else page_coverage(page)
+        if coverage['not_recovered']:
+            counts['ai_not_recovered'] = coverage['not_recovered']
+        if record.get('source_mismatch'):
+            counts['source_mismatch'] = 1
+        if review is not None:
+            if review.get('status') != 'ok' and not manual:
+                counts['review_pending'] = 1
+        elif not manual:
+            if self.reviewed is not None and any(g['status'] == MANUAL for g in page['gaps']):
+                opened = classify_gaps(dict(page, gaps=[original_gap(g) for g in page['gaps']]))
+            counts.update(priority for _, priority, _ in opened.values() if priority in PRIORITIES)
+            parser = (page.get('quality') or {}).get('parser') or record.get('quality_state')
+            if parser and parser not in CLOSED and not counts:
+                counts['review_pending'] = 1
+        self._add(fid, number, counts, coverage['not_recovered_reasons'])
 
     def finish(self):
         for item in self.files.values():
             item['pages'] = sorted(set(item['pages']))
             item['counts'] = dict(item['counts'])
-        employees = {self.employees[fid] for fid in self.files if self.employees[fid]}
+            for detail in item['page_details'].values():
+                detail['counts'] = dict(detail['counts'])
+                detail['reasons'] = dict(detail['reasons'])
+        employees = {self.employees[fid] for fid in self.files if self.employees.get(fid)}
         return dict(gaps=sum(sum(item['counts'].values()) for item in self.files.values()),
                     pages=sum(len(item['pages']) for item in self.files.values()),
                     documents=len(self.files), employees=len(employees)), self.files

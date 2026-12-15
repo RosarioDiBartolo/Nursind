@@ -168,7 +168,7 @@ La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai fra
 
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=17` e, in presenza di input AI,
+Il contratto è versionato con `merge_algorithm=18` e, in presenza di input AI,
 `ai_gap_policy=ai-gap-v7`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
@@ -234,8 +234,7 @@ togliere la spunta ripristina le lacune manualmente chiuse nella sola
 proiezione di consegna (a meno di una revisione AI completa).
 La consegna semantica usa `delivery_files` di Effective per selezionare
 gli stessi file e pagine. Parsed non applica le spunte manuali.
-Gli errori tecnici di estrazione e i file senza eventi non sono inclusi
-automaticamente: restano nella copertura e nei report tecnici.
+La consegna include gli errori di estrazione e le osservazioni AI non rappresentate. Le pagine non revisionate con problemi restano segnalate; una review AI completa senza osservazioni residue esclude i soli gap del parser. I file senza eventi non sono automaticamente prova di assenze: contano lo stato di revisione e le evidenze.
 Il riepilogo non modifica la consegna. Per ogni lotto si usa il campo `source_employee`,
 escludendo gli identificativi vuoti e riportando le pagine senza dipendente
 in `pages_without_employee`. I totali del blocco sommano i lotti separatamente.

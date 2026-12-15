@@ -6,9 +6,10 @@ from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.models import event_pairing_status
 from core.semantic.diagnostics import POLICY
 from core.semantic.delivery_gaps import DeliveryGaps, POLICY as DELIVERY_POLICY
+from core.semantic.event_coverage import page_coverage, COUNTS
 
 VERSION = 2
-FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery')
+FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery', 'event_coverage')
 
 
 def payload(info, summary, report=None, parsed=None):
@@ -52,6 +53,8 @@ def summarize(documents, failed=None, *, reviewed=None):
     coverage, residual = Scope(), Scope()
     delivery = DeliveryGaps(failed or {}, reviewed=reviewed)
     ready = unnamed = 0
+    observed = Counter(dict.fromkeys(COUNTS, 0))
+    reasons = Counter()
     for doc in documents:
         key = doc['document_id']
         coverage.documents.add(key)
@@ -67,7 +70,10 @@ def summarize(documents, failed=None, *, reviewed=None):
                 if gap['status'] in ('RESOLVED', 'COVERED'):
                     methods[gap.get('resolution_method') or 'unknown'] += 1
             opened = classify_gaps(page)
-            delivery.add(page, key, opened, count_ready, ordinal)
+            punch_coverage = page_coverage(page)
+            observed.update({k:punch_coverage[k] for k in COUNTS})
+            reasons.update(punch_coverage['not_recovered_reasons'])
+            delivery.add(page, key, opened, count_ready, ordinal, punch_coverage)
             if not opened:
                 continue
             residual.add_page(len(opened), key, employee)
@@ -83,7 +89,8 @@ def summarize(documents, failed=None, *, reviewed=None):
                 gap_states=dict(states), resolution=dict(methods=dict(methods)),
                 priorities={k:v.counts() for k,v in priorities.items()},
                 categories={k:v.counts() for k,v in sorted(categories.items())},
-                residual=residual.counts(), delivery=selected, delivery_files=files)
+                residual=residual.counts(), delivery=selected, delivery_files=files,
+                event_coverage=dict(**observed, not_recovered_reasons=dict(reasons)))
 
 
 def totals(rows):

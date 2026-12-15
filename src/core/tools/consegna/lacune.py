@@ -36,7 +36,9 @@ def export_lacune(group, folder, files, *, critical=None):
         columns = [c for c in columns if c not in {
             "pagine_errori", "pagine_errori_estrazione", "pagine_senza_coppia",
             "senza_coppia", "mezzanotte_filtrate"}]
-        columns += ["pagine_lacune_critiche", "lacune_critiche"]
+        columns += ["pagine_da_rivedere", "pagine_lacune_critiche", "lacune_critiche",
+                    "osservazioni_ai_non_integrate", "pagine_osservazioni_non_integrate", "motivi_osservazioni",
+                    "pagine_review_incomplete", "errori_estrazione"]
         seen = set()
         for row in files:
             key = (row["lotto"], row["id"])
@@ -47,9 +49,28 @@ def export_lacune(group, folder, files, *, critical=None):
             seen.add(key)
             item = critical[key]
             issue = {c: row[c] for c in columns if c in row}
-            issue.update(esito="Lacune critiche",
-                         pagine_lacune_critiche=", ".join(map(str, item["pages"])),
-                         lacune_critiche=item["counts"]["critical"])
+            counts = item["counts"]
+            details = item.get("page_details", {})
+            def pages(kind):
+                return ", ".join(str(n) for n in item["pages"]
+                                 if details.get(str(n), {}).get("counts", {}).get(kind)
+                                 or not details and counts.get(kind))
+            reasons = {}
+            for entry in details.values():
+                for reason, count in entry.get("reasons", {}).items():
+                    reasons[reason] = reasons.get(reason, 0) + count
+            labels = {"critical": "Lacune critiche", "ai_not_recovered": "Osservazioni AI non integrate",
+                      "review_pending": "Revisione da completare", "extraction_error": "Errore di estrazione",
+                      "source_mismatch": "Sorgente non coerente"}
+            issue.update(esito=" / ".join(labels.get(k, k) for k in counts),
+                         pagine_da_rivedere=", ".join(map(str, item["pages"])),
+                         pagine_lacune_critiche=pages("critical"),
+                         lacune_critiche=counts.get("critical", 0),
+                         osservazioni_ai_non_integrate=counts.get("ai_not_recovered", 0),
+                         pagine_osservazioni_non_integrate=pages("ai_not_recovered"),
+                         motivi_osservazioni="; ".join(f"{k}: {v}" for k, v in sorted(reasons.items())),
+                         pagine_review_incomplete=pages("review_pending"),
+                         errori_estrazione=counts.get("extraction_error", 0))
             issues.append(issue)
         if seen != critical.keys():
             raise ValueError(f"File con lacune critiche assenti dalla copertura di {group}")
@@ -59,13 +80,14 @@ def export_lacune(group, folder, files, *, critical=None):
     styles = getSampleStyleSheet()
     story = [Paragraph(f"Lacune - {escape(group)}", styles["Title"])]
     for row in issues:
-        detail = (f" | pagine {row['pagine_lacune_critiche']} | lacune {row['lacune_critiche']}"
+        detail = (f" | pagine {row['pagine_da_rivedere']} | lacune critiche {row['lacune_critiche']} "
+                  f"| AI non integrate {row['osservazioni_ai_non_integrate']} {row['motivi_osservazioni']}"
                   if critical is not None else "")
         story.append(Paragraph(escape(
             f"{row['dipendente']} | {row['nome']} | {row['esito']} | eventi {row['eventi']}{detail}"
         ), styles["BodyText"]))
     if not issues:
-        message = "Nessuna lacuna critica registrata." if critical is not None else "Nessuna lacuna registrata."
+        message = "Nessuna lacuna operativa registrata." if critical is not None else "Nessuna lacuna registrata."
         story.append(Paragraph(message, styles["BodyText"]))
     SimpleDocTemplate(str(folder / "lacune_file.pdf"),
                       leftMargin=14 * mm, rightMargin=14 * mm).build(story)

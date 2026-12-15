@@ -120,12 +120,14 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const options=[['original','Originale'],['parsed','Parsed'],['effective','Effective'],['ai','Osservazioni AI']]
     .filter(([id])=>id==='original'||data.semantic[id])
   const {row}=data
+  const coverage=data.semantic.effective?.event_coverage
   const action = (target,text)=>target && !busy?<Button asChild><a href={open(target)}>{text}</a></Button>:<Button disabled>{text}</Button>
   return <>
     <div className="flex items-center flex-wrap gap-2 mb-4">
       <Button asChild><a href={link(r.scope,r.stage,null,{...withoutItemFocus(r.query),from:null},review)}>← Elenco</a></Button>
       <h1 className="truncate max-w-sm font-semibold">{row.name} · p. {row.page}</h1>
       {r.stage==='effective' && <label className="flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><input type="checkbox" className="size-4 accent-emerald-700" checked={checked} disabled={busy || loading || !writable} onChange={e=>toggleReview(e.target.checked)}/>Revisionata manualmente <kbd className="text-[10px] text-emerald-700">R</kbd>{busy && <span role="status" className="text-xs">Salvataggio…</span>} {row.manual_reviewed && '· '+row.manual_closed+' lacune chiuse'}{row.manual_reviewed && !!row.manual_remaining && ' · '+row.manual_remaining+' nuove da verificare'}</label>}
+      {coverage && coverage.reviewed_pages>0 && <span className={'rounded px-2 py-1 text-xs '+(coverage.not_recovered?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900')} title={JSON.stringify(coverage.not_recovered_reasons)}>AI: {coverage.represented}/{coverage.observed_ai} rappresentate · {coverage.not_recovered} non recuperate</span>}
       {notice && <span role="status" className="text-teal-800 text-xs">{notice}</span>}
       {reviewError && <span role="alert" className="text-red-700 text-sm">{reviewError}</span>}
       <div className="ml-auto flex flex-wrap gap-2">{action(list.previous,'← Precedente')}

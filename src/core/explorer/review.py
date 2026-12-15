@@ -55,6 +55,7 @@ class ReviewIndex:
         self.decisions = defaultdict(list)
         self.open_gaps = defaultdict(list)
         self.published_manual = Counter()
+        coverage = {}
         counts = defaultdict(Counter)
         folder = generation(root, stage, info)
         logger.info("Explorer | indicizzazione %s | generazione=%s", stage, info['generation'][:12])
@@ -67,10 +68,11 @@ class ReviewIndex:
 
         if stage == 'effective':
             report = load_json(str(checked('merge_report.json')))
+            coverage = report.get('event_coverage_by_page', {})
             for decision in report.get('ai_review', {}).get('decisions', []):
                 ref = decision['page_ref']
                 self.decisions[ref].append(decision)
-                if decision['action'] in AI_ISSUES:
+                if ref not in coverage and decision['action'] in AI_ISSUES:
                     counts[ref]['ai', decision['action']] += 1
         with checked('gap_report.jsonl').open(encoding='utf-8-sig') as stream:
             for line in stream:
@@ -96,10 +98,16 @@ class ReviewIndex:
                     info['document_hashes'][key] = None
                 if row.get('review_required', '').lower() == 'true':
                     counts[ref]['page', row['quality_state']] += 1
+                punch_coverage = coverage.get(ref)
+                if punch_coverage:
+                    for reason, count in punch_coverage['not_recovered_reasons'].items():
+                        counts[ref]['ai', reason] += count
+                    if punch_coverage['review_status'] != 'ok':
+                        counts[ref]['ai', 'review_pending'] += 1
                 issues = [dict(source=s, kind=k, count=n) for (s,k),n in counts[ref].items()]
                 self.pages[doc,number] = dict(doc=doc, key=key, ref=ref, page=number,
                     name=row.get('source_file_name') or doc, employee=row.get('source_employee') or '',
-                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues)
+                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues, event_coverage=punch_coverage)
         self.rows = sorted(self.pages.values(), key=row_order)
         logger.info("Explorer | indice pronto | pagine=%d", len(self.rows))
 
