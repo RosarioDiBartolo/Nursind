@@ -55,7 +55,7 @@ function DiagnosticSummary({summary}) {
   </div>
 }
 
-export function Panel({data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset}) {
+export function Panel({data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset,periodControl}) {
   const {row,semantic,continuation:suggestion}=data
   const published=semantic[stage]
   const aiIssues=stage==='effective' ? data.decisions.filter(d=>d.priority).length : 0
@@ -67,6 +67,7 @@ export function Panel({data,stage,mode,groups,availableGroups,items,observations
   const delivery=presetActive
   const selectedCount=['critical','high','medium','low','info','resolved'].flatMap(k=>groups[k]).reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
+    {periodControl}
     <PageComparison comparison={data.comparison} delivery={data.delivery_comparison}/>
     {mode!=='original' && <DisplayChecks groups={availableGroups} {...{filters,change,mode,presetActive,toggleDelivery,canPreset}}/>}
     {mode==='original' ? <p className="text-xs text-slate-500">Documento originale, senza sovrapposizioni.</p> : <>

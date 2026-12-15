@@ -74,3 +74,17 @@ stessa classificazione. Il pulsante Solo lacune della consegna, nel gruppo
 checkbox Problematiche / Lacune, seleziona le priorità effettivamente
 presenti e i soli elementi inclusi. Una modifica manuale delle checkbox
 torna alla selezione libera; il menu Mostra è rimosso.
+
+### Inserimento manuale del periodo mancante
+
+Explorer consente di impostare solo mese e anno di una pagina senza calendario
+stabilito, con un gap di periodo oppure osservazioni AI bloccate da missing_period.
+Il server rifiuta periodi preesistenti (anche osservati dall'AI), date già note,
+identità sorgente non verificabile e qualsiasi periodo manuale già registrato.
+Il dato entra nello storico canonico delle integrazioni, non negli input AI o Parsed.
+Le pagine in attesa restano navigabili solo se le uniche modifiche non pubblicate
+sono aggiunte di periodo legate alla stessa generazione. Effective rimane stale
+per i consumatori ordinari. Si applicano insieme con Merge del lotto. Le date
+ricostruite dai giorni AI conservano provenienza manuale sull'attributo data;
+ore e versi restano AI. Giorni, versi mancanti o date invalide non si inventano.
+La data manuale non sovrascrive eventi READY. Non occorre OCR o nuovo parsing.

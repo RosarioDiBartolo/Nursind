@@ -9,6 +9,7 @@ import { itemReference,itemLink,findFocusedItem,withoutItemFocus } from './explo
 import { ItemContextMenu } from './explorer-context-menu'
 import { Button, Switcher } from './explorer-ui'
 import { viewItems } from './explorer-layers'
+import { ManualPeriod } from './explorer-manual-period'
 import { Panel } from './explorer-panel'
 import { classify, defaults, filteredGroups, scopedGroups, deliveryPreset } from './explorer-priorities'
 
@@ -52,10 +53,11 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [notice,setNotice]=useState('')
   const [visibility,setVisibility]=useState(()=>({filters:defaults,delivery:r.stage==='effective' && review && (!r.query.source || r.query.source==='review')}))
   const [saving,setSaving]=useState(false)
+  const [periodBusy,setPeriodBusy]=useState(false)
   const [pendingChecked,setPendingChecked]=useState(null)
   const [reviewError,setReviewError]=useState('')
-  const busy=saving || refreshing
-  const writable=r.stage==='effective' && !data.historical
+  const busy=saving || refreshing || periodBusy
+  const writable=r.stage==='effective' && !data.historical && !data.pending_periods
   const checked=busy && pendingChecked!==null ? pendingChecked : !!data.row.manual_reviewed
   useEffect(()=>{select(null);setCopied('');setReviewError('');setPendingChecked(null);setMenu(null);setNotice('')},[data.row.ref,data.generation])
   async function toggleReview(checked) {
@@ -162,7 +164,8 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
         </div>
         <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
       </div>
-      <Panel key={stage} {...{data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset:mode==='effective'&&!!selection}}/>
+      <Panel key={stage} {...{data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,presetActive,toggleDelivery,canPreset:mode==='effective'&&!!selection}}
+        periodControl={r.stage==='effective'&&<ManualPeriod key={data.row.ref} {...{data,r,onSaved}} disabled={loading||saving||refreshing} onBusy={setPeriodBusy}/>}/>
       {menu && <ItemContextMenu menu={menu} close={()=>setMenu(null)} actions={menuActions}/>}
     </div>
   </>

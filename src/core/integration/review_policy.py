@@ -32,6 +32,12 @@ def materialization_allowed(view, item):
     # the exact canonical page and PDF identity remain unchanged.
     if allowed_page(view['page']):
         return True
+    # A fill-only manual period is authorized against the exact page/PDF,
+    # even when the parser produced no reviewable period target.
+    if (item.get('manual_page_period') is True and item.get('kind') == 'period'
+            and item.get('source_origin') == 'manual_integration'):
+        return bool(item.get('source_digest') and item['source_digest'] == view['page'].get('source_digest')
+                    and item.get('revision') == view.get('revision'))
     receipt = item.get('review_authorization') or {}
     return bool(receipt.get('revision_id') and receipt.get('revision') == view.get('revision')
                 and receipt.get('source_digest') == view['page'].get('source_digest'))

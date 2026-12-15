@@ -38,6 +38,7 @@ from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFErr
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
+from core.integration.manual_period import period_status, submit_period, history_entries, pending_entries
 from core.semantic.merge import merge_integrations
 from core.semantic.manual_gap_review import load_reviews, apply_page, submit_review
 from core.semantic.publication import generation, read_page, manifest
@@ -321,16 +322,30 @@ class Catalog:
     def semantic_generations(self, lot, version):
         return available_generations(self.lots[lot])
 
+    @lru_cache(maxsize=8)
+    def explorer_generations(self, lot, version):
+        root = self.lots[lot]
+        info = self.semantic_generations(lot, version)
+        history = history_entries(root)
+        pending = []
+        if info['effective'] is None and info['parsed'] and (root/'effective/run_manifest.json').is_file():
+            previous = manifest(root, 'effective')
+            pending = pending_entries(root, info['parsed'], previous, history)
+            if pending:
+                info = dict(info, effective=previous, status='pending_periods')
+        return info, history, pending
+
     @lru_cache(maxsize=6)
     def index(self, lot, stage, ident, version):
         root = self.lots[lot]
-        info = resolve(root, stage, ident, self.semantic_generations(lot, version))
+        info = resolve(root, stage, ident, self.explorer_generations(lot, version)[0])
         return ReviewIndex(root, stage, info)
 
     def explore(self, q, version):
         lot, stage = q['lot'], q.get('stage', 'effective')
+        available, history, pending = self.explorer_generations(lot, version)
         if (stage == 'effective' and not q.get('generation')
-                and self.semantic_generations(lot, version)['effective'] is None
+                and available['effective'] is None
                 and (self.lots[lot] / 'effective/run_manifest.json').is_file()):
             ident = manifest(self.lots[lot], stage)['generation']
             if re.fullmatch('[a-f0-9]{64}', ident):
@@ -338,7 +353,9 @@ class Catalog:
         index = self.index(lot, stage, q.get('generation'), version)
         reviews = load_reviews(self.lots[lot]) if stage == 'effective' and 'files' not in index.info else None
         if 'page' not in q:
-            return index.query(q, reviews)
+            result = index.query(q, reviews)
+            result['pending_periods'] = len(pending)
+            return result
         row = index.pages.get((q.get('doc'), int(q['page'])))
         if not row:
             raise ArtifactUnavailable()
@@ -346,7 +363,7 @@ class Catalog:
         payload = self.cache.layout(root / 'documents/docs' / row['doc'])
         layout = next((p for p in payload.get('layout', {}).get('pages', [])
                        if int(p['page_no']) == row['page']), {})
-        layers = index.layers(self.semantic_generations(lot, version))
+        layers = index.layers(available)
         def reader(root, name, key, ref, info):
             page = self.cache.page(root, name, key, ref, info)
             return apply_page(page, reviews.get(ref)) if name == 'effective' and reviews is not None else page
@@ -366,6 +383,9 @@ class Catalog:
             annotate(semantic[name]['items'], current['integration_context']['targets'], diagnostics)
         if stage == 'effective':
             coverage = page_coverage(current, detail['decisions'])
+            detail['manual_period'] = period_status(current, history, coverage)
+            detail['pending_periods'] = len(pending)
+            detail['manual_period']['pending'] = any(i['page_ref'] == row['ref'] for i in pending)
             residual = {i['input_index']: dict(i, priority=observation_priority(i))
                         for i in coverage['unrecovered']}
             if row.get('operational_issues') is not None:
@@ -582,7 +602,7 @@ def make_handler(catalog):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge", "/api/manual-gap-review"}:
+            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period"}:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
@@ -611,6 +631,11 @@ def make_handler(catalog):
                             result = submit_review(root, document_id=payload['document_id'],
                                 page_ref=payload['page_ref'], expected_generation=payload['generation'],
                                 checked=payload['checked'])
+                    elif route=='/api/manual-period':
+                        with catalog.locks[payload['lot']]:
+                            result = submit_period(root, document_id=payload['document_id'],
+                                page_ref=payload['page_ref'], expected_generation=payload['generation'],
+                                period=payload['period'])
                     elif route=='/api/entity-revisions':
                         result=submit_entity_revision(root,payload['request'])
                     else:
@@ -624,8 +649,8 @@ def make_handler(catalog):
                         result = {**result, 'published': False, 'merge_required': True}
                 data = json.dumps(result, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError, KeyError, FileNotFoundError):
-                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review'} else 400,
-                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review'} else 'Invalid annotation')
+                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review','/api/manual-period'} else 400,
+                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review','/api/manual-period'} else 'Invalid annotation')
                 return
             except RuntimeError:
                 self.send_error(503, 'Artifact writer busy')

@@ -5,12 +5,26 @@ from core.integration.observation_matching import refine_position
 from core.integration.revision_values import event_attributes
 
 
+def manual_period_entity(entities):
+    periods = [e for e in entities if e['type'] == 'period' and not e.get('excluded')
+               and e['value'].get('source') == 'manual_page_period'
+               and e['provenance']['origin'] == 'manual_integration']
+    return periods[0] if len(periods) == 1 else None
+
+
 def event_date(item, entities, periods):
     if item.get('date'):
         return item['date'], 'observed_date'
     if item.get('day') is None:
         return None, 'missing_day'
     method = 'ai_period_and_day'
+    manual = manual_period_entity(entities)
+    if manual:
+        month = f"{manual['value']['year']:04d}-{manual['value']['month']:02d}"
+        if periods and periods != {month}:
+            return None, 'manual_period_conflict'
+        periods = {month}
+        method = 'manual_period_and_day'
     if not periods:
         periods = {f"{e['value']['year']:04d}-{e['value']['month']:02d}" for e in entities
                    if e['type'] == 'period' and e['value'].get('year') and e['value'].get('month')}

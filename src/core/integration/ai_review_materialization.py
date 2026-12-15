@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from core.integration.ai_review_matching import candidates, event_date, protected
+from core.integration.ai_review_matching import candidates, event_date, protected, manual_period_entity
 from core.integration.ai_calendar_recovery import CalendarRecovery, adjacent_period
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
@@ -87,6 +87,7 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
     """
     periods = {i['value'] for i in entries if i['type'] == 'period'}
     calendar = None
+    manual_period = manual_period_entity(page['entities'])
     date_resolutions = {}
     decisions, groups = [], defaultdict(list)
     for item in entries:
@@ -94,7 +95,7 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
             continue
         full, method = event_date(item, page['entities'], periods)
         recovered = not full
-        if recovered:
+        if recovered and not (manual_period and method in ('manual_period_conflict', 'invalid_calendar_date')):
             if calendar is None:
                 calendar = CalendarRecovery(page, entries, view, adjacent_month)
             full, method = calendar.resolve(item)
@@ -105,7 +106,7 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
         if not full or not item.get('direction'):
             decision['reason'] = method if not full else 'missing_direction'
             continue
-        found, association = candidates(item, full, page['entities'], view, spatial_only=recovered)
+        found, association = candidates(item, full, page['entities'], view, spatial_only=recovered or method == 'manual_period_and_day')
         decision['association'] = association
         groups[(full, item['time'], item['direction'])].append((item, decision, found))
 
@@ -136,7 +137,8 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
             continue
 
         found = list(options[key].values())
-        blocked = [e for e in found if protected(e)]
+        manual_date = any(d['date_method'] == 'manual_period_and_day' for _, d, _ in group)
+        blocked = [e for e in found if protected(e) or (manual_date and event_pairing_status(e) == 'READY')]
         if blocked:
             for _, result, _ in group:
                 result.update(action='protected', entity_id=blocked[0]['id'],
@@ -152,6 +154,9 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
                         changes=dict(delta), source_origin='ai_integration',
                         observation_ids=[item['observation_id']], accepted_at=None,
                         reason='Direct AI review policy, not an operator revision')
+        if manual_date and 'date' in delta:
+            revision['attribute_sources'] = {'date': dict(origin='manual_integration',
+                entity_id=manual_period['id'], method='manual_period_and_day')}
         if not target and (item.get('bbox') or item.get('point')):
             revision['changes']['position'] = {k: item[k] for k in ('bbox', 'point') if item.get(k)}
         updated = revise_event(target, revision, view) if target else create_event(revision, page, view)

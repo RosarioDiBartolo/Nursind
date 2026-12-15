@@ -84,7 +84,7 @@ function Artifact({r,lots}) {
   return <>
     <div className="flex items-center justify-between flex-wrap gap-3 mb-5">
       <div><h1 className="text-2xl font-semibold tracking-tight">{review?'Da revisionare':'Pagine'} <span className="text-slate-400">{data.total}</span></h1>
-        <span className="text-xs text-slate-500">Stato corrente</span></div>
+        <span className="text-xs text-slate-500">{data.pending_periods?'Ultima pubblicazione · '+data.pending_periods+' periodi manuali in attesa di merge':'Stato corrente'}</span></div>
       <Switcher label="Vista" value={review?'review':'pages'} onChange={v=>navigate(link(r.scope,r.stage,null,{},v==='review'))}
         options={[['pages','Tutte le pagine'],['review','Da revisionare']]}/>
     </div>

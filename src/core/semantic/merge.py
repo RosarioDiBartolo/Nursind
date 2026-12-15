@@ -79,7 +79,10 @@ def _materialize(page, item):
 
     if item['kind']=='period':
         y,m = map(int,item['date'].split('-'))
-        add('period','page',{'year':y,'month':m},location=anchor)
+        value = {'year':y,'month':m}
+        if item.get('manual_page_period') is True:
+            value['source'] = 'manual_page_period'
+        add('period','page',value,location=anchor)
         return
     line = item['line']
     # For new supporting entities the source event locates the row, not
