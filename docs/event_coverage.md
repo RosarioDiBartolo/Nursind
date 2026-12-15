@@ -88,3 +88,11 @@ per i consumatori ordinari. Si applicano insieme con Merge del lotto. Le date
 ricostruite dai giorni AI conservano provenienza manuale sull'attributo data;
 ore e versi restano AI. Giorni, versi mancanti o date invalide non si inventano.
 La data manuale non sovrascrive eventi READY. Non occorre OCR o nuovo parsing.
+
+Nel dettaglio della pagina, **Periodo della pagina** mostra sempre i mesi noti
+nella vista selezionata e la provenienza delle evidenze. I periodi dedotti
+esclusivamente dalle date sono esplicitamente distinti da quelli dichiarati;
+più mesi non vengono ridotti a uno. Un periodo manuale in attesa di merge è
+separato dal calendario pubblicato. Tooltip e lista Timbrature usano la stessa
+etichetta per gli eventi READY (data documentale completa, orario, verso),
+incluso il caso 24:00; nessuna data è inventata per gli eventi incompleti.

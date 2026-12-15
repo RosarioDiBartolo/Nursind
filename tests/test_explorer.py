@@ -160,3 +160,44 @@ def test_reviewed_parser_critical_is_demoted_without_closing_gap():
         assert reviewed['gaps'][0]['status'] == 'OPEN'
     assert classify_gaps(page, reviewed={'p'})['g'][1] == 'medium'
     assert classify_gaps(page, reviewed=set())['g'][1] == 'critical'
+
+
+def test_full_punch_label_and_calendar_are_available_in_both_layers(tmp_path):
+    from core.integration.ai_review_apply import apply_lot
+    from test_ai_review_apply import event, setup
+    root = tmp_path / 'lot'
+    payload = setup(root, [event(), event('18:00', 'U')])
+    apply_lot(root, payload)
+    catalog = server.Catalog(tmp_path)
+    data = catalog.explore(dict(lot='lot', stage='effective', doc='card.json', page='1'),
+                           catalog.revision('lot'))
+    for stage in ('parsed', 'effective'):
+        layer = data['semantic'][stage]
+        assert layer['calendar'] == [dict(period='2020-11', sources=['parser'] if stage=='parsed' else
+                    ['ai_integration','parser'], explicit=True)]
+        assert any(i['display_label']=='12/11/2020 · 07:30 · Entrata (E)'
+                   for i in layer['items'] if i['kind']=='semantic_event')
+    assert any(i['display_label']=='12/11/2020 · 18:00 · Uscita (U)'
+               for i in data['semantic']['effective']['items'])
+
+
+def test_punch_display_preserves_documentary_date_at_24_and_missing_dates():
+    from core.semantic.inspection import punch_display_label
+    entity = dict(value=dict(event_ts='2020-12-01 00:00:00', event_time_hhmm='24:00',
+                             event_kind='U'), anchor={})
+    assert punch_display_label(entity) == '30/11/2020 · 24:00 · Uscita (U)'
+    entity['value']['event_ts'] = None
+    assert punch_display_label(entity) is None
+
+
+def test_calendar_does_not_collapse_multiple_months(tmp_path):
+    from core.semantic.page_calendar import page_calendar
+    from test_semantic_pipeline import publish, publish_parsed
+    from core.semantic.publication import read_documents
+    publish(tmp_path)
+    publish_parsed(tmp_path)
+    page = next(read_documents(tmp_path,'parsed'))['pages'][0]
+    page['ai_review'] = dict(observations=[dict(type='period', value='2020-12')])
+    assert page_calendar(page) == [
+        dict(period='2020-11', sources=['parser'], explicit=True),
+        dict(period='2020-12', sources=['ai_integration'], explicit=True)]

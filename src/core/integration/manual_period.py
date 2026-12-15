@@ -26,7 +26,7 @@ def history_entries(root):
 def period_status(page, history=(), coverage=None):
     """Only add a period where no established calendar already exists."""
     from core.semantic.event_coverage import page_coverage
-    from core.integration.revision_values import event_attributes
+    from core.semantic.page_calendar import page_calendar
 
     ref, view = page['page_ref'], page['integration_context']
     prior = [i for i in history if i.get('page_ref') == ref and i.get('kind') == 'period'
@@ -37,33 +37,7 @@ def period_status(page, history=(), coverage=None):
         return dict(eligible=False, reason='source_unverified')
     if view.get('period'):
         return dict(eligible=False, reason='period_exists', period=view['period'])
-    periods = set()
-    for e in page['entities']:
-        if e.get('excluded'):
-            continue
-        if e['type'] == 'period':
-            v = e['value']
-            if v.get('year') and v.get('month'):
-                periods.add(f"{int(v['year']):04d}-{int(v['month']):02d}")
-        elif e['type'] == 'date' and e['value'].get('date'):
-            periods.add(e['value']['date'][:7])
-        elif e['type'] == 'event':
-            full = event_attributes(e)['date']
-            if full:
-                periods.add(full[:7])
-    for row in view.get('row_dates', {}).values():
-        if row.get('date') and not row.get('weekday_mismatch'):
-            periods.add(row['date'][:7])
-    for evidence in view.get('date_evidence', ()):
-        if isinstance(evidence, dict) and evidence.get('raw_date'):
-            periods.add(evidence['raw_date'][:7])
-    for o in (page.get('ai_review') or {}).get('observations', ()):
-        if o.get('type') == 'period' and o.get('value'):
-            periods.add(o['value'])
-        elif o.get('type') == 'date' and o.get('value'):
-            periods.add(o['value'][:7])
-        elif o.get('type') == 'event' and o.get('date'):
-            periods.add(o['date'][:7])
+    periods = [item['period'] for item in page_calendar(page)]
     if periods:
         return dict(eligible=False, reason='calendar_exists', periods=sorted(periods))
     coverage = coverage if coverage is not None else page_coverage(page)

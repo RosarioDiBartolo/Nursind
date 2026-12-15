@@ -6,6 +6,8 @@ from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision, effective_inputs_match
 from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
 from core.semantic.event_coverage import page_coverage
+from core.semantic.page_calendar import page_calendar
+from core.integration.revision_values import event_attributes
 from core.semantic.publication import manifest, read_page
 from core.semantic.source import current_parsed, StaleParsed, pending_path
 
@@ -23,6 +25,19 @@ def available_generations(root):
         if effective_inputs_match(candidate, parsed, history_revision(root), root=root):
             effective = candidate
     return {'status':'current' if effective else 'merge_required','parsed':parsed,'effective':effective}
+
+
+def punch_display_label(item):
+    """Full documentary date, clock and direction; preserve printed 24:00."""
+    if event_pairing_status(item) != 'READY':
+        return None
+    attrs = event_attributes(item)
+    full, clock, direction = attrs['date'], attrs['time'], attrs['direction']
+    if not full or not clock or direction not in ('E', 'U'):
+        return None
+    year, month, day = full.split('-')
+    verso = 'Entrata (E)' if direction == 'E' else 'Uscita (U)'
+    return f'{day}/{month}/{year} · {clock} · {verso}'
 
 
 def page_projection(root, document_id, ref, layout, generations, *, reader=read_page, published_only=False):
@@ -72,6 +87,7 @@ def page_projection(root, document_id, ref, layout, generations, *, reader=read_
                          'anchor_status':spatial_status(anchor), 'gap_status':item.get('status') if gap else None,
                          'resolved_by':item.get('resolved_by',[]),
                          'origin':origin,'detail':item,'entity_hash':fingerprint(item),'boxes':boxes,'point':point,
+                         'display_label':punch_display_label(item) if kind=='event' else None,
                          'extraction_status':event_extraction_status(item) if kind=='event' else None,
                          'pairing_status':event_pairing_status(item) if kind=='event' else None,
                          'bbox': [min(b[0] for b in boxes),min(b[1] for b in boxes),
@@ -86,7 +102,7 @@ def page_projection(root, document_id, ref, layout, generations, *, reader=read_
         result[stage] = {'generation':None if stage == 'preview' else info['generation'],
                          'published':stage != 'preview','quality':quality,
                          'event_coverage':page_coverage(page) if stage == 'effective' else None,
-                         'items':items,'layout_matches':valid,
+                         'items':items,'layout_matches':valid,'calendar':page_calendar(page),
                          'observations':page.get('observations', []), 'agent_reviews':page.get('agent_reviews',[]),
                          'entity_revisions':page.get('entity_revisions',[]),
                          'revision_proposals':page.get('revision_proposals',[])}

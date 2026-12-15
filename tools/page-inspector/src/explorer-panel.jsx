@@ -4,12 +4,13 @@ import { label } from './explorer-ui'
 import { categories } from './explorer-priorities'
 import { DisplayChecks } from './explorer-checkboxes'
 import { PageComparison } from './explorer-comparison'
+import { PagePeriod } from './explorer-page-period'
 
 function Dot({name}) {
   return <span aria-hidden className="inline-block size-2 rounded-full shrink-0" style={{backgroundColor:categories[name][1]}}/>
 }
 
-const nameOf = item => item.deliveryReason ? (item.pageIssue?label(item.deliveryReason):'AI · '+item.label+' · '+label(item.deliveryReason)) : item.diagnostic_category ? item.priority_reason : item.decision ? 'AI · '+label(item.decision.action)+' · '+item.label :
+const nameOf = item => item.kind==='semantic_event' ? (item.display_label||item.label) : item.deliveryReason ? (item.pageIssue?label(item.deliveryReason):'AI · '+item.label+' · '+label(item.deliveryReason)) : item.diagnostic_category ? item.priority_reason : item.decision ? 'AI · '+label(item.decision.action)+' · '+item.label :
   item.detail?.reason ? label(item.detail.reason) : item.label
 const located = i=>!!(i?.bbox||i?.point||i?.boxes?.length)
 function Row({item,choose,selected,onContextMenu}) {
@@ -67,6 +68,7 @@ export function Panel({data,stage,mode,groups,availableGroups,items,observations
   const delivery=presetActive
   const selectedCount=['critical','high','medium','low','info','resolved'].flatMap(k=>groups[k]).reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
+    <PagePeriod calendar={published.calendar} stage={stage}/>
     {periodControl}
     <PageComparison comparison={data.comparison} delivery={data.delivery_comparison}/>
     {mode!=='original' && <DisplayChecks groups={availableGroups} {...{filters,change,mode,presetActive,toggleDelivery,canPreset}}/>}
@@ -100,7 +102,7 @@ export function Panel({data,stage,mode,groups,availableGroups,items,observations
     </AccordionSection>)}
     {groups.events.length>0 && <AccordionSection title={'Timbrature · '+groups.events.length}>
       {groups.events.map(i=><button key={i.id} onClick={()=>choose(i)} onContextMenu={e=>onContextMenu(e,i)} className="flex gap-2 items-center text-left text-xs hover:underline">
-        <Dot name={i.category}/>{i.detail.value.event_ts?.slice(0,10)} {i.label} · {categories[i.category][0]}{i.inferred_direction?' · verso inferito':''}{i.unverified?' · posizione non verificata':''}</button>)}
+        <Dot name={i.category}/>{i.display_label||i.label} · {categories[i.category][0]}{i.inferred_direction?' · verso inferito':''}{i.unverified?' · posizione non verificata':''}</button>)}
     </AccordionSection>}
     {all && stage==='effective' && <AccordionSection title={'Decisioni AI · '+data.decisions.length}>
       {data.decisions.map((d,i)=>{

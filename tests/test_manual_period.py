@@ -49,6 +49,7 @@ def test_periods_accumulate_without_changing_published_effective(tmp_path):
     detail = catalog.explore(dict(lot='lot',stage='effective',doc='card.json',page='1'),catalog.revision('lot'))
     assert detail['pending_periods'] == 1
     assert detail['manual_period']['pending'] and not detail['manual_period']['eligible']
+    assert detail['semantic']['effective']['calendar'] == []
     second = catalog.explore(dict(lot='lot',stage='effective',doc='card.json',page='2'),catalog.revision('lot'))
     assert second['manual_period']['eligible']
     assert save(root,doc,info,index=1)['saved']
@@ -73,6 +74,9 @@ def test_periods_accumulate_without_changing_published_effective(tmp_path):
         assert not period_status(page, history_entries(root))['eligible']
     assert next(read_documents(root,'parsed')) == doc
     assert (root/INPUT).read_bytes() == original_ai
+    published = catalog.explore(dict(lot='lot',stage='effective',doc='card.json',page='1'),catalog.revision('lot'))
+    assert published['semantic']['parsed']['calendar'] == []
+    assert published['semantic']['effective']['calendar'] == [dict(period='2020-11', sources=['manual_integration'], explicit=True)]
     assert current_effective(root) == merged
     assert merge_integrations(root) == merged
 

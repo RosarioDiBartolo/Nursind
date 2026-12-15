@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Button } from './explorer-ui'
+import { monthLabel } from './explorer-page-period'
 
 export function ManualPeriod({data,r,onSaved,disabled,onBusy}) {
   const status=data.manual_period
@@ -19,9 +20,10 @@ export function ManualPeriod({data,r,onSaved,disabled,onBusy}) {
     } catch(e) {setError('Operazione non riuscita: '+e.message+'. Aggiorna Explorer prima di riprovare.')}
     finally {setBusy(false);onBusy(false)}
   }
-  if(!status.eligible && !status.period && !pending) return null
+  const savedUnpublished=status.reason==='manual_period_already_entered' && !data.semantic.effective?.calendar?.some(i=>i.period===status.period && i.sources.includes('manual_integration'))
+  if(!status.eligible && !savedUnpublished && !pending) return null
   return <section className="rounded-md border border-slate-200 p-2 space-y-2 text-xs">
-    <strong>Periodo della pagina</strong>
+    <strong>Integrazione manuale del periodo</strong>
     {status.eligible && <form className="space-y-2" onSubmit={e=>{
       e.preventDefault()
       if(!period || busy || disabled) return
@@ -36,7 +38,7 @@ export function ManualPeriod({data,r,onSaved,disabled,onBusy}) {
       <p className="text-slate-500">Solo per una pagina riferita a un unico mese. Non corregge date già note.</p>
       <Button primary type="submit" disabled={!period||disabled||busy}>Salva periodo</Button>
     </form>}
-    {!status.eligible && status.period && <p>{status.period} · {status.reason==='manual_period_already_entered'?'Inserito manualmente':'Già presente'}{status.pending?' · da applicare':''}</p>}
+    {savedUnpublished && <p>{monthLabel(status.period)} · {status.pending?'salvato, da applicare':'registrato nello storico, non presente nella pubblicazione'}</p>}
     {!!pending && <div className="rounded bg-amber-50 p-2 space-y-2">
       <p>{pending} periodi salvati nel lotto, non ancora applicati. La vista mostra l'ultima generazione pubblicata.</p>
       <Button type="button" disabled={disabled||busy} onClick={()=>request('/api/merge',{})}>Applica periodi · Merge lotto</Button>
