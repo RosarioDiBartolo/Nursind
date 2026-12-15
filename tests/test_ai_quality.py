@@ -159,21 +159,22 @@ def test_unique_clock_requires_documentary_direction_and_matching_day(tmp_path):
     assert all(g['status']=='OPEN' for g in page['gaps'])
 
 
-def test_collision_rollback_keeps_original_order():
-    from core.integration.ai_review_materialization import guard_collisions
+def test_existing_exact_duplicates_do_not_block_ai_confirmation(tmp_path):
+    from copy import deepcopy
+    from core.integration.ai_review_materialization import merge_ai_documents
 
-    def punch(key, time):
-        return dict(id=key, type='event', value=dict(event_ts='2020-11-12 '+time,
-                    event_time_hhmm=time, event_kind='E'))
-
-    original = punch('one','06:00')
-    second = punch('two','07:00')
-    page = dict(page_ref='fixture', page_record=dict(source_employee='fixture'),
-                entities=[punch('one','07:00'), second])
-    decision = {}
-    guard_collisions([dict(pages=[page])], {'one':(page,original,decision)})
-    assert decision['action']=='global_conflict'
-    assert page['entities']==[original, second]
+    payload = setup(tmp_path, [event()])
+    docs = list(read_documents(tmp_path, 'parsed'))
+    page = docs[0]['pages'][0]
+    target = next(e for e in page['entities'] if e['type']=='event')
+    duplicate = deepcopy(target)
+    duplicate['id'] += ':duplicate'
+    page['entities'].append(duplicate)
+    result, report = merge_ai_documents(docs, payload)
+    final = result[0]['pages'][0]['entities']
+    assert report['counts'] == {'confirmed':1}
+    assert [e['id'] for e in final] == [e['id'] for e in page['entities']]
+    assert report['decisions'][0]['entity_id'] in {target['id'], duplicate['id']}
 
 
 def test_revised_value_must_still_match_even_when_id_is_unchanged(tmp_path):

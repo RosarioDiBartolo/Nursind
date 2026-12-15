@@ -10,8 +10,10 @@ La riconciliazione non aggiunge, elimina o corregge timbrature.
 1. Il merge delle osservazioni determina quali eventi esistono in Effective.
    Solo eventi finali attivi e `READY` con decisione `added`, `updated` o
    `confirmed` possono fornire nuove prove AI dopo il controllo delle collisioni.
-   `protected` conserva eventuali prove indipendenti. `global_conflict`,
-   `ambiguous` e `unresolved` non forniscono nuove prove.
+   `protected` segnala un conflitto con un'entità protetta; `unresolved`
+   indica un evento senza data completa o direzione. Le osservazioni valide
+   di una pagina parziale o troncata vengono comunque materializzate, senza
+   dichiarare completa la revisione.
    E e U allo stesso minuto sono ammesse. Timbrature equivalenti su pagine
    diverse non sono conflitti: tutte le evidenze rimangono in Effective e
    Filtered, anche per revisioni e storico CSV. Prima dell'abbinamento, la
@@ -19,8 +21,16 @@ La riconciliazione non aggiunge, elimina o corregge timbrature.
    timestamp al minuto e direzione, indipendentemente dal testo OCR. Se
    disponibile, il rappresentante proviene da una riga con entrata e uscita,
    per conservare la compatibilità con il pairing delle righe mensili.
-   La copertura per file continua a contare le occorrenze documentali. Il
-   matching AI e i controlli locali sulla stessa pagina restano invariati.
+   La copertura per file continua a contare le occorrenze documentali.
+   Da ai-review-v2 ogni chiave documentale (data, orario, direzione) osservata
+   e completa deve avere un evento READY nella pagina, salvo conflitto con
+   un'entità protetta. Le osservazioni uguali condividono un rappresentante;
+   le conferme esatte riservano le entità prima delle correzioni. Un'associazione
+   non univoca non impedisce l'aggiunta del nuovo evento: i candidati originali
+   rimangono intatti e sono indicati in competing_entity_ids. Questo non prova
+   che tutti i candidati originali siano corretti. Un'esclusione o correzione
+   protetta non viene sovrascritta. Nessun ancoraggio è obbligatorio per
+   rappresentare una timbratura completa.
 2. La riconciliazione valuta ogni gap sulla stessa pagina. Lo stato del gap
    non esclude un evento valido dall'abbinamento. Filtri e regole di conteggio
    si applicano separatamente.
@@ -158,7 +168,7 @@ La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai fra
 
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=13` e, in presenza di input AI,
+Il contratto è versionato con `merge_algorithm=16` e, in presenza di input AI,
 `ai_gap_policy=ai-gap-v6`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 

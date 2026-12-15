@@ -83,26 +83,44 @@ def test_ai_period_overrides_parser_period_and_midnight_keeps_document_date(tmp_
     assert midnight['ai_evidence']['date_method']=='ai_period_and_day'
 
 
-@pytest.mark.parametrize('rows',[
-    [event(),event()],
-    [event('07:31','E',bbox=[.2,.1,.4,.125]),event('07:32','E',bbox=[.2,.1,.4,.125])],
-])
-def test_duplicate_readings_and_multiple_claims_do_not_change_parser(tmp_path,rows):
-    payload=setup(tmp_path,rows)
-    before=[e for d in read_documents(tmp_path,'parsed') for p in d['pages'] for e in p['entities'] if e['type']=='event']
-    _,report=apply_lot(tmp_path,payload)
-    assert report['counts']=={'ambiguous':2}
-    assert load_events(tmp_path)==before
+def test_duplicate_readings_share_one_effective_event(tmp_path):
+    payload = setup(tmp_path, [event(), event(), event('18:00','U'), event('18:00','U')])
+    _, report = apply_lot(tmp_path, payload)
+    assert report['counts'] == {'confirmed':3, 'added':1}
+    decisions = report['decisions']
+    assert decisions[0]['entity_id'] == decisions[1]['entity_id']
+    assert decisions[2]['entity_id'] == decisions[3]['entity_id']
+    assert sum(e['value']['event_time_hhmm']=='18:00' for e in load_events(tmp_path)) == 1
 
 
-def test_missing_day_and_incomplete_page_do_not_produce_effective_additions(tmp_path):
-    payload=setup(tmp_path,[event('08:00','E',None)])
-    _,report=apply_lot(tmp_path,payload)
-    assert report['counts']=={'unresolved':1}
-    payload['pages'][0]['status']='truncated'
-    _,report=apply_lot(tmp_path,payload)
-    assert report['counts']=={'skipped':1}
-    assert len(load_events(tmp_path))==2
+def test_competing_claims_preserve_complete_ai_punches(tmp_path):
+    rows = [event('07:31','E',bbox=[.2,.1,.4,.125]),
+            event('07:32','E',bbox=[.2,.1,.4,.125])]
+    payload = setup(tmp_path, rows)
+    _, report = apply_lot(tmp_path, payload)
+    assert report['counts'] == {'added':2}
+    assert all(d['reason']=='non_unique_association_added' for d in report['decisions'])
+    clocks = {e['value']['event_time_hhmm'] for e in load_events(tmp_path)}
+    assert {'07:30','07:31','07:32'} <= clocks
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_exact_punch_is_reserved_before_direction_correction(tmp_path, reverse):
+    rows = [event(direction='U'), event()]
+    payload = setup(tmp_path, list(reversed(rows)) if reverse else rows)
+    _, report = apply_lot(tmp_path, payload)
+    assert report['counts'] == {'added':1, 'confirmed':1}
+    assert {e['value']['event_kind'] for e in load_events(tmp_path)
+            if e['value']['event_time_hhmm']=='07:30'} == {'E','U'}
+
+
+def test_missing_day_remains_unresolved_but_partial_page_preserves_valid_events(tmp_path):
+    payload = setup(tmp_path, [event('08:00','E',None), event('18:00','U')])
+    payload['pages'][0]['status'] = 'truncated'
+    _, report = apply_lot(tmp_path, payload)
+    assert report['counts'] == {'skipped':1, 'unresolved':1, 'added':1}
+    assert any(e['value']['event_time_hhmm']=='18:00' for e in load_events(tmp_path))
+    assert not any(e['value']['event_time_hhmm']=='08:00' for e in load_events(tmp_path))
 
 
 def test_manual_event_and_exclusion_are_not_overwritten(tmp_path):
@@ -113,8 +131,13 @@ def test_manual_event_and_exclusion_are_not_overwritten(tmp_path):
     result,report=merge_ai_documents(documents,payload)
     assert report['counts']=={'protected':1}
     assert result[0]['pages'][0]['entities']==documents[0]['pages'][0]['entities']
-    target['excluded']=True
     payload['pages'][0]['observations']=[event()]
+    exact, report = merge_ai_documents(documents,payload)
+    assert report['counts']=={'confirmed':1}
+    confirmed = next(e for e in exact[0]['pages'][0]['entities'] if e['id']==target['id'])
+    assert confirmed['value']==target['value'] and confirmed['provenance']==target['provenance']
+    assert confirmed['ai_confirmations']
+    target['excluded']=True
     assert merge_ai_documents(documents,payload)[1]['counts']=={'protected':1}
 
 
