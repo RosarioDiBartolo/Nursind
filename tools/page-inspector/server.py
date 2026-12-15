@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
 from core.explorer.block_overview import lot_overview, summarize_block, workload
+from core.explorer.index_store import index_path
 from core.semantic.models import event_pairing_status
 from core.explorer.priorities import annotate, decision_priority
 from core.semantic.diagnostics import diagnose
@@ -183,6 +184,7 @@ class Catalog:
         paths = [base / path for path in ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
                  "effective/run_manifest.json", "integration/history.json", AI_INPUT, REVIEWS,
                  "documents/excluded_documents.index.json", "documents/extract_documents_from_index.report.json")]
+        paths.extend(index_path(base, stage) for stage in ('parsed', 'effective'))
         receipt = source_receipt(base, manifest(base, "parsed")) if before is not None else None
         sealed = receipt is not None and receipt.is_file()
         if sealed:

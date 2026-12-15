@@ -34,4 +34,6 @@ def refresh_report(root, previous, folder, checksums, metadata, report):
         return unchanged
 
     publish_generation(root, 'effective', info, expected_files(info), build)
+    from core.explorer.index_store import publish_index
+    publish_index(root, info, docs, report)
     return info

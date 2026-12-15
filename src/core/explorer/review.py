@@ -11,10 +11,11 @@ from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.generation_storage import PROTOCOL, RECEIPT
 from core.semantic.publication import generation
 from core.explorer.summary_cache import operational_summary
+from core.explorer.index_store import indexed_projection, page_decisions
+from core.explorer.index_projection import operational_issues, AI_ISSUES
 from core.semantic.manual_gap_review import MANUAL, original_gap
 
 logger = logging.getLogger(__name__)
-AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
 
 
 def row_order(row):
@@ -52,10 +53,26 @@ def resolve(root, stage, ident, current):
 class ReviewIndex:
     def __init__(self, root, stage, info):
         self.stage, self.info = stage, info
+        self.root = root
+        self.persistent = False
         self.pages = {}
         self.decisions = defaultdict(list)
         self.open_gaps = defaultdict(list)
         self.published_manual = Counter()
+        indexed = indexed_projection(root, info) if 'stage' in info else None
+        if indexed is not None:
+            records, summary = indexed
+            for item in records:
+                row = dict(item['row'])
+                if stage == 'effective':
+                    row['operational_issues'] = operational_issues(item, summary)
+                self.pages[row['doc'],row['page']] = row
+                self.open_gaps[row['ref']] = item['gaps']
+                self.published_manual[row['ref']] = item['manual']
+            self.rows = sorted(self.pages.values(),key=row_order)
+            self.persistent = True
+            logger.info('Explorer | indice SQLite pronto | pagine=%d',len(self.rows))
+            return
         coverage = {}
         work = None
         counts = defaultdict(Counter)
@@ -154,7 +171,9 @@ class ReviewIndex:
                     manual_closed=len(closed), manual_remaining=len(gaps)-len(closed))
 
     def detail(self, row, reviews=None):
-        return dict(row=self.reviewed_row(row, reviews), generation=self.info['generation'], decisions=self.decisions.get(row['ref'], []))
+        decisions = (page_decisions(self.root, self.info, row['ref']) if self.persistent
+                     else self.decisions.get(row['ref'], []))
+        return dict(row=self.reviewed_row(row, reviews), generation=self.info['generation'], decisions=decisions)
 
     def query(self, q, reviews=None):
         source, kind = q.get('source', 'all'), q.get('kind')

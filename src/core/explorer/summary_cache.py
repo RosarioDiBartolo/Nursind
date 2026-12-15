@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 from core.explorer.storage import file_version
+from core.explorer.index_store import indexed_projection
 from core.semantic.delivery_gaps import revision
 from core.semantic.generation_storage import RECEIPT
 from core.semantic.publication import generation, manifest, published_summary
@@ -22,6 +23,9 @@ def _load(root, stage, ident, policy_revision, versions):
 
 
 def operational_summary(root, info):
+    indexed = indexed_projection(root, info)
+    if indexed is not None:
+        return indexed[1]
     stage, ident = info['stage'], info['generation']
     token, versions = revision(root, stage=stage), stamps(root, info)
     summary = _load(root, stage, ident, token, versions)

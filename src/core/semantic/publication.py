@@ -189,6 +189,8 @@ def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
         return copied
     if publish_generation(root, stage, info, expected, build):
         reused = len(docs)
+    from core.explorer.index_store import publish_index
+    publish_index(root, info, docs, report)
     current_operation().finish(details=f"documenti={len(docs)} | riusati={reused} | nuovi={len(docs)-reused} | output={base / 'run_manifest.json'}")
     return info
 

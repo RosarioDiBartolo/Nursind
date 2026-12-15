@@ -31,6 +31,8 @@ def _lot(root, lot):
             for stage in STAGES:
                 path = generation(root, stage) / 'gap_summary.json'
                 retire_external_summary(root, manifest(root, stage))
+                from core.explorer.index_store import publish_index
+                publish_index(root, manifest(root, stage))
                 logger.info('%s | %s | pagine critiche=%d | output=%s',
                             lot, stage, reports[stage]['delivery']['pages'], path)
         progress.finish(details=f'manifest aggiornati={len(changed)} | riepiloghi=2 | output={root}')

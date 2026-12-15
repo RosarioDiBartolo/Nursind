@@ -102,11 +102,14 @@ class DeliveryGaps:
         item['counts'].update(counts)
 
     def add(self, page, document, opened, ready, ordinal, coverage=None):
-        record = page['page_record']
+        selected = page_selection(page, opened, self.reviewed, coverage)
+        self.add_selection(page['page_record'], document, ordinal, selected)
+
+    def add_selection(self, record, document, ordinal, selected):
+        """Aggregate an already evaluated page selection (also used by Explorer)."""
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
         self.employees[fid] = record.get('source_employee') or self.employees.get(fid)
-        selected = page_selection(page, opened, self.reviewed, coverage)
         self._add(fid, number, selected['counts'], selected['reasons'])
 
     def finish(self):

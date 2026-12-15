@@ -273,6 +273,8 @@ def _merge_integrations(root):
                 def forbidden(_):
                     raise ValueError('Published effective generation missing completion receipt')
                 publish_generation(root,'effective',previous,expected_files(previous),forbidden)
+                from core.explorer.index_store import publish_index
+                publish_index(root, previous, report=previous_report)
                 progress.finish(status='partial' if previous_report['counts'].get('conflicting') or review_has_issues(previous_report) else 'success',
                     details=f"generazione invariata | documenti riusati={len(previous['document_hashes'])} | output={root/'effective/run_manifest.json'}")
                 return previous
