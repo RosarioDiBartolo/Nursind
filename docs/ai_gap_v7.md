@@ -9,4 +9,4 @@ M5 (sola lettura):
     python -m pytest -q tests/test_gap_v7.py tests/test_gap_v6.py tests/test_gap_v4.py tests/test_gap_v5.py tests/test_gap_coverage.py tests/test_gap_summary.py
     python src/scripts/benchmark_gap_v7.py --run "runs/Blocco 2-input" --lot BENEVENTO CATANZARO --json
 
-Omettere --lot per tutti. Il benchmark confronta le generazioni attive v6/v7 e ricalcola in memoria, senza pubblicare; verifica identità di entità e contesto, conteggi READY, categorie, priorità e nuovi metodi. Le 3492 osservazioni non materializzate sono fuori perimetro. La rigenerazione Effective/Filtered (M6) è separata.
+Omettere --lot per tutti. Il benchmark confronta le generazioni attive (la politica di partenza è nel report) e ricalcola in memoria, senza pubblicare; verifica identità di entità e contesto, conteggi READY, categorie, priorità e nuovi metodi. Le 3492 osservazioni non materializzate sono fuori perimetro. Il merge_algorithm 17 impedisce il riuso delle vecchie prove. La rigenerazione Effective/Filtered (M6) è separata.

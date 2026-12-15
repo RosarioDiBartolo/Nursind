@@ -33,7 +33,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 16
+MERGE_ALGORITHM = 17
 
 
 def history_revision(root):

@@ -168,8 +168,8 @@ La riconciliazione v6 estende le prove alla riga intera, alle posizioni e ai fra
 
 ## Verifica e aggiornamento
 
-Il contratto è versionato con `merge_algorithm=16` e, in presenza di input AI,
-`ai_gap_policy=ai-gap-v6`. Per applicarlo a un lotto con Parsed aggiornato
+Il contratto è versionato con `merge_algorithm=17` e, in presenza di input AI,
+`ai_gap_policy=ai-gap-v7`. Per applicarlo a un lotto con Parsed aggiornato
 e osservazioni salvate compatibili, eseguire dalla radice del progetto
 
 ```powershell

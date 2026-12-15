@@ -1,4 +1,4 @@
-"""Compare the active v6 Effective generation with v7 in memory, without publishing."""
+"""Compare the active Effective generation with v7 in memory, without publishing."""
 from _bootstrap import bootstrap
 bootstrap()
 
@@ -17,8 +17,6 @@ from core.semantic.publication import manifest, generation, expected_files, read
 
 def benchmark(root):
     info = manifest(root, 'effective')
-    if info.get('ai_gap_policy') not in ('ai-gap-v6', 'ai-gap-v7'):
-        raise ValueError('Benchmark requires the active ai-gap-v6 or v7 Effective generation')
     folder = generation(root, 'effective', info)
     checks = receipt_files(folder, info, expected_files(info))
     path = folder / 'merge_report.json'
@@ -60,7 +58,7 @@ def benchmark(root):
                     critical_high=sum(summary['priorities'][k]['gaps'] for k in ('critical', 'high')),
                     categories={k: v['gaps'] for k, v in summary['categories'].items()},
                     methods=summary['resolution']['methods'], delivery=summary['delivery'])
-    return dict(baseline=info['generation'], policy=POLICY, before=metrics(before), after=metrics(after),
+    return dict(baseline=info['generation'], baseline_policy=info.get('ai_gap_policy'), policy=POLICY, before=metrics(before), after=metrics(after),
                 closed=dict(closed), reopened=dict(reopened), pages_changed=pages_changed,
                 entities_changed=0, newly_closed_methods=dict(methods))
 

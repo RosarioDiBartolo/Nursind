@@ -1,5 +1,6 @@
 """Independent AI calendar witnesses on the same physical page (v7)."""
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import date
 
 from core.integration.ai_review_matching import strong_overlap
@@ -67,7 +68,6 @@ class Positions:
             return boxes
         evidence = dict(target.get('evidence') or {})
         evidence.setdefault('line_id', target.get('line'))
-        from dataclasses import asdict
         return self.boxes(asdict(self.anchors.locate(evidence)))
 
     def relation(self, boxes, ident):
@@ -127,6 +127,9 @@ def calendar_override_proofs(page, events, accepted, live, proofs, methods):
     targets, rows = view['targets'], view.get('row_dates', {})
     pending = [(g, targets.get(g.get('integration_target')) or {}) for g in page['gaps']
                if g['reviewable'] and g['status'] in ('OPEN', 'COVERED', 'RESOLVED')]
+    if not any(g['type'] == 'unresolved_period' or _mismatch(g, t, rows.get(t.get('line')) or {})
+               for g, t in pending):
+        return {}
     positions = Positions(page, events)
     claims = defaultdict(list)
     by_line = defaultdict(dict)
@@ -175,13 +178,13 @@ def calendar_override_proofs(page, events, accepted, live, proofs, methods):
         for line in physical_lines(entity):
             if line in by_line:
                 by_line[line][entity['id']] = attrs['date']
+    attrs_by_id = {e['id']: a for e, a in events}
     for gap, target in pending:
         line = target.get('line')
         if line in by_line and gap['type'] == 'unresolved_event':
             for ident in proofs.get(gap['gap_id'], ()):
-                for entity, attrs in events:
-                    if entity['id'] == ident:
-                        by_line[line][ident] = attrs['date']
+                if ident in attrs_by_id:
+                    by_line[line][ident] = attrs_by_id[ident]['date']
     for entity in live.values():
         if entity['type'] != 'date':
             continue
@@ -223,7 +226,6 @@ def calendar_override_proofs(page, events, accepted, live, proofs, methods):
     explicit = {o.get('value') for o in (page.get('ai_review') or {}).get('observations', ())
                 if o.get('type') == 'period'}
     row_proofs = defaultdict(set)
-    attrs_by_id = {e['id']: a for e, a in events}
     for gap, target in pending:
         if target.get('line') and gap['type'] in ('unresolved_date', 'unresolved_event'):
             for ident in proofs.get(gap['gap_id'], ()):

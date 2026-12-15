@@ -69,3 +69,26 @@ def test_empty_page_period_does_not_block_independent_punch():
         g['depends_on'].append('month')
     reassess(page, decisions)
     assert states(page) == ['COVERED', 'COVERED', 'OPEN']
+
+
+def test_semantic_override_without_bbox_requires_day_and_direction():
+    page, decisions = conflict_page()
+    del page['gaps'][1]['anchor']
+    del page['entities'][0]['ai_evidence']['reported_bbox']
+    reassess(page, decisions)
+    assert states(page) == ['COVERED', 'COVERED']
+    assert page['gaps'][1]['resolution_method'] == 'ai_calendar_semantic_override'
+
+
+def test_competing_same_clock_without_position_is_not_covered():
+    from test_gap_v4 import punch
+    page, decisions = conflict_page()
+    del page['gaps'][1]['anchor']
+    del page['entities'][0]['ai_evidence']['reported_bbox']
+    rival = punch('rival', 12, '08:15', 'E')
+    rival['value'].update(date='2020-12-12', event_ts='2020-12-12 08:15:00')
+    rival['ai_evidence']['observed_date'] = '2020-12-12'
+    page['entities'].append(rival)
+    decisions.append(dict(entity_id='rival', action='added'))
+    reassess(page, decisions)
+    assert states(page) == ['OPEN', 'OPEN']
