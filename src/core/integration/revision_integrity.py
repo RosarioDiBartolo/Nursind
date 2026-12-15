@@ -1,4 +1,4 @@
-"""Protect cross-page punch identity when internal revisions change timestamp or direction."""
+"""Protect page-local punch identity when internal revisions change timestamp or direction."""
 from collections import defaultdict
 from core.integration.service import collision_key
 from core.pipeline.completion import track_progress
@@ -14,7 +14,7 @@ def enforce_integrity(documents, by_page, rebuild):
             for e in page['entities']:
                 if e['type']=='event' and event_pairing_status(e)=='READY':
                     value=e['value']
-                    groups[collision_key(page['page_record'],value['event_ts'],value['event_kind'])].append((page,e))
+                    groups[(page['page_ref'], collision_key(page['page_record'],value['event_ts'],value['event_kind']))].append((page,e))
         found=set()
         for peers in groups.values():
             if len(peers)<2: continue

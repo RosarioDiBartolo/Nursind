@@ -153,27 +153,41 @@ def dedupe_events(events_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     if events_df.empty:
         return events_df, 0
     working = events_df.copy()
-    if "event_raw" not in working.columns:
-        working.loc[:, "event_raw"] = None
-    working.loc[:, "_event_raw_key"] = working["event_raw"].fillna("").astype(str).str.strip()
+    # Called on one employee history; raw OCR spelling is not punch identity.
+    # Keep one representative for counting, without modifying documentary CSVs.
+    working.loc[:, "_event_minute"] = working["event_ts"].dt.floor("min")
     before = len(working)
+    # Prefer an occurrence backed by a complete source row. In particular,
+    # the monthly-row pairing guard must not lose a pair merely because its
+    # entry also occurs in an incomplete duplicate document.
+    row_columns = ["source_doc_json", "source_page_no", "source_line_id"]
+    working["_complete_row"] = False
+    if all(column in working.columns for column in row_columns):
+        identity = ["source_events_csv", *(["file_id"] if "file_id" in working.columns else []), *row_columns]
+        known = working[row_columns].notna().all(axis=1) & working[row_columns].astype(str).ne("").all(axis=1)
+        rows = working.loc[known]
+        complete = rows.groupby(identity, dropna=False)["event_kind"].transform("nunique").eq(2)
+        working.loc[known, "_complete_row"] = complete
     working = working.sort_values(
         by=[
+            "_complete_row",
             "event_ts",
             "event_kind",
-            "_event_raw_key",
             "source_events_csv",
+            *(["file_id"] if "file_id" in working.columns else []),
             "source_row_index",
             "event_index",
         ],
+        ascending=[False, *([True] * (6 if "file_id" in working.columns else 5))],
         kind="stable",
     )
     working = working.drop_duplicates(
-        subset=["event_kind", "event_ts", "_event_raw_key"],
+        subset=["event_kind", "_event_minute"],
         keep="first",
     )
     deduped = before - len(working)
-    return working.drop(columns=["_event_raw_key"]).reset_index(drop=True), int(deduped)
+    working = working.sort_values(["event_ts", "event_kind"], kind="stable")
+    return working.drop(columns=["_event_minute", "_complete_row"]).reset_index(drop=True), int(deduped)
 
 
 __all__ = [

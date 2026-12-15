@@ -12,10 +12,15 @@ La riconciliazione non aggiunge, elimina o corregge timbrature.
    `confirmed` possono fornire nuove prove AI dopo il controllo delle collisioni.
    `protected` conserva eventuali prove indipendenti. `global_conflict`,
    `ambiguous` e `unresolved` non forniscono nuove prove.
-   La collisione globale confronta dipendente, timestamp al minuto e direzione:
-   E e U allo stesso minuto sono ammesse. Rimangono invariati il matching AI,
-   i conflitti sulla stessa evidenza documentale e il trattamento dei duplicati
-   dello stesso verso. La stessa chiave vale per le revisioni e lo storico CSV.
+   E e U allo stesso minuto sono ammesse. Timbrature equivalenti su pagine
+   diverse non sono conflitti: tutte le evidenze rimangono in Effective e
+   Filtered, anche per revisioni e storico CSV. Prima dell'abbinamento, la
+   deduplicazione della storia del dipendente conserva un solo evento per
+   timestamp al minuto e direzione, indipendentemente dal testo OCR. Se
+   disponibile, il rappresentante proviene da una riga con entrata e uscita,
+   per conservare la compatibilità con il pairing delle righe mensili.
+   La copertura per file continua a contare le occorrenze documentali. Il
+   matching AI e i controlli locali sulla stessa pagina restano invariati.
 2. La riconciliazione valuta ogni gap sulla stessa pagina. Lo stato del gap
    non esclude un evento valido dall'abbinamento. Filtri e regole di conteggio
    si applicano separatamente.

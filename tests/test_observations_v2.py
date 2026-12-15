@@ -256,7 +256,7 @@ def test_stale_pdf_reading_is_retained_and_conversion_does_not_rebind_notebook(t
 
 
 @pytest.mark.parametrize('direction', ['E', 'U'])
-def test_cross_page_revision_collision_respects_direction(tmp_path, direction):
+def test_cross_page_revision_preserves_equivalent_punches(tmp_path, direction):
     publish(tmp_path,page_count=2);publish_parsed(tmp_path)
     pages=next(read_documents(tmp_path,'parsed'))['pages']
     target=next(e for e in pages[0]['entities'] if e['type']=='event')
@@ -266,17 +266,12 @@ def test_cross_page_revision_collision_respects_direction(tmp_path, direction):
     request=dict(page_ref=pages[1]['page_ref'],revision=view['revision'],source_digest=view['page']['source_digest'],
         expected_history=before,action='CREATE',changes={'time':'07:40','direction':direction,'date':'2020-11-12'},
         reason='Explicit cross-page duplicate check')
-    if direction == 'E':
-        with pytest.raises(ValueError,match='GLOBAL_TIME_CONFLICT'):
-            submit_entity_revision(tmp_path,request)
-        assert history_revision(tmp_path)==before
-    else:
-        submit_entity_revision(tmp_path,request)
-        merge_integrations(tmp_path)
-        events = [e['value']['event_kind'] for d in read_documents(tmp_path,'effective')
-                  for p in d['pages'] for e in p['entities']
-                  if e['type']=='event' and e['value'].get('event_ts')=='2020-11-12 07:40:00']
-        assert sorted(events)==['E','U']
+    submit_entity_revision(tmp_path,request)
+    merge_integrations(tmp_path)
+    events = [e['value']['event_kind'] for d in read_documents(tmp_path,'effective')
+              for p in d['pages'] for e in p['entities']
+              if e['type']=='event' and e['value'].get('event_ts')=='2020-11-12 07:40:00']
+    assert sorted(events)==sorted(['E',direction])
     assert target in next(read_documents(tmp_path,'parsed'))['pages'][0]['entities']
 
 

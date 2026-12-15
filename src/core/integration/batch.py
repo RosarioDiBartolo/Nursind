@@ -67,7 +67,7 @@ def resolved_parent(view, key):
     return None
 
 
-def evaluate(rows, pages, history, revisions, classify, event_key, times, *, policies, authorized=None, anchored_contract=False):
+def evaluate(rows, pages, history, revisions, classify, event_key, *, policies, authorized=None, anchored_contract=False):
     from core.integration.contract import canonical_reference, require_anchor
     records = []
     for n, original in track_progress(rows, total=len(rows), stage="Integrazioni | lettura proposte"):
@@ -170,7 +170,7 @@ def evaluate(rows, pages, history, revisions, classify, event_key, times, *, pol
                 if authorization:
                     item['review_authorization'] = authorization
                 r["item"] = item
-                status = classify(item, pages, times)
+                status = classify(item, pages)
                 current_target = target_for(view, key)
                 if status == "active" and (not current_target or current_target.get("line") != line):
                     status = "conflicting"

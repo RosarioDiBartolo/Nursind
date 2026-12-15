@@ -118,18 +118,18 @@ def test_manual_event_and_exclusion_are_not_overwritten(tmp_path):
     assert merge_ai_documents(documents,payload)[1]['counts']=={'protected':1}
 
 
-@pytest.mark.parametrize('existing_direction, expected', [('U', 'global_conflict'), ('E', 'added')])
-def test_cross_page_collision_respects_direction(tmp_path, existing_direction, expected):
+@pytest.mark.parametrize('existing_direction', ['U', 'E'])
+def test_cross_page_equivalent_punches_preserve_documentary_evidence(tmp_path, existing_direction):
     payload=setup(tmp_path,[event('14:00','U')],resolved=False,pages=2)
     documents=list(read_documents(tmp_path,'parsed'))
     second=documents[0]['pages'][1]
     e=next(e for e in second['entities'] if e['type']=='event')
     e['value'].update(event_time_hhmm='14:00',event_kind=existing_direction,event_ts='2020-11-12 14:00:00')
     result,report=merge_ai_documents(documents,payload)
-    assert report['counts']=={expected:1}
+    assert report['counts']=={'added':1}
     directions = [e['value']['event_kind'] for d in result for p in d['pages'] for e in p['entities']
                   if e['type']=='event' and e['value'].get('event_ts')=='2020-11-12 14:00:00']
-    assert sorted(directions) == (['U'] if existing_direction == 'U' else ['E', 'U'])
+    assert sorted(directions) == sorted([existing_direction, 'U'])
 
 
 def test_invalid_revision_rolls_back_input_and_preserves_previous_publication(tmp_path):

@@ -1,5 +1,5 @@
 """Opposite directions at one minute are not temporal integration conflicts."""
-from core.integration.service import event_key, protected_times
+from core.integration.service import event_key
 from core.integration.validation import incompatible, parser_status
 
 
@@ -15,13 +15,12 @@ def proposal(direction, target, word=None):
                 direction=direction, evidence=evidence)
 
 
-def test_global_legacy_index_distinguishes_entry_and_exit():
+def test_legacy_conflict_key_distinguishes_page_and_direction():
     record = dict(source_employee="Test", source_file_id="card")
-    pages = {"page2": {"page": record, "protected_events": [
-        dict(event_ts=DAY+" 07:30:00", event_kind="E")]}}
-    times = protected_times(pages)
-    assert times.get(event_key(record, proposal("E", "first"))) == {"page2"}
-    assert event_key(record, proposal("U", "second")) not in times
+    first = proposal("E", "first")
+    assert event_key(record, first) != event_key(record, proposal("U", "second"))
+    assert event_key(record, first) != event_key(record, dict(first, page_ref="page2"))
+    assert event_key(record, first) == event_key(record, proposal("E", "second"))
 
 
 def test_same_minute_legacy_proposals_only_conflict_for_same_direction_or_anchor():

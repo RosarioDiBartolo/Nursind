@@ -7,7 +7,7 @@ from datetime import date
 from core.drive.io_json import load_json
 from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation, current_operation
-from core.integration.service import HISTORY, reconcile, protected_times, canonical_views
+from core.integration.service import HISTORY, reconcile, canonical_views
 from core.integration.validation import event_minute
 from core.integration.revision_engine import is_entity_revision, revision_sources, apply_revisions
 from core.integration.observation_matching import reconcile_page, revision_proposals
@@ -33,7 +33,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 14
+MERGE_ALGORITHM = 15
 
 
 def history_revision(root):
@@ -165,7 +165,7 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     if baseline is None:
         baseline = snapshot(p for doc in documents for p in doc['pages'])
     views = canonical_views(documents)
-    entries = (reconcile(views, history, protected_times(views)) + reconcile_page_revisions(views, history)
+    entries = (reconcile(views, history) + reconcile_page_revisions(views, history)
                + reconcile_observations(views, history) + revision_sources(views, history))
     by_page = _by_page(entries)
     old_by_page = _by_page(previous_report['history']) if previous_report else {}

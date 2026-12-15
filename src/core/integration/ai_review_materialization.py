@@ -115,6 +115,8 @@ def merge_ai_documents(documents, payload):
 
 
 def guard_collisions(documents, changes):
+    # Equal punches on different pages are independent documentary evidence.
+    # Only retain the local rollback policy for competing entities on one page.
     changes = dict(changes)
     while changes:
         groups = defaultdict(list)
@@ -123,7 +125,7 @@ def guard_collisions(documents, changes):
                 for entity in page['entities']:
                     if entity['type'] == 'event' and event_pairing_status(entity) == 'READY':
                         value = entity['value']
-                        groups[collision_key(page['page_record'], value['event_ts'], value['event_kind'])].append(entity['id'])
+                        groups[(page['page_ref'], collision_key(page['page_record'], value['event_ts'], value['event_kind']))].append(entity['id'])
         blocked = {ident for group in groups.values() if len(group) > 1 for ident in group if ident in changes}
         if not blocked:
             return

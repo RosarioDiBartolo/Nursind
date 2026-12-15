@@ -168,7 +168,7 @@ def test_collision_rollback_keeps_original_order():
 
     original = punch('one','06:00')
     second = punch('two','07:00')
-    page = dict(page_record=dict(source_employee='fixture'),
+    page = dict(page_ref='fixture', page_record=dict(source_employee='fixture'),
                 entities=[punch('one','07:00'), second])
     decision = {}
     guard_collisions([dict(pages=[page])], {'one':(page,original,decision)})

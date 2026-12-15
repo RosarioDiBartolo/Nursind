@@ -70,26 +70,16 @@ def collision_key(page, timestamp, direction):
 
 
 def event_key(page, item):
-    return collision_key(page, event_minute(item), item['direction'])
+    # Equal punches on different pages are not competing integrations.
+    return item['page_ref'], collision_key(page, event_minute(item), item['direction'])
 
 
-def protected_times(pages):
-    index = defaultdict(set)
-    for ref, view in track_progress(pages.items(), total=len(pages), stage="Integrazioni | indice eventi protetti"):
-        for event in view["protected_events"]:
-            index[collision_key(view["page"], event["event_ts"], event["event_kind"])].add(ref)
-    return index
-
-
-def classification(item, pages, times, *, assess=None):
+def classification(item, pages, *, assess=None):
     ref = item['page_ref']
     try:
         semantic = parser_status(item, pages.get(ref))
     except (ValueError, KeyError, OverflowError):
         semantic = 'conflicting'
-    if semantic == 'active' and item['kind'] == 'event':
-        if times.get(event_key(pages[ref]['page'], item), set()) - {ref}:
-            semantic = 'conflicting'
     position = (assess or spatial_reconciler(pages))(item)
     # Current manual/legacy submissions may intentionally lack an anchor.
     # Replaying them on a changed context requires verifiable spatial evidence.
@@ -102,13 +92,13 @@ def classification(item, pages, times, *, assess=None):
     return {**position, 'semantic_status': semantic, 'status': status, 'conflict_reasons': reasons}
 
 
-def classify(item, pages, times):
-    return classification(item, pages, times)['status']
+def classify(item, pages):
+    return classification(item, pages)['status']
 
 
-def reconcile(pages, history, times):
+def reconcile(pages, history):
     assess = spatial_reconciler(pages)
-    entries = [{**item, **classification(item, pages, times, assess=assess),
+    entries = [{**item, **classification(item, pages, assess=assess),
                 "current_parser_run": pages.get(item["page_ref"], {}).get("page", {}).get("parser_run")}
                for item in track_progress(history, total=len(history), stage="Integrazioni | classificazione storico")
                if not is_page_revision(item) and not is_observation(item) and not is_entity_revision(item)]
@@ -163,9 +153,8 @@ def _check_dependencies(entries, views):
 
 @contextmanager
 def submission_session(root):
-    """Reuse the catalogue and protected event index under one lot writer lease."""
+    """Reuse the catalogue under one lot writer lease."""
     with current(root) as (pages, history):
-        times = protected_times(pages)
 
         def submit_batch(path, *, ingest, strict=False, origin="ai_integration",
                          authorized=None, anchored_contract=False, batch_id=None):
@@ -187,8 +176,8 @@ def submission_session(root):
             else:
                 rows = list(proposals(path))
                 revisions = previous(root, {row["revision"] for _, row in rows})
-                report, pending = evaluate(rows, pages, reconcile(pages, history, times),
-                                           revisions, classify, event_key, times, authorized=authorized,
+                report, pending = evaluate(rows, pages, reconcile(pages, history),
+                                           revisions, classify, event_key, authorized=authorized,
                                            anchored_contract=anchored_contract, policies=policies)
                 if any(is_entity_revision(i) for i in history):
                     from core.integration.revision_admission import guard_legacy
@@ -240,7 +229,7 @@ def snapshot(root, *, review_pages=None, documentary=False):
     started = perf_counter()
     with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
-        entries = reconcile(pages, history, protected_times(pages))
+        entries = reconcile(pages, history)
         policies = review_policies(pages, history)
         page_revisions = reconcile_page_revisions(pages, history)
         revisions_by_page = defaultdict(list)

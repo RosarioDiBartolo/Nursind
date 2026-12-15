@@ -1,5 +1,5 @@
 """Page-local editing preview; never a published or globally verified result."""
-from core.integration.service import reconcile, protected_times
+from core.integration.service import reconcile
 from core.integration.page_revisions import reconcile_page_revisions
 from core.integration.observations import reconcile_observations
 from core.integration.revision_engine import revision_sources
@@ -14,7 +14,7 @@ def preview_page(page, history):
     # run when accepting entity revisions; downstream needs explicit publication.
     view = page['integration_context']
     views = {page['page_ref']: view}
-    entries = (reconcile(views, relevant, protected_times(views))
+    entries = (reconcile(views, relevant)
                + reconcile_page_revisions(views, relevant)
                + reconcile_observations(views, relevant)
                + revision_sources(views, relevant))
