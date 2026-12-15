@@ -127,12 +127,22 @@ def plan_cleanup(root):
         if stage == 'parsed':
             candidates['sources'] = _entries(base / 'sources', info['generation'], sources=True)
 
-    # Do not destroy a parent explicitly referenced by a downstream manifest.
-    # A stale lot can be cleaned after its next merge/filter, with no reparsing.
+    # Parent identities are freshness tokens, not retention roots. A stale
+    # downstream publication remains intact and its consumers still reject it.
+    # Only a missing parent publication prevents safe cleanup of the lot.
+    stale = []
     for child, parent in (('effective', 'parsed'), ('filtered', 'effective')):
-        if child in infos and (parent not in infos or
-                infos[child][parent + '_generation'] != infos[parent]['generation']):
-            raise ValueError(f'{child} e {parent} disallineati: aggiornare merge/filter prima del cleanup')
+        if child not in infos:
+            continue
+        if parent not in infos:
+            raise ValueError(f'Manifest {parent} mancante per {child}')
+        linked = infos[child][parent + '_generation']
+        if not isinstance(linked, str) or not IDENT.fullmatch(linked):
+            raise ValueError(f'Identità parent {parent} non valida per {child}')
+        if linked != infos[parent]['generation']:
+            stale.append(child)
+            logger.warning('%s | %s e %s disallineati: cleanup consentito, aggiornare prima del consumo',
+                           root, child, parent)
 
     if any(candidates.values()):
         for stage, info in infos.items():
@@ -143,7 +153,7 @@ def plan_cleanup(root):
         for path, directory in entries:
             plan.append(dict(stage=stage, path=str(path.relative_to(root)),
                              directory=directory, bytes=_size(path, directory)))
-    return {stage: info['generation'] for stage, info in infos.items()}, plan
+    return {stage: info['generation'] for stage, info in infos.items()}, plan, stale
 
 
 def cleanup_lot(root, *, dry_run=False):
@@ -162,8 +172,8 @@ def cleanup_lot(root, *, dry_run=False):
             base = root / stage
             if base.is_dir():
                 stack.enter_context(run_lease(base / '.generation-writer.lock'))
-        active, plan = plan_cleanup(root)
-        result = dict(active=active, dry_run=dry_run, candidates=plan, removed=[],
+        active, plan, stale = plan_cleanup(root)
+        result = dict(active=active, stale_stages=stale, dry_run=dry_run, candidates=plan, removed=[],
                       deferred=[], planned_bytes=sum(item['bytes'] for item in plan),
                       removed_bytes=0)
         if dry_run:

@@ -30,9 +30,13 @@ python src/scripts/cleanup_generations.py --run "runs/Blocco 2-input" --lot CATA
 
 L'anteprima non rimuove artefatti (può creare i normali file di lock).
 Il cleanup controlla i checksum degli stati attivi prima di rimuovere qualsiasi
-candidato di un lotto. Se un manifest è assente, corrotto, legacy o riferisce
-un parent non più attivo, oppure il parser ha una pubblicazione pendente,
-il lotto viene conservato e segnalato. Aggiornare merge/filter se necessario;
+candidato di un lotto. Se un manifest necessario è assente, corrotto o legacy,
+oppure il parser ha una pubblicazione pendente, il lotto viene conservato e
+segnalato. Un semplice disallineamento Parsed/Effective/Filtered invece
+non blocca il cleanup: le generazioni attive rimangono intatte e i riferimenti
+ai parent obsoleti sono soltanto indicatori di freshness. Il report JSON
+riporta le fasi direttamente disallineate in stale_stages. Merge/filter
+restano necessari prima del consumo delle fasi obsolete, non per il cleanup;
 non occorre rieseguire OCR. Directory sconosciute, symlink e junction non
 sono seguite. Un errore di cancellazione è segnalato come rinviato e il
 comando può essere ripetuto. I byte sono la dimensione logica dei file,

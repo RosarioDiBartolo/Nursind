@@ -84,13 +84,42 @@ def test_missing_manifest_fails_closed(tmp_path):
     assert old.is_dir()
 
 
-def test_stale_downstream_parent_is_preserved(tmp_path):
+@pytest.mark.parametrize('refresh_merge', [False, True])
+def test_stale_downstream_does_not_block_cleanup(tmp_path, refresh_merge):
+    from core.semantic.downstream import current_filtered
+    from test_stale_reconciliation import reparse
+    previous = prepared(tmp_path)
+    old_source = source_receipt(tmp_path, manifest(tmp_path, 'parsed'))
+    reparse(tmp_path, 'context')
+    adopt_existing(tmp_path)
+    if refresh_merge:
+        merge_integrations(tmp_path)
+    active = {stage: generation(tmp_path, stage) for stage in cleanup.STAGES}
+    before = {p: p.read_bytes() for stage in cleanup.STAGES
+              for p in (tmp_path / stage / 'run_manifest.json',)}
+    with pytest.raises(ValueError, match='stale'):
+        current_filtered(tmp_path)
+    result = cleanup.cleanup_lot(tmp_path)
+    assert result['stale_stages'] == (['filtered'] if refresh_merge else ['effective'])
+    assert not previous['parsed'].exists() and not old_source.exists()
+    assert previous['effective'].exists() != refresh_merge
+    assert all(p.is_dir() for p in active.values())
+    assert all(p.read_bytes() == value for p, value in before.items())
+    with pytest.raises(ValueError, match='stale'):
+        current_filtered(tmp_path)
+    merge_integrations(tmp_path)
+    filter_effective(tmp_path)
+    assert current_filtered(tmp_path).is_dir()
+    assert cleanup.cleanup_lot(tmp_path)['stale_stages'] == []
+
+
+def test_tampered_parent_reference_still_blocks_cleanup(tmp_path):
     prepared(tmp_path)
     old = obsolete(tmp_path, 'parsed')
     info = manifest(tmp_path, 'effective')
     info['parsed_generation'] = 'f' * 64
     write_json(str(tmp_path / 'effective/run_manifest.json'), info)
-    with pytest.raises(ValueError, match='disallineati'):
+    with pytest.raises(ValueError, match='Identità effective non valida'):
         cleanup.cleanup_lot(tmp_path)
     assert old.is_dir()
 
