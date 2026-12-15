@@ -276,10 +276,10 @@ def test_cross_page_revision_preserves_equivalent_punches(tmp_path, direction):
 
 
 def test_http_operator_resolution_and_revocation(tmp_path,monkeypatch,caplog):
-    import logging,threading,urllib.request
-    from urllib.error import HTTPError
-    from urllib.parse import urlencode
-    from http.server import ThreadingHTTPServer
+    import logging
+    from fastapi.testclient import TestClient
+    from httpx import HTTPStatusError
+    from api.server import create_app
     from test_inspector_refresh import server
     from test_distributed_review import setup_lot
     root,_=setup_lot(tmp_path,'LOT')
@@ -297,59 +297,56 @@ def test_http_operator_resolution_and_revocation(tmp_path,monkeypatch,caplog):
     lot=next(iter(catalog.lots))
     annotation_type=server.AnnotationStore
     monkeypatch.setattr(server,'AnnotationStore',lambda _:annotation_type(tmp_path/'annotations.json'))
-    with ThreadingHTTPServer(('127.0.0.1',0),server.make_handler(catalog)) as httpd:
-        worker=threading.Thread(target=httpd.serve_forever,daemon=True);worker.start()
-        base=f'http://127.0.0.1:{httpd.server_port}'
+    with TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost") as client:
         def page():
-            with urllib.request.urlopen(base+'/api/page?'+urlencode({'lot':lot,'doc':'card.json','page':1})) as r:
-                return json.load(r)
+            response=client.get('/api/page',params={'lot':lot,'doc':'card.json','page':1})
+            response.raise_for_status()
+            return response.json()
         def post(request,route='/api/entity-revisions'):
             payload={'lot':lot,'request':request} if route=='/api/entity-revisions' else {'lot':lot,**request}
-            data=json.dumps(payload).encode()
-            with urllib.request.urlopen(urllib.request.Request(base+route,data=data,
-                    headers={'Content-Type':'application/json'})) as r:return r.status,json.load(r)
-        try:
-            data=page();semantic=data['semantic'];observed=semantic['effective']['observations'][0]
-            request=dict(page_ref=REF,revision=semantic['review_revision'],source_digest=semantic['review_source_digest'],
-                expected_history=semantic['history_revision'],action='CREATE',changes={'time':'14:35'},
-                observation_ids=[observed['observation_id']],reason='Verified synthetic HTTP test')
-            code,created=post(request)
-            assert code==201 and not created['published'] and created['merge_required']
-            data=page();items=data['semantic']['preview']['items']
-            assert data['semantic']['preview']['published'] is False
-            unresolved=next(i for i in items if i['kind']=='semantic_event' and i['detail'].get('revision_ids'))
-            assert unresolved['pairing_status']=='UNRESOLVED_EXTRACTION'
-            assert unresolved['detail']['attribute_provenance']['direction']['origin']=='unknown'
-            request.update(expected_history=data['semantic']['history_revision'],action='REVOKE',revokes=created['revision_id'])
-            request.pop('changes');request.pop('observation_ids')
-            assert not post(request)[1]['published']
-            assert not any(i['detail'].get('revision_ids') for i in page()['semantic']['preview']['items'] if i['kind']=='semantic_event')
-            for value in ('COMPLETE','AMBIGUOUS'):
-                semantic=page()['semantic']
-                state=dict(document_id='docs/card.json',page_ref=REF,expected_revision=semantic['review_revision'],
-                    expected_history=semantic['history_revision'],value=value,reason='Synthetic batch decision')
-                assert not post(state,'/api/page-revisions')[1]['published']
-                semantic=page()['semantic']
-                assert semantic['effective'] is None
-                assert semantic['preview']['quality']['effective_state']==value
-            assert not merges
-            assert (root/'effective/run_manifest.json').read_bytes()==pointer
-            def unavailable(_):
-                raise RuntimeError('Synthetic writer busy')
-            monkeypatch.setattr(server,'merge_integrations',unavailable)
-            saved_history=history_revision(root)
-            with pytest.raises(HTTPError) as failed:
-                post({},'/api/merge')
-            assert failed.value.code==503 and history_revision(root)==saved_history
-            assert (root/'effective/run_manifest.json').read_bytes()==pointer
-            monkeypatch.setattr(server,'merge_integrations',explicit_merge)
-            assert post({},'/api/merge')[1]['published']
-            assert merges==[root]
-            assert 'Inspector | applicazione modifiche' in caplog.text and 'pubblicata=1' in caplog.text
-            assert page()['semantic']['effective']['quality']['effective_state']=='AMBIGUOUS'
-            assert next(read_documents(root,'parsed'))==original
-        finally:
-            httpd.shutdown();worker.join(timeout=5)
+            response=client.post(route,json=payload)
+            response.raise_for_status()
+            return response.status_code,response.json()
+        data=page();semantic=data['semantic'];observed=semantic['effective']['observations'][0]
+        request=dict(page_ref=REF,revision=semantic['review_revision'],source_digest=semantic['review_source_digest'],
+            expected_history=semantic['history_revision'],action='CREATE',changes={'time':'14:35'},
+            observation_ids=[observed['observation_id']],reason='Verified synthetic HTTP test')
+        code,created=post(request)
+        assert code==201 and not created['published'] and created['merge_required']
+        data=page();items=data['semantic']['preview']['items']
+        assert data['semantic']['preview']['published'] is False
+        unresolved=next(i for i in items if i['kind']=='semantic_event' and i['detail'].get('revision_ids'))
+        assert unresolved['pairing_status']=='UNRESOLVED_EXTRACTION'
+        assert unresolved['detail']['attribute_provenance']['direction']['origin']=='unknown'
+        request.update(expected_history=data['semantic']['history_revision'],action='REVOKE',revokes=created['revision_id'])
+        request.pop('changes');request.pop('observation_ids')
+        assert not post(request)[1]['published']
+        assert not any(i['detail'].get('revision_ids') for i in page()['semantic']['preview']['items'] if i['kind']=='semantic_event')
+        for value in ('COMPLETE','AMBIGUOUS'):
+            semantic=page()['semantic']
+            state=dict(document_id='docs/card.json',page_ref=REF,expected_revision=semantic['review_revision'],
+                expected_history=semantic['history_revision'],value=value,reason='Synthetic batch decision')
+            assert not post(state,'/api/page-revisions')[1]['published']
+            semantic=page()['semantic']
+            assert semantic['effective'] is None
+            assert semantic['preview']['quality']['effective_state']==value
+        assert not merges
+        assert (root/'effective/run_manifest.json').read_bytes()==pointer
+        def unavailable(_):
+            raise RuntimeError('Synthetic writer busy')
+        monkeypatch.setattr(server,'merge_integrations',unavailable)
+        saved_history=history_revision(root)
+        with pytest.raises(HTTPStatusError) as failed:
+            post({},'/api/merge')
+        assert failed.value.response.status_code==503 and history_revision(root)==saved_history
+        assert (root/'effective/run_manifest.json').read_bytes()==pointer
+        monkeypatch.setattr(server,'merge_integrations',explicit_merge)
+        assert post({},'/api/merge')[1]['published']
+        assert merges==[root]
+        assert 'Inspector | applicazione modifiche' in caplog.text and 'pubblicata=1' in caplog.text
+        assert page()['semantic']['effective']['quality']['effective_state']=='AMBIGUOUS'
+        assert next(read_documents(root,'parsed'))==original
+
 
 
 def test_period_day_derivation_and_nullable_idempotence(tmp_path):

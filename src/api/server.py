@@ -24,7 +24,8 @@ MAX_BODY = 1024 * 1024
 def render(reply: Reply):
     headers = {"Cache-Control": "private, no-store", **reply.headers}
     if reply.pdf is not None:
-        return FileResponse(reply.pdf, media_type="application/pdf", headers=headers)
+        return FileResponse(reply.pdf, media_type="application/pdf", headers=headers,
+                            stat_result=reply.pdf.stat())
     if reply.body is None:
         return Response(status_code=reply.status, headers=headers)
     return JSONResponse(reply.body, status_code=reply.status, headers=headers)
@@ -67,6 +68,7 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
                 reply = action()
                 if reply.status >= 400:
                     progress.finish(status="partial", details=f"HTTP {reply.status}")
+            response = render(reply)
         except SourcePDFError as exc:
             outcome = "pdf_unavailable"
             reply = error_reply(exc.status, exc.code)
@@ -80,13 +82,15 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
             outcome = type(exc).__name__
             log_failure(request_id, route, exc)
             reply = error_reply(500, "Internal server error")
+        if outcome != "ok":
+            response = render(reply)
         elapsed = (perf_counter() - started) * 1000
         level = (logging.ERROR if reply.status >= 500 and reply.status != 503 else
                  logging.WARNING if reply.status >= 400 or elapsed >= 1000 else
                  logging.DEBUG if route in POLL_ROUTES else logging.INFO)
         logger.log(level, "http_request | request=%s | method=%s | route=%s | status=%s | duration_ms=%.1f | outcome=%s",
                    request_id, method, route, reply.status, elapsed, outcome)
-        return render(reply)
+        return response
 
     @app.get("/api/health")
     def health():

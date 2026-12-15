@@ -19,3 +19,20 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest
       - run: python -m compileall -q src
+  backend-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e . -r requirements-dev.txt
+      - run: nursind serve --help
+      - run: python -m compileall -q src
+      - run: python -m pytest tests/test_backend_api.py tests/test_inspector_refresh.py tests/test_explorer.py tests/test_explorer_block_overview.py tests/test_observations_v2.py tests/test_inspector_remote_pdf.py
+  backend-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t nursind-backend:ci .
+      - run: docker run --rm nursind-backend:ci nursind serve --help

@@ -96,3 +96,34 @@ def test_access_signature_issuer_audience_and_expiry(monkeypatch):
     assert not verifier(sign(dict(claims, exp=datetime.now(timezone.utc) - timedelta(minutes=1))))
     assert not verifier(jwt.encode(claims, "fake", algorithm="HS256"))
     assert not verifier("")
+
+
+def test_pdf_bytes_and_range_are_private(tmp_path):
+    import json
+    from hashlib import sha256
+
+    folder = tmp_path / "lot" / "documents" / "docs"
+    folder.mkdir(parents=True)
+    data = b"%PDF-1.4\nsynthetic test source\n"
+    pdf = tmp_path / "source.pdf"
+    pdf.write_bytes(data)
+    payload = {"source": {"local": True, "drive_path": str(pdf)},
+               "document": {"page_count": 1},
+               "extraction": {"source_sha256": sha256(data).hexdigest()}}
+    (folder / "card.json").write_text(json.dumps(payload), encoding="utf-8")
+    origin = "https://explorer.example.org"
+    security = SecuritySettings((origin,), "https://team.cloudflareaccess.com", "aud")
+    with TestClient(create_app(tmp_path, tmp_path / "state", security,
+                               verifier=lambda token: token == "valid")) as client:
+        params = {"lot": "lot", "doc": "card.json"}
+        assert client.get("/api/pdf", params=params).status_code == 401
+        headers = {"Origin": origin, "cf-access-jwt-assertion": "valid"}
+        result = client.get("/api/pdf", params=params, headers=headers)
+        assert result.status_code == 200 and result.content == data
+        assert result.headers["content-type"] == "application/pdf"
+        assert "no-store" in result.headers["cache-control"]
+        result = client.get("/api/pdf", params=params, headers=dict(headers, Range="bytes=0-7"))
+        assert result.status_code == 206 and result.content == data[:8]
+        assert "Content-Range" in result.headers["access-control-expose-headers"]
+        pdf.write_bytes(b"%PDF-1.4\nchanged")
+        assert client.get("/api/pdf", params=params, headers=headers).status_code == 409

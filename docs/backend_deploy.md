@@ -47,7 +47,7 @@ nursind serve --runs runs --state-dir .nursind-server
 Run the named tunnel with cloudflared using its configured credentials (never
 commit the token). The origin independently verifies the signed Access JWT,
 issuer, expiry and audience. Missing/invalid JWTs fail closed. Local mode
-rejects public hostnames and non-local origins. The API has one authorization
+rejects public hostnames and non-local origins. Protect the frontend hostname with Access as well, because Explorer URLs can contain document identifiers. The API has one authorization
 tier: all users allowed by Access can read and write the configured runs.
 Grant access only to trusted reviewers. Do not expose it before validating the
 policy, including anonymous GET/POST rejection, allowed and rejected origins,
@@ -97,7 +97,7 @@ Connect the frontend custom domain and configure its exact origin in
 NURSIND_ALLOWED_ORIGINS. Git pushes to NursindExplorer/main rebuild Pages
 automatically after Git integration is configured; updating the submodule
 pointer is not required for deployment. No credentials in VITE_* variables.
-Restrict the frontend hostname where appropriate and review Cloudflare logs
+Protect the frontend hostname and review Cloudflare logs
 and data handling before using real personnel data. The API's Access policy
 is required even if the frontend is also protected.
 

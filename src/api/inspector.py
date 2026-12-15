@@ -310,7 +310,6 @@ class Catalog:
         # Filename-only matches are never used.
         return None
 
-
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
         started = perf_counter()
@@ -615,7 +614,7 @@ class Catalog:
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
 
-# The HTTP transports share these operations; the canonical pipeline remains the
+# The API calls these operations; the canonical pipeline remains the
 # only implementation of review, merge, validation and publication.
 @dataclass
 class Reply:
