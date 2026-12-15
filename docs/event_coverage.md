@@ -96,3 +96,17 @@ più mesi non vengono ridotti a uno. Un periodo manuale in attesa di merge è
 separato dal calendario pubblicato. Tooltip e lista Timbrature usano la stessa
 etichetta per gli eventi READY (data documentale completa, orario, verso),
 incluso il caso 24:00; nessuna data è inventata per gli eventi incompleti.
+
+### Riepilogo blocco in Explorer
+
+La pagina del blocco mostra dipendenti, documenti, pagine e pagine da recuperare
+per ogni lotto, con totale finale. Usa `published_summary` e la stessa selezione
+operativa della consegna, senza leggere come corrente un vecchio gap_summary di
+blocco. L'identità dei dipendenti è circoscritta al lotto come nel Gap Summary.
+I documenti con errori senza numero pagina sono indicati separatamente. Una
+stima da Parsed, una pubblicazione in attesa di merge o un lotto non disponibile
+sono dichiarati esplicitamente; i totali escludono i lotti non disponibili.
+Il colore è un indicatore di carico (rosso: >=100 pagine oppure >=10%, ambra:
+residuo minore o errori senza pagina, verde: nessun residuo, grigio: indisponibile),
+non una nuova politica semantica. Il backend conserva soltanto una cache dei
+conteggi per generazione e revisione della consegna.

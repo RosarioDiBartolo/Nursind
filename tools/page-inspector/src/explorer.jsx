@@ -5,6 +5,7 @@ import { routeFor, link } from './explorer-route'
 import { withoutItemFocus } from './explorer-reference'
 import { Button, Switcher, Issues, label } from './explorer-ui'
 import { Detail } from './explorer-detail'
+import { BlockOverview } from './explorer-block'
 import './explorer.css'
 
 function navigate(url) {
@@ -107,6 +108,13 @@ function Artifact({r,lots}) {
   </>
 }
 
+function Block({block}) {
+  const [revision,setRevision]=useState(0)
+  const {data,error,revision:loaded}=useData(apiUrl('block-overview',{block}),revision)
+  if(error||!data) return <Pending error={error}/>
+  return <BlockOverview {...{data,block}} refreshing={loaded!==revision} refresh={()=>setRevision(n=>n+1)}/>
+}
+
 function Explorer() {
   const [,refresh] = useState(0)
   useEffect(()=>{
@@ -133,7 +141,7 @@ function Explorer() {
 
     </header>
     <main className="p-4 md:p-6 max-w-[1900px] mx-auto">
-      {r.stage?<Artifact key={r.lot+':'+r.stage} {...{r,lots}}/>:<><h1 className="text-2xl font-semibold mb-5">{r.lot?'Artifact':r.block?'Lotti':'Blocchi'}</h1>
+      {r.stage?<Artifact key={r.lot+':'+r.stage} {...{r,lots}}/>:r.block&&!r.lot?<Block key={r.block} block={r.block}/>:<><h1 className="text-2xl font-semibold mb-5">{r.lot?'Artifact':r.block?'Lotti':'Blocchi'}</h1>
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">{children.map(c=><div key={c} className="flex items-center justify-between gap-2 p-5 rounded-xl border border-slate-200 bg-white hover:border-teal-600">
           <a className="flex-1 font-medium break-all" href={r.lot?link(r.scope,c):link(c)}>{r.block&&!r.lot?c.slice(r.block.length+1):c} →</a>
           {r.lot && <Button asChild primary><a href={link(r.scope,c,null,{},true)}>Da revisionare</a></Button>}

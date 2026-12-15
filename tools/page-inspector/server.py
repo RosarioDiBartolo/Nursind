@@ -21,6 +21,7 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
+from core.explorer.block_overview import lot_overview, summarize_block, workload
 from core.semantic.models import event_pairing_status
 from core.explorer.priorities import annotate, decision_priority
 from core.semantic.diagnostics import diagnose
@@ -49,7 +50,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, cur
 logger = logging.getLogger(__name__)
 remote_pdf_cache = RemotePDFCache(Path(__file__).resolve().parent / '.pdf-cache')
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -144,6 +145,32 @@ class Catalog:
             finally:
                 self.refresh_lock.release()
         return sorted(self.lots)
+
+    def block_overview(self, block):
+        lots = [lot for lot in self.list_lots() if lot.startswith(block+'/')]
+        if not block or '/' in block or not lots:
+            raise ArtifactUnavailable()
+        rows = []
+        with progress_operation('Explorer | riepilogo blocco', total=len(lots)) as progress:
+            for lot in lots:
+                progress.set_activity(f'lotto={lot_id(lot)} | verifica riepilogo')
+                def read(version):
+                    available, _, pending = self.explorer_generations(lot, version)
+                    return lot_overview(self.lots[lot], available, pending)
+                try:
+                    row = self.consistent(lot, read)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                    logger.warning('block_overview_unavailable | lot=%s | error=%s',
+                                   lot_id(lot), type(exc).__name__)
+                    row = dict(status='unavailable', stage=None, counts=None, pending_periods=0)
+                scope = lot.removesuffix('/artifacts')
+                rows.append(dict(row, scope=scope, name=scope[len(block)+1:],
+                                 workload=workload(row['counts'])))
+                progress.advance()
+            result = summarize_block(rows)
+            progress.finish(status='success' if result['known_lots']==len(lots) else 'partial',
+                            details=f"lotti={len(lots)} | disponibili={result['known_lots']} | sola lettura")
+        return result
 
     def revision(self, lot):
         base = self.lots[lot]
@@ -748,6 +775,8 @@ def make_handler(catalog):
                 result = annotations.list()
             elif route == "/api/lots":
                 result = catalog.list_lots()
+            elif route == "/api/block-overview":
+                result = catalog.block_overview(q.get("block", ""))
             elif route == "/api/explorer":
                 try:
                     result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
