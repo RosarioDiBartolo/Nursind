@@ -4,6 +4,12 @@ The [Effective gap contract](riconciliazione_gap.md) is authoritative for
 reconciliation. `semantic/gap_coverage.py` projects indirect event, row and
 month evidence before dependency traversal. Use `semantic/gap_association.py` for secondary matches and audited AI edits. Test with `test_gap_coverage.py` and `test_gap_v4.py`.
 
+Manual missing period entry uses `integration/manual_period.py` for fill-only
+admission and the ordinary `integration/history.json` + period materialization.
+Explorer's deferred publication exception is limited to a verified suffix of
+these entries; downstream freshness checks remain unchanged. AI date resolution
+records the manually established month and keeps observed time/verso provenance.
+
 M4.5 residual categories live in `semantic/gap_diagnostics.py`.
 `semantic/issue_priorities.py` owns the operational severity mapping; final
 observation representation comes from `event_coverage.py`, and membership in

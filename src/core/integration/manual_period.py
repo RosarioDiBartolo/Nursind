@@ -54,6 +54,9 @@ def period_status(page, history=(), coverage=None):
     for row in view.get('row_dates', {}).values():
         if row.get('date') and not row.get('weekday_mismatch'):
             periods.add(row['date'][:7])
+    for evidence in view.get('date_evidence', ()):
+        if isinstance(evidence, dict) and evidence.get('raw_date'):
+            periods.add(evidence['raw_date'][:7])
     for o in (page.get('ai_review') or {}).get('observations', ()):
         if o.get('type') == 'period' and o.get('value'):
             periods.add(o['value'])

@@ -15,7 +15,7 @@ REF = 'docs/card.json#p1'
 DAY = '2020-11-12'
 
 
-def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1):
+def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1, has_period=True):
     layout = {'page_no':1,'width':100,'height':200,'rotation_ccw':0,
               'words':[{'word_index':10,'text':'12','x0':2,'y0':20,'x1':10,'y1':25},
                        {'word_index':20,'text':'E07:30','x0':20,'y0':20,'x1':40,'y1':25},
@@ -41,9 +41,13 @@ def publish(root, resolved=False, located=True, *, card='card', employee='Test',
                         'punches':[{'line_id':'l1','word_index':2,'page_word_index':30,'time':'14:00','direction':'U',
                                     'status':'matched' if resolved else 'unresolved','reason':'unmatched'}],
                         'uncertain':[],'validation':{'issues':[]}}
+            if not has_period:
+                events = []
+                evidence['row_dates'] = [{'line_id':'l1','day':12}]
+                evidence['row_date_evidence'] = [{'line_id':'l1','day':12,'word_indices':[10]}]
             if located:
                 evidence['layout_revision'] = fingerprint(current_layout)
-            page = {**source,'page_ref':ref,'page_no':number,'page_year':2020,'page_month':11,
+            page = {**source,'page_ref':ref,'page_no':number,'page_year':2020 if has_period else None,'page_month':11 if has_period else None,
                     'quality_state':'COMPLETE' if resolved else 'PARTIAL','events_extracted':len(events),
                     'quality_reasons':'unmatched_punch_candidates' if not resolved else '', '_evidence':evidence}
             writer.append(events,[page])
