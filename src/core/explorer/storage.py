@@ -48,7 +48,7 @@ class DocumentCache:
     def layout(self, path):
         return self._get(path, None, lambda: load_json(str(path)))
 
-    def page(self, root, stage, key, ref, info):
+    def document(self, root, stage, key, info):
         folder = generation(root, stage, info)
         name = 'docs/' + fingerprint(key) + '.json'
         path = folder / name
@@ -65,7 +65,10 @@ class DocumentCache:
                 raise ValueError("Historical document identity mismatch")
             return doc
 
-        doc = self._get(path, expected or info['files'][name], load)
+        return self._get(path, expected or info['files'][name], load)
+
+    def page(self, root, stage, key, ref, info):
+        doc = self.document(root, stage, key, info)
         for page in doc['pages']:
             if page['page_ref'] == ref:
                 return page

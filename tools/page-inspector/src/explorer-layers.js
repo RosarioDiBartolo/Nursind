@@ -1,3 +1,5 @@
+import { eventCategory } from './explorer-priorities.js'
+
 // Reported coordinates are normalized on the rendered PDF, before layout rotation.
 function position(data, reported) {
   const turn = ([x,y]) => {
@@ -21,13 +23,13 @@ export function viewItems(data, mode) {
   if (!layer) return []
   if (mode!=='effective') return layer.items
   return layer.items.map(item=>{
-    if (item.kind!=='semantic_event' || item.origin!=='ai_integration') return item
+    if (item.kind!=='semantic_event' || eventCategory(item)==='parser') return item
     const event=item.detail
     const evidence=event.ai_evidence
     const reported=event.observed_position || {bbox:evidence?.reported_bbox}
     const fallback=layer.layout_matches && !item.bbox && !item.point && !item.boxes?.length
       ? position(data,reported) : {}
-    return {...item,...fallback,color:'#7c3aed',unverified:Boolean(fallback.bbox||fallback.point ||
+    return {...item,...fallback,unverified:Boolean(fallback.bbox||fallback.point ||
       (evidence?.position_verification==='unverified' && event.observed_position))}
   })
 }

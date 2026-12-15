@@ -20,6 +20,8 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.explorer.diagnostics import continuation
+from core.explorer.page_comparison import compare_layers, delivery_comparison
+from core.semantic.models import event_pairing_status
 from core.explorer.priorities import annotate, decision_priority
 from core.semantic.diagnostics import diagnose
 from core.semantic.delivery_gaps import page_selection
@@ -386,6 +388,26 @@ class Catalog:
             detail['decisions'] = [dict(d, priority=priority, priority_reason=reason)
                                    for d in detail['decisions']
                                    for priority, reason in [decision_priority(d, residual.get(d.get('input_index')))]]
+        detail['comparison'] = compare_layers(semantic)
+        if stage == 'effective':
+            fid = current['page_record'].get('source_file_id')
+            def document_total(name):
+                info = layers.get(name)
+                if not info or row['key'] not in info['document_hashes']:
+                    return None
+                document = self.cache.document(root, name, row['key'], info)
+                return sum(e['type'] == 'event' and event_pairing_status(e) == 'READY'
+                           for p in document['pages'] for e in p['entities']
+                           if p['page_record'].get('source_file_id') == fid)
+            selected = detail.get('delivery_selection')
+            page_selected = (bool(selected['gap_ids'] or selected['unrecovered'] or selected['page_issues'])
+                             if selected is not None else None)
+            block = self.root / lot.split('/')[0]
+            parsed_total, effective_total = document_total('parsed'), document_total('effective')
+            detail['delivery_comparison'] = dict(parsed=parsed_total, effective=effective_total,
+                page_selected=page_selected, deliveries=delivery_comparison(
+                    block, root, fid, row['page'], parsed_total=parsed_total,
+                    effective_total=effective_total, selected=page_selected))
         detail['historical'] = 'files' in index.info
         return dict(**detail, semantic=semantic, overlays=words,
                     width=layout.get('width'), height=layout.get('height'),

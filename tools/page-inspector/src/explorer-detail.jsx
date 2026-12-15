@@ -9,12 +9,12 @@ import { itemReference,itemLink,findFocusedItem,withoutItemFocus } from './explo
 import { ItemContextMenu } from './explorer-context-menu'
 import { Button, Switcher } from './explorer-ui'
 import { viewItems } from './explorer-layers'
-import { LayerControls, Panel } from './explorer-panel'
-import { classify, defaults, visibleItems, scopedGroups } from './explorer-priorities'
+import { Panel } from './explorer-panel'
+import { classify, defaults, filteredGroups, scopedGroups } from './explorer-priorities'
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker
 
-function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,change,scope}) {
+function Document({r,data,mode,selected,onSelect,onContextMenu,items}) {
   const [pdf,setPdf] = useState(null)
   const [failed,setFailed] = useState(false)
   const [zoom,setZoom] = useState(100)
@@ -36,7 +36,6 @@ function Document({r,data,mode,selected,onSelect,onContextMenu,items,filters,cha
       {failed?'PDF non disponibile · ricostruzione':!pdf?'Caricamento PDF…':<Button onClick={()=>setReconstruction(!reconstruction)}>{reconstruction?'Mostra PDF':'Ricostruzione'}</Button>}
       {mode==='ai' && <span>Posizioni AI non verificate{!aligned?' · overlay non disponibile':''}</span>}
       {showPdf&&!data.source_sha256 && <span>PDF senza impronta · overlay disattivato</span>}
-      {['parsed','effective'].includes(mode) && scope==='all' && <LayerControls {...{filters,change}}/>}
       <Button aria-label="Riduci zoom" className="ml-auto"  onClick={()=>setZoom(Math.max(60,zoom-20))}>−</Button>{zoom}%<Button aria-label="Aumenta zoom" onClick={()=>setZoom(Math.min(300,zoom+20))}>+</Button>
     </div>
     <div className="p-3" style={{width:zoom+'%'}}>
@@ -51,7 +50,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const [copied,setCopied]=useState('')
   const [menu,setMenu]=useState(null)
   const [notice,setNotice]=useState('')
-  const [filters,setFilters]=useState(defaults)
+  const [filters,setFilters]=useState(()=>review && r.stage==='effective' && (!r.query.source||r.query.source==='review')?{...defaults,parser:false,manual:false,ai:false}:defaults)
   const [scope,setScope]=useState(()=>r.stage==='effective' && review && (!r.query.source || r.query.source==='review')?'delivery':'all')
   const [saving,setSaving]=useState(false)
   const [pendingChecked,setPendingChecked]=useState(null)
@@ -89,13 +88,12 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
   const selection=stage==='effective'?data.delivery_selection:null
   const allGroups=classify(items,observations,stage==='effective'?data.decisions:[],selection)
   const activeScope=mode==='effective' && (scope!=='delivery'||data.delivery_selection) ? scope : mode==='parsed' && scope!=='delivery'?scope:'all'
-  const groups=scopedGroups(allGroups,activeScope,selection)
-  const overlay=['parsed','effective'].includes(mode)
-    ? activeScope==='all'?visibleItems(groups,filters):Object.values(groups).flat()
-    : viewItems(data,mode)
-  const changeScope=value=>{select(null);setMenu(null);setScope(value);if(value==='delivery')setMode('effective')}
+  const availableGroups=activeScope==='all'?allGroups:{...scopedGroups(allGroups,activeScope,selection),events:allGroups.events,other:allGroups.other}
+  const groups=filteredGroups(availableGroups,filters)
+  const overlay=['parsed','effective'].includes(mode)?Object.values(groups).flat():[]
+  const changeScope=value=>{select(null);setMenu(null);setScope(value);if(value==='delivery')setMode('effective');if(value==='resolved')setFilters(old=>({...old,resolved:true}));if(value==='delivery')setFilters(old=>({...old,critical:true,high:true}))}
   const choose=item=>{
-    if(item.kind==='ai') setMode('ai')
+    if(item.kind==='ai') {setMode('effective');setNotice('Osservazione AI originale; non necessariamente integrata.')}
     else {
       setMode(stage)
       if(item.category && !filters[item.category]) setFilters({...filters,[item.category]:true})
@@ -126,7 +124,7 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
     ['Mostra nel documento',()=>choose(menu.item)],
     ['Copia dettagli JSON',()=>copyItem(JSON.stringify(menu.item.detail || menu.item.decision || menu.item,null,2))]
   ] : []
-  const options=[['original','Originale'],['parsed','Parsed'],['effective','Effective'],['ai','Osservazioni AI']]
+  const options=[['original','Originale'],['parsed','Estrazione Euristica'],['effective','Integrate']]
     .filter(([id])=>id==='original'||data.semantic[id])
   const {row}=data
   const coverage=data.semantic.effective?.event_coverage
@@ -162,9 +160,9 @@ export function Detail({r,data,list,open,review,loading,refreshing,onSaved,onMan
               <option value="open">Tutte le lacune aperte</option><option value="resolved">Lacune risolte</option><option value="all">Tutte</option>
             </select></label>}
         </div>
-        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected,filters,change,scope:activeScope}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
+        <Document key={r.lot+':'+r.doc} {...{r,data,mode,selected}} items={overlay} onSelect={select} onContextMenu={onContextMenu}/>
       </div>
-      <Panel key={stage} {...{data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu,scope:activeScope}}/>
+      <Panel key={stage} {...{data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,scope:activeScope}}/>
       {menu && <ItemContextMenu menu={menu} close={()=>setMenu(null)} actions={menuActions}/>}
     </div>
   </>

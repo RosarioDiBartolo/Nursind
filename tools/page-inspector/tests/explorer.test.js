@@ -121,3 +121,16 @@ test('delivery scope contains exact residual observation indices and gap ids onl
   assert.equal(itemReference({scope:'L'},{row:{key:'d',page:1,ref:'p'}},'effective',visible[1]).reason,'missing_day')
   assert.equal(itemReference({scope:'L'},{row:{key:'d',page:1,ref:'p'}},'effective',visible[2]).gap_id,undefined)
 })
+
+
+test('checkboxes separate unchanged, manually changed and AI changed punches',async()=>{
+  const {classify,filteredGroups,filterCounts,toggleGroup,eventLevels,defaults}=await import('../src/explorer-priorities.js')
+  const event=(id,origin,attribute_provenance={})=>({id,kind:'semantic_event',origin,detail:{attribute_provenance}})
+  const groups=classify([event('p','parser'),event('a','parser',{date:{origin:'ai_integration'}}),
+    event('m','parser',{time:{origin:'manual_integration'}}),event('mix','ai_integration',{date:{origin:'manual_integration'}}),
+    {kind:'semantic_gap',id:'g',priority:'critical',gap_status:'OPEN'}],[],[])
+  assert.deepEqual(filterCounts(groups),{parser:1,manual:2,ai:1,critical:1,high:0,medium:0,low:0,info:0,resolved:0})
+  assert.deepEqual(filteredGroups(groups,{...defaults,parser:false,manual:true,ai:true}).events.map(i=>i.id),['a','m','mix'])
+  assert.equal(filteredGroups(groups,toggleGroup(defaults,eventLevels,false)).events.length,0)
+  assert.equal(filteredGroups(groups,{...defaults,critical:false}).critical.length,0)
+})

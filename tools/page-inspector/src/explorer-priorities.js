@@ -1,18 +1,27 @@
 export const categories = {
   critical:['Critica','#991b1b',.32,1.8],
-  parser:['Eventi parser','#16a34a',.10,.7],
-  ai:['Eventi AI','#7c3aed',.10,.7],
+  parser:['Estrazione euristica','#16a34a',.10,.7],
+  manual:['Integrazioni manuali','#2563eb',.12,.85],
+  ai:['Integrazioni AI','#7c3aed',.10,.7],
   high:['Alta priorità','#dc2626',.25,1.35],
   medium:['Media priorità','#ea580c',.15,.85],
   low:['Bassa priorità','#ca8a04',.06,.45],
   info:['Avvisi grafici','#64748b',.04,.55],
   resolved:['Gap risolti','#94a3b8',.04,.45]
 }
-export const defaults = {parser:true,ai:true,critical:true,high:true,medium:true,low:true,info:false,resolved:false}
-export const important = {...defaults,parser:false,ai:false,low:false}
+export const defaults = {parser:true,manual:true,ai:true,critical:true,high:true,medium:true,low:true,info:false,resolved:false}
+export const important = {...defaults,parser:false,manual:false,ai:false,low:false}
 export function paint(item,category) {
   const [,color,opacity,weight]=categories[category]
   return {...item,category,color,opacity,weight,dashed:category==='info'||item.unverified}
+}
+export const eventLevels=['parser','manual','ai']
+export const gapLevels=['critical','high','medium','low','info','resolved']
+export function eventCategory(item) {
+  const sources=[item.origin,...['date','time','direction'].map(k=>item.detail?.attribute_provenance?.[k]?.origin)]
+  if(sources.includes('manual_integration')) return 'manual'
+  if(sources.includes('ai_integration')) return 'ai'
+  return 'parser'
 }
 export function classify(items,observations,decisions,selection=null) {
   const groups={critical:[],high:[],medium:[],low:[],info:[],resolved:[],events:[],other:[]}
@@ -23,8 +32,7 @@ export function classify(items,observations,decisions,selection=null) {
       continue
     }
     if(item.kind==='semantic_event') {
-      const ai=item.origin==='ai_integration'
-      groups.events.push(paint(item,ai?'ai':'parser'))
+      groups.events.push(paint(item,eventCategory(item)))
     } else if(item.kind==='semantic_date') groups.other.push(item)
     if(item.warning) groups.info.push(paint({...item,id:'warning-'+item.id,kind:'semantic_gap',
       priority_reason:item.warning,warningOnly:true},'info'))
@@ -55,7 +63,7 @@ export function classify(items,observations,decisions,selection=null) {
 }
 export function visibleItems(groups,filters) {
   const visible = groups.events.filter(e=>filters[e.category])
-  if(filters.parser || filters.ai) visible.push(...groups.other)
+  if(filters.parser || filters.manual || filters.ai) visible.push(...groups.other)
   for(const key of ['resolved','info','low','medium','high','critical']) {
     if(filters[key]) visible.push(...groups[key])
   }
@@ -84,4 +92,17 @@ export function scopedGroups(groups, scope, selection) {
       : !!selection&&(i.deliveryReason||(!i.decision&&!i.warningOnly&&ids.has(i.id))))
   }
   return result
+}
+
+export function filteredGroups(groups,filters) {
+  return {...groups, events:groups.events.filter(i=>filters[i.category]),
+    other:eventLevels.some(k=>filters[k])?groups.other:[],
+    ...Object.fromEntries(gapLevels.map(k=>[k,filters[k]?groups[k]:[]]))}
+}
+export function filterCounts(groups) {
+  return Object.fromEntries([...eventLevels.map(k=>[k,groups.events.filter(i=>i.category===k).length]),
+    ...gapLevels.map(k=>[k,groups[k].reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)])])
+}
+export function toggleGroup(filters,keys,checked) {
+  return {...filters,...Object.fromEntries(keys.map(k=>[k,checked]))}
 }

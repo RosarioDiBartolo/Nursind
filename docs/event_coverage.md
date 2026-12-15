@@ -48,3 +48,16 @@ conta le segnalazioni operative selezionate, separatamente da `priorities`
 (lacune semantiche OPEN). L'ammissione in consegna non cambia: solo categoria
 MISSING_EVENT per gap non revisionati, oltre a osservazioni residue, stato di
 revisione e problemi tecnici. L'ammissione iniziale alla review non cambia.
+
+### Visualizzazione pagina
+
+Le viste sono Originale, Estrazione Euristica (Parsed) e Integrate (Effective).
+Le checkbox gerarchiche controllano insieme elenco e overlay; le timbrature
+sono contate una sola volta in base alla provenienza semantica finale
+(data, ora, verso: manuale prevale su AI; una conferma non è una modifica).
+Il confronto di pagina usa le occorrenze READY per timestamp e verso. Il
+confronto con le consegne effettivamente pubblicate legge copertura_file.csv e
+lacune_file.csv associando lotto e ID sorgente, mostra i totali documentali e
+l'inclusione della pagina nelle lacune, senza fingere un confronto di singole
+timbrature che i CSV di consegna non contengono. Più cartelle di consegna sono
+mostrate separatamente; nessuna viene scelta implicitamente.

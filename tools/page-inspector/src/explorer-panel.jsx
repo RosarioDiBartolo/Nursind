@@ -1,34 +1,12 @@
 import React from 'react'
 import { AccordionSection } from './inspector-ui'
-import { Button,label } from './explorer-ui'
-import { categories,defaults,important } from './explorer-priorities'
+import { label } from './explorer-ui'
+import { categories } from './explorer-priorities'
+import { DisplayChecks } from './explorer-checkboxes'
+import { PageComparison } from './explorer-comparison'
 
 function Dot({name}) {
   return <span aria-hidden className="inline-block size-2 rounded-full shrink-0" style={{backgroundColor:categories[name][1]}}/>
-}
-
-export function LayerControls({filters,change}) {
-  const active=Object.keys(important).every(k=>important[k]===filters[k])
-  const [saved,setSaved]=React.useState(defaults)
-  const menu=React.useRef(null)
-  React.useEffect(()=>{
-    const close=e=>{if(menu.current && !menu.current.contains(e.target)) menu.current.open=false}
-    document.addEventListener('pointerdown',close)
-    return ()=>document.removeEventListener('pointerdown',close)
-  },[])
-  return <>
-    <details ref={menu} className="relative" onKeyDown={e=>{if(e.key==='Escape')menu.current.open=false}}>
-      <summary className="rounded-md border border-slate-200 px-2 py-2 font-medium">Livelli</summary>
-      <div className="absolute left-0 top-full mt-1 w-48 rounded-lg bg-white border border-slate-200 shadow-lg p-2">
-        {Object.entries(categories).map(([k,[text]])=><label key={k} className="flex items-center gap-2 p-2 hover:bg-slate-50 cursor-pointer">
-          <input type="checkbox" className="size-4 accent-teal-700" checked={filters[k]}
-            onChange={()=>change({...filters,[k]:!filters[k]})}/><Dot name={k}/>{text}
-        </label>)}
-      </div>
-    </details>
-    <Button primary={active} aria-pressed={active} className="text-xs" title="Mostra priorità critica, alta e media"
-      onClick={()=>{if(!active)setSaved(filters);change(active?saved:important)}}>Solo problematiche importanti</Button>
-  </>
 }
 
 const nameOf = item => item.deliveryReason ? (item.pageIssue?label(item.deliveryReason):'AI · '+item.label+' · '+label(item.deliveryReason)) : item.diagnostic_category ? item.priority_reason : item.decision ? 'AI · '+label(item.decision.action)+' · '+item.label :
@@ -77,7 +55,7 @@ function DiagnosticSummary({summary}) {
   </div>
 }
 
-export function Panel({data,stage,mode,groups,items,observations,selected,choose,open,filters,onContextMenu,scope='all'}) {
+export function Panel({data,stage,mode,groups,availableGroups,items,observations,selected,choose,open,filters,change,onContextMenu,scope='all'}) {
   const {row,semantic,continuation:suggestion}=data
   const published=semantic[stage]
   const aiIssues=stage==='effective' ? data.decisions.filter(d=>d.priority).length : 0
@@ -85,11 +63,13 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
   const pending=items.filter(i=>i.gap_status==='OPEN').length
   const manuallyClosed=items.filter(i=>i.gap_status==='MANUAL_CLOSED').length
   const state=published.quality?.effective_state || row.state
-  const decisions=new Map(data.decisions.map(d=>[d.input_index,d]))
   const all=scope==='all'
   const delivery=scope==='delivery'
-  const selectedCount=Object.values(groups).flat().reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
+  const selectedCount=['critical','high','medium','low','info','resolved'].flatMap(k=>groups[k]).reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)
   return <aside className="overflow-auto rounded-lg bg-white border border-slate-200 p-4 space-y-4 break-words">
+    <PageComparison comparison={data.comparison} delivery={data.delivery_comparison}/>
+    {mode!=='original' && <DisplayChecks groups={availableGroups} {...{filters,change,mode}}/>}
+    {mode==='original' ? <p className="text-xs text-slate-500">Documento originale, senza sovrapposizioni.</p> : <>
     <div className="space-y-2 text-xs">
       <h2 className="text-sm font-semibold">{row.employee} · {state}</h2>
       {data.historical && <p className="text-amber-800">Stato cambiato durante la lettura · aggiorna la pagina</p>}
@@ -97,9 +77,9 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
       {all && <DiagnosticSummary summary={published.diagnostics}/>}
       {delivery && <p className="font-semibold">Lacune della consegna · {selectedCount}</p>}
       {!all && !selectedCount && <p>Nessun elemento per questo filtro.</p>}
-      {all && <p className="font-semibold">{stage==='parsed'?'Parsed':'Effective pubblicato'} · {pending} aperti · {groups.resolved.length-manuallyClosed} risolti{manuallyClosed>0 && ' · '+manuallyClosed+' chiusi manualmente'}</p>}
+      {all && <p className="font-semibold">{stage==='parsed'?'Estrazione euristica':'Integrate'} · {pending} aperti · {items.filter(i=>['RESOLVED','COVERED'].includes(i.gap_status)).length} risolti{manuallyClosed>0 && ' · '+manuallyClosed+' chiusi manualmente'}</p>}
       {all && aiIssues>0 && <p>Le priorità includono anche {aiIssues} {aiIssues===1?'decisione AI da verificare':'decisioni AI da verificare'}.</p>}
-      {all && <div className="flex gap-3 items-center"><Dot name="parser"/>Parser <Dot name="ai"/>Evento AI</div>}
+      
       <p className="text-slate-500">Tratteggio · posizione non verificata o avviso grafico</p>
       {!published.layout_matches && <p className="text-amber-800">Layout diverso dalla pubblicazione. Overlay disattivato.</p>}
     </div>
@@ -113,27 +93,25 @@ export function Panel({data,stage,mode,groups,items,observations,selected,choose
       <p>Uscita senza data, non aggiunta.</p>
       <a className="underline" href={open({...row,page:suggestion.page})}>Controlla pagina {suggestion.page}</a>
     </div>}
-    {['critical','high','medium','low','info'].filter(k=>all||groups[k].length).map(k=><AccordionSection key={k} defaultOpen={['critical','high','medium'].includes(k)}
+    {['critical','high','medium','low','info'].filter(k=>groups[k].length).map(k=><AccordionSection key={k} defaultOpen={['critical','high','medium'].includes(k)}
       title={<span className="flex gap-2 items-center"><Dot name={k}/>{categories[k][0]} · {groups[k].reduce((n,i)=>n+(i.pageIssue?i.detail.count:1),0)}</span>}>
       {groups[k].map(i=><Row key={i.id} item={i} {...{choose,selected,onContextMenu}}/>)}
     </AccordionSection>)}
-    {all && <AccordionSection title={'Timbrature · '+groups.events.length}>
+    {groups.events.length>0 && <AccordionSection title={'Timbrature · '+groups.events.length}>
       {groups.events.map(i=><button key={i.id} onClick={()=>choose(i)} onContextMenu={e=>onContextMenu(e,i)} className="flex gap-2 items-center text-left text-xs hover:underline">
-        <Dot name={i.category}/>{i.detail.value.event_ts?.slice(0,10)} {i.label} · {i.origin==='ai_integration'?'AI':i.origin}{i.inferred_direction?' · verso inferito':''}{i.unverified?' · posizione non verificata':''}</button>)}
+        <Dot name={i.category}/>{i.detail.value.event_ts?.slice(0,10)} {i.label} · {categories[i.category][0]}{i.inferred_direction?' · verso inferito':''}{i.unverified?' · posizione non verificata':''}</button>)}
     </AccordionSection>}
     {all && stage==='effective' && <AccordionSection title={'Decisioni AI · '+data.decisions.length}>
       {data.decisions.map((d,i)=>{
         const o=observations[d.input_index-1]
-        return <button key={i} className="text-left text-xs hover:underline" disabled={!o} onClick={()=>choose(o)}>
+        const target=Object.values(availableGroups).flat().find(item=>item.decision?.input_index===d.input_index || (d.entity_id && item.id===d.entity_id))
+        return <button key={i} className="text-left text-xs hover:underline" disabled={!target} onClick={()=>choose(target)}>
           {label(d.action)} · {o?.label} {label(d.reason||d.association)}</button>
       })}
     </AccordionSection>}
-    {mode==='ai' && <AccordionSection title="Osservazioni AI" defaultOpen>
-      {observations.map((o,i)=><button className="text-left text-xs" key={i} onClick={()=>choose(o)}>
-        {o.label} · {label(decisions.get(i+1)?.action)||'Senza esito'}</button>)}
-    </AccordionSection>}
-    {(all||scope==='resolved'||groups.resolved.length>0) && <AccordionSection title={'Gap risolti · '+groups.resolved.length} defaultOpen={scope==='resolved'}>
+    {groups.resolved.length>0 && <AccordionSection title={'Gap risolti · '+groups.resolved.length} defaultOpen={scope==='resolved'}>
       {groups.resolved.map(item=><Row key={item.id} {...{item,choose,selected,onContextMenu}}/>)}
     </AccordionSection>}
+    </>}
   </aside>
 }
