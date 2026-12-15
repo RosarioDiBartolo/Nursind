@@ -108,5 +108,10 @@ stima da Parsed, una pubblicazione in attesa di merge o un lotto non disponibile
 sono dichiarati esplicitamente; i totali escludono i lotti non disponibili.
 Il colore è un indicatore di carico (rosso: >=100 pagine oppure >=10%, ambra:
 residuo minore o errori senza pagina, verde: nessun residuo, grigio: indisponibile),
-non una nuova politica semantica. Il backend conserva soltanto una cache dei
-conteggi per generazione e revisione della consegna.
+non una nuova politica semantica. Il backend condivide la proiezione operativa fra riepilogo blocco e indice
+pagine, con cache limitata per generazione e revisione della consegna.
+L'indice pagine usa sempre l'identificativo esplicito della generazione,
+anche se la richiesta non lo contiene. Se il gap_summary pubblicato non è
+aggiornato, la prima lettura ricostruisce il riepilogo in memoria dai documenti;
+per evitare questo costo al riavvio, usare rebuild_gap_summary.py dopo gli
+aggiornamenti delle politiche. La cache non modifica gli artefatti.

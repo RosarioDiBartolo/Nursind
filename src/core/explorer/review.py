@@ -9,7 +9,8 @@ from pathlib import PureWindowsPath
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.generation_storage import PROTOCOL, RECEIPT
-from core.semantic.publication import generation, published_summary
+from core.semantic.publication import generation
+from core.explorer.summary_cache import operational_summary
 from core.semantic.manual_gap_review import MANUAL, original_gap
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ class ReviewIndex:
                 if 'files' in info:
                     work = load_json(str(checked('gap_summary.json'))).get('delivery_files', {})
                 elif 'delivery_revision' in info:
-                    work = published_summary(root, info)['delivery_files']
+                    work = operational_summary(root, info)['delivery_files']
             for decision in report.get('ai_review', {}).get('decisions', []):
                 ref = decision['page_ref']
                 self.decisions[ref].append(decision)

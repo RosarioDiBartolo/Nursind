@@ -41,7 +41,7 @@ from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
 from core.integration.manual_period import period_status, submit_period, history_entries, pending_entries
 from core.semantic.merge import merge_integrations
-from core.semantic.manual_gap_review import load_reviews, apply_page, submit_review
+from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page, submit_review
 from core.semantic.publication import generation, read_page, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.pipeline.fingerprints import file_digest
@@ -181,7 +181,8 @@ class Catalog:
         pointer = base / "parsed/run_manifest.json"
         before = file_version(pointer)
         paths = [base / path for path in ("documents/docs", "parsed/run_manifest.json", "parsed/sources",
-                 "effective/run_manifest.json", "integration/history.json", AI_INPUT)]
+                 "effective/run_manifest.json", "integration/history.json", AI_INPUT, REVIEWS,
+                 "documents/excluded_documents.index.json", "documents/extract_documents_from_index.report.json")]
         receipt = source_receipt(base, manifest(base, "parsed")) if before is not None else None
         sealed = receipt is not None and receipt.is_file()
         if sealed:
@@ -362,8 +363,13 @@ class Catalog:
                 info = dict(info, effective=previous, status='pending_periods')
         return info, history, pending
 
-    @lru_cache(maxsize=6)
     def index(self, lot, stage, ident, version):
+        root = self.lots[lot]
+        info = resolve(root, stage, ident, self.explorer_generations(lot, version)[0])
+        return self._index(lot, stage, info['generation'], version)
+
+    @lru_cache(maxsize=6)
+    def _index(self, lot, stage, ident, version):
         root = self.lots[lot]
         info = resolve(root, stage, ident, self.explorer_generations(lot, version)[0])
         return ReviewIndex(root, stage, info)

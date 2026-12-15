@@ -78,3 +78,27 @@ def test_workload_hint_distinguishes_volume_ratio_and_technical_failures():
     assert workload(counts(20,2)) == 'high'
     assert workload(counts(1000,1)) == 'remaining'
     assert workload(counts(0,0,1)) == 'remaining'
+
+
+def test_block_and_page_requests_share_one_operational_summary(tmp_path, monkeypatch):
+    from core.explorer import summary_cache
+    root = tmp_path/'Block'/'A'/'artifacts'
+    publish(root)
+    publish_parsed(root)
+    effective = merge_integrations(root)
+    calls = []
+    original = summary_cache.published_summary
+
+    def counted(root, info):
+        calls.append(info['generation'])
+        return original(root, info)
+
+    monkeypatch.setattr(summary_cache, 'published_summary', counted)
+    catalog = server.Catalog(tmp_path)
+    catalog.block_overview('Block')
+    lot = 'Block/A/artifacts'
+    version = catalog.revision(lot)
+    implicit = catalog.index(lot, 'effective', None, version)
+    explicit = catalog.index(lot, 'effective', effective['generation'], version)
+    assert implicit is explicit
+    assert calls == [effective['generation']]
