@@ -1,0 +1,125 @@
+"""Official Nursind API. All mutations call the existing pipeline core."""
+import json
+import logging
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from api.inspector import (Catalog, InspectorService, Reply, ROUTES, POST_ROUTES,
+    POLL_ROUTES, PublicationChanged, ArtifactUnavailable, error_reply, log_failure)
+from api.security import AccessVerifier, SecuritySettings
+from core.pipeline.progress import progress_operation
+from core.tools.inspector_pdf import SourcePDFError
+
+logger = logging.getLogger(__name__)
+MAX_BODY = 1024 * 1024
+
+
+def render(reply: Reply):
+    headers = {"Cache-Control": "private, no-store", **reply.headers}
+    if reply.pdf is not None:
+        return FileResponse(reply.pdf, media_type="application/pdf", headers=headers)
+    if reply.body is None:
+        return Response(status_code=reply.status, headers=headers)
+    return JSONResponse(reply.body, status_code=reply.status, headers=headers)
+
+
+def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
+    security = security or SecuritySettings.from_env()
+    if catalog is None:
+        with progress_operation("Nursind API | scansione lotti") as progress:
+            catalog = Catalog(runs)
+            progress.finish(details=f"lotti={len(catalog.lots)}")
+    service = InspectorService(catalog, Path(state_dir))
+    if security.remote and verifier is None:
+        verifier = AccessVerifier(security)
+    app = FastAPI(title="Nursind API", version="1", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def authorize(request, call_next):
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in security.origins:
+            return render(error_reply(403, "Origin not allowed"))
+        if security.remote:
+            token = request.headers.get("cf-access-jwt-assertion", "")
+            try:
+                valid = await run_in_threadpool(verifier, token)
+            except Exception:
+                valid = False
+            if not valid:
+                return render(error_reply(401, "Access authentication required"))
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    def execute(route, action, method):
+        started = perf_counter()
+        request_id = uuid4().hex[:12]
+        try:
+            with progress_operation(f"Nursind API | {method} {route} | request={request_id}", quiet=True) as progress:
+                reply = action()
+                if reply.status >= 400:
+                    progress.finish(status="partial", details=f"HTTP {reply.status}")
+        except SourcePDFError as exc:
+            reply = error_reply(exc.status, exc.code)
+        except PublicationChanged:
+            reply = error_reply(503, "Event publication in progress; retry shortly")
+        except (ArtifactUnavailable, FileNotFoundError):
+            reply = error_reply(404, "Artifact unavailable")
+        except Exception as exc:
+            log_failure(request_id, route, exc)
+            reply = error_reply(500, "Internal server error")
+        elapsed = (perf_counter() - started) * 1000
+        level = (logging.ERROR if reply.status >= 500 and reply.status != 503 else
+                 logging.WARNING if reply.status >= 400 or elapsed >= 1000 else
+                 logging.DEBUG if route in POLL_ROUTES else logging.INFO)
+        logger.log(level, "http_request | request=%s | method=%s | route=%s | status=%s | duration_ms=%.1f",
+                   request_id, method, route, reply.status, elapsed)
+        return render(reply)
+
+    @app.get("/api/health")
+    def health():
+        return render(Reply(body={"status": "ok", "api_version": 1}))
+
+    def get(request: Request):
+        route = request.url.path
+        return execute(route, lambda: service.get(route, dict(request.query_params)), "GET")
+
+    async def post(request: Request):
+        route = request.url.path
+        try:
+            if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+                return render(error_reply(415, "JSON required"))
+            length = request.headers.get("content-length")
+            if length is not None and not 0 < int(length) <= MAX_BODY:
+                return render(error_reply(413, "Request too large"))
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_BODY:
+                    return render(error_reply(413, "Request too large"))
+                body.extend(chunk)
+            payload = json.loads(body)
+        except (ValueError, TypeError):
+            return render(error_reply(400, "Invalid JSON"))
+        return await run_in_threadpool(execute, route, lambda: service.post(route, payload), "POST")
+
+    for route in sorted(ROUTES):
+        app.add_api_route(route, get, methods=["GET"])
+    for route in sorted(POST_ROUTES):
+        app.add_api_route(route, post, methods=["POST"])
+    # Local mode must not be exposed via a public hostname; remote mode verifies
+    # every request independently, even if an origin is reachable directly.
+    if not security.remote:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+    # Outermost: valid browser OPTIONS preflights contain no Access credential.
+    app.add_middleware(CORSMiddleware, allow_origins=list(security.origins),
+        allow_credentials=True, allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Range"],
+        expose_headers=["X-Published-Generation", "Content-Length", "Content-Range", "Accept-Ranges"])
+    return app

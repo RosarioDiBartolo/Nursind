@@ -1,24 +1,22 @@
-"""Local page-inspection API; only explicit annotations are writable."""
+"""Explorer catalog and shared HTTP-independent operations."""
 from __future__ import annotations
-import argparse
 import csv
 import json
 import logging
 import os
 import re
-import sys
 import traceback
 from hashlib import sha256
 from time import perf_counter
 from uuid import uuid4
 from collections import defaultdict
+from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import RLock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
 from core.explorer.block_overview import lot_overview, summarize_block, workload
@@ -49,7 +47,6 @@ from core.pipeline.fingerprints import file_digest
 from core.events.extraction.versioning import MANIFEST_NAME, PARSER_VERSION, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
-remote_pdf_cache = RemotePDFCache(Path(__file__).resolve().parent / '.pdf-cache')
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
@@ -624,8 +621,141 @@ class Catalog:
                     source_link=payload.get("source", {}).get("file_link"), trace_available=bool(trace),
                     tables_available=bool(page.get("tables")), inferred_tables_available=bool(trace.get("inferred_tables")))
 
+
+# The HTTP transports share these operations; the canonical pipeline remains the
+# only implementation of review, merge, validation and publication.
+@dataclass
+class Reply:
+    status: int = 200
+    body: object = None
+    headers: dict = field(default_factory=dict)
+    pdf: Path | None = None
+
+
+POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period"))
+REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
+
+
+def error_reply(status, message):
+    return Reply(status, {"detail": message})
+
+
+class InspectorService:
+    def __init__(self, catalog, state_dir):
+        self.catalog = catalog
+        state_dir = Path(state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        self.annotations = AnnotationStore(state_dir / "local-annotations.json")
+        self.pdf_cache = RemotePDFCache(state_dir / ".pdf-cache")
+
+    def get(self, route, q):
+        catalog = self.catalog
+        if route not in ROUTES:
+            return error_reply(404, "Unknown route")
+        if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf"):
+            if q.get("lot") not in catalog.lots:
+                return error_reply(404, "Artifact unavailable")
+        if route in ("/api/page", "/api/pdf") and not q.get("doc"):
+            return error_reply(404, "Artifact unavailable")
+        if route == "/api/page":
+            try:
+                number = int(q.get("page", ""))
+            except ValueError:
+                return error_reply(404, "Artifact unavailable")
+        if route == "/api/annotations":
+            result = self.annotations.list()
+        elif route == "/api/lots":
+            result = catalog.list_lots()
+        elif route == "/api/block-overview":
+            result = catalog.block_overview(q.get("block", ""))
+        elif route == "/api/explorer":
+            try:
+                result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
+                if "stale_generation" in result:
+                    return Reply(409, headers={"X-Published-Generation": result["stale_generation"]})
+            except (ValueError, KeyError):
+                return error_reply(409, "Invalid request or unavailable generation")
+        elif route == "/api/revision":
+            current = current_parser()
+            result = catalog.consistent(q["lot"], lambda version: {
+                "revision": [version, current["code_fingerprint"], current["calendar_year"]],
+                "parser_provenance": catalog.parser_version(q["lot"], current, version)})
+        elif route == "/api/versions":
+            current = current_parser()
+            result = {}
+            for lot in list(catalog.lots):
+                try:
+                    result[lot] = catalog.consistent(lot, lambda version: catalog.parser_version(lot, current, version))
+                except PublicationChanged:
+                    result[lot] = {"status": "publishing"}
+        elif route == "/api/documents":
+            result = list(catalog.documents(q["lot"]).values())
+        elif route == "/api/page":
+            result = catalog.page(q["lot"], q["doc"], number)
+        elif route == "/api/pdf":
+            payload, _ = catalog.consistent(q["lot"], lambda version:
+                catalog.payload(q["lot"], q["doc"], version))
+            path = catalog.local_pdf(payload)
+            if not path:
+                path = self.pdf_cache.get(payload)
+            else:
+                expected = payload.get("extraction", {}).get("source_sha256")
+                if expected and file_digest(path) != expected:
+                    raise SourcePDFError("source_pdf_hash_mismatch", 409)
+            return Reply(pdf=path)
+        return Reply(body=result)
+
+    def post(self, route, payload):
+        if route not in POST_ROUTES:
+            return error_reply(404, "Unknown route")
+        try:
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid payload")
+            catalog = self.catalog
+            if route == "/api/annotations":
+                result = self.annotations.add(payload)
+            else:
+                root = catalog.lots[payload["lot"]]
+                with catalog.locks[payload["lot"]]:
+                    if route == "/api/merge":
+                        with progress_operation(f"Inspector | applicazione modifiche | lotto={lot_id(payload['lot'])}") as progress:
+                            info = merge_integrations(root)
+                            progress.finish(details=f"pubblicata=1 | generazione={info['generation']}")
+                        result = {"published": True, "generation": info["generation"]}
+                    elif route == "/api/manual-gap-review":
+                        result = submit_review(root, document_id=payload["document_id"],
+                            page_ref=payload["page_ref"], expected_generation=payload["generation"],
+                            checked=payload["checked"])
+                    elif route == "/api/manual-period":
+                        result = submit_period(root, document_id=payload["document_id"],
+                            page_ref=payload["page_ref"], expected_generation=payload["generation"],
+                            period=payload["period"])
+                    elif route == "/api/entity-revisions":
+                        result = submit_entity_revision(root, payload["request"])
+                    else:
+                        with progress_operation(f"Inspector | salvataggio stato pagina | lotto={lot_id(payload['lot'])}") as progress:
+                            result = submit_page_revision(root, document_id=payload["document_id"],
+                                page_ref=payload["page_ref"], expected_revision=payload["expected_revision"],
+                                expected_history=payload["expected_history"], value=payload.get("value"),
+                                reason=payload["reason"], reset=payload.get("reset", False))
+                            progress.finish(details="decisione salvata | pubblicata=0 | merge differito")
+                    if route != "/api/merge":
+                        result = {**result, "published": False, "merge_required": True}
+            return Reply(201, result)
+        except (ValueError, TypeError, KeyError, FileNotFoundError):
+            if route in REVISION_ROUTES:
+                return error_reply(409, "Revision rejected; refresh Inspector")
+            return error_reply(400, "Invalid annotation")
+        except RuntimeError:
+            return error_reply(503, "Artifact writer busy")
+        except OSError:
+            return error_reply(500, "Storage unavailable")
+
+
 def make_handler(catalog):
-    annotations = AnnotationStore(Path(__file__).resolve().parent / "local-annotations.json")
+    # Compatibility transport for the existing raw HTTP regression tests only.
+    service = InspectorService(catalog, catalog.root / ".explorer-state")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             # The standard HTTP logger includes raw URLs and query strings.
@@ -637,67 +767,21 @@ def make_handler(catalog):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if route not in {"/api/annotations", "/api/page-revisions", "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period"}:
+            if route not in POST_ROUTES:
                 self.send_error(404)
                 return
             if self.headers.get("Origin") not in (None, "http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8765"):
                 self.send_error(403)
                 return
             try:
-                if self.headers.get_content_type() != "application/json":
-                    raise ValueError("JSON required")
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 1024 * 1024:
-                    raise ValueError("Invalid size")
+                if self.headers.get_content_type() != "application/json" or not 0 < size <= 1024 * 1024:
+                    raise ValueError("Invalid request")
                 payload = json.loads(self.rfile.read(size))
-                if not isinstance(payload, dict):
-                    raise ValueError('Invalid payload')
-                if route == '/api/annotations':
-                    result = annotations.add(payload)
-                else:
-                    root = catalog.lots[payload['lot']]
-                    if route=='/api/merge':
-                        with progress_operation(f"Inspector | applicazione modifiche | lotto={lot_id(payload['lot'])}") as progress:
-                            info=merge_integrations(root)
-                            progress.finish(details=f"pubblicata=1 | generazione={info['generation']}")
-                        result={'published':True,'generation':info['generation']}
-                    elif route=='/api/manual-gap-review':
-                        with catalog.locks[payload['lot']]:
-                            result = submit_review(root, document_id=payload['document_id'],
-                                page_ref=payload['page_ref'], expected_generation=payload['generation'],
-                                checked=payload['checked'])
-                    elif route=='/api/manual-period':
-                        with catalog.locks[payload['lot']]:
-                            result = submit_period(root, document_id=payload['document_id'],
-                                page_ref=payload['page_ref'], expected_generation=payload['generation'],
-                                period=payload['period'])
-                    elif route=='/api/entity-revisions':
-                        result=submit_entity_revision(root,payload['request'])
-                    else:
-                        with progress_operation(f"Inspector | salvataggio stato pagina | lotto={lot_id(payload['lot'])}") as progress:
-                            result = submit_page_revision(root, document_id=payload['document_id'],
-                                page_ref=payload['page_ref'], expected_revision=payload['expected_revision'],
-                                expected_history=payload['expected_history'], value=payload.get('value'),
-                                reason=payload['reason'], reset=payload.get('reset', False))
-                            progress.finish(details='decisione salvata | pubblicata=0 | merge differito')
-                    if route != '/api/merge':
-                        result = {**result, 'published': False, 'merge_required': True}
-                data = json.dumps(result, ensure_ascii=False).encode("utf-8")
-            except (ValueError, TypeError, KeyError, FileNotFoundError):
-                self.send_error(409 if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review','/api/manual-period'} else 400,
-                                'Revision rejected; refresh Inspector' if route in {'/api/page-revisions','/api/entity-revisions','/api/manual-gap-review','/api/manual-period'} else 'Invalid annotation')
+            except (ValueError, TypeError):
+                self.send_error(400)
                 return
-            except RuntimeError:
-                self.send_error(503, 'Artifact writer busy')
-                return
-            except OSError:
-                self.send_error(500, "Storage unavailable")
-                return
-            self.send_response(201)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            self._emit(service.post(route, payload))
 
         def do_GET(self):
             started = perf_counter()
@@ -763,105 +847,26 @@ def make_handler(catalog):
                 self.close_connection = True
 
         def _dispatch(self, route, q):
-            if route == "<unknown>":
-                self.send_error(404)
-                return
-            if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf"):
-                if q.get("lot") not in catalog.lots:
-                    self.send_error(404, "Artifact unavailable")
-                    return
-            if route in ("/api/page", "/api/pdf") and not q.get("doc"):
-                self.send_error(404, "Artifact unavailable")
-                return
-            if route == "/api/page":
-                try:
-                    number = int(q.get("page", ""))
-                except ValueError:
-                    self.send_error(404, "Artifact unavailable")
-                    return
-            if route == "/api/annotations":
-                result = annotations.list()
-            elif route == "/api/lots":
-                result = catalog.list_lots()
-            elif route == "/api/block-overview":
-                result = catalog.block_overview(q.get("block", ""))
-            elif route == "/api/explorer":
-                try:
-                    result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
-                    if 'stale_generation' in result:
-                        self.send_response(409)
-                        self.send_header("X-Published-Generation", result["stale_generation"])
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                except (ValueError, KeyError):
-                    self.send_error(409, "Invalid request or unavailable generation")
-                    return
-            elif route == "/api/revision":
-                current = current_parser()
-                result = catalog.consistent(q["lot"], lambda version: {
-                    "revision": [version, current["code_fingerprint"], current["calendar_year"]],
-                    "parser_provenance": catalog.parser_version(q["lot"], current, version)})
-            elif route == "/api/versions":
-                current = current_parser()
-                result = {}
-                for lot in catalog.lots:
-                    try:
-                        result[lot] = catalog.consistent(lot, lambda version: catalog.parser_version(lot, current, version))
-                    except PublicationChanged:
-                        result[lot] = {"status": "publishing"}
-            elif route == "/api/documents":
-                result = list(catalog.documents(q["lot"]).values())
-            elif route in ("/api/page", "/api/pdf"):
-                if route == "/api/page":
-                    result = catalog.page(q["lot"], q["doc"], number)
-                else:
-                    payload, _ = catalog.consistent(q["lot"], lambda version:
-                        catalog.payload(q["lot"], q["doc"], version))
-                    path = catalog.local_pdf(payload)
-                    if not path:
-                        path = remote_pdf_cache.get(payload)
-                    else:
-                        expected = payload.get("extraction", {}).get("source_sha256")
-                        if expected and file_digest(path) != expected:
-                            raise SourcePDFError("source_pdf_hash_mismatch", 409)
-                    with path.open("rb") as stream:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/pdf")
-                        self.send_header("Content-Length", str(path.stat().st_size))
-                        self.end_headers()
-                        while chunk := stream.read(1024 * 1024):
-                            self.wfile.write(chunk)
-                    return
-            data = json.dumps(result, ensure_ascii=False).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._emit(service.get(route, q))
+
+        def _emit(self, reply):
+            data = (b"" if reply.body is None else
+                    json.dumps(reply.body, ensure_ascii=False).encode("utf-8"))
+            self.send_response(reply.status)
             self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            for key, value in reply.headers.items():
+                self.send_header(key, value)
+            if reply.pdf is not None:
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(reply.pdf.stat().st_size))
+                self.end_headers()
+                with reply.pdf.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        self.wfile.write(chunk)
+            else:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
     return Handler
-
-
-def serve(catalog, port):
-    with ThreadingHTTPServer(("127.0.0.1", port), make_handler(catalog)) as httpd:
-        logger.info("server_started | host=127.0.0.1 | port=%d | parser=%s | level=%s",
-                    httpd.server_port, PARSER_VERSION, logging.getLevelName(logger.getEffectiveLevel()))
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            logger.info("server_stopped | reason=keyboard_interrupt")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--runs", default="runs")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--verbose", action="store_true", help="Enable debug logs, including refresh polling")
-    args = parser.parse_args()
-    setup_logging(args.verbose)
-    with progress_operation("Inspector | scansione lotti") as progress:
-        catalog = Catalog(args.runs)
-        progress.finish(details=f"lotti={len(catalog.lots)}")
-    serve(catalog, args.port)

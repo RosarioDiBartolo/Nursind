@@ -48,7 +48,7 @@ lot-level resume still works; after accepting changes, rerun affected stages.
 
 From the repository root:
 
-    .\.venv\Scripts\python.exe tools\page-inspector\server.py --runs runs
+    .\.venv\Scripts\python.exe src\scripts\serve.py --runs runs
 
 In a second terminal:
 
@@ -57,8 +57,7 @@ In a second terminal:
     npm run dev
 
 Open http://localhost:5173. The server and Vite listen on loopback only.
-No PDF or operational output should be committed to Git. Keep this tool
-local: it is not an authenticated multi-user server.
+No PDF or operational output should be committed to Git. The default mode is local only. Remote access requires explicit Cloudflare Access configuration; see ../../docs/backend_deploy.md.
 
 Saving a page classification, event revision or revocation only appends the
 decision to history. It does not publish the whole lot. The editor displays
@@ -111,11 +110,11 @@ changed. No restart is required after subsequent Extract Events runs.
 
 ## Inspector UI (Animate UI)
 
-After pulling the redesign, run `npm install` and `npm run build` in this directory, then restart Vite and the Python API. React 19, Animate UI v2, Radix UI, Motion and Tailwind 4 are used by the interface. Annotations are persisted locally in `local-annotations.json` (ignored by Git because references may contain personnel data). Existing references and parser artifacts are unchanged. Notes retain their original parser fingerprint; markers are only shown when the fingerprint still matches. The copy action exports JSON containing the original reference and note.
+After pulling the redesign, run `npm install` and `npm run build` in this directory, then restart Vite and the Python API. React 19, Animate UI v2, Radix UI, Motion and Tailwind 4 are used by the interface. Annotations are persisted in the backend state directory in `local-annotations.json` (ignored by Git because references may contain personnel data). Existing references and parser artifacts are unchanged. Notes retain their original parser fingerprint; markers are only shown when the fingerprint still matches. The copy action exports JSON containing the original reference and note.
 
 ### Remote source PDFs
 
-When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
+When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in the backend state directory in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
 
 ## Canonical parser source
 
@@ -126,7 +125,7 @@ For adopted V2 lots the server reads pages and events from the current `parsed` 
 From the repository root, start the API and Vite in separate terminals.
 
 ```powershell
-.venv\Scripts\python.exe tools/page-inspector/server.py --runs runs
+.venv\Scripts\python.exe src/scripts/serve.py --runs runs
 npm --prefix tools/page-inspector run dev
 ```
 

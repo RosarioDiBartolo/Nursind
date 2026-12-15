@@ -1,0 +1,15 @@
+**
+!src/
+!src/**
+!requirements.txt
+!pyproject.toml
+**/__pycache__/
+**/.env*
+**/token.json
+**/*.pdf
+**/*.csv
+**/*.ipynb
+**/runs/
+**/data/
+**/local-annotations.json
+**/.pdf-cache/

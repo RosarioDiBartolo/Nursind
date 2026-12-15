@@ -1,16 +1,11 @@
 """Live inspector reloads published outputs without restarting its catalog."""
 import csv
-import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location(
-    "inspector_server", Path(__file__).resolve().parents[1] / "tools/page-inspector/server.py"
-)
-server = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(server)
+from api import inspector as server
 
 
 def replace_csv(path, row):
