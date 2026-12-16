@@ -65,7 +65,7 @@ def summarize(documents, failed=None, *, reviewed=None, decisions=()):
             employee = page['page_record'].get('source_employee')
             unnamed += int(not employee)
             coverage.add_page(len(page['gaps']), key, employee)
-            punch_coverage = page_coverage(page,by_page[page['page_ref']])
+            punch_coverage = page_coverage(page,by_page[page.get('page_ref')])
             count_ready = punch_coverage['effective_ready']
             ready += count_ready
             for gap in page['gaps']:

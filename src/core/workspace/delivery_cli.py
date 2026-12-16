@@ -38,6 +38,7 @@ def configure(parser):
         cmd.add_argument('--quiet',action='store_true')
         if name=='bind':
             cmd.add_argument('--drive-folder',required=True)
+            cmd.add_argument('--no-discover',action='store_true',help='Salva soltanto ID blocco, senza leggere Drive')
             continue
         cmd.add_argument('--lot',help='Nome gruppo o percorso di un lotto membro (seleziona l’intero gruppo)')
         if name in ('generate','update'):
@@ -70,7 +71,7 @@ def status_group(workspace,runs,block,group):
         state={}
     row=dict(group=group.name,lots=len(group.roots),rule=group.rule,
              local='missing' if not folder.exists() else 'unverified',drive='unconfigured',
-             output=str(folder.relative_to(runs)),drive_url=folder_url(state.get('folder_id')),
+             output=str(folder.relative_to(runs)),drive_url=folder_url(state.get('folder_id') or binding.get('groups',{}).get(group.name)),
              block_drive_url=folder_url(binding.get('drive_folder_id')))
     if binding.get('drive_folder_id'):
         row['drive']='not_published'
@@ -160,7 +161,8 @@ def run(args):
     if block.parent!=runs or not block.is_dir():
         raise ValueError('Blocco non valido')
     if args.delivery_command=='bind':
-        result=bind(block,args.drive_folder)
+        from core.workspace.delivery_drive import drive_client
+        result=bind(block,args.drive_folder,drive=None if args.no_discover else drive_client(write=False))
         print(json.dumps(result,ensure_ascii=False) if args.json else result['drive_url'])
         return 0
     groups=select_groups(runs,block,args.lot)

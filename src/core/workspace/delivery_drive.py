@@ -36,33 +36,53 @@ def config(block):
         return {}
     result=json.loads(path.read_text(encoding='utf-8-sig'))
     if result.get('drive_folder_id'):
-        folder_id(result['drive_folder_id'])
+        result['drive_folder_id']=folder_id(result['drive_folder_id'])
+    result['groups']={name:folder_id(value) for name,value in result.get('groups',{}).items()}
     return result
 
 
-def bind(block,value):
+def bind(block,value,*,drive=None):
+    """Record the target and existing group IDs using read-only discovery."""
     ident=folder_id(value)
     current=config(block)
+    if current.get('drive_folder_id')!=ident:
+        current.pop('groups',None)
     current['drive_folder_id']=ident
+    if drive is not None:
+        root=metadata(drive,ident)
+        if root.get('trashed') or root.get('mimeType')!=FOLDER:
+            raise ValueError('Destinazione Drive non valida')
+        from core.tools.consegna.plan import discover
+        remote=children(drive,ident)
+        groups={}
+        for group in discover(block):
+            item=unique(remote,group.name)
+            if item:
+                if item.get('mimeType')!=FOLDER:
+                    raise ValueError(f'Destinazione non è una cartella: {group.name}')
+                groups[group.name]=item['id']
+        current['groups']=groups
     write_json(str(block/CONFIG),current)
-    return dict(drive_folder_id=ident,drive_url=folder_url(ident))
+    return dict(drive_folder_id=ident,drive_url=folder_url(ident),groups=current.get('groups',{}))
 
 
 def folder_url(ident):
     return 'https://drive.google.com/drive/folders/'+ident if ident else None
 
 
-def drive_client():
+def drive_client(*,write=True):
     from core.drive.auth_service import load_creds
     from core.drive.config import load_google_drive_settings
-    from core.drive.drive_client import get_drive_service
+    from googleapiclient.discovery import build
     settings=load_google_drive_settings()
+    if not write:
+        return build('drive','v3',credentials=load_creds(settings=settings),cache_discovery=False)
     token=os.getenv('NURSIND_DELIVERY_GOOGLE_TOKEN_PATH','token_delivery.json')
     if Path(token).resolve()==Path(settings.token_path).resolve():
         raise ValueError('Il token di pubblicazione deve essere separato dal token di lettura')
     creds=load_creds(settings=replace(settings,token_path=token,
                   scopes=('https://www.googleapis.com/auth/drive',)))
-    return get_drive_service(creds)
+    return build('drive','v3',credentials=creds,cache_discovery=False)
 
 
 def children(drive,parent):
@@ -109,21 +129,25 @@ def publish_group(drive,block,group,folder,receipt,*,adopt=False):
     uploaded last; a partial publication stays partial until retried.
     """
     from googleapiclient.http import MediaFileUpload
-    root_id=folder_id(config(block).get('drive_folder_id',''))
+    binding=config(block)
+    root_id=folder_id(binding.get('drive_folder_id',''))
     root=metadata(drive,root_id)
     if root.get('trashed') or root.get('mimeType')!=FOLDER:
         raise ValueError('Destinazione Drive non valida')
     found=unique(children(drive,root_id),group)
+    path=block/'.delivery-state'/group/'drive.json'
+    state=read_state(path)
+    expected_id=state.get('folder_id') or binding.get('groups',{}).get(group)
+    if state and state.get('root_id')!=root_id:
+        raise ValueError('Destinazione Drive cambiata; verificare il registro locale')
+    if expected_id and (found is None or found['id']!=expected_id):
+        raise ValueError('Cartella Drive gestita spostata, mancante o sostituita')
     if found is None:
         found=drive.files().create(body=dict(name=group,mimeType=FOLDER,parents=[root_id]),
                                   fields=FIELDS,supportsAllDrives=True).execute()
     if found.get('mimeType')!=FOLDER:
         raise ValueError('Destinazione gruppo non è una cartella')
     target=found['id']
-    path=block/'.delivery-state'/group/'drive.json'
-    state=read_state(path)
-    if state and (state.get('root_id')!=root_id or state.get('folder_id')!=target):
-        raise ValueError('Destinazione Drive cambiata; verificare il registro locale')
     state.setdefault('root_id',root_id)
     state.setdefault('folder_id',target)
     state.setdefault('files',{})
@@ -154,7 +178,7 @@ def publish_group(drive,block,group,folder,receipt,*,adopt=False):
                     raise ValueError(f'Consegna Drive preesistente: usare --adopt-existing dopo verifica ({name})')
                 if previous and item['md5Checksum'] not in (previous.get('md5'),previous.get('pending_md5')):
                     raise ValueError(f'File Drive modificato esternamente: {name}')
-        elif previous and previous.get('id'):
+        elif previous and previous.get('id') and previous.get('md5') is not None:
             raise ValueError(f'File Drive gestito mancante: {name}')
         plan.append((name,local,checksum,item))
     state['status']='publishing'
@@ -171,8 +195,10 @@ def publish_group(drive,block,group,folder,receipt,*,adopt=False):
                 if (fresh.get('version')!=item.get('version') or fresh.get('md5Checksum')!=item['md5Checksum']
                         or fresh.get('trashed') or target not in fresh.get('parents',[])):
                     raise ValueError(f'File Drive cambiato durante pubblicazione: {name}')
-            known[name]=dict(id=item['id'] if item else None,md5=item['md5Checksum'] if item else None,
-                             pending_md5=checksum)
+            ident=item['id'] if item else known.get(name,{}).get('id')
+            if not ident:
+                ident=drive.files().generateIds(count=1,space='drive',type='files').execute()['ids'][0]
+            known[name]=dict(id=ident,md5=item['md5Checksum'] if item else None,pending_md5=checksum)
             write_json(str(path),state)
             media=MediaFileUpload(str(local),mimetype=mimetypes.guess_type(name)[0] or 'application/octet-stream',
                                   resumable=True)
@@ -180,7 +206,7 @@ def publish_group(drive,block,group,folder,receipt,*,adopt=False):
                 response=drive.files().update(fileId=item['id'],media_body=media,
                               fields=FIELDS,supportsAllDrives=True).execute()
             else:
-                response=drive.files().create(body=dict(name=name,parents=[target]),media_body=media,
+                response=drive.files().create(body=dict(id=ident,name=name,parents=[target]),media_body=media,
                               fields=FIELDS,supportsAllDrives=True).execute()
             verified=metadata(drive,response['id'])
             uploaded+=1
@@ -196,6 +222,12 @@ def publish_group(drive,block,group,folder,receipt,*,adopt=False):
         if (remote_file.get('md5Checksum')!=checksum or remote_file.get('name')!=name
                 or remote_file.get('trashed') or target not in remote_file.get('parents',[])):
             raise ValueError(f'Verifica finale Drive fallita: {name}')
+    # A concurrent duplicate name is also a publication conflict.
+    final_items=children(drive,target)
+    for name in desired:
+        item=unique(final_items,name)
+        if not item or item['id']!=known[name]['id'] or item.get('md5Checksum')!=known[name]['md5']:
+            raise ValueError(f'Inventario finale Drive incoerente: {name}')
     state.update(status='published',fingerprint=receipt['fingerprint'],
                  manifest_sha256=desired[MANIFEST])
     state.pop('pending_fingerprint',None)

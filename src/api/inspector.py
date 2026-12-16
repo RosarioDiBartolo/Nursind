@@ -48,7 +48,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -96,6 +96,15 @@ def union(boxes):
     boxes = [b for b in boxes if b]
     return [min(b[0] for b in boxes), min(b[1] for b in boxes),
             max(b[2] for b in boxes), max(b[3] for b in boxes)] if boxes else None
+
+def delivery_block(catalog,name):
+    if not isinstance(name,str) or not name or '/' in name or '\\' in name or name in ('.','..'):
+        raise ValueError('Invalid block')
+    block=(catalog.root/name).resolve(strict=True)
+    if block.parent!=catalog.root or not any(lot.startswith(name+'/') for lot in catalog.list_lots()):
+        raise ValueError('Unknown block')
+    return block
+
 
 class Catalog:
     def __init__(self, runs, pdf_root=None):
@@ -620,7 +629,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -669,6 +678,16 @@ class InspectorService:
                 number = int(q.get("page", ""))
             except ValueError:
                 return error_reply(404, "Artifact unavailable")
+        if route == '/api/delivery/status':
+            try:
+                from core.workspace.delivery_cli import select_groups, status_group
+                from core.workspace.delivery_drive import config, folder_url
+                block=delivery_block(catalog,q.get('block'))
+                groups=select_groups(catalog.root,block,q.get('lot'))
+                return Reply(body=dict(block_drive_url=folder_url(config(block).get('drive_folder_id')),
+                    groups=[status_group(self.workspace,catalog.root,block,g) for g in groups]))
+            except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                return error_reply(409,'Delivery inventory unavailable')
         if route.startswith('/api/workspace/'):
             lot = q.get('lot')
             if lot not in catalog.lots:
@@ -744,6 +763,15 @@ class InspectorService:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid payload")
             catalog = self.catalog
+            if route == '/api/delivery/generate':
+                from core.workspace.delivery_cli import select_groups, execute
+                block=delivery_block(catalog,payload.get('block'))
+                lot=payload.get('lot')
+                if lot is not None and lot not in catalog.lots:
+                    raise ValueError('Unknown lot')
+                groups=select_groups(catalog.root,block,lot)
+                # Reviewers may build local reports; Drive publication is CLI-only.
+                return Reply(201,execute(self.workspace,catalog.root,block,groups,'generate',workers=min(4,os.cpu_count() or 1)))
             if route == "/api/annotations":
                 result = self.annotations.add(payload)
             else:

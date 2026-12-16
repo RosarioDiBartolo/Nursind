@@ -16,7 +16,7 @@ from core.semantic.source import pending_path
 from core.semantic.publication import manifest
 from core.events.extraction.writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from core.events.filtering.service import process_one_events_file
-from core.tools.consegna.plan import discover, DeliveryGroup
+from core.tools.consegna.plan import discover
 from core.tools.consegna.coverage import inventory, lot_name
 from core.tools.consegna.reports import finish_reports
 from core.tools.recupero_lacune.counts import recount
@@ -24,7 +24,6 @@ from core.tools.recupero_lacune.inventory import read_rows
 from core.workspace.store import POLICY
 from core.pipeline.fingerprints import fingerprint, file_digest, code_digest
 from core.pipeline.task_store import run_lease
-from core.pipeline.progress import progress_operation
 from core.drive.io_json import write_json
 
 logger=logging.getLogger(__name__)
@@ -213,6 +212,8 @@ def build_group(workspace,runs,block,scope,*,expected=None,publish=True,workers=
                            profile=dict(ai=True,manual=True,historical_ai=True,adjacent_recovery=True,period_recovery=True,disabled_sources=[]))
             write_json(str(folder/'workspace_snapshot.json'),receipt)
             write_json(str(folder/'integrazioni.json'),reports)
+            if target is not None:
+                reuse_unchanged_reports(folder,target,receipt)
             receipt['files']={p.name:file_digest(p) for p in sorted(folder.iterdir()) if p.is_file()}
             write_json(str(folder/MANIFEST),receipt)
             if target is None:
@@ -222,6 +223,24 @@ def build_group(workspace,runs,block,scope,*,expected=None,publish=True,workers=
             from core.workspace.delivery_local import replace_group
             replace_group(folder,target)
             return dict(receipt,status='generated',output=str(target.relative_to(runs)))
+
+
+def reuse_unchanged_reports(folder,target,receipt):
+    """Preserve binary report bytes when their visible inputs are unchanged."""
+    previous=read_receipt(target)
+    if not previous or previous.get('identity',{}).get('delivery_version')!=DELIVERY_VERSION:
+        return
+    def unchanged(name):
+        return ((folder/name).is_file() and (target/name).is_file() and
+                file_digest(folder/name)==file_digest(target/name)==previous['files'].get(name))
+    candidates=[]
+    if unchanged('conteggi.csv') and unchanged('QUESITO.md'):
+        candidates.extend(('conteggi.xlsx','conteggi.pdf'))
+    if unchanged('lacune_file.csv'):
+        candidates.append('lacune_file.pdf')
+    for name in candidates:
+        if (target/name).is_file() and (folder/name).is_file() and file_digest(target/name)==previous['files'].get(name):
+            copyfile(target/name,folder/name)
 
 
 def read_receipt(folder):
