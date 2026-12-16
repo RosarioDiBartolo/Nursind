@@ -36,7 +36,7 @@ class Profile:
     disabled_sources: tuple = ()
 
 
-def compose(documents, parsed, sources, profile=Profile()):
+def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):
     """No database or filesystem access; output is disposable."""
     history, ai, reviews, corrections = [], {}, {}, []
     for row in sources:
@@ -61,9 +61,9 @@ def compose(documents, parsed, sources, profile=Profile()):
     if profile.period_recovery:
         history += derive_period_recovery(documents,history)
         history += derive_row_recovery(documents,history)
-    baseline = snapshot(p for doc in documents for p in doc['pages'])
+    baseline = snapshot(p for doc in documents for p in doc['pages']) if build_report else None
     docs, report, _, _, _ = merge_documents(deepcopy(documents), history, parsed=parsed,
-                                          baseline=baseline,defer_diagnostics=True)
+                                          baseline=baseline,defer_diagnostics=True,defer_report=not build_report)
     decisions = []
     if ai:
         docs, ai_report = merge_ai_sources(docs, list(ai.values()), adjacent_recovery=profile.adjacent_recovery)
@@ -103,10 +103,11 @@ def compose(documents, parsed, sources, profile=Profile()):
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:
         validate_document(doc)
-    report.update(_quality_report(pages))
-    report.update(final_report(pages, baseline))
-    report['diagnostics'] = diagnostics_report(pages,report)
-    report['event_coverage'] = summarize_documents(docs, decisions)
+    if build_report:
+        report.update(_quality_report(pages))
+        report.update(final_report(pages, baseline))
+        report['diagnostics'] = diagnostics_report(pages,report)
+        report['event_coverage'] = summarize_documents(docs, decisions)
     report['gap_states'] = dict(Counter(g['status'] for p in pages for g in p['gaps']))
     report['ready_events'] = sum(e['type']=='event' and event_pairing_status(e)=='READY'
                                  for p in pages for e in p['entities'])

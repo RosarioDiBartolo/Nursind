@@ -82,3 +82,12 @@ CREATE INDEX IF NOT EXISTS pages_document_number ON pages(lot,doc,number);
 
 CREATE INDEX IF NOT EXISTS explorer_document_number ON explorer_projection(
     lot,stage,json_extract(payload,'$.doc'),json_extract(payload,'$.page'));
+
+
+-- Disposable per-document checkpoint. Written atomically with all projections.
+CREATE TABLE IF NOT EXISTS document_projection (
+    lot TEXT NOT NULL, doc TEXT NOT NULL, composition_key TEXT NOT NULL,
+    projection_key TEXT NOT NULL, PRIMARY KEY(lot,doc),
+    FOREIGN KEY(lot,doc) REFERENCES documents(lot,id)
+);
+CREATE INDEX IF NOT EXISTS sources_active_lot ON sources(lot,active,ref);

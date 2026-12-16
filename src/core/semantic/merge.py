@@ -170,9 +170,9 @@ def _verified_json(folder, relative, checksums):
 
 
 def merge_documents(documents, history, *, parsed, previous=None, previous_folder=None, baseline=None,
-                    previous_report=None, checksums=None, defer_diagnostics=False):
+                    previous_report=None, checksums=None, defer_diagnostics=False, defer_report=False):
     """Reconcile globally; reuse documents and pages with identical semantic inputs."""
-    if baseline is None:
+    if baseline is None and not defer_report:
         baseline = snapshot(p for doc in documents for p in doc['pages'])
     views = canonical_views(documents)
     entries = (reconcile(views, history) + reconcile_page_revisions(views, history)
@@ -219,6 +219,8 @@ def merge_documents(documents, history, *, parsed, previous=None, previous_folde
     if any(is_entity_revision(i) for i in history):
         originals={p['page_ref']:p for d in documents for p in d['pages']}
         docs=enforce_integrity(docs,by_page,lambda ref,items:merge_page(originals[ref],views[ref],items))
+    if defer_report:
+        return docs, {}, inputs, reuse, affected
     pages = [p for d in docs for p in d['pages']]
     revision_results={i['revision_id']:i for p in pages for i in p.get('entity_revisions',[])}
     entries=[revision_results.get(i.get('revision_id'),i) if is_entity_revision(i) else i for i in entries]

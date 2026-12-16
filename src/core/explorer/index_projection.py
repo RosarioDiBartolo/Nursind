@@ -14,13 +14,13 @@ from core.semantic.page_calendar import page_calendar
 AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
 
 
-def project_page(page, document, ordinal, stage, decisions):
+def project_page(page, document, ordinal, stage, decisions, *, coverage=None, legacy=True):
     record = page['page_record']
     ref, key = page['page_ref'], record.get('source_doc_json') or document
     doc, number = PureWindowsPath(key).name, int(record.get('page_no') or ordinal)
     if not doc or doc in ('.', '..') or ':' in doc:
         raise ValueError('Invalid page identity')
-    coverage = page_coverage(page)
+    coverage = page_coverage(page) if coverage is None else coverage
     counts, gaps = Counter(), []
     published_manual = 0
     for gap in page['gaps']:
@@ -28,7 +28,8 @@ def project_page(page, document, ordinal, stage, decisions):
         base = original_gap(gap) if stage == 'effective' else gap
         if base['status'] != 'OPEN':
             continue
-        gaps.append([base['gap_id'], fingerprint(base), base['reason'], base.get('reviewable', True)])
+        if legacy:
+            gaps.append([base['gap_id'], fingerprint(base), base['reason'], base.get('reviewable', True)])
         if base.get('reviewable', True):
             counts['gap', base['reason']] += 1
     ai = None
@@ -45,11 +46,12 @@ def project_page(page, document, ordinal, stage, decisions):
                 counts['ai', decision['action']] += 1
     if str(record.get('review_required', '')).lower() == 'true':
         counts['page', record['quality_state']] += 1
-    opened = classify_gaps(page, reviewed=frozenset())
     selections = {}
-    for name, reviewed in [('open', frozenset()), ('manual', frozenset({ref}))]:
-        selected = page_selection(page, opened, reviewed, coverage)
-        selections[name] = {k:selected[k] for k in ('counts','reasons')}
+    if legacy:
+        opened = classify_gaps(page, reviewed=frozenset())
+        for name, reviewed in [('open', frozenset()), ('manual', frozenset({ref}))]:
+            selected = page_selection(page, opened, reviewed, coverage)
+            selections[name] = {k:selected[k] for k in ('counts','reasons')}
     origins = Counter()
     for e in page['entities']:
         if e['type'] != 'event' or event_pairing_status(e) != 'READY':
