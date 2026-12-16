@@ -1,7 +1,7 @@
 """Read the Workspace through the existing Explorer presentation contract.
 
-The rows are disposable incremental projections. Page detail is composed from
-the source tables within the same read transaction, never from Effective.
+Rows and production page details are disposable incremental projections.
+Experimental profiles compose on demand; no legacy Effective is read.
 """
 import json
 from core.explorer.review import ReviewIndex, row_order
@@ -41,26 +41,29 @@ def explore(workspace, catalog, q, box):
         if q.get('generation') not in (None, '', ident):
             raise ValueError('Workspace changed')
         root=catalog.lots[lot]
-        rows=[json.loads(r[0]) for r in db.execute(
-            'SELECT payload FROM explorer_projection WHERE lot=? AND stage=?',(lot,stage))]
+        args=(lot,stage)
+        sql='SELECT payload FROM explorer_projection WHERE lot=? AND stage=?'
+        if 'page' in q:
+            sql+=" AND json_extract(payload,'$.doc')=? AND json_extract(payload,'$.page')=?"
+            args+=(q['doc'],int(q['page']))
+        rows=[json.loads(r[0]) for r in db.execute(sql,args)]
         if stage=='effective':
             failed=failures(root)
             for row in rows:
-                # Match technical extraction errors by stable file identity.
                 fid=row.get('source_file_id')
                 if fid in failed and row['page'] in failed[fid]['pages']:
                     row['operational_issues'].append(dict(source='review',kind='extraction_error',count=1))
-        index=WorkspaceIndex(rows,ident)
         if 'page' not in q:
+            index=WorkspaceIndex(rows,ident)
             return dict(index.query(q),workspace=True,workspace_revision=revision,pending_periods=0)
-        row=index.pages[q['doc'],int(q['page'])]
+        if len(rows)!=1:
+            raise KeyError('Unknown or ambiguous page')
+        row=rows[0]
         ref=row['ref']
-        doc=workspace._doc(db,lot,ref)
         profile=Profile(ai=q.get('ai')!='0',manual=q.get('manual')!='0',
             historical_ai=q.get('historical_ai')!='0',adjacent_recovery=q.get('adjacent')!='0',
             period_recovery=q.get('period_recovery')!='0')
-        composed=workspace._compose(db,lot,profile,doc=doc)
-        result=workspace._page_result(db,lot,ref,composed)
+        result=workspace._read_page(db,lot,ref,profile)
         current=result['page']
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
         layout=next((p for p in payload.get('layout',{}).get('pages',[]) if int(p['page_no'])==row['page']),{})
@@ -95,33 +98,38 @@ def explore(workspace, catalog, q, box):
             width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0),
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
 
-def overview(workspace, lot, root):
-    """Read the same incremental operational rows used for navigation."""
-    from core.semantic.issue_priorities import page_issue_priority
+def overview(workspace, lot, root, *, db=None):
+    """Aggregate only SQLite list projections, plus technical extraction errors."""
+    if db is None:
+        with workspace.transaction() as connection:
+            return overview(workspace,lot,root,db=connection)
     from collections import Counter
-    with workspace.transaction() as db:
-        workspace._require_projection(db,lot)
-        rows=[json.loads(r[0]) for r in db.execute(
-            "SELECT payload FROM explorer_projection WHERE lot=? AND stage='effective'",(lot,))]
-        counts=Counter()
-        recovery=set()
-        for row in rows:
-            issues=row.get('operational_issues') or []
-            if issues:
-                recovery.add((row.get('source_file_id'),row['page']))
-            for kind,count in row.get('delivery_counts',{}).items():
-                counts[page_issue_priority(kind)]+=count
-        failed=failures(root)
-        missing=0
-        for fid,entry in failed.items():
-            if not entry['pages']:
-                missing+=1
-                counts[page_issue_priority('extraction_error')]+=1
-            for number in set(entry['pages']):
-                recovery.add((fid,number))
-                counts[page_issue_priority('extraction_error')]+=1
-        return dict(status='current',stage='effective',pending_periods=0,
-            counts=dict(employees=len({r['employee'] for r in rows if r['employee']}),
-                documents=db.execute('SELECT count(*) FROM documents WHERE lot=?',(lot,)).fetchone()[0],
-                pages=len(rows),recovery_pages=len(recovery),documents_without_page=missing,
-                critical_issues=counts['critical'],high_issues=counts['high']))
+    workspace._require_projection(db,lot)
+    counts=Counter()
+    for kind,n in db.execute("""
+        SELECT j.key,sum(j.value)
+        FROM explorer_projection p, json_each(p.payload,'$.delivery_counts') j
+        WHERE p.lot=? AND p.stage='effective' GROUP BY j.key
+    """,(lot,)):
+        counts[page_issue_priority(kind)]+=n
+    recovery=set(tuple(row) for row in db.execute("""
+        SELECT json_extract(payload,'$.source_file_id'),json_extract(payload,'$.page')
+        FROM explorer_projection WHERE lot=? AND stage='effective'
+            AND json_array_length(payload,'$.operational_issues')>0
+    """,(lot,)))
+    employees,pages=db.execute("""SELECT count(DISTINCT nullif(employee,'')),count(*)
+        FROM pages WHERE lot=?""",(lot,)).fetchone()
+    failed=failures(root)
+    missing=0
+    for fid,entry in failed.items():
+        if not entry['pages']:
+            missing+=1
+            counts[page_issue_priority('extraction_error')]+=1
+        for number in set(entry['pages']):
+            recovery.add((fid,number))
+            counts[page_issue_priority('extraction_error')]+=1
+    return dict(status='current',stage='effective',pending_periods=0,
+        counts=dict(employees=employees,
+            documents=db.execute('SELECT count(*) FROM documents WHERE lot=?',(lot,)).fetchone()[0],
+            pages=pages,recovery_pages=len(recovery),documents_without_page=missing,
+            critical_issues=counts['critical'],high_issues=counts['high']))

@@ -13,12 +13,15 @@ from core.integration.review_inputs import route_review
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--db',type=Path,default=Path('runs/.workspace.sqlite'))
+    parser.add_argument('--db',type=Path)
     sub = parser.add_subparsers(dest='command',required=True)
     init = sub.add_parser('init')
     imp = sub.add_parser('import-lot')
     imp.add_argument('lot')
     imp.add_argument('artifacts',type=Path)
+    bulk = sub.add_parser('import-block',help='Import missing lots and refresh outdated projections')
+    bulk.add_argument('block',nargs='?',help='Block name; omit for all runs')
+    bulk.add_argument('--runs',type=Path,default=Path('runs'))
     for name in ('sources','pages','refresh','compose','compare','period','revoke','activate','integrate','delivery','counts','sync','detached'):
         cmd = sub.add_parser(name)
         cmd.add_argument('lot')
@@ -49,10 +52,13 @@ def main():
             cmd.add_argument('--run',type=Path,required=True)
             cmd.add_argument('--assignment',required=True)
     args = parser.parse_args()
-    ws = Workspace(args.db)
+    ws = Workspace(args.db or (getattr(args,'runs',Path('runs'))/'.workspace.sqlite'))
     if args.command=='init':
         ws.initialize()
         result = {'initialized':True}
+    elif args.command=='import-block':
+        from core.workspace.migrate import import_block
+        result=import_block(ws,args.runs,args.block)
     elif args.command=='import-lot':
         result = ws.import_lot(args.lot,args.artifacts)
     elif args.command in ('delivery','counts'):
@@ -92,6 +98,9 @@ def main():
         payload = {**routed['payload'],'pages':routed['groups'][args.assignment]}
         result = ws.import_ai(args.lot,payload)
     print(json.dumps(result,ensure_ascii=False))
+    if args.command=='import-block' and (result['counts']['failed'] or result['counts']['missing_parsed']):
+        return 1
+    return 0
 
 
 def summary(result):
@@ -101,4 +110,4 @@ def summary(result):
 
 
 if __name__=='__main__':
-    main()
+    raise SystemExit(main())

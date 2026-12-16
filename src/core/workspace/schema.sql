@@ -71,3 +71,11 @@ CREATE TABLE IF NOT EXISTS ready_projection (
     lot TEXT NOT NULL, ref TEXT NOT NULL, entity_id TEXT NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY(lot,ref,entity_id), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
 );
+
+-- Disposable compressed page detail, computed by the same transaction that
+-- updates list and READY projections. Never an integration input.
+CREATE TABLE IF NOT EXISTS detail_projection (
+    lot TEXT NOT NULL, ref TEXT NOT NULL, payload BLOB NOT NULL,
+    PRIMARY KEY(lot,ref), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
+);
+CREATE INDEX IF NOT EXISTS pages_document_number ON pages(lot,doc,number);

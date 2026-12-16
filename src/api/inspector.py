@@ -15,11 +15,12 @@ from threading import RLock
 from pathlib import Path
 
 from core.workspace.store import Workspace
+from core.workspace.discovery import discover_lots
 from core.workspace.explorer import explore as explore_workspace
 from core.workspace.composition import Profile
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
-from core.explorer.block_overview import lot_overview, summarize_block, workload
+from core.explorer.block_overview import summarize_block, workload
 from core.explorer.index_store import index_path
 from core.semantic.models import event_pairing_status
 from core.explorer.priorities import annotate, decision_priority
@@ -116,20 +117,7 @@ class Catalog:
                     (perf_counter() - started) * 1000)
 
     def refresh(self):
-        root = self.root
-        lots = {}
-        # Index canonical documents even before Parse Documents has run.
-        for parent, directories, _ in os.walk(root):
-            base = Path(parent)
-            if "documents" in directories and (base / "documents/docs").is_dir():
-                lots[base.relative_to(root).as_posix()] = base
-                if base.name == 'artifacts':
-                    directories.clear()
-                    continue
-            directories[:] = [d for d in directories if not d.startswith(".") and
-                              d not in {"documents", "generations", "node_modules", "docs",
-                                        "review", "censimento", "Consegna-v2"}]
-        self.lots = lots
+        self.lots = discover_lots(self.root)
         self.last_scan = perf_counter()
 
     def list_lots(self):
@@ -151,16 +139,15 @@ class Catalog:
         with progress_operation('Explorer | riepilogo blocco', total=len(lots)) as progress:
             for lot in lots:
                 progress.set_activity(f'lotto={lot_id(lot)} | verifica riepilogo')
-                def read(version):
-                    available, _, pending = self.explorer_generations(lot, version)
-                    return lot_overview(self.lots[lot], available, pending)
                 try:
                     ws=Workspace(self.root/'.workspace.sqlite')
-                    if ws.has_lot(lot):
+                    status=ws.status(lot)
+                    if status['managed'] and status.get('projection_current'):
                         from core.workspace.explorer import overview
                         row=overview(ws,lot,self.lots[lot])
                     else:
-                        row = self.consistent(lot, read)
+                        row=dict(status='refresh_required' if status['managed'] else 'not_imported',
+                                 stage=None,counts=None,pending_periods=0)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                     logger.warning('block_overview_unavailable | lot=%s | error=%s',
                                    lot_id(lot), type(exc).__name__)
