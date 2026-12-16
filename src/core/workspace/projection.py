@@ -8,6 +8,7 @@ import zlib
 from core.explorer.index_projection import project_page
 from core.integration.manual_period import period_status
 from core.pipeline.fingerprints import code_digest, fingerprint
+from core.pipeline.progress import compact_progress
 from core.semantic.delivery_gaps import POLICY as DELIVERY_POLICY, page_selection
 from core.semantic.event_coverage import page_coverage
 from core.semantic.gap_diagnostics import classify_gaps
@@ -101,7 +102,8 @@ def build_document(lot, original, parsed, sources, cached=None):
     """Recompose or regenerate projections from a verified composition identity."""
     started=perf_counter()
     if cached is None:
-        result=compose([original],parsed,sources,build_report=False)
+        with compact_progress():
+            result=compose([original],parsed,sources,build_report=False)
         effective,=result['documents']
         decisions=result['decisions']
     else:

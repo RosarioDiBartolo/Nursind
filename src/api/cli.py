@@ -26,7 +26,14 @@ def main(argv=None):
     serve.add_argument("--host", default=os.getenv("NURSIND_HOST", "127.0.0.1"))
     serve.add_argument("--port", type=int, default=int(os.getenv("NURSIND_PORT", "8765")))
     serve.add_argument("--verbose", action="store_true")
+    from core.workspace.cli import configure as configure_workspace, run as run_workspace
+    configure_workspace(commands.add_parser('workspace',help='Manage Workspace lots and projections'))
     args = parser.parse_args(argv)
+    if args.command=='workspace':
+        try:
+            return run_workspace(args)
+        except (ValueError,OSError,KeyError) as exc:
+            parser.exit(1,f'Workspace: {exc}\n')
     setup_logging(args.verbose)
     try:
         security = SecuritySettings.from_env(args.mode)

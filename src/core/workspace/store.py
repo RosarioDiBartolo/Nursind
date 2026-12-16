@@ -19,7 +19,7 @@ from core.integration.ai_review_materialization import validate_review
 from core.integration.service import canonical_views
 from core.integration.revision_values import event_attributes
 from core.semantic.manual_gap_review import load_reviews
-from core.semantic.models import validate_document, event_pairing_status
+from core.semantic.models import validate_document
 from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
 from core.workspace.composition import Profile, compose
@@ -145,7 +145,7 @@ class Workspace:
 
     def _compose(self, db, lot, profile=Profile(), doc=None):
         docs, parsed = self._baseline(db,lot,doc)
-        result = compose(docs,parsed,self._sources(db,lot,doc),profile)
+        result = compose(docs,parsed,self._sources(db,lot,doc),profile,build_report=doc is None)
         result['revision'] = self._revision(db)
         result['profile'] = asdict(profile)
         return result

@@ -8,6 +8,17 @@ import logging
 
 logger = logging.getLogger(__name__)
 _current = ContextVar('operation_progress', default=None)
+_compact = ContextVar('compact_progress', default=False)
+
+
+@contextmanager
+def compact_progress():
+    """Suppress internal per-page phases; an outer coordinator owns progress."""
+    token = _compact.set(True)
+    try:
+        yield
+    finally:
+        _compact.reset(token)
 
 
 @dataclass
@@ -20,6 +31,7 @@ class Operation:
     details: str = ''
     activity: str = ""
     children: int = 0
+    silent: bool = False
     lock: Lock = field(default_factory=Lock, repr=False)
 
     def phase(self, stage, *, total=None):
@@ -30,7 +42,8 @@ class Operation:
             self.total = total
             self.done = 0
             self.started = monotonic()
-        logger.info('%s | inizio%s', stage, f' | 0/{total}' if total is not None else '')
+        if not self.silent:
+            logger.info('%s | inizio%s', stage, f' | 0/{total}' if total is not None else '')
 
     def set_activity(self, activity):
         with self.lock:
@@ -73,6 +86,14 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
     """
     if interval <= 0:
         raise ValueError('Progress interval must be positive')
+    if _compact.get() and not stage.startswith('Workspace |'):
+        op = Operation(stage,total,silent=True)
+        token = _current.set(op)
+        try:
+            yield op
+        finally:
+            _current.reset(token)
+        return
     parent = _current.get()
     if parent:
         with parent.lock:
