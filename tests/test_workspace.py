@@ -359,3 +359,105 @@ def test_strategy_attribution_uses_materialized_ready_evidence():
     assert event_strategies(ordinary)==[]
     assert event_strategies(dict(ordinary,derived_from_period='p',
         attribute_provenance={'date':{'method':'manual_period_and_day'}}))==['period_recovery']
+
+
+def test_manual_empty_classification_reconciles_every_operational_view(tmp_path):
+    from api.server import create_app
+    from api.security import SecuritySettings
+    from fastapi.testclient import TestClient
+    from core.semantic.gap_summary import summarize
+    from core.workspace.explorer import overview
+    root=tmp_path/'Block'/'lot'
+    original,_=setup(root)
+    lot='Block/lot'
+    ref=original['pages'][0]['page_ref']
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.import_lot(lot,root)
+    ws.set_review(lot,ref,True)
+    before=ws.page(lot,ref)
+    assert before['coverage']['not_recovered']>0
+    assert overview(ws,lot,root)['counts']['recovery_pages']==1
+    assert ws.pages(lot,open_only=True)['total']==1
+    ai=next(s for s in before['sources'] if s['kind']=='ai')
+    with TestClient(create_app(tmp_path,tmp_path/'state',SecuritySettings()),base_url='http://localhost') as client:
+        response=client.post('/api/workspace/page-state',json={
+            'lot':lot,'ref':ref,'state':'EMPTY_VALID','revision':before['revision']})
+        assert response.status_code==201,response.text
+        result=response.json()
+        assert result['manual_classification']['status']=='active'
+        assert len(result['manual_classification']['dismissed_ai'])==before['coverage']['not_recovered']
+        assert result['ready']==0
+        query={'lot':lot,'stage':'effective','view':'to-review','source':'review','min':1}
+        assert client.get('/api/explorer',params=query).json()['total']==0
+        detail=client.get('/api/explorer',params={'lot':lot,'stage':'effective','doc':'card.json','page':1}).json()
+        assert detail['row']['state']=='EMPTY_VALID'
+        assert detail['delivery_selection']['unrecovered']==[]
+        assert detail['delivery_selection']['page_issues']=={}
+        assert detail['manual_classification']['status']=='active'
+    assert overview(ws,lot,root)['counts']['recovery_pages']==0
+    assert ws.pages(lot,open_only=True)['total']==0
+    assert ws.pages(lot)['summary']['ai_missing']==0
+    composed=ws.compose(lot)
+    assert summarize(composed['documents'])['delivery']['pages']==0
+    assert summarize(composed['documents'])['delivery']['gaps']==0
+    assert composed['report']['ready_events']==0
+    assert ws.page(lot,ref)['parsed']==before['parsed']
+    assert next(s for s in ws.sources(lot) if s['id']==ai['id'])==ai
+    assert any(s['kind']=='review' and not s['active'] for s in ws.sources(lot))
+    assert ws.page(lot,ref,Profile(manual=False))['page']['quality'].get('manual_classification') is None
+    assert ws.set_page_state(lot,ref,'AUTO')['page']['quality'].get('manual_classification') is None
+    assert overview(ws,lot,root)['counts']['recovery_pages']==1
+
+
+def test_manual_classification_conflict_and_reopening(tmp_path):
+    import json
+    from core.workspace.explorer import overview
+    from core.semantic.gap_summary import summarize
+    root=tmp_path/'lot'
+    original,_=setup(root)
+    ref=original['pages'][0]['page_ref']
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    ws.set_page_state('lot',ref,'NON_ATTENDANCE')
+    before=ws.sources('lot')
+    with pytest.raises(ValueError,match='no_ready_events'):
+        ws.set_page_state('lot',ref,'COMPLETE')
+    assert ws.sources('lot')==before
+    payload=json.loads((root/INPUT).read_text())
+    payload['source']['run_id']='new-evidence'
+    payload['pages'][0]['observations'][0]['time']='09:00'
+    ident,=ws.import_ai('lot',payload)['sources']
+    ws.set_active('lot',ident,True,replace=True)
+    reopened=ws.page('lot',ref)
+    assert reopened['page']['quality']['manual_classification']['status']=='stale'
+    assert overview(ws,'lot',root)['counts']['recovery_pages']==1
+    assert ws.set_page_state('lot',ref,'EMPTY_VALID')['page']['quality']['manual_classification']['status']=='active'
+    assert overview(ws,'lot',root)['counts']['recovery_pages']==0
+    ws.set_page_state('lot',ref,'PARTIAL')
+    assert overview(ws,'lot',root)['counts']['recovery_pages']==1
+    assert summarize(ws.compose('lot')['documents'])['delivery']['pages']==1
+
+
+def test_complete_acknowledgement_keeps_ready_events_and_never_implicitly_excludes_them(tmp_path):
+    from core.workspace.explorer import overview
+    from core.semantic.gap_summary import summarize
+    root=tmp_path/'lot'
+    original,_=setup(root,has_period=True)
+    ref=original['pages'][0]['page_ref']
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    before=ws.page('lot',ref)
+    assert before['ready']>0
+    with pytest.raises(ValueError,match='ready_events_present'):
+        ws.set_page_state('lot',ref,'EMPTY_VALID')
+    after=ws.set_page_state('lot',ref,'COMPLETE')
+    assert after['ready']==before['ready']
+    assert after['page']['quality']['effective_state']=='COMPLETE'
+    assert overview(ws,'lot',root)['counts']['recovery_pages']==0
+    # Technical failures are outside the operator's classification.
+    doc=ws.compose('lot')['documents']
+    fid=doc[0]['pages'][0]['page_record']['source_file_id']
+    assert summarize(doc,{fid:{'pages':[1],'employee':'Test'}})['delivery']['pages']==1
+    ws.set_page_state('lot',ref,'UNRECOGNIZED')
+    assert overview(ws,'lot',root)['counts']['recovery_pages']==1
+    assert ws.page('lot',ref)['ready']==before['ready']

@@ -7,6 +7,7 @@ from core.semantic.gap_impact import impacts
 from core.semantic.models import event_pairing_status
 from core.semantic.event_coverage import page_coverage
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
+from core.semantic.page_classification import classification, closed_classification
 
 POLICY = 'residual-v4'
 SOFT = {'EXPECTED_EVENT', 'EXPECTED_DATE', 'INFERRED_DIRECTION', 'PAGE_REVIEW'}
@@ -72,6 +73,15 @@ def diagnose(page, decisions=(), *, reviewed=None):
         if residual:
             blockers.add('PAGE_REVIEW')
     if quality.get('state_revision') and state not in ('COMPLETE','EMPTY_VALID','NON_ATTENDANCE'):
+        blockers.add('MANUAL_REVIEW')
+    if closed_classification(page):
+        # The raw coverage and rejected observations remain available for audit,
+        # but the human decision settles the documentary discrepancies.
+        issues.clear()
+        ai_priorities.clear()
+        blockers.intersection_update({'SOURCE_MISMATCH'})
+        residual.clear()
+    elif classification(page):
         blockers.add('MANUAL_REVIEW')
     if state in ('NON_ATTENDANCE','EMPTY_VALID'):
         extraction = 'not_applicable'

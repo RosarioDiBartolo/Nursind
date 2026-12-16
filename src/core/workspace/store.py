@@ -238,7 +238,7 @@ class Workspace:
             if missing_period:
                 condition += ' AND q.period_eligible=1'
             if open_only:
-                condition += ' AND (q.open_gaps>0 OR q.ai_missing>0)'
+                condition += " AND EXISTS (SELECT 1 FROM explorer_projection x WHERE x.lot=p.lot AND x.ref=p.ref AND x.stage='effective' AND json_array_length(x.payload,'$.operational_issues')>0)"
             total = db.execute('SELECT count(*)'+condition,args).fetchone()[0]
             rows = [dict(row) for row in db.execute(
                 'SELECT p.ref,p.doc,p.number,p.employee,p.filename,q.ready,q.open_gaps,q.ai_missing,q.period_eligible'

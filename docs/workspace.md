@@ -161,3 +161,32 @@ the two optional Workspace recovery strategies, not all calendar heuristics
 of the AI engine. Strategy counts and detail item tags are presentation data;
 visibility filters never change integrations or the delivery. Refresh the
 Workspace projections once after upgrading to v4.
+
+
+### Manual page classification and residual delivery work
+
+For imported lots, `POST /api/workspace/page-state` accepts lot, ref,
+revision, state and optional reason. The operator chooses AUTO, COMPLETE,
+PARTIAL, AMBIGUOUS, UNRECOGNIZED, UNSUPPORTED, EMPTY_VALID or NON_ATTENDANCE.
+The decision is an immutable manual source in the existing review source
+table, not a change to Parsed or the raw AI reading. AUTO revokes the active
+page decision (including a legacy acknowledgement if present); selecting
+a new classification supersedes it, retaining all prior records. Disabling
+manual integrations in a preview removes the classification.
+
+Classification is applied after integration and recovery. Closed states
+acknowledge the exact composed evidence inspected, close the remaining open
+semantic gaps and dismiss unrepresented AI observations from operational
+work (raw coverage is preserved for audit). COMPLETE requires at least one
+READY punch; EMPTY_VALID and NON_ATTENDANCE require zero READY punches.
+No classification deletes or excludes a READY punch. New or changed evidence
+invalidates a closed decision until the operator explicitly confirms it again.
+Open classifications remain in the operational queue. Extraction failures
+and source mismatches cannot be waived with a page classification.
+
+The same page_selection result drives SQLite page-list/block projections,
+page detail delivery selection and the generated delivery gap report.
+The raw AI coverage statistics still describe the original reading; operational
+AI missing counts exclude manually dismissed occurrences. Old checkbox reviews
+are retained without guessing a page type. Refresh projections once after
+upgrading; no schema migration, OCR or parsing is needed.
