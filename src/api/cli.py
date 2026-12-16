@@ -28,12 +28,19 @@ def main(argv=None):
     serve.add_argument("--verbose", action="store_true")
     from core.workspace.cli import configure as configure_workspace, run as run_workspace
     configure_workspace(commands.add_parser('workspace',help='Manage Workspace lots and projections'))
+    from core.workspace.delivery_cli import configure as configure_delivery, run as run_delivery
+    configure_delivery(commands.add_parser('delivery',help='Generate and publish Workspace deliveries'))
     args = parser.parse_args(argv)
     if args.command=='workspace':
         try:
             return run_workspace(args)
         except (ValueError,OSError,KeyError) as exc:
             parser.exit(1,f'Workspace: {exc}\n')
+    if args.command=='delivery':
+        try:
+            return run_delivery(args)
+        except (ValueError,OSError,KeyError,RuntimeError) as exc:
+            parser.exit(1,f'Delivery: {exc}\n')
     setup_logging(args.verbose)
     try:
         security = SecuritySettings.from_env(args.mode)

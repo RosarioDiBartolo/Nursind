@@ -99,12 +99,7 @@ def _projected_selection(db,lot,failed):
     selected=DeliveryGaps(failed)
     for record in db.execute("SELECT payload FROM explorer_projection WHERE lot=? AND stage='effective'",(lot,)):
         row=json.loads(record[0])
-        reasons=Counter()
-        for issue in row['operational_issues']:
-            if issue['kind'] not in row['delivery_counts']:
-                reasons[issue['kind']]+=issue['count']
-            # Some reasons can equal a delivery kind. Raw selected reasons are
-            # stored in the ordered suffix of operational_issues.
+        # Reasons are the ordered suffix after delivery-count entries.
         prefix=sum(k!='ai_not_recovered' for k in row['delivery_counts'])
         reasons=Counter()
         for issue in row['operational_issues'][prefix:]:
