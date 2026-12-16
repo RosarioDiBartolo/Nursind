@@ -96,7 +96,8 @@ def count_job(job):
     return name, entry
 
 
-def recount(group, delivery, roots, output, extra, workers, *, from_sources=False, event_paths=None):
+def recount(group, delivery, roots, output, extra, workers, *, from_sources=False, event_paths=None,
+            workspace_sources=False):
     coverage = {
         r.get("id") or r.get("id_file"): r["dipendente"]
         for r in read_rows(delivery / "copertura_file.csv")
@@ -107,7 +108,7 @@ def recount(group, delivery, roots, output, extra, workers, *, from_sources=Fals
     with (delivery / "conteggi.csv").open(encoding="utf-8-sig") as stream:
         columns = stream.readline().strip().split(",")
     review = group / "Verifica date e duplicati" / "pagine.json"
-    reviewed_pages = json.loads(review.read_bytes()) if review.exists() else []
+    reviewed_pages = json.loads(review.read_bytes()) if not workspace_sources and review.exists() else []
     core = Path(__file__).resolve().parents[2]
     code = hashlib.sha256()
     for f in [Path(__file__), core / "shift_logic.py", *sorted((core / "shifts").rglob("*.py"))]:
@@ -119,7 +120,7 @@ def recount(group, delivery, roots, output, extra, workers, *, from_sources=Fals
         for p in paths
         + [delivery / "copertura_file.csv", delivery / "conteggi.csv"]
         + ([review] if reviewed_pages else [])
-    ]
+    ] + [['workspace_sources', workspace_sources]]
     if (
         previous.get("inputs") == inputs
         and previous.get("code") == code.hexdigest()

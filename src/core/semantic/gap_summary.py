@@ -46,12 +46,15 @@ class Scope:
                     employees=len(self.employees))
 
 
-def summarize(documents, failed=None, *, reviewed=None):
+def summarize(documents, failed=None, *, reviewed=None, decisions=()):
     states, methods = Counter(), Counter()
     categories = defaultdict(Scope)
     priorities = {level: Scope() for level in LEVELS}
     coverage, residual = Scope(), Scope()
     delivery = DeliveryGaps(failed or {}, reviewed=reviewed)
+    by_page=defaultdict(list)
+    for decision in decisions:
+        by_page[decision['page_ref']].append(decision)
     ready = unnamed = 0
     observed = Counter(dict.fromkeys(COUNTS, 0))
     reasons = Counter()
@@ -62,7 +65,7 @@ def summarize(documents, failed=None, *, reviewed=None):
             employee = page['page_record'].get('source_employee')
             unnamed += int(not employee)
             coverage.add_page(len(page['gaps']), key, employee)
-            punch_coverage = page_coverage(page)
+            punch_coverage = page_coverage(page,by_page[page['page_ref']])
             count_ready = punch_coverage['effective_ready']
             ready += count_ready
             for gap in page['gaps']:
