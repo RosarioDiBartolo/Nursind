@@ -104,35 +104,78 @@ allowlist has been tested from an unapproved network. Public operational
 access without a network or identity restriction is intentionally not enabled.
 
 
-## Bulk migration and read performance
+## Incremental Workspace maintenance
 
-From the repository root, stop the server during the initial migration and run:
+Use the installed CLI from the repository root (or replace
+`nursind workspace` with `python src/scripts/workspace.py`).
 
-    python src/scripts/workspace.py import-block "Blocco 2-input"
+```powershell
+nursind workspace status --block "Blocco 2-input"
+nursind workspace update --block "Blocco 2-input" --dry-run
+nursind workspace update --block "Blocco 2-input" --workers 4
+nursind workspace refresh --block "Blocco 2-input" --lot CALTANISSETTA --workers 4
+nursind workspace inspect --block "Blocco 2-input"
+```
 
-Omit the block argument to migrate all discoverable lots. The command uses the
-same discovery as Explorer, imports only missing lots, refreshes outdated
-projections and skips current lots. Each lot has its own transaction. A lot
-without Parsed, or a failed import, is reported without cancelling the other
-lots; the command returns a nonzero exit status for a partial result. Existing
-Workspace sources and all original artifacts are preserved. Re-running the
-command resumes the migration. Already imported baselines are not replaced:
-use the explicit sync command if required.
+Omit the scope to operate on all discoverable and registered lots. Use
+`--lot` with an exact registered path or an unambiguous lot name.
+`update` imports missing lots, syncs a newer Parsed generation, refreshes
+stale projections and skips current lots. `import` only imports new lots;
+`refresh` uses only registered SQLite sources; `sync` checks Parsed for
+a newer generation. `--force` rebuilds all documents in the selected
+managed lots for refresh/update; `--workers 1` uses the sequential path.
+The older `import-block "Blocco 2-input"` command is an alias for update
+and retains the same positional block syntax. Bulk commands now print a
+readable table by default; use `--json` for automation.
 
-The block dashboard now reads SQLite projections exclusively. Unimported lots
-and outdated projections remain visible but have no statistics and are excluded
-from totals. It never reconstructs legacy summaries on a GET. Technical
-extraction failures still come from the source extraction inventory.
+The status and dry-run commands do not initialize or change the database.
+They inspect manifest identities and document checkpoints. An actual sync
+validates the new Parsed under the parser lease. Missing or pending Parsed
+and partial failures are identified in the plan/report; refresh can still
+operate on registered sources without reading external Parsed. Import,
+sync and refresh preserve original sources and never run OCR, parsing or
+delivery.
 
-Production page detail is cached as compressed, disposable per-page projections
-in SQLite. Each source change recomposes the affected document, including
-adjacent page dependencies, and atomically updates the detail, list and READY
-projections. Parsed page records and source metadata are read directly for the
-requested page. Non-default experimental profiles still compose on demand.
-The cache is not authoritative, and delivery still uses the shared composition
-service. Updating the projection policy requires one refresh per imported lot,
-which import-block performs automatically.
+Composition and projection versions are separate. A document fingerprint
+includes its canonical Parsed digest and the ordered IDs of its active
+sources. Unchanged documents are skipped. A projection-only policy change
+can reuse the compressed composed pages; a composition change replays the
+sources. Sync reads only new/changed canonical documents and retains
+unchanged projections. Invalidated sources are quarantined using the
+existing page revision/source digest contract.
 
+Bulk processing runs pure document composition and projection tasks in a
+bounded process pool (default up to four workers). The coordinating process
+is the only SQLite writer. A document includes all its pages, preserving
+adjacent-date and period recovery. Full diagnostic reports are generated
+only when explicitly composing or delivering; production projections retain
+the same events and operational gap selection. Parsed list projections are
+not rebuilt when only sources change. Every successful interactive edit
+updates the same per-document checkpoint.
+
+A lot is published in a single transaction. Successful lots remain
+committed on failure/interruption, and the next update skips them. An
+interrupted lot rolls back completely; there is not yet a persistent staging
+checkpoint for resuming midway through that lot. Stop the backend during
+large maintenance if possible to avoid competing writers.
+
+Logs and progress use stderr. The default CLI reports lot action, documents
+processed, heartbeat with measured progress, elapsed time, events and
+recovery pages. `--verbose` exposes coordinator detail; `--debug` includes
+exception details; `--quiet` suppresses routine logs. A detailed JSON report
+is stored under `runs/.workspace-reports/` (or `--report PATH`), with
+import read/registration times, cumulative worker composition/projection
+seconds, coordinator read/write seconds and wall time. Parallel worker sums
+are not wall-clock durations. Success, partial success and failure are
+distinguished; partial/failure return a nonzero exit code. The report
+contains local lot metadata and must not be published.
+
+Production page detail is cached as compressed, disposable per-page
+projections in SQLite; block totals use the same operational selection
+and extraction-error inventory. The cache and checkpoints are derived,
+not integration sources. The first update after installing these changes
+must build checkpoints for existing lots once. No original data or source
+migration is required.
 
 ## Unified AI profile setting
 
