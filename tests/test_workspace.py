@@ -321,3 +321,41 @@ def test_saved_profiles_expose_one_ai_setting(tmp_path):
     with ws.transaction() as db:
         stored=json.loads(db.execute("SELECT payload FROM profiles WHERE name='Unified'").fetchone()[0])
         assert 'historical_ai' not in stored
+
+
+def test_recovery_strategy_metadata_and_filter(tmp_path):
+    from core.workspace.explorer import WorkspaceIndex
+    root=tmp_path/'lot'
+    publish(root,has_period=False)
+    publish_parsed(root)
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    def rows():
+        import json
+        with ws.transaction() as db:
+            return [json.loads(r[0]) for r in db.execute(
+                "SELECT payload FROM explorer_projection WHERE lot='lot' AND stage='effective'")]
+    assert WorkspaceIndex(rows(),'test').query({'strategy':'any'})['total']==0
+    applied=ws.set_period('lot',REF,'2020-11')
+    row,=rows()
+    assert row['strategy_counts']=={'period_recovery':1}
+    assert WorkspaceIndex(rows(),'test').query({'strategy':'period_recovery'})['total']==1
+    assert WorkspaceIndex(rows(),'test').query({'strategy':'adjacent'})['total']==0
+    ws.set_active('lot',applied['source_id'],False)
+    assert WorkspaceIndex(rows(),'test').query({'strategy':'any'})['total']==0
+
+
+def test_strategy_attribution_uses_materialized_ready_evidence():
+    from core.workspace.strategy_projection import event_strategies
+    e=dict(type='event',value=dict(event_ts='2020-11-12 14:00:00',
+          event_kind='U',event_time_hhmm='14:00',pairing_status='READY'),
+          ai_evidence={'date_method':'adjacent_movements'})
+    assert event_strategies(e)==['adjacent']
+    assert event_strategies(dict(e,excluded=True))==[]
+    assert event_strategies(dict(e,attribute_provenance={'date':{
+        'origin':'manual_integration','revision_id':'human'}}))==[]
+    ordinary=dict(e,ai_evidence={'date_method':'explicit_date'},
+        ai_confirmations=[{'date_method':'adjacent_movements'}])
+    assert event_strategies(ordinary)==[]
+    assert event_strategies(dict(ordinary,derived_from_period='p',
+        attribute_provenance={'date':{'method':'manual_period_and_day'}}))==['period_recovery']

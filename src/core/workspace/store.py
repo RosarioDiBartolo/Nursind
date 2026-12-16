@@ -21,12 +21,13 @@ from core.semantic.source import current_parsed, parser_lock
 from core.semantic.event_coverage import page_coverage
 from core.workspace.composition import Profile, compose, POLICY as COMPOSITION_POLICY
 from core.workspace.profile_settings import SETTINGS, public_settings
+from core.workspace.strategy_projection import strategy_counts
 from core.explorer.index_projection import project_page
 from core.semantic.delivery_gaps import page_selection, POLICY as DELIVERY_POLICY
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.manual_gap_review import reviewed_gaps, MANUAL
 
-POLICY = fingerprint([COMPOSITION_POLICY, DELIVERY_POLICY, 'workspace-explorer-v3'])
+POLICY = fingerprint([COMPOSITION_POLICY, DELIVERY_POLICY, 'workspace-explorer-v4'])
 
 
 def dump(value):
@@ -181,7 +182,7 @@ class Workspace:
                 details.append((lot,ref,zlib.compress(dump(dict(page=page,
                     decisions=decisions[ref],coverage=coverage,period=period,
                     ready=coverage['effective_ready'])).encode('utf-8'),level=1)))
-                row.update(delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=item['source_file_id'],manual_reviewed=ref in reviewed,
+                row.update(strategy_counts=strategy_counts(page),delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=item['source_file_id'],manual_reviewed=ref in reviewed,
                            manual_closed=sum(g['status']==MANUAL for g in page['gaps']),
                            manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']),
                            period_eligible=period['eligible'],

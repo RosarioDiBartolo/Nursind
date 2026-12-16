@@ -147,3 +147,17 @@ period_recovery. Previously saved split AI profiles and old preview links
 are interpreted conservatively: if either AI switch was off, the unified
 switch is off. Loading them does not rewrite source data or saved profiles.
 The CLI's existing --no-ai already disables both contracts.
+
+
+### Recovery strategy filters
+
+The operational page list supports strategy=any, adjacent or period_recovery.
+Membership is derived from actual READY events, not from unresolved candidates
+or confirmations of pre-existing events. Adjacent recovery uses the recorded
+adjacent_movements/adjacent_page_movements date evidence; period/date recovery
+uses the derived manual-period/row-date proposals. A subsequent explicit
+manual date correction supersedes the inferred date attribution. These are
+the two optional Workspace recovery strategies, not all calendar heuristics
+of the AI engine. Strategy counts and detail item tags are presentation data;
+visibility filters never change integrations or the delivery. Refresh the
+Workspace projections once after upgrading to v4.

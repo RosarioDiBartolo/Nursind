@@ -14,6 +14,7 @@ from core.semantic.delivery_gaps import page_selection, failures
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.workspace.composition import Profile
 from core.workspace.profile_settings import profile_from_query
+from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -28,6 +29,8 @@ class WorkspaceIndex(ReviewIndex):
     def query(self, q, reviews=None):
         if q.get('missing_period')=='1':
             self.rows = [r for r in self.rows if r.get('period_eligible')]
+        if q.get('strategy'):
+            self.rows = [r for r in self.rows if matches_strategy(r,q['strategy'])]
         return super().query(q,reviews)
 
 
@@ -78,6 +81,10 @@ def explore(workspace, catalog, q, box):
             else:
                 diagnostic=classify_gaps(page)
             annotate(semantic[name]['items'],page['integration_context']['targets'],diagnostic)
+            if name=='effective':
+                for item in semantic[name]['items']:
+                    if item['kind']=='semantic_event':
+                        item['strategies']=event_strategies(item['detail'])
         coverage=result['coverage']
         residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in coverage['unrecovered']}
         reviews={ref for s in result['sources'] if s['kind']=='review' and s['active'] and profile.manual}
@@ -87,6 +94,7 @@ def explore(workspace, catalog, q, box):
         decisions=[dict(d,priority=priority,priority_reason=reason) for d in result['decisions']
                    for priority,reason in [decision_priority(d,residual.get(d.get('input_index')))]]
         semantic['effective']['event_coverage']=coverage
+        semantic['effective']['strategy_counts']=strategy_counts(current)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
             preview=profile!=Profile(),sources=result['sources'],manual_period=result['period'],
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,
