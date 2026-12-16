@@ -58,3 +58,10 @@ CREATE TABLE IF NOT EXISTS profiles (
     lot TEXT NOT NULL REFERENCES lots(id), name TEXT NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY(lot,name)
 );
+
+-- Historical sources whose original page identity no longer matches Parsed.
+-- They are retained for audit and never silently reattached.
+CREATE TABLE IF NOT EXISTS detached_sources (
+    id TEXT NOT NULL, lot TEXT NOT NULL REFERENCES lots(id), generation TEXT NOT NULL,
+    reason TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(id,generation)
+);

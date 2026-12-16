@@ -94,3 +94,35 @@ def explore(workspace, catalog, q, box):
             overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w)) for i,w in enumerate(layout.get('words',[]))],
             width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0),
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
+
+def overview(workspace, lot, root):
+    """Read the same incremental operational rows used for navigation."""
+    from core.semantic.issue_priorities import page_issue_priority
+    from collections import Counter
+    with workspace.transaction() as db:
+        workspace._require_projection(db,lot)
+        rows=[json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM explorer_projection WHERE lot=? AND stage='effective'",(lot,))]
+        counts=Counter()
+        recovery=set()
+        page_ids={(r.get('source_file_id'),r['page']) for r in rows}
+        for row in rows:
+            issues=row.get('operational_issues') or []
+            if issues:
+                recovery.add((row.get('source_file_id'),row['page']))
+            for issue in issues:
+                counts[page_issue_priority(issue['kind'])]+=issue['count']
+        failed=failures(root)
+        missing=0
+        for fid,entry in failed.items():
+            if not entry['pages']:
+                missing+=1
+                counts[page_issue_priority('extraction_error')]+=1
+            for number in set(entry['pages']):
+                recovery.add((fid,number))
+                counts[page_issue_priority('extraction_error')]+=1
+        return dict(status='current',stage='effective',pending_periods=0,
+            counts=dict(employees=len({r['employee'] for r in rows if r['employee']}),
+                documents=db.execute('SELECT count(*) FROM documents WHERE lot=?',(lot,)).fetchone()[0],
+                pages=len(rows),recovery_pages=len(recovery),documents_without_page=missing,
+                critical_issues=counts['critical'],high_issues=counts['high']))

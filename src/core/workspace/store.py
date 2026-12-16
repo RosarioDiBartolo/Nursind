@@ -230,7 +230,27 @@ class Workspace:
                 'coalesce(sum(q.period_eligible),0) AS missing_periods'+base,(lot,)).fetchone())
             return dict(revision=self._revision(db),total=total,offset=offset,rows=rows,summary=stats)
 
+    def _insert_baseline(self, db, lot, docs):
+        for doc in docs:
+            validate_document(doc)
+            key = doc['document_id']
+            db.execute('INSERT INTO documents VALUES(?,?,?)',
+                       (lot,key,dump({k:v for k,v in doc.items() if k!='pages'})))
+            for ordinal,page in enumerate(doc['pages']):
+                ref = page['page_ref']
+                db.execute('INSERT INTO pages VALUES(?,?,?,?,?,?,?,?)',
+                    (lot,ref,key,ordinal,int(page['page_record'].get('page_no') or ordinal+1),page['page_record'].get('source_employee'),page['page_record'].get('source_file_name'),
+                     dump({k:v for k,v in page.items() if k not in ('entities','gaps')})))
+                for i,e in enumerate(page['entities']):
+                    attrs = event_attributes(e) if e['type']=='event' else {}
+                    db.execute('INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)',
+                        (lot,ref,i,e['id'],e['type'],attrs.get('date'),attrs.get('time'),attrs.get('direction'),dump(e)))
+                for i,g in enumerate(page['gaps']):
+                    db.execute('INSERT INTO parsed_gaps VALUES(?,?,?,?,?,?,?)',
+                        (lot,ref,i,g['gap_id'],g['type'],g['status'],dump(g)))
+
     def import_lot(self, lot, artifacts):
+        self.initialize()
         root = Path(artifacts).resolve()
         if not lot or not isinstance(lot,str):
             raise ValueError('Lot ID required')
@@ -244,38 +264,36 @@ class Workspace:
             if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone():
                 raise ValueError('Lot already imported; baseline replacement requires an explicit migration')
             db.execute('INSERT INTO lots VALUES(?,?,?,?)',(lot,dump(parsed),str(root),POLICY))
-            for doc in docs:
-                validate_document(doc)
-                key = doc['document_id']
-                db.execute('INSERT INTO documents VALUES(?,?,?)',
-                           (lot,key,dump({k:v for k,v in doc.items() if k!='pages'})))
-                for ordinal,page in enumerate(doc['pages']):
-                    ref = page['page_ref']
-                    db.execute('INSERT INTO pages VALUES(?,?,?,?,?,?,?,?)',
-                        (lot,ref,key,ordinal,int(page['page_record'].get('page_no') or ordinal+1),page['page_record'].get('source_employee'),page['page_record'].get('source_file_name'),
-                         dump({k:v for k,v in page.items() if k not in ('entities','gaps')})))
-                    for i,e in enumerate(page['entities']):
-                        attrs = event_attributes(e) if e['type']=='event' else {}
-                        db.execute('INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)',
-                            (lot,ref,i,e['id'],e['type'],attrs.get('date'),attrs.get('time'),attrs.get('direction'),dump(e)))
-                    for i,g in enumerate(page['gaps']):
-                        db.execute('INSERT INTO parsed_gaps VALUES(?,?,?,?,?,?,?)',
-                            (lot,ref,i,g['gap_id'],g['type'],g['status'],dump(g)))
+            self._insert_baseline(db,lot,docs)
+            refs={p['page_ref'] for d in docs for p in d['pages']}
             for item in history:
+                if item['page_ref'] not in refs:
+                    self._detach(db,lot,parsed['generation'],item['page_ref'],'history',
+                        'manual' if item.get('source_origin')=='manual_integration' else 'ai',item,'page_missing')
+                    continue
                 self._add_source(db,lot,item['page_ref'],'history',
                                  'manual' if item.get('source_origin') in ('manual_integration','human_observation') or (item.get('source') or {}).get('type')=='human' else 'ai',item)
             if ai:
-                self._insert_ai(db,lot,ai,docs)
+                views=canonical_views(docs)
+                for page in ai['pages']:
+                    payload=dict(schema=ai['schema'],source=ai['source'],pages=[page])
+                    try:
+                        self._insert_ai(db,lot,payload,docs,views=views)
+                    except ValueError:
+                        self._detach(db,lot,parsed['generation'],page['page_ref'],'ai','ai',payload,'invalid_or_stale_ai')
             for ref,review in reviews.items():
-                self._add_source(db,lot,ref,'review','manual',review)
+                if ref in refs:
+                    self._add_source(db,lot,ref,'review','manual',review)
+                else:
+                    self._detach(db,lot,parsed['generation'],ref,'review','manual',review,'page_missing')
             result = self._compose(db,lot)
             self._project(db,lot,result)
             revision = self._record(db,'import',lot,detail={'generation':parsed['generation']})
             return dict(revision=revision,documents=len(docs),ready_events=result['report']['ready_events'],
                         gap_states=result['report']['gap_states'])
 
-    def _insert_ai(self, db, lot, payload, docs):
-        validate_review(payload,canonical_views(docs))
+    def _insert_ai(self, db, lot, payload, docs, *, views=None):
+        validate_review(payload,canonical_views(docs) if views is None else views)
         refs = [p['page_ref'] for p in payload['pages']]
         if len(set(refs)) != len(refs):
             raise ValueError('Duplicate AI page')
@@ -477,3 +495,67 @@ class Workspace:
             self._project(db,lot,after)
             self._record(db,'row_date',lot,ident)
             return self._page_result(db,lot,ref,after)
+
+    def _detach(self, db, lot, generation, ref, kind, origin, payload, reason, active=True):
+        ident=fingerprint([lot,ref,kind,payload])
+        record=dict(id=ident,lot=lot,ref=ref,kind=kind,origin=origin,payload=payload,active=active)
+        db.execute('INSERT OR IGNORE INTO detached_sources VALUES(?,?,?,?,?)',
+                   (ident,lot,generation,reason,dump(record)))
+
+    def detached(self, lot):
+        with self.transaction() as db:
+            return [dict(json.loads(r['payload']),generation=r['generation'],reason=r['reason'])
+                    for r in db.execute('SELECT * FROM detached_sources WHERE lot=?',(lot,))]
+
+    def sync_lot(self, lot):
+        """Atomically advance to a new Parsed generation; quarantine changed sources."""
+        self.initialize()
+        with self.transaction() as db:
+            row=db.execute('SELECT artifacts FROM lots WHERE id=?',(lot,)).fetchone()
+            if row is None:
+                raise KeyError('Lot not imported')
+            root=Path(row['artifacts'])
+        with run_lease(parser_lock(root)):
+            parsed=current_parsed(root)
+            with self.transaction(write=True) as db:
+                old_docs,old=self._baseline(db,lot)
+                if old['generation']==parsed['generation']:
+                    return dict(revision=self._revision(db),changed=False,detached=0)
+                docs=list(read_documents(root,'parsed',parsed))
+                def identities(documents):
+                    return {p['page_ref']:(p['integration_context']['revision'],
+                              p['integration_context']['page'].get('source_digest'))
+                            for d in documents for p in d['pages']}
+                before,after=identities(old_docs),identities(docs)
+                sources=self._sources(db,lot)
+                preserved=[]
+                for source in sources:
+                    ref=source['ref']
+                    if ref in after and before[ref]==after[ref] and after[ref][1]:
+                        preserved.append(source)
+                    else:
+                        self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
+                            source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
+                for table in ('explorer_projection','page_projection','sources','parsed_entities','parsed_gaps','pages','documents'):
+                    db.execute(f'DELETE FROM {table} WHERE lot=?',(lot,))
+                db.execute('UPDATE lots SET manifest=?,projection_policy=? WHERE id=?',(dump(parsed),POLICY,lot))
+                self._insert_baseline(db,lot,docs)
+                for source in preserved:
+                    self._add_source(db,lot,source['ref'],source['kind'],source['origin'],source['payload'],active=source['active'])
+                result=self._compose(db,lot)
+                self._project(db,lot,result)
+                count=len(sources)-len(preserved)
+                revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':count})
+                return dict(revision=revision,changed=True,detached=count,retained=len(preserved),ready_events=result['report']['ready_events'])
+
+
+def sync_registered(root):
+    """Called after the parser has released its writer lease."""
+    root=Path(root).resolve()
+    for parent in root.parents:
+        ws=Workspace(parent/'.workspace.sqlite')
+        if ws.path.is_file():
+            lot=root.relative_to(parent).as_posix()
+            if ws.has_lot(lot):
+                return ws.sync_lot(lot)
+    return None

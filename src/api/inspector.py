@@ -155,7 +155,12 @@ class Catalog:
                     available, _, pending = self.explorer_generations(lot, version)
                     return lot_overview(self.lots[lot], available, pending)
                 try:
-                    row = self.consistent(lot, read)
+                    ws=Workspace(self.root/'.workspace.sqlite')
+                    if ws.has_lot(lot):
+                        from core.workspace.explorer import overview
+                        row=overview(ws,lot,self.lots[lot])
+                    else:
+                        row = self.consistent(lot, read)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                     logger.warning('block_overview_unavailable | lot=%s | error=%s',
                                    lot_id(lot), type(exc).__name__)

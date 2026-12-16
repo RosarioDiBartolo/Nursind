@@ -93,7 +93,9 @@ def parse_config(config, verbose):
             counts = {k: v for k, v in stats.items() if isinstance(v, int)}
             progress.finish(status='partial' if stats.get('files_error') or stats.get('pages_error') or stats.get('review_pages') else None,
                             details=f"documenti={len(result['document_hashes'])} | contatori parser={counts} | output={root / 'parsed/run_manifest.json'}")
-            return result
+        from core.workspace.store import sync_registered
+        sync_registered(root)
+        return result
 
 
 def recover_publication(root):
@@ -118,4 +120,6 @@ def recover_publication(root):
                     verify_parsed(root, result)
                     seal_source(root, result, root / 'events')
             progress.finish(details=f"documenti={len(result['document_hashes'])} | output={root / 'parsed/run_manifest.json'}")
-            return result
+        from core.workspace.store import sync_registered
+        sync_registered(root)
+        return result

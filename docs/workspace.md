@@ -63,3 +63,28 @@ compresi i candidati nei gap; nessun OCR o parsing viene ripetuto. Non esiste
 ancora una migrazione automatica di baseline o una rimozione delle generations.
 I test isolati si eseguono con pytest tests/test_workspace.py
 tests/test_manual_period.py tests/test_ai_review_apply.py.
+
+
+## Original Explorer migration
+
+Imported lots open the existing Explorer table and PDF overlay/detail view by
+default. The API composes page details from SQLite, and materializes disposable
+list rows per changed document. Original AI inputs are immutable. Human period,
+row date and event corrections/exclusions are independent sources and can be
+revoked. Named experimental profiles are saved separately; they change the page
+preview, not the production selection or delivery.
+
+After updating an existing database, run `python src/scripts/workspace.py refresh LOT`
+once. `sync LOT` advances the imported Parsed baseline; the parser calls this
+automatically after publishing a new generation for a registered lot. Sources
+whose page revision/digest changed are retained in detached_sources, not applied
+to unrelated evidence. Inspect their metadata with `detached LOT`. Re-admission
+requires explicit validation of the new source; do not copy old revisions.
+
+`delivery LOT` creates a new revision-stamped delivery directly from a pinned
+production composition. `counts LOT` runs the same counting services without
+publishing. The current delivery inventory and configured counting question
+remain prerequisites. A lot belonging to a multi-lot delivery group is clearly
+marked partial; cross-lot employee histories are not included. No Effective or
+Filtered publication is required. Counts are on demand, not a persistent live
+employee cache.
