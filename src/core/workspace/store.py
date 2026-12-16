@@ -339,6 +339,7 @@ class Workspace:
                      if s['ref']==ref and s['active'] and s['kind']=='history']
             item = prepare_period(original,self._page(before,ref),local,period)
             ident = self._add_source(db,lot,ref,'history','manual',item)
+            db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
             after = self._compose(db,lot,doc=doc)
             self._project(db,lot,after)
             result = self._page_result(db,lot,ref,after)
@@ -408,3 +409,71 @@ class Workspace:
             self._require_projection(db,lot)
             db.execute('INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(lot,name) DO UPDATE SET payload=excluded.payload',(lot,name,dump(profile)))
             return dict(revision=self._record(db,'profile',lot,detail={'name':name}),profile=profile)
+
+    def edit_event(self, lot, ref, action, changes=None, target_id=None, reason='', *, expected=None):
+        """Apply a human revision to the current composed entity, not its source."""
+        from core.integration.revision_values import validate_changes
+        from core.integration.revision_engine import OPERATION
+        from core.events.extraction.versioning import utc_now
+        if action not in ('CREATE','UPDATE','DELETE') or not isinstance(reason,str) or not reason.strip() or len(reason)>4000:
+            raise ValueError('Explicit manual action and reason required')
+        if action in ('CREATE','UPDATE'):
+            validate_changes(changes)
+            if action=='CREATE' and not all(changes.get(k) for k in ('date','time','direction')):
+                raise ValueError('Complete punch required')
+        elif changes:
+            raise ValueError('Unexpected changes')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            before=self._compose(db,lot,doc=doc)
+            page=self._page(before,ref)
+            view=page['integration_context']
+            if view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                raise ValueError('Source not verified')
+            target=next((e for e in page['entities'] if e['id']==target_id and e['type']=='event' and not e.get('excluded')),None)
+            if action!='CREATE' and target is None:
+                raise ValueError('Target unavailable')
+            item=dict(operation=OPERATION,source_origin='manual_integration',workspace_after_ai=True,
+                page_ref=ref,revision=view['revision'],source_digest=view['page']['source_digest'],
+                action=action,changes=changes or {},reason=reason.strip(),accepted_at=utc_now(),
+                target_id=target_id,expected_entity=fingerprint(target) if target else None)
+            item['revision_id']=fingerprint([item,self._revision(db)])
+            ident=self._add_source(db,lot,ref,'history','manual',item)
+            after=self._compose(db,lot,doc=doc)
+            applied=next(r for r in after['report']['workspace_revisions'] if r['revision_id']==item['revision_id'])
+            if applied['status']!='active':
+                raise ValueError('Manual revision rejected: '+str(applied.get('conflict_reasons')))
+            self._project(db,lot,after)
+            self._record(db,'event_revision',lot,ident)
+            return self._page_result(db,lot,ref,after)
+
+    def set_row_date(self, lot, ref, target, day, *, expected=None):
+        from core.integration.validation import prepare
+        from core.integration.service import reconcile
+        from core.events.extraction.versioning import utc_now
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            before=self._compose(db,lot,doc=doc)
+            page=self._page(before,ref)
+            view=page['integration_context']
+            info=view['targets'].get(target)
+            if not info or info['kind']!='date' or not info.get('line') or view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                raise ValueError('Unverified row date target')
+            item=prepare(dict(page_ref=ref,revision=view['revision'],target=target,date=day,time='',direction='',bbox='',depends_on=''),view,info)
+            item.update(source_origin='manual_integration',manual_row_date=True,accepted_at=utc_now(),
+                        proposal_id=fingerprint(['manual-row-date',ref,view['revision'],target,day]))
+            local=[s['payload'] for s in self._sources(db,lot,doc) if s['ref']==ref and s['kind']=='history' and s['active']]
+            old=reconcile({ref:view},local)
+            evaluated=reconcile({ref:view},local+[item])
+            if evaluated[-1]['status']!='active' or any(a['status']=='active' and b['status']!='active' for a,b in zip(old,evaluated[:-1])):
+                raise ValueError('Row date conflicts with existing evidence')
+            ident=self._add_source(db,lot,ref,'history','manual',item)
+            db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
+            after=self._compose(db,lot,doc=doc)
+            self._project(db,lot,after)
+            self._record(db,'row_date',lot,ident)
+            return self._page_result(db,lot,ref,after)

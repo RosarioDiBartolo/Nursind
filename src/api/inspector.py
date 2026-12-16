@@ -628,7 +628,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -765,6 +765,11 @@ class InspectorService:
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
                     elif route == '/api/workspace/review':
                         result = self.workspace.set_review(lot,payload['ref'],payload['checked'],expected=payload['revision'])
+                    elif route == '/api/workspace/event':
+                        result = self.workspace.edit_event(lot,payload['ref'],payload['action'],payload.get('changes'),
+                            payload.get('target_id'),payload.get('reason',''),expected=payload['revision'])
+                    elif route == '/api/workspace/row-date':
+                        result = self.workspace.set_row_date(lot,payload['ref'],payload['target'],payload['date'],expected=payload['revision'])
                     elif route == '/api/workspace/profile':
                         return Reply(201,self.workspace.save_profile(lot,payload['name'],payload['profile'],expected=payload['revision']))
                     else:

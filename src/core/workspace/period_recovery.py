@@ -81,3 +81,43 @@ def derive_period_recovery(documents, history):
             continue
         derived.extend(i for i in proposals if i['proposal_id'] in live)
     return derived
+
+def derive_row_recovery(documents, history):
+    """Complete only explicit event candidates on a manually dated row."""
+    views=canonical_views(documents)
+    grouped=defaultdict(list)
+    for item in history:
+        grouped[item['page_ref']].append(item)
+    result=[]
+    for ref,local in grouped.items():
+        view=views.get(ref)
+        if not view:
+            continue
+        initial=reconcile({ref:view},local)
+        dates={i['line']:i for i in initial if i['status']=='active' and i.get('manual_row_date')}
+        explicit={i['target'] for i in initial if i['status'] in ('active','redundant','conflicting')}
+        candidates=[]
+        for target,info in view['targets'].items():
+            evidence=info.get('evidence') or {}
+            manual=dates.get(info.get('line'))
+            if not manual or target in explicit or info['kind']!='event' or evidence.get('alternatives') or evidence.get('status')=='conflict':
+                continue
+            time,direction=evidence.get('time'),evidence.get('direction')
+            if not time or direction not in ('E','U'):
+                continue
+            try:
+                item=prepare(dict(page_ref=ref,revision=view['revision'],target=target,date=manual['date'],
+                    time=time,direction=direction,bbox='',depends_on=''),view,info)
+            except (ValueError,TypeError,KeyError):
+                continue
+            item.update(source_origin='manual_integration',dependencies=[manual['target']],
+                        derived_from_period=manual['proposal_id'],
+                        proposal_id=fingerprint(['workspace-row-date',manual['proposal_id'],target]))
+            candidates.append(item)
+        if candidates:
+            checked=reconcile({ref:view},local+candidates)
+            old={i['proposal_id'] for i in initial if i['status']=='active'}
+            live={i['proposal_id'] for i in checked if i['status']=='active'}
+            if old<=live:
+                result.extend(i for i in candidates if i['proposal_id'] in live)
+    return result

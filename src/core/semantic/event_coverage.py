@@ -10,7 +10,7 @@ COUNTS = ('pages', 'reviewed_pages', 'complete_review_pages', 'incomplete_review
           'unreviewed_pages', 'pages_with_observations', 'pages_with_unrecovered', 'effective_ready',
           'observed_ai', 'represented', 'not_recovered', 'unique_complete',
           'duplicate_complete_observations', 'represented_unique',
-          'represented_inferred_direction')
+          'represented_inferred_direction', 'represented_manual_override')
 
 
 def _key(attrs):
@@ -51,6 +51,12 @@ def page_coverage(page, decisions=()):
             continue
         item = normalize_observation(raw_item)
         counts['observed_ai'] += 1
+        if str(index) in page.get('manual_ai_overrides',{}):
+            # A human explicitly disposed of the observation via a revision
+            # of its represented entity. Original AI input remains immutable.
+            counts['represented'] += 1
+            counts['represented_manual_override'] += 1
+            continue
         saved = (review or {}).get('date_resolutions', {}).get(str(index))
         if saved is not None:
             full, method = saved['date'], saved['method']

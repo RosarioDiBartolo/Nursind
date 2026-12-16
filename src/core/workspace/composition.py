@@ -5,6 +5,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from core.integration.ai_review_materialization import merge_ai_sources
+from core.integration.revision_engine import apply_revisions, revision_sources
+from core.integration.service import canonical_views
+from core.semantic.ai_quality import reassess
+from core.workspace.period_recovery import derive_row_recovery
 from core.semantic.merge import merge_documents, _quality_report, MERGE_ALGORITHM
 from core.semantic.quality_report import snapshot, final_report
 from core.semantic.ai_quality import POLICY as GAP_POLICY
@@ -32,7 +36,7 @@ class Profile:
 
 def compose(documents, parsed, sources, profile=Profile()):
     """No database or filesystem access; output is disposable."""
-    history, ai, reviews = [], {}, {}
+    history, ai, reviews, corrections = [], {}, {}, []
     for row in sources:
         if not row['active'] or row['id'] in profile.disabled_sources:
             continue
@@ -41,7 +45,9 @@ def compose(documents, parsed, sources, profile=Profile()):
             continue
         if kind == 'history' and origin == 'ai' and not profile.historical_ai:
             continue
-        if kind == 'history':
+        if kind == 'history' and value.get('workspace_after_ai'):
+            corrections.append(value)
+        elif kind == 'history':
             history.append(value)
         elif kind == 'ai' and profile.ai:
             key = fingerprint(value['source'])
@@ -52,6 +58,7 @@ def compose(documents, parsed, sources, profile=Profile()):
             reviews[row['ref']] = value
     if profile.period_recovery:
         history += derive_period_recovery(documents,history)
+        history += derive_row_recovery(documents,history)
     baseline = snapshot(p for doc in documents for p in doc['pages'])
     docs, report, _, _, _ = merge_documents(deepcopy(documents), history, parsed=parsed,
                                           baseline=baseline,defer_diagnostics=True)
@@ -60,6 +67,33 @@ def compose(documents, parsed, sources, profile=Profile()):
         docs, ai_report = merge_ai_sources(docs, list(ai.values()), adjacent_recovery=profile.adjacent_recovery)
         decisions = ai_report['decisions']
         report['ai_review'] = ai_report
+    # Manual revisions refer to the composed entity, including AI-created IDs.
+    # Replay them after AI, never mutate an observation or source record.
+    if corrections:
+        views=canonical_views(documents)
+        by_page=defaultdict(list)
+        for item in revision_sources(views,corrections):
+            by_page[item['page_ref']].append(item)
+        decisions_by_page=defaultdict(list)
+        for d in decisions:
+            decisions_by_page[d['page_ref']].append(d)
+        for doc in docs:
+            for index,page in enumerate(doc['pages']):
+                ref=page['page_ref']
+                if ref not in by_page:
+                    continue
+                prior=page.get('entity_revisions',[])
+                page, applied=apply_revisions(page,by_page[ref],[],views[ref])
+                page['entity_revisions']=prior+applied
+                doc['pages'][index]=page
+                report.setdefault('workspace_revisions',[]).extend(applied)
+                changed={r['effective_entity_id']:r for r in applied if r['status']=='active' and
+                         r.get('effective_entity_id') and (r['action']=='DELETE' or {'date','time','direction'} & r.get('changes',{}).keys())}
+                # Keep original readings; explicitly record human dispositions.
+                page['manual_ai_overrides']={str(d['input_index']):changed[d['entity_id']]['revision_id']
+                    for d in decisions_by_page[ref] if d.get('entity_id') in changed and d.get('input_index') is not None}
+                reassess(page,decisions_by_page[ref])
+                page['page_record']['events_extracted']=sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
     docs = [dict(doc, pages=[apply_page(p, reviews.get(p['page_ref'])) for p in doc['pages']]) for doc in docs]
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:

@@ -91,3 +91,35 @@ def test_alternative_ai_page_is_stored_inactive_and_can_be_switched(tmp_path):
     clocks={e['value']['event_time_hhmm'] for e in switched['page']['entities'] if e['type']=='event'}
     assert '19:00' in clocks and '18:00' not in clocks
     assert ws.pages('lot')['summary']['ready_events']==switched['ready']
+
+
+def test_manual_revision_overrides_ai_without_editing_source(tmp_path):
+    root=tmp_path/'lot'
+    original,_=setup(root,has_period=True,observations=[dict(type='event',day=12,time='18:00',direction='U')])
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    ref=original['pages'][0]['page_ref']
+    before=ws.page('lot',ref)
+    target=next(e for e in before['page']['entities'] if e['type']=='event' and e['value']['event_time_hhmm']=='18:00')
+    after=ws.edit_event('lot',ref,'UPDATE',{'time':'18:05'},target['id'],'Verified on PDF',expected=before['revision'])
+    assert any(e['id']==target['id'] and e['value']['event_time_hhmm']=='18:05' for e in after['page']['entities'])
+    assert after['coverage']['represented_manual_override']==1
+    assert after['sources'][0]['payload']==before['sources'][0]['payload']
+    correction=next(s for s in after['sources'] if s['origin']=='manual')
+    reverted=ws.set_active('lot',correction['id'],False,expected=after['revision'])
+    assert reverted['page']==before['page']
+
+
+def test_workspace_review_and_profile(tmp_path):
+    root=tmp_path/'lot'
+    original,_=setup(root,pages=2)
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    ref=original['pages'][0]['page_ref']
+    before=ws.page('lot',ref)
+    after=ws.set_review('lot',ref,True,expected=before['revision'])
+    assert any(g['status']=='MANUAL_CLOSED' for g in after['page']['gaps'])
+    after=ws.set_review('lot',ref,False,expected=after['revision'])
+    assert not any(g['status']=='MANUAL_CLOSED' for g in after['page']['gaps'])
+    ws.save_profile('lot','No AI',{'ai':False},expected=after['revision'])
+    assert ws.profiles('lot')['No AI']['ai'] is False
