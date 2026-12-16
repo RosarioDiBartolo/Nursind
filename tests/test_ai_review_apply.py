@@ -218,3 +218,31 @@ def test_missing_period_recovered_in_actual_merge_without_changing_original(tmp_
     assert effective['ai_review']['date_resolutions']['1']['date'] == '2020-11-12'
     assert page_coverage(effective, report['decisions'])['represented'] == 1
     assert documents == original
+
+
+def test_adjacent_movement_date_is_materialized_and_counted(tmp_path):
+    from core.semantic.event_coverage import page_coverage
+    payload = setup(tmp_path, [
+        event('08:00','E',None,date='2020-11-12',bbox=[.3,.4,.4,.41]),
+        event('20:06','U',None,bbox=[.3,.5,.4,.51]),
+        event('07:30','E',None,date='2020-11-13',bbox=[.3,.6,.4,.61]),
+    ], resolved=False)
+    documents = list(read_documents(tmp_path,'parsed'))
+    page = documents[0]['pages'][0]
+    page['page_record']['parser_id'] = 'movement_list'
+    page['geometry']['rotation_ccw'] = 0
+    page['integration_context']['spatial_context'] = {}
+    before, original_payload = deepcopy(documents), deepcopy(payload)
+    result, report = merge_ai_documents(documents,payload)
+    effective = result[0]['pages'][0]
+    decision = next(d for d in report['decisions'] if d.get('input_index') == 2)
+    assert decision['action'] == 'added'
+    assert decision['date_method'] == 'adjacent_movements'
+    assert decision['resolved_date'] == '2020-11-12'
+    assert decision['date_proof']['previous']['input_index'] == 1
+    entity = next(e for e in effective['entities'] if e['id'] == decision['entity_id'])
+    assert entity['value']['event_ts'] == '2020-11-12 20:06:00'
+    assert entity['ai_evidence']['date_proof'] == decision['date_proof']
+    assert page_coverage(effective, report['decisions'])['not_recovered'] == 0
+    assert effective['ai_review']['observations'][1].get('date') is None
+    assert documents == before and payload == original_payload

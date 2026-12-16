@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from core.integration.ai_review_matching import candidates, event_date, protected, manual_period_entity
 from core.integration.ai_calendar_recovery import CalendarRecovery, adjacent_period
+from core.integration.ai_adjacent_dates import adjacent_dates
 from core.integration.observation_contract import evaluate_v2
 from core.integration.revision_values import event_attributes, create_event, revise_event
 from core.integration.service import canonical_views
@@ -31,6 +32,7 @@ def merge_ai_documents(documents, payload):
     for item in entries:
         by_page[item['page_ref']].append(item)
     pages_input = {p['page_ref']: p for p in payload['pages']}
+    source_pages = {p['page_ref']: p for doc in documents for p in doc['pages']}
     documents = [{**doc, 'pages': [deepcopy(p) if p['page_ref'] in pages_input else p
                                    for p in doc['pages']]} for doc in documents]
     decisions = []
@@ -46,8 +48,12 @@ def merge_ai_documents(documents, payload):
                 decisions.append(dict(page_ref=ref, action='skipped', reason='incomplete_page'))
                 if original['status'] in {'error', 'skipped'}:
                     continue
+            previous = source_pages[doc['pages'][index-1]['page_ref']] if index else None
+            following = source_pages[doc['pages'][index+1]['page_ref']] if index+1 < len(doc['pages']) else None
+            inferred = adjacent_dates(source_pages[ref], by_page[ref], original, previous, following, by_page, pages_input)
             decisions.extend(materialize_page(page, by_page[ref], views[ref], original, payload['source'],
-                                              adjacent_month=adjacent_period(doc['pages'], index, by_page)))
+                                              adjacent_month=adjacent_period(doc['pages'], index, by_page),
+                                              inferred_dates=inferred))
     final = defaultdict(list)
     for decision in decisions:
         final[decision['page_ref']].append(decision)
@@ -71,13 +77,15 @@ def observation_evidence(item, decision, original, source):
                     observed_date=item.get('date'), observed_day=item.get('day'),
                     resolved_date=decision.get('resolved_date'),
                     reported_bbox=item.get('bbox'), position_verification='unverified')
+    if decision.get('date_proof'):
+        evidence['date_proof'] = decision['date_proof']
     inference = ((original.get('metadata') or {}).get('direction_inference') or {}).get('events', [])
     evidence['direction_method'] = next((dict(method='page_alternation', **r) for r in inference
         if r['input_index'] == item['input_index']), dict(method='observed'))
     return evidence
 
 
-def materialize_page(page, entries, view, original, source, *, adjacent_month=None):
+def materialize_page(page, entries, view, original, source, *, adjacent_month=None, inferred_dates=None):
     """Represent complete observed punches, not necessarily parser associations.
 
     Match only against the initial page. Reserve all exact observations before
@@ -99,9 +107,29 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
             if calendar is None:
                 calendar = CalendarRecovery(page, entries, view, adjacent_month)
             full, method = calendar.resolve(item)
+        proof = None
+        if not full and method == 'missing_day' and item['input_index'] in (inferred_dates or {}):
+            guessed, guess_method, candidate_proof = inferred_dates[item['input_index']]
+            # A manual period is authoritative even when the observation has no day.
+            if not manual_period or guessed[:7] == f"{manual_period['value']['year']:04d}-{manual_period['value']['month']:02d}":
+                found, _ = candidates(item, guessed, page['entities'], view, spatial_only=True)
+                # Only compatible, incomplete entities or an exact READY entity
+                # may receive an inferred date; never change a known punch.
+                compatible = all(all(event_attributes(e)[k] in (None, v) for k, v in
+                    dict(date=guessed, time=item['time'], direction=item['direction']).items()) for e in found)
+                competitors = [e for e in page['entities'] if e['type'] == 'event'
+                               and event_attributes(e)['time'] == item['time']
+                               and event_attributes(e)['date'] in (None, guessed)
+                               and e not in found]
+                if compatible and not competitors and len(found) <= 1:
+                    full, method, proof = guessed, guess_method, candidate_proof
         date_resolutions[str(item['input_index'])] = dict(date=full, method=method)
+        if proof:
+            date_resolutions[str(item['input_index'])]['proof'] = proof
         decision = dict(page_ref=page['page_ref'], observation_id=item['observation_id'],
                         input_index=item['input_index'], date_method=method, resolved_date=full, action='unresolved')
+        if proof:
+            decision['date_proof'] = proof
         decisions.append(decision)
         if not full or not item.get('direction'):
             decision['reason'] = method if not full else 'missing_direction'
@@ -137,6 +165,12 @@ def materialize_page(page, entries, view, original, source, *, adjacent_month=No
             continue
 
         found = list(options[key].values())
+        if all(d.get('date_proof') for _, d, _ in group) and (
+                any(claims[e['id']] > 1 for e in found) or
+                any(e['id'] in reserved for _, _, matches in group for e in matches)):
+            for _, result, _ in group:
+                result.update(action='protected', reason='adjacent_date_competing_entity')
+            continue
         manual_date = any(d['date_method'] == 'manual_period_and_day' for _, d, _ in group)
         blocked = [e for e in found if protected(e) or (manual_date and event_pairing_status(e) == 'READY')]
         if blocked:
