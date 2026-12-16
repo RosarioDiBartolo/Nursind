@@ -265,3 +265,59 @@ def test_import_block_is_resumable_and_never_reimports_existing_sources(tmp_path
     third=import_block(ws,tmp_path,'Block')
     assert third['counts']['refreshed']==1
     assert ws.page(lot,doc['pages'][0]['page_ref'])['ready']==result['ready']
+
+
+def test_public_ai_switch_disables_both_source_contracts_without_touching_manual(tmp_path):
+    import csv
+    from core.integration.service import snapshot, submit
+    from core.integration.validation import FIELDS
+    from core.workspace.profile_settings import profile_from_query
+    from test_semantic_pipeline import DAY
+
+    root=tmp_path/'lot'
+    setup(root,has_period=True,observations=[dict(type='event',day=12,time='18:00',direction='U')])
+    view,=snapshot(root)['pages']
+    target=next(k for k,v in view['targets'].items() if v['kind']=='event')
+    proposal=tmp_path/'proposal.csv'
+    with proposal.open('w',newline='') as stream:
+        writer=csv.DictWriter(stream,FIELDS)
+        writer.writeheader()
+        writer.writerow(dict(page_ref=REF,revision=view['revision'],target=target,date=DAY,time='14:00',direction='U'))
+    assert submit(root,proposal,ingest=True)['persisted']==1
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    ws.edit_event('lot',REF,'CREATE',{'date':DAY,'time':'06:00','direction':'E'},reason='Verified manual event')
+    original_sources=ws.sources('lot')
+
+    def times(result):
+        return {e['value']['event_time_hhmm'] for e in result['page']['entities']
+                if e['type']=='event' and not e.get('excluded')}
+
+    assert {s['kind'] for s in original_sources if s['origin']=='ai'}=={'ai','history'}
+    assert times(ws.page('lot',REF,profile_from_query({})))=={'06:00','07:30','14:00','18:00'}
+    assert times(ws.page('lot',REF,profile_from_query({'ai':'0'})))=={'06:00','07:30'}
+    assert times(ws.page('lot',REF,profile_from_query({'historical_ai':'0'})))=={'06:00','07:30'}
+    assert times(ws.page('lot',REF,profile_from_query({'manual':'0'})))=={'07:30','14:00','18:00'}
+    assert ws.sources('lot')==original_sources
+
+
+def test_saved_profiles_expose_one_ai_setting(tmp_path):
+    import json
+    from core.workspace.profile_settings import profile_from_query
+    root=tmp_path/'lot'
+    setup(root)
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    assert profile_from_query({})==Profile()
+    with ws.transaction(write=True) as db:
+        db.execute('INSERT INTO profiles VALUES(?,?,?)',('lot','Old mixed',json.dumps({
+            'ai':True,'historical_ai':False,'manual':True,'adjacent_recovery':False,
+            'period_recovery':True,'disabled_sources':[]})))
+    assert ws.profiles('lot')['Old mixed']==dict(ai=False,manual=True,
+        adjacent_recovery=False,period_recovery=True)
+    saved=ws.save_profile('lot','Unified',{'ai':False})
+    assert saved['profile']==dict(ai=False,manual=True,adjacent_recovery=True,period_recovery=True)
+    assert ws.profiles('lot')['Unified']==saved['profile']
+    with ws.transaction() as db:
+        stored=json.loads(db.execute("SELECT payload FROM profiles WHERE name='Unified'").fetchone()[0])
+        assert 'historical_ai' not in stored

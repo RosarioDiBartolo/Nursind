@@ -17,7 +17,7 @@ from pathlib import Path
 from core.workspace.store import Workspace
 from core.workspace.discovery import discover_lots
 from core.workspace.explorer import explore as explore_workspace
-from core.workspace.composition import Profile
+from core.workspace.profile_settings import profile_from_query
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
 from core.explorer.block_overview import summarize_block, workload
@@ -684,9 +684,7 @@ class InspectorService:
                         missing_period=q.get('missing_period')=='1',open_only=q.get('open_only')=='1',
                         offset=q.get('offset',0),limit=q.get('limit',50))
                 else:
-                    profile = Profile(ai=q.get('ai')!='0',manual=q.get('manual')!='0',
-                        historical_ai=q.get('historical_ai')!='0',adjacent_recovery=q.get('adjacent')!='0',
-                        period_recovery=q.get('period_recovery')!='0')
+                    profile = profile_from_query(q)
                     result = workspace_page_response(self.workspace.page(lot,q['ref'],profile))
                 return Reply(body=result)
             except (KeyError,FileNotFoundError):

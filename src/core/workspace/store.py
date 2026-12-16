@@ -20,6 +20,7 @@ from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
 from core.semantic.event_coverage import page_coverage
 from core.workspace.composition import Profile, compose, POLICY as COMPOSITION_POLICY
+from core.workspace.profile_settings import SETTINGS, public_settings
 from core.explorer.index_projection import project_page
 from core.semantic.delivery_gaps import page_selection, POLICY as DELIVERY_POLICY
 from core.semantic.gap_diagnostics import classify_gaps
@@ -455,14 +456,15 @@ class Workspace:
 
     def profiles(self, lot):
         with self.transaction() as db:
-            return {r['name']:json.loads(r['payload']) for r in db.execute('SELECT name,payload FROM profiles WHERE lot=? ORDER BY name',(lot,))}
+            return {r['name']:public_settings(json.loads(r['payload']))
+                    for r in db.execute('SELECT name,payload FROM profiles WHERE lot=? ORDER BY name',(lot,))}
 
     def save_profile(self, lot, name, values, *, expected=None):
         if not isinstance(name,str) or not name.strip() or len(name)>80 or name=='Operativo':
             raise ValueError('Invalid profile name')
-        if not isinstance(values,dict) or set(values)-{'ai','manual','historical_ai','adjacent_recovery','period_recovery'} or any(type(v) is not bool for v in values.values()):
+        if not isinstance(values,dict) or set(values)-(SETTINGS | {'historical_ai'}) or any(type(v) is not bool for v in values.values()):
             raise ValueError('Invalid profile')
-        profile=asdict(Profile(**values))
+        profile=public_settings(values)
         with self.transaction(write=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)

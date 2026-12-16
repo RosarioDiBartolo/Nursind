@@ -13,6 +13,7 @@ from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.delivery_gaps import page_selection, failures
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.workspace.composition import Profile
+from core.workspace.profile_settings import profile_from_query
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -60,9 +61,7 @@ def explore(workspace, catalog, q, box):
             raise KeyError('Unknown or ambiguous page')
         row=rows[0]
         ref=row['ref']
-        profile=Profile(ai=q.get('ai')!='0',manual=q.get('manual')!='0',
-            historical_ai=q.get('historical_ai')!='0',adjacent_recovery=q.get('adjacent')!='0',
-            period_recovery=q.get('period_recovery')!='0')
+        profile=profile_from_query(q)
         result=workspace._read_page(db,lot,ref,profile)
         current=result['page']
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])

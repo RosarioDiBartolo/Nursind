@@ -132,3 +132,18 @@ requested page. Non-default experimental profiles still compose on demand.
 The cache is not authoritative, and delivery still uses the shared composition
 service. Updating the projection policy requires one refresh per imported lot,
 which import-block performs automatically.
+
+
+## Unified AI profile setting
+
+Explorer and Workspace page APIs expose a single AI integration switch. It
+controls both direct observations (observations.v2) and historical AI
+integrations. Manual integrations and recovery strategies remain separate.
+The original source contracts, records, activation states and reconciliation
+engines are unchanged; production cache identities are unaffected.
+
+Named profiles now store four settings: ai, manual, adjacent_recovery and
+period_recovery. Previously saved split AI profiles and old preview links
+are interpreted conservatively: if either AI switch was off, the unified
+switch is off. Loading them does not rewrite source data or saved profiles.
+The CLI's existing --no-ai already disables both contracts.
