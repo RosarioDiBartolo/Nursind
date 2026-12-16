@@ -19,9 +19,11 @@ def main():
     imp = sub.add_parser('import-lot')
     imp.add_argument('lot')
     imp.add_argument('artifacts',type=Path)
-    for name in ('sources','pages','refresh','compose','compare','period','revoke','activate','integrate'):
+    for name in ('sources','pages','refresh','compose','compare','period','revoke','activate','integrate','delivery','counts'):
         cmd = sub.add_parser(name)
         cmd.add_argument('lot')
+        if name in ('delivery','counts'):
+            cmd.add_argument('--runs',type=Path,default=Path('runs'))
         if name == 'compose':
             cmd.add_argument('--no-ai',action='store_true')
             cmd.add_argument('--no-manual',action='store_true')
@@ -53,6 +55,9 @@ def main():
         result = {'initialized':True}
     elif args.command=='import-lot':
         result = ws.import_lot(args.lot,args.artifacts)
+    elif args.command in ('delivery','counts'):
+        from core.workspace.delivery import build_lot
+        result=build_lot(ws,args.lot,args.runs,publish=args.command=='delivery')
     elif args.command=='sources':
         result = [{k:v for k,v in s.items() if k!='payload'} for s in ws.sources(args.lot)]
     elif args.command=='pages':

@@ -628,7 +628,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -765,6 +765,10 @@ class InspectorService:
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
                     elif route == '/api/workspace/review':
                         result = self.workspace.set_review(lot,payload['ref'],payload['checked'],expected=payload['revision'])
+                    elif route in ('/api/workspace/delivery','/api/workspace/counts'):
+                        from core.workspace.delivery import build_lot
+                        return Reply(201,build_lot(self.workspace,lot,catalog.root,expected=payload['revision'],
+                            publish=route.endswith('/delivery')))
                     elif route == '/api/workspace/event':
                         result = self.workspace.edit_event(lot,payload['ref'],payload['action'],payload.get('changes'),
                             payload.get('target_id'),payload.get('reason',''),expected=payload['revision'])

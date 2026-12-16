@@ -27,7 +27,7 @@ def lot_name(group, root):
     return root.parent.name if root.name == "artifacts" and root.parent.name != group else group
 
 
-def inventory(group, roots, folder, additions=None, *, semantic_sources=None):
+def inventory(group, roots, folder, additions=None, *, semantic_sources=None, allow_revisions=False):
     files, folders, links = [], {}, []
     additions = additions or Counter()
     for index, root in enumerate(roots, 1):
@@ -49,7 +49,7 @@ def inventory(group, roots, folder, additions=None, *, semantic_sources=None):
         if paths:
             total_raw = Counter(r["source_file_id"] for r in read_rows(paths["effective"]/"events.csv"))
             clean = Counter(r["source_file_id"] for r in read_rows(paths["filtered"]/"events.cleaned.csv"))
-            if raw - total_raw:
+            if raw - total_raw and not allow_revisions:
                 raise ValueError(f"Eventi parser assenti dalla generazione effettiva: {root}")
         else:
             total_raw = raw
