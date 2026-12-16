@@ -65,7 +65,7 @@ docker run --rm --name nursind-backend -p 127.0.0.1:8765:8765 `
   --mount "type=volume,source=nursind-state,target=/data/state" nursind-backend
 ```
 
-The container requires Access credentials because it binds all interfaces
+The container requires remote authentication because it binds all interfaces
 inside the container. The runs mount must be writable by UID 10001 on Linux.
 Google Drive OAuth credentials and source PDF paths need to be configured
 for the target environment; never bake them into the image. Existing pipeline
@@ -101,8 +101,7 @@ pointer is not required for deployment. No credentials in VITE_* variables.
 The frontend repository contains wrangler.jsonc, which serves dist with SPA routing.
 Protect the frontend hostname (including workers.dev, or disable that endpoint)
 and review Cloudflare logs
-and data handling before using real personnel data. The API's Access policy
-is required even if the frontend is also protected.
+and data handling before using real personnel data. The API must authenticate independently even if the frontend is also protected.
 
 The Cloudflare account, domains, Access policy and named tunnel must be
 configured by the operator. They are not provisioned by this repository.
@@ -160,3 +159,59 @@ ngrok, stop the test backend and run with --runs runs and the same Access
 configuration. The public ngrok endpoint must never run with local-only mode.
 No Cloudflare domain purchase is needed. The operator must provision the
 Access policy and runtime variables; code deployment alone is not sufficient.
+
+
+## Alternative: private proxy mode without Cloudflare Access login
+
+The existing Access configuration remains the default during migration. The
+explicit proxy mode replaces user authentication with a browser-native HTTP
+Basic prompt over HTTPS, and uses a different credential for the Worker-to-API
+connection. There is no anonymous remote mode. All static routes and API calls
+require authentication. This single-reviewer/shared-password mode does not
+provide per-user identity or account revocation; rotate secrets to revoke access.
+
+Stop ngrok and the local server before changing modes. Generate two independent
+random secrets locally (64 lowercase hexadecimal characters each):
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32)); print(secrets.token_hex(32))"
+```
+
+Store both securely; do not paste them into chats or Git. In Worker Settings >
+Variables and Secrets, configure the following runtime values:
+
+- NURSIND_AUTH_MODE: proxy (Text)
+- NURSIND_EXPLORER_PASSWORD: first random value (Secret)
+- NURSIND_BACKEND_TOKEN: second random value (Secret)
+- NURSIND_BACKEND_URL: existing HTTPS ngrok origin (Text)
+
+Leave VITE_API_BASE_URL unset. The backend requires only the second secret.
+From the activated Python environment, set its authentication mode and origin:
+
+```powershell
+$env:NURSIND_AUTH_MODE = "proxy"
+$env:NURSIND_ALLOWED_ORIGINS = "https://nursindexplorer.YOUR-SUBDOMAIN.workers.dev"
+$secure = Read-Host "Backend token" -AsSecureString
+$env:NURSIND_BACKEND_TOKEN = [System.Net.NetworkCredential]::new("", $secure).Password
+Remove-Variable secure
+New-Item -ItemType Directory -Force runs-test | Out-Null
+nursind serve --runs runs-test --state-dir .nursind-server/test --port 8765
+```
+
+In this mode old Access environment variables are not used. The server log
+must say auth=proxy. Test anonymous loopback /api/health: it must return 401.
+Then run ngrok with local inspection disabled and turn off full capture.
+Check the anonymous ngrok endpoint returns 401 as well. After the new Worker
+and its secrets are deployed, disable Access on its production route, then
+verify that a private browser window gets a native authentication prompt, not
+an anonymous catalog. Use username nursind and the first secret. Verify the
+Worker /api/health returns 200 after authentication; test synthetic PDF ranges,
+Workspace reads and review writes. Do not mount real operational runs until
+all checks pass and use of external services is authorized.
+
+For a container use the same proxy mode, pass NURSIND_AUTH_MODE,
+NURSIND_BACKEND_TOKEN and NURSIND_ALLOWED_ORIGINS via runtime environment
+rather than the Access variables. Never embed credentials in the image.
+To revert to Access, stop the tunnel and server, re-enable Access on the Worker,
+restore its and the backend's mode to access, then repeat anonymous rejection
+checks before exposing the tunnel again.
