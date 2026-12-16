@@ -620,7 +620,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -641,6 +641,7 @@ def workspace_page_response(result):
     return {**{k:v for k,v in result.items() if k not in ('page','parsed')}, 'events':events_for(page),
             'parsed':dict(events=events_for(result['parsed']),gaps=result['parsed']['gaps']),
             'gaps':page['gaps'],'calendar':page_calendar(page),
+            'manual_classification':page['quality'].get('manual_classification'),
             'page':dict(ref=page['page_ref'],number=page['page_record']['page_no'],
                         document=page['page_record']['source_doc_json'])}
 
@@ -753,6 +754,8 @@ class InspectorService:
                         return error_reply(409,'Workspace not imported or revision missing')
                     if route == '/api/workspace/period':
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
+                    elif route == '/api/workspace/page-state':
+                        result = self.workspace.set_page_state(lot,payload['ref'],payload['state'],payload.get('reason',''),expected=payload['revision'])
                     elif route == '/api/workspace/review':
                         result = self.workspace.set_review(lot,payload['ref'],payload['checked'],expected=payload['revision'])
                     elif route in ('/api/workspace/delivery','/api/workspace/counts'):

@@ -18,8 +18,10 @@ from core.pipeline.fingerprints import fingerprint, code_digest
 from core.workspace.period_recovery import derive_period_recovery
 
 POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
-                      code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py')])])
+                      code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py'),
+                                   Path(__file__).parent.parent/'semantic/page_classification.py'])])
 from core.semantic.manual_gap_review import apply_page
+from core.semantic.page_classification import is_classification, apply_classification
 from core.semantic.event_coverage import summarize_documents
 from core.semantic.models import validate_document, event_pairing_status
 
@@ -94,7 +96,10 @@ def compose(documents, parsed, sources, profile=Profile()):
                     for d in decisions_by_page[ref] if d.get('entity_id') in changed and d.get('input_index') is not None}
                 reassess(page,decisions_by_page[ref])
                 page['page_record']['events_extracted']=sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
-    docs = [dict(doc, pages=[apply_page(p, reviews.get(p['page_ref'])) for p in doc['pages']]) for doc in docs]
+    def finalize(page):
+        review=reviews.get(page['page_ref'])
+        return apply_classification(page,review) if is_classification(review) else apply_page(page,review)
+    docs = [dict(doc, pages=[finalize(p) for p in doc['pages']]) for doc in docs]
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:
         validate_document(doc)

@@ -9,6 +9,7 @@ from core.semantic.event_coverage import page_coverage
 from core.semantic.models import CLOSED
 from core.semantic.issue_priorities import manually_reviewed
 from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
+from core.semantic.page_classification import classification, closed_classification
 
 DELIVERY_GAP_CATEGORIES = frozenset({'MISSING_EVENT'})
 POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py'),
@@ -52,10 +53,12 @@ def page_selection(page, opened, reviewed=None, coverage=None):
     counts = Counter()
     gap_ids = []
     coverage = coverage if coverage is not None else page_coverage(page)
-    if coverage['not_recovered']:
-        counts['ai_not_recovered'] = coverage['not_recovered']
     if record.get('source_mismatch'):
         counts['source_mismatch'] = 1
+    if closed_classification(page):
+        return dict(counts=dict(counts),gap_ids=[],unrecovered=[],reasons={})
+    if coverage['not_recovered']:
+        counts['ai_not_recovered'] = coverage['not_recovered']
     if review is not None:
         if review.get('status') != 'ok' and not manual:
             counts['review_pending'] = 1
@@ -71,6 +74,8 @@ def page_selection(page, opened, reviewed=None, coverage=None):
         parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
         if parser and parser not in CLOSED and not counts:
             counts['review_pending'] = 1
+    if classification(page) and not counts:
+        counts['review_pending'] = 1
     return dict(counts=dict(counts), gap_ids=gap_ids, unrecovered=coverage['unrecovered'],
                 reasons=coverage['not_recovered_reasons'])
 

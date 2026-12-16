@@ -15,6 +15,7 @@ from core.semantic.issue_priorities import observation_priority, page_issue_prio
 from core.workspace.composition import Profile
 from core.workspace.profile_settings import profile_from_query
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
+from core.semantic.page_classification import is_classification, classification, closed_classification
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -86,17 +87,20 @@ def explore(workspace, catalog, q, box):
                     if item['kind']=='semantic_event':
                         item['strategies']=event_strategies(item['detail'])
         coverage=result['coverage']
-        residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in coverage['unrecovered']}
-        reviews={ref for s in result['sources'] if s['kind']=='review' and s['active'] and profile.manual}
+        reviews={ref for s in result['sources'] if s['kind']=='review' and s['active'] and profile.manual and not is_classification(s['payload'])}
         selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
+        residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in selected['unrecovered']}
         issues={k:v for k,v in selected['counts'].items() if k not in ('critical','ai_not_recovered')}
         issues.update({i['kind']:i['count'] for i in row.get('operational_issues') or [] if i['kind']=='extraction_error'})
-        decisions=[dict(d,priority=priority,priority_reason=reason) for d in result['decisions']
+        decisions=[dict(d,priority=priority,priority_reason=reason,manual_dismissed=closed_classification(current) and d.get('input_index') in {i['input_index'] for i in (classification(current) or {}).get('dismissed_ai',[])}) for d in result['decisions']
                    for priority,reason in [decision_priority(d,residual.get(d.get('input_index')))]]
+        if closed_classification(current):
+            decisions=[dict(d,priority=None,priority_reason=None) for d in decisions]
         semantic['effective']['event_coverage']=coverage
         semantic['effective']['strategy_counts']=strategy_counts(current)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
             preview=profile!=Profile(),sources=result['sources'],manual_period=result['period'],
+            manual_classification=classification(current),
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,
             comparison=compare_layers(semantic),delivery_comparison=None,
             delivery_selection=dict(gap_ids=selected['gap_ids'],unrecovered=list(residual.values()),

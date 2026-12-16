@@ -22,12 +22,13 @@ from core.semantic.event_coverage import page_coverage
 from core.workspace.composition import Profile, compose, POLICY as COMPOSITION_POLICY
 from core.workspace.profile_settings import SETTINGS, public_settings
 from core.workspace.strategy_projection import strategy_counts
+from core.semantic.page_classification import is_classification, classification, prepare_classification, closed_classification
 from core.explorer.index_projection import project_page
 from core.semantic.delivery_gaps import page_selection, POLICY as DELIVERY_POLICY
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.manual_gap_review import reviewed_gaps, MANUAL
 
-POLICY = fingerprint([COMPOSITION_POLICY, DELIVERY_POLICY, 'workspace-explorer-v4'])
+POLICY = fingerprint([COMPOSITION_POLICY, DELIVERY_POLICY, 'workspace-explorer-v5'])
 
 
 def dump(value):
@@ -161,7 +162,7 @@ class Workspace:
         for row in local_sources:
             if row['kind']=='history' and row['active']:
                 histories[row['ref']].append(row['payload'])
-        reviewed = {s['ref'] for s in local_sources if s['active'] and s['kind']=='review'}
+        reviewed = {s['ref'] for s in local_sources if s['active'] and s['kind']=='review' and not is_classification(s['payload'])}
         decisions = defaultdict(list)
         for d in result['decisions']:
             decisions[d['page_ref']].append(d)
@@ -177,14 +178,16 @@ class Workspace:
                 selected = page_selection(page,classify_gaps(page,reviewed=reviewed),reviewed,coverage)
                 row = item['row']
                 period=period_status(page,histories[ref],coverage)
+                if closed_classification(page):
+                    period=dict(eligible=False,reason='page_classified')
                 # The canonical sources remain separate. Store only a disposable
                 # result of composition and its page-local decisions/coverage.
                 details.append((lot,ref,zlib.compress(dump(dict(page=page,
                     decisions=decisions[ref],coverage=coverage,period=period,
                     ready=coverage['effective_ready'])).encode('utf-8'),level=1)))
-                row.update(strategy_counts=strategy_counts(page),delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=item['source_file_id'],manual_reviewed=ref in reviewed,
+                row.update(strategy_counts=strategy_counts(page),delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=item['source_file_id'],manual_reviewed=ref in reviewed or bool(classification(page)),manual_classification=classification(page),
                            manual_closed=sum(g['status']==MANUAL for g in page['gaps']),
-                           manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']),
+                           manual_remaining=sum(selected['counts'].values()) if classification(page) else sum(g['status']=='OPEN' for g in page['gaps']),
                            period_eligible=period['eligible'],
                            operational_issues=[dict(source='review',kind=k,count=n) for k,n in selected['counts'].items() if k!='ai_not_recovered'] +
                                [dict(source='review',kind=k,count=n) for k,n in selected['reasons'].items()])
@@ -194,7 +197,7 @@ class Workspace:
                 ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities'] if e['type']=='event' and event_pairing_status(e)=='READY')
                 rows.append((lot,ref,coverage['effective_ready'],
                              sum(g['status']=='OPEN' for g in page['gaps']),
-                             coverage['not_recovered'],
+                             len(selected['unrecovered']),
                              int(period['eligible'])))
         original,_ = self._baseline(db,lot,docs[0]['document_id'] if len(docs)==1 else None)
         for doc in original:
@@ -380,7 +383,7 @@ class Workspace:
         decisions = [d for d in result['decisions'] if d['page_ref']==ref]
         coverage = page_coverage(page,decisions)
         return dict(revision=self._revision(db),page=page,parsed=parsed,decisions=decisions,coverage=coverage,
-                    period=period_status(page,history,coverage),sources=local,
+                    period=dict(eligible=False,reason='page_classified') if closed_classification(page) else period_status(page,history,coverage),sources=local,
                     ready=sum(e['type']=='event' and event_pairing_status(e)=='READY' for e in page['entities']))
 
     def page(self, lot, ref, profile=Profile()):
@@ -420,8 +423,10 @@ class Workspace:
                 raise KeyError('Unknown source')
             doc = self._doc(db,lot,row['ref'])
             if bool(row['active']) != active:
-                if active and row['kind']=='ai' and replace:
-                    others = db.execute("SELECT id FROM sources WHERE lot=? AND ref=? AND kind='ai' AND active=1 AND id<>?",(lot,row['ref'],source_id)).fetchall()
+                if active and row['kind'] in ('ai','review'):
+                    others = db.execute("SELECT id FROM sources WHERE lot=? AND ref=? AND kind=? AND active=1 AND id<>?",(lot,row['ref'],row['kind'],source_id)).fetchall()
+                    if others and not replace:
+                        raise ValueError('Multiple active AI readings' if row['kind']=='ai' else 'Multiple active page decisions; select one source')
                     for other in others:
                         db.execute('UPDATE sources SET active=0 WHERE id=?',(other[0],))
                         self._record(db,'revoke',lot,other[0],{'replacement':source_id})
@@ -452,6 +457,33 @@ class Workspace:
                 db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
                 self._record(db,'review',lot,ident)
             after=self._compose(db,lot,doc=doc)
+            self._project(db,lot,after)
+            return self._page_result(db,lot,ref,after)
+
+    def set_page_state(self, lot, ref, state, reason='', *, expected=None):
+        """Replace the active human page decision; AUTO restores composition."""
+        from core.integration.page_revisions import STATES
+        if state not in ('AUTO', *STATES):
+            raise ValueError('Invalid page classification')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            # Classify the composed evidence without an earlier acknowledgement.
+            # Rollback restores all old decisions if the new one is incompatible.
+            for source in self._page_sources(db,lot,ref):
+                if source['kind']=='review' and source['active']:
+                    db.execute('UPDATE sources SET active=0 WHERE id=?',(source['id'],))
+                    self._record(db,'revoke',lot,source['id'])
+            before=self._compose(db,lot,doc=doc)
+            if state!='AUTO':
+                payload=prepare_classification(self._page(before,ref),state,reason)
+                ident=self._add_source(db,lot,ref,'review','manual',payload)
+                db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
+                self._record(db,'classify_page',lot,ident,{'state':state})
+                after=self._compose(db,lot,doc=doc)
+            else:
+                after=before
             self._project(db,lot,after)
             return self._page_result(db,lot,ref,after)
 

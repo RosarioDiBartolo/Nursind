@@ -9,6 +9,7 @@ from uuid import uuid4
 from core.semantic.models import event_pairing_status
 from core.semantic.gap_summary import summarize
 from core.semantic.delivery_gaps import failures
+from core.semantic.page_classification import is_classification
 from core.events.extraction.writers import EVENT_COLUMNS, PAGE_COLUMNS, write_rows_csv
 from core.events.filtering.service import process_one_events_file
 from core.tools.consegna.plan import discover, DeliveryGroup
@@ -67,7 +68,7 @@ def _build(workspace,lot,runs,root,block,group,scope,cache,expected,publish):
         composed=workspace._compose(db,lot) if publish else None
         projected=None if publish else [json.loads(r[0]) for r in db.execute(
             'SELECT payload FROM ready_projection WHERE lot=?',(lot,))]
-        reviewed={s['ref'] for s in workspace._sources(db,lot) if s['kind']=='review' and s['active']}
+        reviewed={s['ref'] for s in workspace._sources(db,lot) if s['kind']=='review' and s['active'] and not is_classification(s['payload'])}
         revision=workspace._revision(db)
     selected=summarize(composed['documents'],failures(root),reviewed=reviewed) if publish else None
     with TemporaryDirectory(prefix='.workspace-delivery-',dir=block) as tmp:
