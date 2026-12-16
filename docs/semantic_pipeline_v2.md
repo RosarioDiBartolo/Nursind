@@ -203,10 +203,10 @@ parsed/effective/history generation. Legacy parser and semantic publications
 are separate transactions; if semantic publication fails after legacy parsing,
 run migration again before continuing v2.
 
-The Inspector (both pages) offers Legacy, Parser and Effective views plus
-entity/provenance filters. It reads canonical data without merging. Entities
-without positions remain selectable; overlays are suppressed for mismatched
-layout revisions. Semantic source overlays require a verified source PDF.
+Explorer is the only operational frontend. It offers Parsed, Effective and AI
+views and reads canonical data without merging. Entities without positions remain
+selectable; overlays are suppressed for mismatched layout revisions. Semantic
+source overlays require a verified source PDF.
 
 ## Validation and rollout limits
 
@@ -264,7 +264,7 @@ Il runner ordinario V2 è `run_pipeline.py --run ...`. Con `--resume` verifica i
 
 ## Page classification revisions
 
-Inspector may append SET_PAGE_STATE / RESET_PAGE_STATE operations to the same
+The page revision API may append SET_PAGE_STATE / RESET_PAGE_STATE operations to the same
 lot integration history. Decisions carry a reason, source identity and exact
 canonical page revision. Stale decisions are conflicts, not silently replayed.
 Merge publishes parser_state, computed_state, effective_state, state_origin and
@@ -284,7 +284,7 @@ retain those accepted additions after closing/resetting admission, while an
 incompatible canonical revision invalidates that authorization. Existing
 additive integrations remain unchanged. The operator must refresh any stale
 effective/filtered generation; no OCR or parser replay is required for a page
-classification change. The Inspector can edit only published canonical pages.
+classification change. The page revision API can edit only published canonical pages; the old Inspector UI has been retired.
 
 ## Documentary observations (initial contract)
 

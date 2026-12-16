@@ -15,7 +15,7 @@ python src/scripts/serve.py --runs runs
 ```
 
 The frontend is the private RosarioDiBartolo/NursindExplorer repository, pinned at tools/page-inspector. For a fresh clone, run `git submodule update --init --recursive` with an account authorized for the private repository. The backend does not require the submodule. In another terminal: `npm --prefix tools/page-inspector install`, then
-`npm --prefix tools/page-inspector run dev`. Open the Vite URL at /runs.
+`npm --prefix tools/page-inspector run dev`. Open the Vite URL; the root opens `/runs`, the only operational frontend.
 The default API binds to 127.0.0.1:8765; do not tunnel the unauthenticated mode.
 The backend state is in .nursind-server by default; use --state-dir to override.
 If migrating from the former in-tree frontend, stop the old server and Vite

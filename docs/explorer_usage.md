@@ -1,6 +1,6 @@
-# Page evidence and inspector
+# Page evidence and Explorer
 
-Experimental branch. Existing event CSV columns are unchanged. Extra columns in
+Existing event CSV columns are unchanged. Extra columns in
 pages.csv describe relevance and independent evidence coverage, not measured
 ground-truth recall. Never equate the old rows-with-events ratio with accuracy.
 
@@ -44,77 +44,38 @@ Replay retains the full document context but exports only selected pages as
 proposals. It never automatically merges into operational events. Existing
 lot-level resume still works; after accepting changes, rerun affected stages.
 
-## Local inspector
+## Local Explorer
 
-From the repository root:
+From the repository root, initialize the frontend submodule if needed:
 
-    .\.venv\Scripts\python.exe src\scripts\serve.py --runs runs
+    git submodule update --init --recursive
+    npm --prefix tools/page-inspector install
 
-In a second terminal:
+Start the backend and Vite in separate terminals as described below.
+The root opens Explorer at /runs. Neither of the previous Inspector pages
+is shipped. No operational artifacts or personnel documents should be committed.
+Remote access requires the authentication described in backend_deploy.md.
 
-    cd tools/page-inspector
-    npm install
-    npm run dev
+The existing API services for page classification, event revisions, revocation,
+annotations and explicit merge remain available. The retired Inspector UI is
+not required by the pipeline. Explorer currently provides manual gap review
+and manual period entry; the old page/entity revision editor and annotation
+UI are not exposed in Explorer. Historical revision and annotation data are
+not deleted. Use the existing merge CLI to publish saved changes when required.
 
-Open http://localhost:5173. The server and Vite listen on loopback only.
-No PDF or operational output should be committed to Git. The default mode is local only. Remote access requires explicit Cloudflare Access configuration; see backend_deploy.md.
+### Source PDFs
 
-Saving a page classification, event revision or revocation only appends the
-decision to history. It does not publish the whole lot. The editor displays
-an unpublished page preview so you can keep reviewing and save several changes.
-Choose **Aggiorna risultati del lotto** once you want to apply the saved changes
-together. This explicit action performs the global merge and integrity checks;
-counts and delivery still require their downstream stages. Alternatively run
-`src/scripts/merge_integrations.py --run <run> --lot <lot>`.
-Entity acceptance retains its global conflict preflight, without publishing.
+The API retrieves the original PDF using the canonical Drive file ID and verifies
+the source hash when available. Explorer falls back to the layout reconstruction
+when the PDF is unavailable; overlays require matching layout geometry and a
+verified source hash for PDF display. Cached PDFs and annotations stay in the
+backend state directory outside Git.
 
-The API discovers canonical documents across the runs directory, including
-lots not yet parsed. Search by document/employee and filter by page quality.
-Select an individual page; toggle words, lines, available tables and cells,
-events, parser trace, headers, candidate rows, and unresolved evidence. Estimated table/cell bands
-are drawn in separate layers, only when supported by printed headers and rows.
-The right pane shows source metadata and individual events. When original
-PDF is unavailable, the viewer reconstructs text from layout. Select the
-exact PDF manually, or follow the source link. Original local paths may
-be served automatically. Bounding boxes from source word anchors are labelled
-as reconstructed. Missing coordinates and missing table/cell extraction are
-not fabricated. Dimension mismatch disables overlays; same-size but incorrect
-PDFs and unusual rotations require manual verification.
+### Validation
 
-## Validation
-
-    python -m pytest tests/test_page_evidence.py
-    python -m pytest
-    cd tools/page-inspector
-    npm run build
-
-The thresholds and structural heuristics are initial conservative rules, not
-calibrated probabilities. Native table detection, full strategy composition
-for all legacy formats, automatic candidate-level retry/merge, OCR recovery, and
-a representative annotated validation set remain follow-up work.
-
-
-### Copiare riferimenti diagnostici
-
-Clicca sui box dei livelli attivi o sugli eventi nella lista per aggiungerli alla selezione; clicca nuovamente per rimuoverli. La selezione rimane disponibile durante la navigazione tra pagine, documenti e lotti. Premi **Copia riferimenti** per copiare un JSON contenente lotto, percorso/ID dell'artefatto, pagina, livello, ancoraggi sorgente (quando disponibili), bounding box e dettaglio dell'elemento. Gli ID overlay sono locali alla pagina; non sostituiscono gli ancoraggi del documento. Il pulsante **Svuota** azzera la selezione. Incolla il JSON nella conversazione insieme alla descrizione del problema; verifica prima che non contenga dati personali non necessari.
-
-## Live refresh
-
-The viewer checks the selected lot's artifact revision every three seconds. The
-server keys its bounded caches by artifact metadata, so unchanged lots are not
-reparsed. During the publication journal window it returns a retryable response;
-the viewer keeps the previous page. The refresh button also reloads the lot.
-Document, page, zoom and layers remain selected where still available; old
-overlay selections for the updated lot are discarded because their IDs may have
-changed. No restart is required after subsequent Extract Events runs.
-
-## Inspector UI (Animate UI)
-
-After pulling the redesign, run `npm install` and `npm run build` in this directory, then restart Vite and the Python API. React 19, Animate UI v2, Radix UI, Motion and Tailwind 4 are used by the interface. Annotations are persisted in the backend state directory in `local-annotations.json` (ignored by Git because references may contain personnel data). Existing references and parser artifacts are unchanged. Notes retain their original parser fingerprint; markers are only shown when the fingerprint still matches. The copy action exports JSON containing the original reference and note.
-
-### Remote source PDFs
-
-When opening PDF or split mode, the API downloads the source by the document's canonical Drive file ID (including ZIP member identity), using the existing pipeline OAuth credentials. Verified PDFs are cached in the backend state directory in `.pdf-cache/` (ignored by Git). If `extraction.source_sha256` exists, the downloaded bytes must match it; legacy documents without the hash are identified by Drive ID but not byte-verified. Local reconstruction and manual PDF upload remain available if Drive is unavailable. Restart the API after updating.
+    python -m pytest tests/test_page_evidence.py tests/test_explorer.py tests/test_backend_api.py
+    npm --prefix tools/page-inspector test
+    npm --prefix tools/page-inspector run build
 
 ## Canonical parser source
 
@@ -129,7 +90,7 @@ From the repository root, start the API and Vite in separate terminals.
 npm --prefix tools/page-inspector run dev
 ```
 
-Open `/runs` on Vite. Existing routes `/` and `/inspector.html` remain available.
+Open `/runs` on Vite, or the site root (which opens `/runs`). There is no separate Inspector UI.
 Examples include `/runs/Blocco%202-input/LATINA/artifacts/parsed`,
 `/runs/Blocco%202-input/LATINA/artifacts/effective/to-review` and
 `/runs/Blocco%202-input/LATINA/artifacts/effective/docs/{filename}/pages/4`.
@@ -142,7 +103,7 @@ publications return 409. A historical generation requires a matching completion
 receipt and verified file checksums. Historical effective receipts alone do not
 identify a compatible parsed parent, so the comparison is omitted in that case.
 Page layouts and PDFs come from the available source documents. Semantic overlays
-require matching layout geometry. The Explorer never edits published artifacts. The only write is an explicit manual gap review, saved in the lot's `integration/manual_page_reviews.json`.
+require matching layout geometry. The Explorer never edits published artifacts. Manual gap review is saved in the lot's `integration/manual_page_reviews.json`; manual period entry also uses the existing backend revision service.
 
 For lists, use view=to-review, source=review (AI ambiguous, unresolved, skipped
 or global_conflict), ai (also protected), gap (reviewable OPEN gaps), page
@@ -165,8 +126,7 @@ to the displayed rotation only for matching layouts. They never replace a canoni
 anchor in the saved document. Resolved gaps are hidden by default.
 
 The Explorer displays published gaps only. A 409 response for an outdated
-Effective publication may include X-Published-Generation. The reader can explicitly
-pin this generation for historical inspection. No simulation is performed.
+Effective publication may include X-Published-Generation. The UI uses the active publication and does not offer historical generation pinning. No simulation is performed.
 The display priorities group clock evidence, conflicts and blocking dependencies
 above ambiguous signals and missing punches without explicit clock evidence.
 Graphical warnings are separate from semantic gap counts. Overlay filters do not
