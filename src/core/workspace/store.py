@@ -1,5 +1,9 @@
 """Transactional Workspace source store. Existing runs are imported once, never edited."""
-from contextlib import contextmanager, closing
+from contextlib import contextmanager, closing, nullcontext
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from time import perf_counter
+from multiprocessing import get_context
+from collections import defaultdict
 from collections import Counter
 from dataclasses import asdict
 import json
@@ -10,7 +14,7 @@ import zlib
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.integration.ai_review_state import INPUT, review_lock
-from core.integration.manual_period import prepare_period, period_status, history_entries
+from core.integration.manual_period import prepare_period, history_entries
 from core.integration.ai_review_materialization import validate_review
 from core.integration.service import canonical_views
 from core.integration.revision_values import event_attributes
@@ -18,17 +22,12 @@ from core.semantic.manual_gap_review import load_reviews
 from core.semantic.models import validate_document, event_pairing_status
 from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
-from core.semantic.event_coverage import page_coverage
-from core.workspace.composition import Profile, compose, POLICY as COMPOSITION_POLICY
+from core.workspace.composition import Profile, compose
 from core.workspace.profile_settings import SETTINGS, public_settings
-from core.workspace.strategy_projection import strategy_counts
-from core.semantic.page_classification import is_classification, classification, prepare_classification, closed_classification
-from core.explorer.index_projection import project_page
-from core.semantic.delivery_gaps import page_selection, POLICY as DELIVERY_POLICY
-from core.semantic.gap_diagnostics import classify_gaps
-from core.semantic.manual_gap_review import reviewed_gaps, MANUAL
-
-POLICY = fingerprint([COMPOSITION_POLICY, DELIVERY_POLICY, 'workspace-explorer-v5'])
+from core.semantic.page_classification import prepare_classification
+from core.semantic.manual_gap_review import reviewed_gaps
+from core.workspace.projection import POLICY, identities, build_document, project_document, page_detail
+from core.pipeline.progress import progress_operation
 
 
 def dump(value):
@@ -110,11 +109,12 @@ class Workspace:
         return [dict(row, payload=json.loads(row['payload']), active=bool(row['active']))
                 for row in db.execute(sql+' ORDER BY s.rowid',args)]
 
-    def _baseline(self, db, lot, doc=None):
-        row = db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()
-        if row is None:
-            raise KeyError('Lot not imported')
-        parsed = json.loads(row['manifest'])
+    def _baseline(self, db, lot, doc=None, *, parsed=None):
+        if parsed is None:
+            row = db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()
+            if row is None:
+                raise KeyError('Lot not imported')
+            parsed = json.loads(row['manifest'])
         documents, pages = {}, {}
         args = (lot,) if doc is None else (lot,doc)
         condition = 'lot=?' if doc is None else 'lot=? AND id=?'
@@ -134,7 +134,7 @@ class Workspace:
             for item in db.execute(sql+' ORDER BY e.ref,e.ordinal',args):
                 pages[item['ref']][field].append(json.loads(item['payload']))
         if doc is not None:
-            parsed['document_hashes'] = {doc:parsed['document_hashes'][doc]}
+            parsed = dict(parsed,document_hashes={doc:parsed['document_hashes'][doc]})
         return list(documents.values()), parsed
 
     def _doc(self, db, lot, ref):
@@ -154,63 +154,133 @@ class Workspace:
         with self.transaction() as db:
             return self._compose(db,lot,profile)
 
-    def _project(self, db, lot, result):
-        from collections import defaultdict
-        histories = defaultdict(list)
-        docs = result['documents']
-        local_sources = self._sources(db,lot,docs[0]['document_id']) if len(docs)==1 else self._sources(db,lot)
-        for row in local_sources:
-            if row['kind']=='history' and row['active']:
-                histories[row['ref']].append(row['payload'])
-        reviewed = {s['ref'] for s in local_sources if s['active'] and s['kind']=='review' and not is_classification(s['payload'])}
-        decisions = defaultdict(list)
-        for d in result['decisions']:
-            decisions[d['page_ref']].append(d)
-        rows = []
-        ui = []
-        ready_rows = []
-        details = []
-        for doc in result['documents']:
-            for ordinal,page in enumerate(doc['pages'],1):
-                ref = page['page_ref']
-                coverage = page_coverage(page,decisions[ref])
-                item = project_page(page,doc['document_id'],ordinal,'effective',decisions[ref])
-                selected = page_selection(page,classify_gaps(page,reviewed=reviewed),reviewed,coverage)
-                row = item['row']
-                period=period_status(page,histories[ref],coverage)
-                if closed_classification(page):
-                    period=dict(eligible=False,reason='page_classified')
-                # The canonical sources remain separate. Store only a disposable
-                # result of composition and its page-local decisions/coverage.
-                details.append((lot,ref,zlib.compress(dump(dict(page=page,
-                    decisions=decisions[ref],coverage=coverage,period=period,
-                    ready=coverage['effective_ready'])).encode('utf-8'),level=1)))
-                row.update(strategy_counts=strategy_counts(page),delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=item['source_file_id'],manual_reviewed=ref in reviewed or bool(classification(page)),manual_classification=classification(page),
-                           manual_closed=sum(g['status']==MANUAL for g in page['gaps']),
-                           manual_remaining=sum(selected['counts'].values()) if classification(page) else sum(g['status']=='OPEN' for g in page['gaps']),
-                           period_eligible=period['eligible'],
-                           operational_issues=[dict(source='review',kind=k,count=n) for k,n in selected['counts'].items() if k!='ai_not_recovered'] +
-                               [dict(source='review',kind=k,count=n) for k,n in selected['reasons'].items()])
-                row['issues'] = [i for i in row['issues'] if i['source']!='gap'] + [dict(source='gap',kind=k,count=n) for k,n in Counter(g['reason'] for g in page['gaps'] if g['status']=='OPEN' and g.get('reviewable',True)).items()]
-                ui.append((lot,ref,'effective',dump(row)))
-                db.execute('DELETE FROM ready_projection WHERE lot=? AND ref=?',(lot,ref))
-                ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities'] if e['type']=='event' and event_pairing_status(e)=='READY')
-                rows.append((lot,ref,coverage['effective_ready'],
-                             sum(g['status']=='OPEN' for g in page['gaps']),
-                             len(selected['unrecovered']),
-                             int(period['eligible'])))
-        original,_ = self._baseline(db,lot,docs[0]['document_id'] if len(docs)==1 else None)
-        for doc in original:
-            for ordinal,page in enumerate(doc['pages'],1):
-                row=project_page(page,doc['document_id'],ordinal,'parsed',[])['row']
-                row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))
-                ui.append((lot,page['page_ref'],'parsed',dump(row)))
-        db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',details)
-        db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?)',ready_rows)
-        db.executemany('INSERT INTO explorer_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload',ui)
+    def _write_projection(self, db, lot, result, keys):
+        doc=result['document']
+        db.execute('DELETE FROM ready_projection WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,doc))
+        db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',result['details'])
+        db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?)',result['ready'])
+        db.executemany('INSERT INTO explorer_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload',result['ui'])
         db.executemany('INSERT INTO page_projection VALUES(?,?,?,?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET '
                        'ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,'
-                       'period_eligible=excluded.period_eligible',rows)
+                       'period_eligible=excluded.period_eligible',result['rows'])
+        db.execute('INSERT INTO document_projection VALUES(?,?,?,?) ON CONFLICT(lot,doc) DO UPDATE SET '
+                   'composition_key=excluded.composition_key,projection_key=excluded.projection_key',(lot,doc,*keys))
+
+    def _project(self, db, lot, result):
+        # Interactive edits use the same projector as the bulk worker path.
+        parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
+        decisions=defaultdict(list)
+        for d in result['decisions']:
+            decisions[d['page_ref']].append(d)
+        for doc in result['documents']:
+            key=doc['document_id']
+            original,=self._baseline(db,lot,key,parsed=parsed)[0]
+            sources=self._sources(db,lot,key)
+            local=[d for p in doc['pages'] for d in decisions[p['page_ref']]]
+            self._write_projection(db,lot,project_document(lot,original,doc,local,sources),
+                                   identities(parsed['document_hashes'][key],sources))
+
+    def _cached_document(self, db, lot, original):
+        """Reuse only when the caller has verified the composition fingerprint."""
+        pages,decisions=[],[]
+        try:
+            for p in original['pages']:
+                row=db.execute('SELECT payload FROM detail_projection WHERE lot=? AND ref=?',(lot,p['page_ref'])).fetchone()
+                if row is None:
+                    return None
+                detail=json.loads(zlib.decompress(row[0]))
+                if detail['page']['page_ref']!=p['page_ref']:
+                    return None
+                pages.append(detail['page'])
+                decisions.extend(detail['decisions'])
+        except (ValueError,TypeError,KeyError,zlib.error):
+            return None
+        return dict(original,pages=pages),decisions
+
+    def _rebuild(self, db, lot, *, workers=1, force=False, originals=None, executor=None):
+        """One atomic publication per lot, bounded in-flight pure document jobs."""
+        if type(workers) is not int or not 1<=workers<=32:
+            raise ValueError('Workers must be between 1 and 32')
+        started=perf_counter()
+        parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
+        hashes=parsed['document_hashes']
+        old={r['doc']:(r['composition_key'],r['projection_key']) for r in db.execute(
+            'SELECT * FROM document_projection WHERE lot=?',(lot,))}
+        # Read only source IDs to plan unchanged documents, never deserialize their payloads.
+        active=defaultdict(list)
+        for r in db.execute('SELECT p.doc,s.id FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref '
+                            'WHERE s.lot=? AND s.active=1 ORDER BY s.rowid',(lot,)):
+            active[r['doc']].append(dict(id=r['id'],active=True))
+        plan=[]
+        stats=Counter(documents=len(hashes),recomposed=0,reprojected=0,reused=0)
+        timings=Counter(read=0.0,composition=0.0,projection=0.0,sqlite=0.0)
+        gaps=Counter()
+        original_map={d['document_id']:d for d in originals or []}
+        for key,digest in sorted(hashes.items()):
+            keys=identities(digest,active[key])
+            if not force and old.get(key)==keys:
+                stats['reused']+=1
+                continue
+            plan.append((key,keys))
+        def task(key,keys):
+            t=perf_counter()
+            original=original_map.get(key)
+            if original is None:
+                original,=self._baseline(db,lot,key,parsed=parsed)[0]
+            sources=self._sources(db,lot,key)
+            cached=(self._cached_document(db,lot,original) if not force and key in old and old[key][0]==keys[0] else None)
+            timings['read']+=perf_counter()-t
+            stats['reprojected' if cached is not None else 'recomposed']+=1
+            return lot,original,dict(parsed,document_hashes={key:hashes[key]}),sources,cached
+        def publish(result,keys,progress):
+            for name,value in result['timings'].items():
+                timings[name]+=value
+            t=perf_counter()
+            self._write_projection(db,lot,result,keys)
+            timings['sqlite']+=perf_counter()-t
+            gaps.update(result['gap_states'])
+            progress.advance()
+        with progress_operation('Workspace | documenti da aggiornare',total=len(plan)) as progress:
+            progress.set_activity(f'{lot} | riusati={stats["reused"]} | workers={workers}')
+            if workers==1 or len(plan)<2:
+                for key,keys in plan:
+                    publish(build_document(*task(key,keys)),keys,progress)
+            else:
+                context=(nullcontext(executor) if executor is not None else
+                         ProcessPoolExecutor(max_workers=workers,mp_context=get_context('spawn')))
+                with context as pool:
+                    pending={}
+                    remaining=iter(plan)
+                    def submit_next():
+                        item=next(remaining,None)
+                        if item:
+                            key,keys=item
+                            pending[pool.submit(build_document,*task(key,keys))]=keys
+                    try:
+                        for _ in range(min(len(plan),2*workers)):
+                            submit_next()
+                        while pending:
+                            done,_=wait(pending,timeout=5,return_when=FIRST_COMPLETED)
+                            for future in done:
+                                keys=pending.pop(future)
+                                publish(future.result(),keys,progress)
+                                submit_next()
+                    except BaseException:
+                        for future in pending:
+                            future.cancel()
+                        raise
+            progress.finish(details=f'ricomposti={stats["recomposed"]} | riproiettati={stats["reprojected"]} | riusati={stats["reused"]}')
+        totals=db.execute('SELECT count(*),coalesce(sum(ready),0) FROM page_projection WHERE lot=?',(lot,)).fetchone()
+        recovery=db.execute("SELECT count(*) FROM explorer_projection WHERE lot=? AND stage='effective' "
+                            "AND json_array_length(payload,'$.operational_issues')>0",(lot,)).fetchone()[0]
+        if stats['reused']:
+            # Full gap-state report is unnecessary for refreshes. Do not report a
+            # partial counter as the total of the lot.
+            gaps=None
+        return dict(**stats,pages=totals[0],ready_events=totals[1],recovery_pages=recovery,
+                    gap_states=dict(gaps) if gaps is not None else None,
+                    timings={**{k:round(v,3) for k,v in timings.items()},
+                             'wall':round(perf_counter()-started,3)})
 
     def _require_projection(self, db, lot):
         row = db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
@@ -219,13 +289,17 @@ class Workspace:
         if row[0]!=POLICY:
             raise ValueError('Composition policy changed; run workspace refresh')
 
-    def refresh(self, lot):
+    def refresh(self, lot, *, workers=1, force=False, executor=None):
         self.initialize()
         with self.transaction(write=True) as db:
-            result = self._compose(db,lot)
-            self._project(db,lot,result)
+            row=db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
+            if row is None:
+                raise KeyError('Lot not imported')
+            result=self._rebuild(db,lot,workers=workers,force=force,executor=executor)
             db.execute('UPDATE lots SET projection_policy=? WHERE id=?',(POLICY,lot))
-            return dict(revision=self._record(db,'refresh',lot),ready_events=result['report']['ready_events'])
+            changed=row[0]!=POLICY or result['recomposed'] or result['reprojected']
+            revision=self._record(db,'refresh',lot) if changed else self._revision(db)
+            return dict(revision=revision,**result)
 
     def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50):
         with self.transaction() as db:
@@ -254,20 +328,22 @@ class Workspace:
             key = doc['document_id']
             db.execute('INSERT INTO documents VALUES(?,?,?)',
                        (lot,key,dump({k:v for k,v in doc.items() if k!='pages'})))
+            pages,entities,gaps=[],[],[]
             for ordinal,page in enumerate(doc['pages']):
-                ref = page['page_ref']
-                db.execute('INSERT INTO pages VALUES(?,?,?,?,?,?,?,?)',
-                    (lot,ref,key,ordinal,int(page['page_record'].get('page_no') or ordinal+1),page['page_record'].get('source_employee'),page['page_record'].get('source_file_name'),
-                     dump({k:v for k,v in page.items() if k not in ('entities','gaps')})))
+                ref=page['page_ref']
+                pages.append((lot,ref,key,ordinal,int(page['page_record'].get('page_no') or ordinal+1),
+                              page['page_record'].get('source_employee'),page['page_record'].get('source_file_name'),
+                              dump({k:v for k,v in page.items() if k not in ('entities','gaps')})))
                 for i,e in enumerate(page['entities']):
-                    attrs = event_attributes(e) if e['type']=='event' else {}
-                    db.execute('INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)',
-                        (lot,ref,i,e['id'],e['type'],attrs.get('date'),attrs.get('time'),attrs.get('direction'),dump(e)))
-                for i,g in enumerate(page['gaps']):
-                    db.execute('INSERT INTO parsed_gaps VALUES(?,?,?,?,?,?,?)',
-                        (lot,ref,i,g['gap_id'],g['type'],g['status'],dump(g)))
+                    attrs=event_attributes(e) if e['type']=='event' else {}
+                    entities.append((lot,ref,i,e['id'],e['type'],attrs.get('date'),attrs.get('time'),attrs.get('direction'),dump(e)))
+                gaps.extend((lot,ref,i,g['gap_id'],g['type'],g['status'],dump(g)) for i,g in enumerate(page['gaps']))
+            db.executemany('INSERT INTO pages VALUES(?,?,?,?,?,?,?,?)',pages)
+            db.executemany('INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)',entities)
+            db.executemany('INSERT INTO parsed_gaps VALUES(?,?,?,?,?,?,?)',gaps)
 
-    def import_lot(self, lot, artifacts):
+    def import_lot(self, lot, artifacts, *, workers=1, executor=None):
+        started=perf_counter()
         self.initialize()
         root = Path(artifacts).resolve()
         if not lot or not isinstance(lot,str):
@@ -278,7 +354,9 @@ class Workspace:
             history = history_entries(root)
             ai = json.loads((root/INPUT).read_text(encoding='utf-8-sig')) if (root/INPUT).is_file() else None
             reviews = load_reviews(root)
+        read_seconds=perf_counter()-started
         with self.transaction(write=True) as db:
+            inserted=perf_counter()
             if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone():
                 raise ValueError('Lot already imported; baseline replacement requires an explicit migration')
             db.execute('INSERT INTO lots VALUES(?,?,?,?)',(lot,dump(parsed),str(root),POLICY))
@@ -304,11 +382,11 @@ class Workspace:
                     self._add_source(db,lot,ref,'review','manual',review)
                 else:
                     self._detach(db,lot,parsed['generation'],ref,'review','manual',review,'page_missing')
-            result = self._compose(db,lot)
-            self._project(db,lot,result)
+            insert_seconds=perf_counter()-inserted
+            result=self._rebuild(db,lot,workers=workers,originals=docs,executor=executor)
+            result['timings'].update(import_read=round(read_seconds,3),import_sources=round(insert_seconds,3),total=round(perf_counter()-started,3))
             revision = self._record(db,'import',lot,detail={'generation':parsed['generation']})
-            return dict(revision=revision,documents=len(docs),ready_events=result['report']['ready_events'],
-                        gap_states=result['report']['gap_states'])
+            return dict(revision=revision,**result)
 
     def _insert_ai(self, db, lot, payload, docs, *, views=None):
         validate_review(payload,canonical_views(docs) if views is None else views)
@@ -381,10 +459,9 @@ class Workspace:
         local = self._page_sources(db,lot,ref)
         history = [s['payload'] for s in local if s['active'] and s['kind']=='history']
         decisions = [d for d in result['decisions'] if d['page_ref']==ref]
-        coverage = page_coverage(page,decisions)
-        return dict(revision=self._revision(db),page=page,parsed=parsed,decisions=decisions,coverage=coverage,
-                    period=dict(eligible=False,reason='page_classified') if closed_classification(page) else period_status(page,history,coverage),sources=local,
-                    ready=sum(e['type']=='event' and event_pairing_status(e)=='READY' for e in page['entities']))
+        # Return the same JSON-compatible representation as the compressed cache.
+        detail=json.loads(dump(page_detail(page,decisions,history)))
+        return dict(**detail,revision=self._revision(db),parsed=parsed,sources=local)
 
     def page(self, lot, ref, profile=Profile()):
         with self.transaction() as db:
@@ -583,7 +660,7 @@ class Workspace:
             return [dict(json.loads(r['payload']),generation=r['generation'],reason=r['reason'])
                     for r in db.execute('SELECT * FROM detached_sources WHERE lot=?',(lot,))]
 
-    def sync_lot(self, lot):
+    def sync_lot(self, lot, *, workers=1, force=False, executor=None):
         """Atomically advance to a new Parsed generation; quarantine changed sources."""
         self.initialize()
         with self.transaction() as db:
@@ -594,35 +671,44 @@ class Workspace:
         with run_lease(parser_lock(root)):
             parsed=current_parsed(root)
             with self.transaction(write=True) as db:
-                old_docs,old=self._baseline(db,lot)
+                old=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
                 if old['generation']==parsed['generation']:
                     return dict(revision=self._revision(db),changed=False,detached=0)
-                docs=list(read_documents(root,'parsed',parsed))
-                def identities(documents):
-                    return {p['page_ref']:(p['integration_context']['revision'],
-                              p['integration_context']['page'].get('source_digest'))
-                            for d in documents for p in d['pages']}
-                before,after=identities(old_docs),identities(docs)
-                sources=self._sources(db,lot)
+                old_hashes,new_hashes=old['document_hashes'],parsed['document_hashes']
+                changed={key for key,digest in new_hashes.items() if old_hashes.get(key)!=digest}
+                removed=set(old_hashes)-set(new_hashes)
+                affected=(changed|removed)&set(old_hashes)
+                docs=list(read_documents(root,'parsed',dict(parsed,document_hashes={k:new_hashes[k] for k in changed})))
+                def identity(context):
+                    return context['revision'],context['page'].get('source_digest')
+                after={p['page_ref']:identity(p['integration_context']) for d in docs for p in d['pages']}
                 preserved=[]
-                for source in sources:
-                    ref=source['ref']
-                    if ref in after and before[ref]==after[ref] and after[ref][1]:
-                        preserved.append(source)
-                    else:
-                        self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
-                            source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
-                for table in ('detail_projection','ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps','pages','documents'):
-                    db.execute(f'DELETE FROM {table} WHERE lot=?',(lot,))
+                detached=0
+                retained=db.execute('SELECT count(*) FROM sources WHERE lot=?',(lot,)).fetchone()[0]
+                for key in sorted(affected):
+                    before={r['ref']:identity(json.loads(r['payload'])['integration_context']) for r in
+                            db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))}
+                    for source in self._sources(db,lot,key):
+                        ref=source['ref']
+                        if ref in after and before[ref]==after[ref] and after[ref][1]:
+                            preserved.append(source)
+                        else:
+                            self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
+                                source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
+                            detached+=1
+                    for table in ('detail_projection','ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps'):
+                        db.execute(f'DELETE FROM {table} WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,key))
+                    db.execute('DELETE FROM document_projection WHERE lot=? AND doc=?',(lot,key))
+                    db.execute('DELETE FROM pages WHERE lot=? AND doc=?',(lot,key))
+                    db.execute('DELETE FROM documents WHERE lot=? AND id=?',(lot,key))
                 db.execute('UPDATE lots SET manifest=?,projection_policy=? WHERE id=?',(dump(parsed),POLICY,lot))
                 self._insert_baseline(db,lot,docs)
                 for source in preserved:
                     self._add_source(db,lot,source['ref'],source['kind'],source['origin'],source['payload'],active=source['active'])
-                result=self._compose(db,lot)
-                self._project(db,lot,result)
-                count=len(sources)-len(preserved)
-                revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':count})
-                return dict(revision=revision,changed=True,detached=count,retained=len(preserved),ready_events=result['report']['ready_events'])
+                result=self._rebuild(db,lot,workers=workers,force=force,originals=docs,executor=executor)
+                revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':detached})
+                return dict(revision=revision,changed=True,detached=detached,retained=retained-detached,
+                            parsed_changed=len(changed),parsed_removed=len(removed),**result)
 
 
 def sync_registered(root):
