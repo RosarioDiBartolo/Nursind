@@ -102,3 +102,33 @@ NURSIND_BACKEND_TOKEN in Worker secrets and the local backend .env.
 No explicit mode is required. Do not remove Cloudflare Access until the
 allowlist has been tested from an unapproved network. Public operational
 access without a network or identity restriction is intentionally not enabled.
+
+
+## Bulk migration and read performance
+
+From the repository root, stop the server during the initial migration and run:
+
+    python src/scripts/workspace.py import-block "Blocco 2-input"
+
+Omit the block argument to migrate all discoverable lots. The command uses the
+same discovery as Explorer, imports only missing lots, refreshes outdated
+projections and skips current lots. Each lot has its own transaction. A lot
+without Parsed, or a failed import, is reported without cancelling the other
+lots; the command returns a nonzero exit status for a partial result. Existing
+Workspace sources and all original artifacts are preserved. Re-running the
+command resumes the migration. Already imported baselines are not replaced:
+use the explicit sync command if required.
+
+The block dashboard now reads SQLite projections exclusively. Unimported lots
+and outdated projections remain visible but have no statistics and are excluded
+from totals. It never reconstructs legacy summaries on a GET. Technical
+extraction failures still come from the source extraction inventory.
+
+Production page detail is cached as compressed, disposable per-page projections
+in SQLite. Each source change recomposes the affected document, including
+adjacent page dependencies, and atomically updates the detail, list and READY
+projections. Parsed page records and source metadata are read directly for the
+requested page. Non-default experimental profiles still compose on demand.
+The cache is not authoritative, and delivery still uses the shared composition
+service. Updating the projection policy requires one refresh per imported lot,
+which import-block performs automatically.
