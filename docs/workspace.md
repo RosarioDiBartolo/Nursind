@@ -233,3 +233,81 @@ The raw AI coverage statistics still describe the original reading; operational
 AI missing counts exclude manually dismissed occurrences. Old checkbox reviews
 are retained without guessing a page type. Refresh projections once after
 upgrading; no schema migration, OCR or parsing is needed.
+
+
+## Delivery groups: stable local output and explicit Drive publication
+
+```powershell
+nursind workspace update --block "Blocco 2-input"
+nursind delivery status --block "Blocco 2-input"
+nursind delivery generate --block "Blocco 2-input" --workers 4
+nursind delivery generate --block "Blocco 2-input" --lot COSENZA
+```
+
+Delivery uses the complete group from indice.json / the existing delivery
+inventory. COSENZA's three lots are counted together with a shared employee
+history. A group is blocked if any member is missing or outdated in Workspace,
+or a newer Parsed generation is pending synchronization. A failed group
+does not overwrite its previous delivery and does not prevent other groups
+from being generated. No legacy Effective or Filtered publication is read.
+Legacy external date/duplicate correction files are deliberately not replayed;
+the equivalent corrections must be recorded as Workspace sources. All active
+AI and manual sources are included, never experimental preview profiles.
+
+The local destination is `runs/<block>/Consegna-v2/<group>`. Each complete group
+is generated from one SQLite read snapshot. The generator verifies READY
+event identities and residual delivery-file/page counts and reasons against
+Explorer's production projections before counting or replacing output.
+The existing midnight filter and shift counting rules are unchanged. The
+employee-level cache is scoped to the complete group; unchanged histories
+are reused. An unchanged group with verified output checksums is skipped.
+Unchanged counts and gap PDFs/XLSX retain their previous bytes when their
+visible inputs and generator version match. Other reports may be regenerated.
+The manifest records the group-specific source identity, generator policy,
+question and output digests. Changes in other groups do not make it stale.
+An edit during generation leaves a coherent older snapshot marked outdated.
+Duplicate source file IDs across lots are blocked rather than double counted.
+
+Local publication stages files first, preserves non-managed files, and
+retains the preceding local group in `.delivery-state/<group>/previous`.
+A rename interruption is recoverable on the next generation; the two directory
+renames are not a single filesystem transaction. A pending question produces
+coverage/gap reports without final conteggi files.
+
+Configure the real Drive delivery folder ID once per block:
+
+```powershell
+nursind delivery bind --block "Blocco 2-input" --drive-folder "<folder-id>"
+nursind delivery status --block "Blocco 2-input"
+nursind delivery publish --block "Blocco 2-input" --lot CALTANISSETTA --adopt-existing
+nursind delivery update --block "Blocco 2-input"
+```
+
+Binding reads folder metadata with the existing read-only Drive credential and
+records the block/group folder IDs in the local block's `delivery.json`.
+Use `--no-discover` for offline binding; individual group links are then
+available after publication or a subsequent bind with discovery.
+The first publish may need `--adopt-existing` after inspecting existing
+remote files. The write credential is separate from the scanner credential,
+using token_delivery.json (override NURSIND_DELIVERY_GOOGLE_TOKEN_PATH)
+and the Drive write scope. The OAuth flow needs an account that can edit
+the existing delivery files. Do not commit credentials or runtime manifests.
+
+The publisher checks names, IDs, remote checksums and local checksums before
+uploading; changed managed binary files are updated in place, unchanged
+files are skipped, and non-managed files are untouched. It journals each
+upload, reserves a Drive ID before creating a new file, and verifies all
+remote checksums before marking publication complete. The manifest is uploaded
+last. External remote changes, duplicate names, removed managed files, and
+obsolete count files in a suspended group require operator intervention.
+There is no multi-file Drive transaction or atomic remote compare-and-swap;
+do not edit managed files concurrently with publication. A partial upload
+can be resumed. Status reports the last recorded publication, not a live
+remote integrity check. Re-running publish verifies remote state again.
+
+Explorer exposes local delivery status, generation, and block/group links.
+Drive publication remains CLI-only (there is no remote write endpoint or
+new browser authorization role). For large blocks, prefer CLI generation
+to a long HTTP request through the remote proxy. Generation and publication
+never run automatically after manual review. Use --dry-run, --json,
+--verbose, or --quiet; local operation reports are stored in .delivery-state.

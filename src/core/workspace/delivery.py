@@ -171,6 +171,8 @@ def build_group(workspace,runs,block,scope,*,expected=None,publish=True,workers=
     with run_lease(cache/'.writer.lock'):
         if target is not None:
             target=Path(target)
+            if target.is_symlink() or target.resolve()!=block/'Consegna-v2'/scope.name:
+                raise ValueError('Destinazione locale non valida')
             with workspace.transaction() as db:
                 workspace._check(db,expected)
                 current=group_identity(workspace,db,runs,scope)
@@ -252,11 +254,11 @@ def read_receipt(folder):
 
 
 def receipt_current(folder,receipt,current):
-    if not receipt or receipt.get('fingerprint')!=current['fingerprint']:
+    if not receipt or receipt.get('fingerprint')!=current['fingerprint'] or receipt.get('identity')!=current['identity']:
         return False
     expected=set(receipt['files'])
     required=OUTPUTS-{MANIFEST,'conteggi.csv','conteggi.xlsx','conteggi.pdf'}
-    if receipt.get('rule')!='in_attesa':
+    if current['identity']['rule']!='in_attesa':
         required=OUTPUTS-{MANIFEST}
     if expected!=required:
         return False
