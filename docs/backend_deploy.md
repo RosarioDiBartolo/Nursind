@@ -84,20 +84,23 @@ python -m compileall -q src
 ## Frontend deploy (independent from the backend)
 
 Connect the NursindExplorer GitHub repository (not the Nursind parent) to a
-Cloudflare Pages project. Configure:
+Cloudflare Worker named nursindexplorer (Static Assets). Configure:
 
 - production branch: main
 - root directory: repository root
-- build command: npm run build
-- output directory: dist
-- Node version: 22
+- build command: npm test && npm run build
+- deploy command: npx wrangler deploy
+- build variable NODE_VERSION: 22
+- build token: Cloudflare-generated token
 - VITE_API_BASE_URL: https://YOUR-API-HOSTNAME
 
 Connect the frontend custom domain and configure its exact origin in
-NURSIND_ALLOWED_ORIGINS. Git pushes to NursindExplorer/main rebuild Pages
+NURSIND_ALLOWED_ORIGINS. Git pushes to NursindExplorer/main rebuild and deploy the Worker
 automatically after Git integration is configured; updating the submodule
 pointer is not required for deployment. No credentials in VITE_* variables.
-Protect the frontend hostname and review Cloudflare logs
+The frontend repository contains wrangler.jsonc, which serves dist with SPA routing.
+Protect the frontend hostname (including workers.dev, or disable that endpoint)
+and review Cloudflare logs
 and data handling before using real personnel data. The API's Access policy
 is required even if the frontend is also protected.
 
