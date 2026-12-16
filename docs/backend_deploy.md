@@ -252,3 +252,53 @@ reject writes in demo mode. Do not copy real data into the demo.
 For local operational use stop ngrok and run `nursind serve --mode local --runs runs --state-dir .nursind-server`,
 then start Vite. This explicitly selects loopback-only mode regardless of
 remote authentication variables. The private modes remain available.
+
+
+## Recommended: Google login with one backend for local and remote Explorer
+
+The Worker supports explicit `access-proxy` mode, which validates Cloudflare
+Access user JWTs for every request and then supplies a dedicated server-to-server
+token to the Python API. This mode does not require the colleague's public IP
+and does not change the existing local Vite proxy.
+
+1. Configure Google as an identity provider in Cloudflare Zero Trust
+   (Google OAuth client credentials stay in Cloudflare). Protect all traffic to
+   the production Worker with Access, restricting Allow to approved email
+   addresses. Keep preview URLs disabled.
+2. Copy the HTTPS team domain and the Access application's AUD tag.
+3. In Worker runtime Variables and Secrets set NURSIND_AUTH_MODE=access-proxy,
+   NURSIND_ACCESS_ISSUER=https://YOUR-TEAM.cloudflareaccess.com,
+   NURSIND_ACCESS_AUDIENCE=YOUR-ACCESS-APPLICATION-AUD. Retain the existing
+   NURSIND_BACKEND_URL and NURSIND_BACKEND_TOKEN (Secret). Do not use the Google
+   client ID as the audience. Keep VITE_API_BASE_URL unset.
+4. Keep the existing backend root .env in proxy mode, for example:
+
+```dotenv
+NURSIND_AUTH_MODE=proxy
+NURSIND_HOST=127.0.0.1
+NURSIND_PORT=8765
+NURSIND_RUNS=runs
+NURSIND_STATE_DIR=.nursind-server
+NURSIND_BACKEND_TOKEN=YOUR_EXISTING_64_HEX_SECRET
+NURSIND_ALLOWED_ORIGINS=https://nursindexplorer.YOUR-SUBDOMAIN.workers.dev
+```
+
+Do not copy the Worker access-proxy mode, Google secrets or Access issuer/AUD
+into this backend .env. The backend still expects the separate private token.
+Local Vite loads that token server-side from the root .env and forwards it to
+the loopback API. It is never bundled into browser code.
+
+In this mode legacy IP allowlist and browser password variables cannot bypass
+Access JWT validation. Delete them from the Worker only after verifying the
+new deployment. The backend rejects unauthenticated direct ngrok requests
+and the Worker rejects missing, expired or invalid Access credentials even
+when a browser presents an old approved IP or origin token.
+
+Test on synthetic data, including local Vite, authorized Google login from
+another network, unauthorized account denial, direct ngrok 401, PDF ranges
+and same-origin writes. Use the same backend token and worker origin as
+before, so no database migration or reimport is needed. The backend must
+remain running with ngrok inspection disabled. Cloudflare account settings
+and real-user login tests must be completed by the operator.
+All authorized users currently have full operational read/write access;
+per-user audit and read-only roles are not yet implemented.
