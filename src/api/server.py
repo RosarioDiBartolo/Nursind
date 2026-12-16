@@ -13,7 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from api.inspector import (Catalog, InspectorService, Reply, ROUTES, POST_ROUTES,
     POLL_ROUTES, PublicationChanged, ArtifactUnavailable, error_reply, log_failure)
-from api.security import AccessVerifier, SecuritySettings
+from api.security import AccessVerifier, ProxyVerifier, SecuritySettings
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_pdf import SourcePDFError
 
@@ -39,7 +39,7 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
             progress.finish(details=f"lotti={len(catalog.lots)}")
     service = InspectorService(catalog, Path(state_dir))
     if security.remote and verifier is None:
-        verifier = AccessVerifier(security)
+        verifier = ProxyVerifier(security) if security.proxy_token else AccessVerifier(security)
     app = FastAPI(title="Nursind API", version="1", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -48,13 +48,13 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
         if origin is not None and origin not in security.origins:
             return render(error_reply(403, "Origin not allowed"))
         if security.remote:
-            token = request.headers.get("cf-access-jwt-assertion", "")
+            token = request.headers.get(security.credential_header, "")
             try:
                 valid = await run_in_threadpool(verifier, token)
             except Exception:
                 valid = False
             if not valid:
-                return render(error_reply(401, "Access authentication required"))
+                return render(error_reply(401, "Authentication required"))
         response = await call_next(request)
         response.headers["Cache-Control"] = "private, no-store"
         return response

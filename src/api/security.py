@@ -1,5 +1,7 @@
 """Fail-closed configuration and Cloudflare Access JWT validation."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hmac
+import re
 import os
 from urllib.parse import urlsplit
 
@@ -15,8 +17,14 @@ class SecuritySettings:
     origins: tuple[str, ...] = LOCAL_ORIGINS
     issuer: str = ""
     audience: str = ""
+    proxy_token: str = field(default="", repr=False)
 
     def __post_init__(self):
+        if self.proxy_token:
+            if not re.fullmatch(r"[a-f0-9]{64}", self.proxy_token):
+                raise ValueError("Proxy authentication requires a random 256-bit hex secret")
+            if self.issuer or self.audience:
+                raise ValueError("Configure exactly one remote authentication method")
         if bool(self.issuer) != bool(self.audience):
             raise ValueError("Configure both NURSIND_ACCESS_ISSUER and NURSIND_ACCESS_AUDIENCE")
         if self.issuer:
@@ -30,23 +38,35 @@ class SecuritySettings:
             if (url.scheme not in ("http", "https") or not url.hostname or
                     url.username or url.password or url.path or url.query or url.fragment):
                 raise ValueError("Allowed origins must be exact origins without paths or wildcards")
-            if origin not in LOCAL_ORIGINS and (not self.issuer or url.scheme != "https"):
-                raise ValueError("Remote origins require HTTPS and Cloudflare Access")
+            if origin not in LOCAL_ORIGINS and (not self.remote or url.scheme != "https"):
+                raise ValueError("Remote origins require HTTPS and authentication")
 
     @classmethod
     def from_env(cls):
         raw = os.getenv("NURSIND_ALLOWED_ORIGINS")
         origins = tuple(v.strip() for v in raw.split(",") if v.strip()) if raw is not None else LOCAL_ORIGINS
+        mode = os.getenv("NURSIND_AUTH_MODE", "access").strip()
+        if mode == "proxy":
+            token = os.getenv("NURSIND_BACKEND_TOKEN", "")
+            if not token:
+                raise ValueError("Proxy authentication requires NURSIND_BACKEND_TOKEN")
+            return cls(origins, proxy_token=token)
+        if mode != "access":
+            raise ValueError("Unsupported NURSIND_AUTH_MODE")
         return cls(origins, os.getenv("NURSIND_ACCESS_ISSUER", "").strip().rstrip("/"),
                    os.getenv("NURSIND_ACCESS_AUDIENCE", "").strip())
 
     @property
     def remote(self):
-        return bool(self.issuer)
+        return bool(self.issuer or self.proxy_token)
+
+    @property
+    def credential_header(self):
+        return "x-nursind-backend-token" if self.proxy_token else "cf-access-jwt-assertion"
 
     def validate_bind(self, host):
         if not self.remote and host not in ("127.0.0.1", "localhost", "::1"):
-            raise ValueError("Non-loopback binding requires Cloudflare Access")
+            raise ValueError("Non-loopback binding requires authentication")
 
 
 class AccessVerifier:
@@ -64,3 +84,14 @@ class AccessVerifier:
             return True
         except (jwt.PyJWTError, OSError, ValueError):
             return False
+
+
+class ProxyVerifier:
+    """Verify a dedicated server-to-server credential, never a browser password."""
+    def __init__(self, settings):
+        self.token = settings.proxy_token
+
+    def __call__(self, token):
+        return bool(self.token and isinstance(token, str) and
+                    re.fullmatch(r"[a-f0-9]{64}", token) and
+                    hmac.compare_digest(token, self.token))

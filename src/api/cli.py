@@ -33,7 +33,8 @@ def main(argv=None):
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     app = create_app(root, args.state_dir, security)
-    logger.info("server_started | host=%s | port=%d | access=%s", args.host, args.port, security.remote)
+    logger.info("server_started | host=%s | port=%d | auth=%s", args.host, args.port,
+                "proxy" if security.proxy_token else "access" if security.remote else "local")
     # Access logs contain query parameters with document identities; never enable.
     uvicorn.run(app, host=args.host, port=args.port, access_log=False,
                 proxy_headers=False, workers=1)

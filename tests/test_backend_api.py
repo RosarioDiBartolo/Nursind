@@ -127,3 +127,30 @@ def test_pdf_bytes_and_range_are_private(tmp_path):
         assert "Content-Range" in result.headers["access-control-expose-headers"]
         pdf.write_bytes(b"%PDF-1.4\nchanged")
         assert client.get("/api/pdf", params=params, headers=headers).status_code == 409
+
+
+def test_proxy_mode_authentication(tmp_path, monkeypatch):
+    import secrets
+    token = secrets.token_hex(32)
+    origin = "https://explorer.example.org"
+    monkeypatch.setenv("NURSIND_AUTH_MODE", "proxy")
+    monkeypatch.setenv("NURSIND_ALLOWED_ORIGINS", origin)
+    monkeypatch.delenv("NURSIND_BACKEND_TOKEN", raising=False)
+    with pytest.raises(ValueError):
+        SecuritySettings.from_env()
+    monkeypatch.setenv("NURSIND_BACKEND_TOKEN", "invalid")
+    with pytest.raises(ValueError):
+        SecuritySettings.from_env()
+    monkeypatch.setenv("NURSIND_BACKEND_TOKEN", token)
+    settings = SecuritySettings.from_env()
+    assert settings.remote
+    assert token not in repr(settings)
+    with TestClient(create_app(tmp_path, tmp_path / "state", settings)) as client:
+        for path in ("/api/health", "/api/lots", "/api/pdf", "/api/workspace/status"):
+            assert client.get(path).status_code == 401
+        assert client.get("/api/health", headers={"cf-access-jwt-assertion": token}).status_code == 401
+        assert client.get("/api/health", headers={"x-nursind-backend-token": secrets.token_hex(32)}).status_code == 401
+        headers = {"x-nursind-backend-token": token}
+        assert client.get("/api/health", headers=headers).status_code == 200
+        assert client.post("/api/merge", json={}).status_code == 401
+        assert client.get("/api/lots", headers=dict(headers, Origin="https://evil.example.org")).status_code == 403
