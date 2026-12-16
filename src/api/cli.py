@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import uvicorn
+from dotenv import load_dotenv
 
 from api.security import SecuritySettings
 from api.server import create_app
@@ -14,9 +15,12 @@ logger = logging.getLogger(__name__)
 
 
 def main(argv=None):
+    load_dotenv(Path.cwd() / ".env", override=False)
     parser = argparse.ArgumentParser(prog="nursind")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Start the Nursind review API")
+    serve.add_argument("--mode", choices=("local", "access", "proxy", "demo"),
+                       help="Override authentication mode from the environment")
     serve.add_argument("--runs", default=os.getenv("NURSIND_RUNS", "runs"))
     serve.add_argument("--state-dir", default=os.getenv("NURSIND_STATE_DIR", ".nursind-server"))
     serve.add_argument("--host", default=os.getenv("NURSIND_HOST", "127.0.0.1"))
@@ -25,16 +29,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
     try:
-        security = SecuritySettings.from_env()
+        security = SecuritySettings.from_env(args.mode)
         security.validate_bind(args.host)
-        root = Path(args.runs).resolve(strict=True)
-        if not root.is_dir():
+        root = None if security.demo else Path(args.runs).resolve(strict=True)
+        if root is not None and not root.is_dir():
             raise ValueError("Runs root must be a directory")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     app = create_app(root, args.state_dir, security)
     logger.info("server_started | host=%s | port=%d | auth=%s", args.host, args.port,
-                "proxy" if security.proxy_token else "access" if security.remote else "local")
+                "demo" if security.demo else "proxy" if security.proxy_token else
+                "access" if security.remote else "local")
     # Access logs contain query parameters with document identities; never enable.
     uvicorn.run(app, host=args.host, port=args.port, access_log=False,
                 proxy_headers=False, workers=1)

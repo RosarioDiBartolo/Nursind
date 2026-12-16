@@ -1,4 +1,6 @@
 """Official Nursind API. All mutations call the existing pipeline core."""
+from contextlib import asynccontextmanager
+from tempfile import TemporaryDirectory
 import json
 import logging
 from pathlib import Path
@@ -33,6 +35,19 @@ def render(reply: Reply):
 
 def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
     security = security or SecuritySettings.from_env()
+    demo_dir = None
+    if security.demo:
+        if catalog is not None or verifier is not None:
+            raise ValueError("Demo uses its own synthetic catalog and verifier")
+        from api.demo import build_demo
+        demo_dir = TemporaryDirectory(prefix="nursind-demo-")
+        root = Path(demo_dir.name)
+        runs, state_dir = root / "runs", root / "state"
+        try:
+            build_demo(runs)
+        except Exception:
+            demo_dir.cleanup()
+            raise
     if catalog is None:
         with progress_operation("Nursind API | scansione lotti") as progress:
             catalog = Catalog(runs)
@@ -40,7 +55,16 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
     service = InspectorService(catalog, Path(state_dir))
     if security.remote and verifier is None:
         verifier = ProxyVerifier(security) if security.proxy_token else AccessVerifier(security)
-    app = FastAPI(title="Nursind API", version="1", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if demo_dir is not None:
+                demo_dir.cleanup()
+
+    app = FastAPI(title="Nursind API", version="1", docs_url=None, redoc_url=None,
+                  openapi_url=None, lifespan=lifespan)
 
     @app.middleware("http")
     async def authorize(request, call_next):
@@ -55,6 +79,8 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
                 valid = False
             if not valid:
                 return render(error_reply(401, "Authentication required"))
+        if security.demo and request.method != "GET":
+            return render(error_reply(405, "Public demo is read-only"))
         response = await call_next(request)
         response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -94,7 +120,8 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
 
     @app.get("/api/health")
     def health():
-        return render(Reply(body={"status": "ok", "api_version": 1}))
+        return render(Reply(body={"status": "ok", "api_version": 1,
+                                  **({"mode": "demo"} if security.demo else {})}))
 
     def get(request: Request):
         route = request.url.path

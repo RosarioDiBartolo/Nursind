@@ -215,3 +215,40 @@ rather than the Access variables. Never embed credentials in the image.
 To revert to Access, stop the tunnel and server, re-enable Access on the Worker,
 restore its and the backend's mode to access, then repeat anonymous rejection
 checks before exposing the tunnel again.
+
+
+## Public synthetic demo (no browser login)
+
+The public demo is deliberately isolated from operational data. It creates a
+fresh temporary synthetic lot and PDF, with one example page and a missing
+punch; it never opens the configured runs directory or state directory.
+Every write is rejected. Temporary data is removed when the server stops.
+The demo uses a separate origin credential and header, not the private
+backend credential. The public Worker cannot authenticate to the private API.
+
+Stop the existing tunnel and server. In the backend root's ignored .env file:
+
+```dotenv
+NURSIND_AUTH_MODE=demo
+NURSIND_DEMO_TOKEN=REPLACE_WITH_RANDOM_64_HEX_CHARACTERS
+NURSIND_ALLOWED_ORIGINS=https://nursindexplorer.YOUR-SUBDOMAIN.workers.dev
+NURSIND_PORT=8765
+```
+
+Generate the demo token with `python -c "import secrets; print(secrets.token_hex(32))"`.
+The CLI automatically loads .env from the current working directory without
+overriding existing environment variables. Use a fresh terminal if older
+variables remain set. Run `nursind serve --mode demo` (it ignores any runs
+and state paths). Verify the log shows auth=demo and an anonymous direct
+request to /api/health returns 401. Then start ngrok with --inspect=false.
+
+In the Worker runtime settings set NURSIND_AUTH_MODE=demo (Text),
+NURSIND_DEMO_TOKEN (Secret; same new token), and retain NURSIND_BACKEND_URL
+(Text). Keep VITE_API_BASE_URL unset. After deployment, disable the separate
+Cloudflare Access policy on the Worker and open /runs in a private window;
+the synthetic catalog needs no user login. The Worker and backend both
+reject writes in demo mode. Do not copy real data into the demo.
+
+For local operational use stop ngrok and run `nursind serve --mode local --runs runs --state-dir .nursind-server`,
+then start Vite. This explicitly selects loopback-only mode regardless of
+remote authentication variables. The private modes remain available.

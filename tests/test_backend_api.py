@@ -154,3 +154,40 @@ def test_proxy_mode_authentication(tmp_path, monkeypatch):
         assert client.get("/api/health", headers=headers).status_code == 200
         assert client.post("/api/merge", json={}).status_code == 401
         assert client.get("/api/lots", headers=dict(headers, Origin="https://evil.example.org")).status_code == 403
+
+
+def test_public_demo_isolated_from_operational_catalog(tmp_path, monkeypatch):
+    import secrets
+    from test_semantic_pipeline import publish
+    operational = tmp_path / "operations"
+    publish(operational / "PRIVATE", employee="Not public")
+    private_state = tmp_path / "private-state"
+    token = secrets.token_hex(32)
+    monkeypatch.setenv("NURSIND_DEMO_TOKEN", token)
+    monkeypatch.setenv("NURSIND_BACKEND_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("NURSIND_ALLOWED_ORIGINS", "https://explorer.example.org")
+    settings = SecuritySettings.from_env("demo")
+    headers = {"x-nursind-demo-token": token}
+    with TestClient(create_app(operational, private_state, settings)) as client:
+        assert client.get("/api/health").status_code == 401
+        assert client.get("/api/health", headers={"x-nursind-backend-token": token}).status_code == 401
+        assert client.get("/api/health", headers=headers).json()["mode"] == "demo"
+        assert client.get("/api/lots", headers=headers).json() == ["DEMO/SINTETICO"]
+        assert client.get("/api/documents?lot=PRIVATE", headers=headers).status_code == 404
+        assert client.get("/api/explorer?lot=DEMO/SINTETICO&stage=effective", headers=headers).status_code == 200
+        pdf = client.get("/api/pdf", params={"lot": "DEMO/SINTETICO", "doc": "demo.json"}, headers=headers)
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        assert client.post("/api/merge", json={"lot": "DEMO/SINTETICO"}, headers=headers).status_code == 405
+        assert client.post("/api/annotations", json={}, headers=headers).status_code == 405
+    assert not private_state.exists()
+    assert SecuritySettings.from_env("local").remote is False
+
+
+def test_demo_mode_requires_separate_secret(monkeypatch):
+    monkeypatch.delenv("NURSIND_DEMO_TOKEN", raising=False)
+    with pytest.raises(ValueError):
+        SecuritySettings.from_env("demo")
+    monkeypatch.setenv("NURSIND_DEMO_TOKEN", "a" * 64)
+    monkeypatch.setenv("NURSIND_BACKEND_TOKEN", "a" * 64)
+    with pytest.raises(ValueError):
+        SecuritySettings.from_env("demo")

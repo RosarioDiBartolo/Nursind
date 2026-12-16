@@ -18,8 +18,11 @@ class SecuritySettings:
     issuer: str = ""
     audience: str = ""
     proxy_token: str = field(default="", repr=False)
+    demo: bool = False
 
     def __post_init__(self):
+        if self.demo and not self.proxy_token:
+            raise ValueError("Demo requires a separate origin credential")
         if self.proxy_token:
             if not re.fullmatch(r"[a-f0-9]{64}", self.proxy_token):
                 raise ValueError("Proxy authentication requires a random 256-bit hex secret")
@@ -42,10 +45,19 @@ class SecuritySettings:
                 raise ValueError("Remote origins require HTTPS and authentication")
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, mode=None):
+        mode = mode or os.getenv("NURSIND_AUTH_MODE", "access").strip()
+        if mode == "local":
+            return cls()
         raw = os.getenv("NURSIND_ALLOWED_ORIGINS")
         origins = tuple(v.strip() for v in raw.split(",") if v.strip()) if raw is not None else LOCAL_ORIGINS
-        mode = os.getenv("NURSIND_AUTH_MODE", "access").strip()
+        if mode == "demo":
+            token = os.getenv("NURSIND_DEMO_TOKEN", "")
+            if not token:
+                raise ValueError("Demo requires NURSIND_DEMO_TOKEN")
+            if token == os.getenv("NURSIND_BACKEND_TOKEN"):
+                raise ValueError("Use a separate demo token")
+            return cls(origins, proxy_token=token, demo=True)
         if mode == "proxy":
             token = os.getenv("NURSIND_BACKEND_TOKEN", "")
             if not token:
@@ -62,6 +74,8 @@ class SecuritySettings:
 
     @property
     def credential_header(self):
+        if self.demo:
+            return "x-nursind-demo-token"
         return "x-nursind-backend-token" if self.proxy_token else "cf-access-jwt-assertion"
 
     def validate_bind(self, host):
