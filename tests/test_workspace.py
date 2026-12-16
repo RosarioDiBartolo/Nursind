@@ -214,3 +214,54 @@ def test_delivery_uses_workspace_not_effective_and_reuses_employee_counts(tmp_pa
     assert (folder/'conteggi.xlsx').is_file()
     assert (folder/'lacune_file.pdf').is_file()
     assert not (root/'effective/run_manifest.json').exists()
+
+
+def test_production_page_reads_never_recompose_and_writes_refresh_cache(tmp_path,monkeypatch):
+    from api.server import create_app
+    from api.security import SecuritySettings
+    from fastapi.testclient import TestClient
+    root=tmp_path/'Block'/'lot'
+    original,_=setup(root,pages=2)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.import_lot('Block/lot',root)
+    ref=original['pages'][0]['page_ref']
+    with ws.transaction() as db:
+        expected=ws._page_result(db,'Block/lot',ref,ws._compose(db,'Block/lot',doc=original['document_id']))
+    def forbidden(*args,**kwargs):
+        raise AssertionError('Production detail must not compose')
+    with monkeypatch.context() as m:
+        m.setattr(Workspace,'_compose',forbidden)
+        assert ws.page('Block/lot',ref)==expected
+        with TestClient(create_app(tmp_path,tmp_path/'state',SecuritySettings()),base_url='http://localhost') as client:
+            response=client.get('/api/explorer',params={'lot':'Block/lot','stage':'effective','doc':'card.json','page':1})
+            assert response.status_code==200,response.text
+    result=ws.set_period('Block/lot',ref,'2020-11')
+    assert ws.page('Block/lot',ref)['page']==result['page']
+    assert ws.page('Block/lot',ref,Profile(manual=False))['ready']==0
+    ws.set_active('Block/lot',result['source_id'],False)
+    with monkeypatch.context() as m:
+        m.setattr(Workspace,'_compose',forbidden)
+        assert ws.page('Block/lot',ref)['ready']==0
+
+
+def test_import_block_is_resumable_and_never_reimports_existing_sources(tmp_path):
+    from core.workspace.migrate import import_block
+    a=tmp_path/'Block'/'A'/'artifacts'
+    b=tmp_path/'Block'/'B'/'artifacts'
+    doc,_=setup(a)
+    (b/'documents/docs').mkdir(parents=True)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    first=import_block(ws,tmp_path,'Block')
+    assert first['counts']['imported']==1
+    assert first['counts']['missing_parsed']==1
+    lot='Block/A/artifacts'
+    result=ws.set_period(lot,doc['pages'][0]['page_ref'],'2020-11')
+    second=import_block(ws,tmp_path,'Block')
+    assert second['counts']['already_current']==1
+    assert ws.page(lot,doc['pages'][0]['page_ref'])['ready']==result['ready']
+    assert any(s['id']==result['source_id'] and s['active'] for s in ws.sources(lot))
+    with ws.transaction(write=True) as db:
+        db.execute("UPDATE lots SET projection_policy='old' WHERE id=?",(lot,))
+    third=import_block(ws,tmp_path,'Block')
+    assert third['counts']['refreshed']==1
+    assert ws.page(lot,doc['pages'][0]['page_ref'])['ready']==result['ready']

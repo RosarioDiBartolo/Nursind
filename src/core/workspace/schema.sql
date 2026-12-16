@@ -79,3 +79,6 @@ CREATE TABLE IF NOT EXISTS detail_projection (
     PRIMARY KEY(lot,ref), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
 );
 CREATE INDEX IF NOT EXISTS pages_document_number ON pages(lot,doc,number);
+
+CREATE INDEX IF NOT EXISTS explorer_document_number ON explorer_projection(
+    lot,stage,json_extract(payload,'$.doc'),json_extract(payload,'$.page'));

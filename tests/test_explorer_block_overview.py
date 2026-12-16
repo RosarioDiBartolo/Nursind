@@ -3,13 +3,14 @@ from fastapi.testclient import TestClient
 from api.server import create_app
 
 from core.explorer.block_overview import workload
-from core.semantic.manual_gap_review import submit_review
+from core.workspace.store import Workspace
+from core.workspace.migrate import import_block
 from core.semantic.merge import merge_integrations
 from core.semantic.parsing import publish_parsed
 from core.semantic.publication import published_summary, read_documents
 from test_inspector_refresh import server
 from test_semantic_pipeline import publish
-from test_manual_period import setup, save
+from test_manual_period import setup
 
 
 def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
@@ -21,6 +22,9 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     publish(b, resolved=True)
     parsed = publish_parsed(b)
     (root/'Unknown'/'artifacts'/'documents/docs').mkdir(parents=True)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    report=import_block(ws,tmp_path,'Block')
+    assert report['counts']['imported']==2 and report['counts']['missing_parsed']==1
     catalog = server.Catalog(tmp_path)
     data = catalog.block_overview('Block')
     expected = published_summary(a, info)
@@ -30,9 +34,10 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     assert first['counts']['pages'] == 2
     assert first['counts']['employees'] == 1
     assert first['counts']['documents'] == 1
-    assert by_name['Nested/B']['status'] == 'parsed_only'
+    assert by_name['Nested/B']['status'] == 'current'
     assert by_name['Nested/B']['counts']['recovery_pages'] == published_summary(b, parsed)['delivery']['pages']
     assert by_name['Unknown']['counts'] is None
+    assert by_name['Unknown']['status']=='not_imported'
     assert data['known_lots'] == 2 and data['lot_count'] == 3
     assert data['totals']['employees'] == 2  # identities scoped to lot
     assert data['totals']['documents'] == 2
@@ -40,8 +45,7 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     assert data['totals']['recovery_pages'] == 2
 
     doc = next(read_documents(a,'effective'))
-    submit_review(a,document_id=doc['document_id'],page_ref=doc['pages'][0]['page_ref'],
-                  expected_generation=info['generation'],checked=True)
+    ws.set_review('Block/A/artifacts',doc['pages'][0]['page_ref'],True)
     updated = catalog.block_overview('Block')
     assert updated['totals']['recovery_pages'] == 1
     assert updated['lots'][0]['counts']['recovery_pages'] == 1
@@ -52,16 +56,18 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
         assert response.json() == updated
 
 
-def test_pending_periods_keep_last_published_counts(tmp_path):
+def test_manual_period_updates_dashboard_immediately(tmp_path):
     root = tmp_path/'Block'/'A'/'artifacts'
-    doc, info = setup(root)
+    doc, _ = setup(root)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    import_block(ws,tmp_path,'Block')
     catalog = server.Catalog(tmp_path)
     before = catalog.block_overview('Block')['lots'][0]
-    save(root,doc,info)
-    pending = catalog.block_overview('Block')['lots'][0]
-    assert pending['status'] == 'pending_periods'
-    assert pending['pending_periods'] == 1
-    assert pending['counts'] == before['counts']
+    ws.set_period('Block/A/artifacts',doc['pages'][0]['page_ref'],'2020-11')
+    updated = catalog.block_overview('Block')['lots'][0]
+    assert updated['status']=='current'
+    assert updated['pending_periods']==0
+    assert updated['counts']['critical_issues'] < before['counts']['critical_issues']
 
 
 def test_workload_hint_distinguishes_volume_ratio_and_technical_failures():
@@ -90,7 +96,9 @@ def test_block_and_page_requests_share_one_operational_summary(tmp_path, monkeyp
 
     monkeypatch.setattr(summary_cache, 'published_summary', counted)
     catalog = server.Catalog(tmp_path)
-    catalog.block_overview('Block')
+    overview=catalog.block_overview('Block')
+    assert overview['lots'][0]['status']=='not_imported'
+    assert overview['lots'][0]['counts'] is None
     lot = 'Block/A/artifacts'
     version = catalog.revision(lot)
     implicit = catalog.index(lot, 'effective', None, version)

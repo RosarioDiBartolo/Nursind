@@ -48,7 +48,9 @@ def test_new_catalog_and_detail_never_rebuild_from_canonical_documents(tmp_path,
     index_store._load.cache_clear()
     catalog = server.Catalog(tmp_path)
     lot='Block/A/artifacts'
-    assert catalog.block_overview('Block')['totals']['recovery_pages']==expected['total']
+    overview=catalog.block_overview('Block')
+    assert overview['totals'] is None
+    assert overview['lots'][0]['status']=='not_imported'
     result = catalog.explore(dict(lot=lot,stage='effective',source='review',view='to-review'),
                              catalog.revision(lot))
     assert result['rows']==expected['rows']
