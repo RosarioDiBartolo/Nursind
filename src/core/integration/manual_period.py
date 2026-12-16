@@ -99,20 +99,36 @@ def submit_period(root, *, document_id, page_ref, expected_generation, period):
             status = period_status(page, local)
             if not status['eligible']:
                 raise ValueError(status['reason'])
-            target = next((k for k,v in view['targets'].items() if v['kind']=='period'), TARGET)
-            row = dict(page_ref=page_ref, revision=view['revision'], target=target,
-                       date=period, time='', direction='', bbox='', depends_on='')
-            item = prepare(row, view, target_for(view, target))
-            item.update(source_origin='manual_integration', manual_page_period=True,
-                        base_effective_generation=active['generation'], accepted_at=utc_now(),
-                        proposal_id=fingerprint(['manual-page-period', page_ref, view['revision'], period]))
-            existing = reconcile({page_ref:view}, local)
-            evaluated = reconcile({page_ref:view}, local+[item])
-            if evaluated[-1]['status'] != 'active' or any(
-                    a['status']=='active' and b['status']!='active'
-                    for a,b in zip(existing,evaluated[:-1])):
-                raise ValueError('Periodo incompatibile con integrazioni o dati esistenti')
+            item = prepare_period(original, page, local, period)
+            item['base_effective_generation'] = active['generation']
             progress.phase('Registrazione integrazione manuale')
             write_json(str(root/HISTORY), history+[item])
         progress.finish(details='periodi salvati=1 | merge differito')
     return dict(period=period, saved=True, merge_required=True)
+
+
+def prepare_period(original, page, local, period):
+    """Pure admission shared by filesystem and Workspace callers."""
+    from core.integration.service import reconcile
+    if not isinstance(period, str) or not re.fullmatch(r'\d{4}-\d{2}', period):
+        raise ValueError('Periodo richiesto nel formato YYYY-MM')
+    date.fromisoformat(period + '-01')
+    page_ref = original['page_ref']
+    view = original['integration_context']
+    status = period_status(page, local)
+    if not status['eligible']:
+        raise ValueError(status['reason'])
+    target = next((k for k,v in view['targets'].items() if v['kind']=='period'), TARGET)
+    row = dict(page_ref=page_ref, revision=view['revision'], target=target,
+               date=period, time='', direction='', bbox='', depends_on='')
+    item = prepare(row, view, target_for(view, target))
+    item.update(source_origin='manual_integration', manual_page_period=True,
+                accepted_at=utc_now(),
+                proposal_id=fingerprint(['manual-page-period', page_ref, view['revision'], period]))
+    existing = reconcile({page_ref:view}, local)
+    evaluated = reconcile({page_ref:view}, local+[item])
+    if evaluated[-1]['status'] != 'active' or any(
+            a['status']=='active' and b['status']!='active'
+            for a,b in zip(existing,evaluated[:-1])):
+        raise ValueError('Periodo incompatibile con integrazioni o dati esistenti')
+    return item

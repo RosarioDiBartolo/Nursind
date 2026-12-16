@@ -1,0 +1,65 @@
+# Workspace SQLite — composizione per fonti (prima fase)
+
+Il database operativo sperimentale è runs/.workspace.sqlite, sul disco locale
+del backend. Non sincronizzarlo con Drive e non committarlo. Il parser continua
+a produrre il contratto canonico corrente. Il Workspace importa una baseline
+immutabile, con tabelle separate per pagine, entità Parsed, lacune Parsed e
+fonti (storico, osservazioni AI per pagina, revisioni manuali). Le fonti possono
+essere attivate/revocate senza cancellare i dati; ogni modifica registra una
+revisione. Non esiste un Effective autorevole nel DB.
+
+Il motore puro usa merge_documents, merge_ai_sources, le regole di gap
+resolution e gli stessi contratti esistenti. La strategia di periodo manuale
+aggiunge proposte effimere soltanto per righe con giorno documentato e segnali
+orario/verso espliciti, attraverso la validazione preesistente. Le date AI
+risolte sono ricalcolate dopo l'applicazione del periodo. Revocare il periodo
+ricompone il documento dalla baseline. Il profilo di produzione aggiorna una
+piccola proiezione SQL per pagina nella stessa transazione; il dettaglio
+ricompone il solo documento, includendo le pagine adiacenti. Le anteprime con
+fonti/strategie disabilitate non cambiano la proiezione di produzione.
+
+## Pilota locale
+
+Dalla radice del repository (il primo argomento lotto deve coincidere con
+l'identificativo esposto da /api/lots; di norma include /artifacts):
+
+    python src/scripts/workspace.py init
+    python src/scripts/workspace.py import-lot "Blocco 2-input/BENEVENTO/artifacts" "runs/Blocco 2-input/BENEVENTO/artifacts"
+    python src/scripts/workspace.py pages "Blocco 2-input/BENEVENTO/artifacts" --missing-period
+    python src/scripts/workspace.py compare "Blocco 2-input/BENEVENTO/artifacts"
+
+Non modificare più lo storico JSON di un lotto pilota tramite vecchi endpoint
+o comandi di ingest/merge: il Workspace non riscrive né sincronizza i file
+storici. Il vecchio Explorer e le vecchie consegne continuano a rappresentare
+le pubblicazioni su disco; non sono l'output del Workspace. Il backend rifiuta
+le vecchie mutazioni HTTP per i lotti importati. Non eliminare gli artefatti
+storici. Non reimportare una baseline in un lotto già importato: la migrazione
+a una nuova baseline richiede un successivo contratto di riallineamento.
+
+    python src/scripts/workspace.py period LOT PAGE_REF 2020-11
+    python src/scripts/workspace.py sources LOT
+    python src/scripts/workspace.py revoke LOT SOURCE_ID
+    python src/scripts/workspace.py activate LOT SOURCE_ID
+    python src/scripts/workspace.py compose LOT --no-adjacent
+    python src/scripts/workspace.py compose LOT --no-manual
+    python src/scripts/workspace.py compose LOT --disable-source SOURCE_ID
+    python src/scripts/workspace.py integrate LOT observations.json --package review.zip --run "runs/Blocco 2-input" --assignment BENEVENTO
+    python src/scripts/workspace.py activate LOT SOURCE_ID --replace
+
+L'import AI usa il routing autorizzato del pacchetto esistente; una lettura
+alternativa della stessa pagina viene salvata inattiva e può essere attivata
+sostituendo esplicitamente quella precedente. Attualmente la granularità AI
+è la lettura di una pagina, non la singola osservazione; le integrazioni
+storiche sono individuali. L'API usa la revisione ottimistica per evitare
+modifiche su schermate obsolete. La proiezione è ricostruibile con
+workspace.py refresh LOT quando cambia la versione delle politiche.
+
+## Limiti
+
+Prima fase: non sostituisce ancora il generatore delle consegne, i conteggi
+dei turni, l'import automatico a ogni parsing, i profili persistenti o
+l'editing arbitrario delle timbrature. Il contratto Parsed è quello esistente,
+compresi i candidati nei gap; nessun OCR o parsing viene ripetuto. Non esiste
+ancora una migrazione automatica di baseline o una rimozione delle generations.
+I test isolati si eseguono con pytest tests/test_workspace.py
+tests/test_manual_period.py tests/test_ai_review_apply.py.

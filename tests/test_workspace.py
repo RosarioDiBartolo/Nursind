@@ -1,0 +1,93 @@
+"""Source separation, real canonical merge, reversible period and incremental queries."""
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from core.workspace.store import Workspace
+from core.workspace.composition import Profile
+from core.integration.ai_review_state import INPUT
+from core.semantic.publication import read_documents
+from test_manual_period import setup
+from test_semantic_pipeline import publish, publish_parsed, REF
+
+
+def workspace(tmp_path):
+    ws = Workspace(tmp_path/'workspace.sqlite')
+    ws.initialize()
+    return ws
+
+
+def test_import_matches_existing_merge_and_keeps_source_files_immutable(tmp_path):
+    root = tmp_path/'lot'
+    original, info = setup(root,pages=2)
+    raw = (root/INPUT).read_bytes()
+    old_effective = list(read_documents(root,'effective'))
+    ws = workspace(tmp_path)
+    ws.import_lot('lot',root)
+    assert ws.compose('lot')['documents'] == old_effective
+    assert ws.pages('lot',missing_period=True)['total']==2
+    assert ws.pages('lot')['summary']['ready_events']==0
+    before = ws.page('lot',original['pages'][0]['page_ref'])
+    result = ws.set_period('lot',original['pages'][0]['page_ref'],'2020-11',expected=before['revision'])
+    assert result['parsed']==before['parsed']
+    assert result['coverage']['represented']==1
+    assert result['coverage']['not_recovered_reasons']=={'missing_day':1}
+    assert result['ready']>=1
+    assert ws.pages('lot',missing_period=True)['total']==1
+    assert ws.pages('lot')['summary']['ready_events']==result['ready']
+    assert ws.page('lot',original['pages'][1]['page_ref'])['ready']==0
+    assert ws.page('lot',original['pages'][0]['page_ref'],Profile(manual=False))['ready']==0
+    with pytest.raises(ValueError,match='Workspace changed'):
+        ws.set_active('lot',result['source_id'],False,expected=before['revision'])
+    revoked = ws.set_active('lot',result['source_id'],False,expected=result['revision'])
+    assert revoked['ready']==0 and revoked['coverage']['represented']==0
+    assert ws.pages('lot',missing_period=True)['total']==2
+    assert ws.set_active('lot',result['source_id'],True)['ready']==result['ready']
+    assert list(read_documents(root,'parsed'))==[original]
+    assert list(read_documents(root,'effective'))==old_effective
+    assert (root/INPUT).read_bytes()==raw
+    assert not (root/'integration/history.json').exists()
+    with sqlite3.connect(ws.path) as db:
+        assert db.execute('SELECT count(*) FROM parsed_entities').fetchone()[0]>0
+        assert db.execute('SELECT count(*) FROM sources WHERE kind=\'history\'').fetchone()[0]==1
+        assert db.execute('SELECT count(*) FROM page_projection').fetchone()[0]==2
+
+
+def test_parser_candidate_with_known_day_time_direction_recovered_by_manual_period(tmp_path):
+    root = tmp_path/'lot'
+    publish(root,has_period=False)
+    publish_parsed(root)
+    ws = workspace(tmp_path)
+    ws.import_lot('lot',root)
+    before = ws.page('lot',REF)
+    assert before['period']['eligible']
+    result = ws.set_period('lot',REF,'2020-11',expected=before['revision'])
+    event, = [e for e in result['page']['entities'] if e['type']=='event']
+    assert event['value']['event_ts']=='2020-11-12 14:00:00'
+    assert event['attribute_provenance']['date']['origin']=='manual_integration'
+    assert event['attribute_provenance']['time']['origin']=='parser'
+    assert ws.page('lot',REF,Profile(period_recovery=False))['ready']==0
+    assert ws.set_active('lot',result['source_id'],False)['ready']==0
+
+
+def test_alternative_ai_page_is_stored_inactive_and_can_be_switched(tmp_path):
+    import json
+    root = tmp_path/'lot'
+    original,_ = setup(root,has_period=True,observations=[dict(type='event',day=12,time='18:00',direction='U')])
+    ws = workspace(tmp_path)
+    ws.import_lot('lot',root)
+    payload=json.loads((root/INPUT).read_text())
+    payload['source']['run_id']='alternative'
+    payload['pages'][0]['observations'][0]['time']='19:00'
+    result=ws.import_ai('lot',payload)
+    ident,=result['sources']
+    sources=ws.sources('lot')
+    assert len(sources)==2 and sum(s['active'] for s in sources)==1
+    assert not next(s for s in sources if s['id']==ident)['active']
+    with pytest.raises(ValueError,match='Multiple active AI readings'):
+        ws.set_active('lot',ident,True)
+    switched=ws.set_active('lot',ident,True,replace=True)
+    clocks={e['value']['event_time_hhmm'] for e in switched['page']['entities'] if e['type']=='event'}
+    assert '19:00' in clocks and '18:00' not in clocks
+    assert ws.pages('lot')['summary']['ready_events']==switched['ready']

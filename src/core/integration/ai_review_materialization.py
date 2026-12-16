@@ -25,13 +25,23 @@ def validate_review(payload, views):
     return entries
 
 
-def merge_ai_documents(documents, payload):
+def merge_ai_documents(documents, payload, *, adjacent_recovery=True):
+    return merge_ai_sources(documents, [payload], adjacent_recovery=adjacent_recovery)
+
+
+def merge_ai_sources(documents, payloads, *, adjacent_recovery=True):
+    """Compose independent AI batches; overlapping page readings require explicit selection."""
     views = canonical_views(documents)
-    entries = validate_review(payload, views)
-    by_page = defaultdict(list)
-    for item in entries:
-        by_page[item['page_ref']].append(item)
-    pages_input = {p['page_ref']: p for p in payload['pages']}
+    by_page, pages_input, sources = defaultdict(list), {}, {}
+    for payload in payloads:
+        for item in validate_review(payload, views):
+            by_page[item['page_ref']].append(item)
+        for p in payload['pages']:
+            ref = p['page_ref']
+            if ref in pages_input:
+                raise ValueError('Multiple active AI readings for the same page; select one source')
+            pages_input[ref] = p
+            sources[ref] = payload['source']
     source_pages = {p['page_ref']: p for doc in documents for p in doc['pages']}
     documents = [{**doc, 'pages': [deepcopy(p) if p['page_ref'] in pages_input else p
                                    for p in doc['pages']]} for doc in documents]
@@ -42,7 +52,7 @@ def merge_ai_documents(documents, payload):
             if ref not in pages_input:
                 continue
             original = pages_input[ref]
-            page['ai_review'] = dict(source=payload['source'], status=original['status'],
+            page['ai_review'] = dict(source=sources[ref], status=original['status'],
                                      metadata=original.get('metadata', {}), observations=original['observations'])
             if original['status'] != 'ok':
                 decisions.append(dict(page_ref=ref, action='skipped', reason='incomplete_page'))
@@ -50,8 +60,9 @@ def merge_ai_documents(documents, payload):
                     continue
             previous = source_pages[doc['pages'][index-1]['page_ref']] if index else None
             following = source_pages[doc['pages'][index+1]['page_ref']] if index+1 < len(doc['pages']) else None
-            inferred = adjacent_dates(source_pages[ref], by_page[ref], original, previous, following, by_page, pages_input)
-            decisions.extend(materialize_page(page, by_page[ref], views[ref], original, payload['source'],
+            inferred = (adjacent_dates(source_pages[ref], by_page[ref], original, previous, following, by_page, pages_input)
+                        if adjacent_recovery else {})
+            decisions.extend(materialize_page(page, by_page[ref], views[ref], original, sources[ref],
                                               adjacent_month=adjacent_period(doc['pages'], index, by_page),
                                               inferred_dates=inferred))
     final = defaultdict(list)
@@ -63,7 +74,7 @@ def merge_ai_documents(documents, payload):
                 reassess(page, final[page['page_ref']])
                 page['page_record']['events_extracted'] = sum(e['type'] == 'event' and not e.get('excluded') for e in page['entities'])
     counts = dict(Counter(d['action'] for d in decisions))
-    return documents, dict(algorithm=ALGORITHM, source=payload['source'], counts=counts, decisions=decisions)
+    return documents, dict(algorithm=ALGORITHM, source=payloads[0]['source'] if len(payloads) == 1 else None, counts=counts, decisions=decisions)
 
 
 def punch_key(entity):

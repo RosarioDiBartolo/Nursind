@@ -14,6 +14,8 @@ from functools import lru_cache
 from threading import RLock
 from pathlib import Path
 
+from core.workspace.store import Workspace
+from core.workspace.composition import Profile
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
 from core.explorer.block_overview import lot_overview, summarize_block, workload
@@ -44,7 +46,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -625,7 +627,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -633,9 +635,27 @@ def error_reply(status, message):
     return Reply(status, {"detail": message})
 
 
+def workspace_page_response(result):
+    """Keep the source view small; omit OCR/layout contexts from HTTP responses."""
+    from core.integration.revision_values import event_attributes
+    from core.semantic.page_calendar import page_calendar
+    page = result['page']
+    def events_for(page):
+        return [dict(id=e['id'], **{k:v for k,v in event_attributes(e).items() if k!='position'},
+                   status=event_pairing_status(e),origin=e['provenance']['origin'],
+                   attributes=e.get('attribute_provenance',{}),evidence=e.get('ai_evidence'),
+                   derived_from_period=e.get('derived_from_period')) for e in page['entities'] if e['type']=='event']
+    return {**{k:v for k,v in result.items() if k not in ('page','parsed')}, 'events':events_for(page),
+            'parsed':dict(events=events_for(result['parsed']),gaps=result['parsed']['gaps']),
+            'gaps':page['gaps'],'calendar':page_calendar(page),
+            'page':dict(ref=page['page_ref'],number=page['page_record']['page_no'],
+                        document=page['page_record']['source_doc_json'])}
+
+
 class InspectorService:
     def __init__(self, catalog, state_dir):
         self.catalog = catalog
+        self.workspace = Workspace(catalog.root / '.workspace.sqlite')
         state_dir = Path(state_dir)
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
@@ -655,6 +675,29 @@ class InspectorService:
                 number = int(q.get("page", ""))
             except ValueError:
                 return error_reply(404, "Artifact unavailable")
+        if route.startswith('/api/workspace/'):
+            lot = q.get('lot')
+            if lot not in catalog.lots:
+                return error_reply(404,'Unknown lot')
+            try:
+                if route == '/api/workspace/status':
+                    result = self.workspace.status(lot)
+                elif not self.workspace.has_lot(lot):
+                    return error_reply(404,'Workspace lot not imported')
+                elif route == '/api/workspace/pages':
+                    result = self.workspace.pages(lot,employee=q.get('employee',''),name=q.get('name',''),
+                        missing_period=q.get('missing_period')=='1',open_only=q.get('open_only')=='1',
+                        offset=q.get('offset',0),limit=q.get('limit',50))
+                else:
+                    profile = Profile(ai=q.get('ai')!='0',manual=q.get('manual')!='0',
+                        historical_ai=q.get('historical_ai')!='0',adjacent_recovery=q.get('adjacent')!='0',
+                        period_recovery=q.get('period_recovery')!='0')
+                    result = workspace_page_response(self.workspace.page(lot,q['ref'],profile))
+                return Reply(body=result)
+            except (KeyError,FileNotFoundError):
+                return error_reply(404,'Workspace resource unavailable')
+            except (ValueError,TypeError):
+                return error_reply(409,'Workspace request rejected; refresh projection if necessary')
         if route == "/api/annotations":
             result = self.annotations.list()
         elif route == "/api/lots":
@@ -708,8 +751,20 @@ class InspectorService:
             if route == "/api/annotations":
                 result = self.annotations.add(payload)
             else:
-                root = catalog.lots[payload["lot"]]
-                with catalog.locks[payload["lot"]]:
+                lot = payload['lot']
+                root = catalog.lots[lot]
+                if route.startswith('/api/workspace/'):
+                    if not self.workspace.has_lot(lot) or type(payload.get('revision')) is not int:
+                        return error_reply(409,'Workspace not imported or revision missing')
+                    if route == '/api/workspace/period':
+                        result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
+                    else:
+                        result = self.workspace.set_active(lot,payload['source_id'],payload['active'],
+                            expected=payload['revision'],replace=payload.get('replace',False))
+                    return Reply(201,workspace_page_response(result))
+                if self.workspace.has_lot(lot):
+                    return error_reply(409,'Lot is managed by Workspace; use Workspace operations')
+                with catalog.locks[lot]:
                     if route == "/api/merge":
                         with progress_operation(f"Inspector | applicazione modifiche | lotto={lot_id(payload['lot'])}") as progress:
                             info = merge_integrations(root)

@@ -1,0 +1,341 @@
+"""Transactional Workspace source store. Existing runs are imported once, never edited."""
+from contextlib import contextmanager, closing
+from dataclasses import asdict
+import json
+from pathlib import Path
+import sqlite3
+
+from core.pipeline.fingerprints import fingerprint
+from core.pipeline.task_store import run_lease
+from core.integration.ai_review_state import INPUT, review_lock
+from core.integration.manual_period import prepare_period, period_status, history_entries
+from core.integration.ai_review_materialization import validate_review
+from core.integration.service import canonical_views
+from core.integration.revision_values import event_attributes
+from core.semantic.manual_gap_review import load_reviews
+from core.semantic.models import validate_document, event_pairing_status
+from core.semantic.publication import read_documents
+from core.semantic.source import current_parsed, parser_lock
+from core.semantic.event_coverage import page_coverage
+from core.workspace.composition import Profile, compose, POLICY
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+class Workspace:
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+
+    def initialize(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=30)) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA foreign_keys=ON')
+            db.executescript(Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
+            self._revision(db)
+            db.commit()
+
+    @contextmanager
+    def transaction(self, *, write=False):
+        if not self.path.is_file():
+            raise FileNotFoundError('Workspace not initialized')
+        with closing(sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            try:
+                self._revision(db)
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+
+    @staticmethod
+    def _revision(db):
+        schema = db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
+        if not schema or schema[0] != 1:
+            raise ValueError('Unsupported Workspace schema')
+        return db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
+
+    def _record(self, db, action, lot, source_id=None, detail=None):
+        revision = self._revision(db)+1
+        db.execute("UPDATE metadata SET value=? WHERE key='revision'", (revision,))
+        db.execute('INSERT INTO changes(revision,action,lot,source_id,detail) VALUES(?,?,?,?,?)',
+                   (revision,action,lot,source_id,dump(detail or {})))
+        return revision
+
+    def _check(self, db, expected):
+        if expected is not None and (type(expected) is not int or expected != self._revision(db)):
+            raise ValueError('Workspace changed; reload before editing')
+
+    def has_lot(self, lot):
+        if not self.path.is_file():
+            return False
+        with self.transaction() as db:
+            return db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone() is not None
+
+    def status(self, lot):
+        if not self.path.is_file():
+            return dict(managed=False)
+        with self.transaction() as db:
+            row = db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
+            return dict(managed=bool(row),revision=self._revision(db),projection_current=bool(row and row[0]==POLICY))
+
+    def _add_source(self, db, lot, ref, kind, origin, payload, *, active=True):
+        ident = fingerprint([lot,ref,kind,payload])
+        db.execute('INSERT OR IGNORE INTO sources(id,lot,ref,kind,origin,payload,active) VALUES(?,?,?,?,?,?,?)',
+                   (ident,lot,ref,kind,origin,dump(payload),int(active)))
+        return ident
+
+    def _sources(self, db, lot, doc=None):
+        sql = 'SELECT s.* FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref WHERE s.lot=?'
+        args = [lot]
+        if doc is not None:
+            sql += ' AND p.doc=?'
+            args.append(doc)
+        return [dict(row, payload=json.loads(row['payload']), active=bool(row['active']))
+                for row in db.execute(sql+' ORDER BY s.rowid',args)]
+
+    def _baseline(self, db, lot, doc=None):
+        row = db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()
+        if row is None:
+            raise KeyError('Lot not imported')
+        parsed = json.loads(row['manifest'])
+        documents, pages = {}, {}
+        args = (lot,) if doc is None else (lot,doc)
+        condition = 'lot=?' if doc is None else 'lot=? AND id=?'
+        for row2 in db.execute('SELECT * FROM documents WHERE '+condition+' ORDER BY id',args):
+            documents[row2['id']] = dict(json.loads(row2['payload']), pages=[])
+        if doc is not None and doc not in documents:
+            raise KeyError('Unknown document')
+        condition = 'lot=?' if doc is None else 'lot=? AND doc=?'
+        for p in db.execute('SELECT * FROM pages WHERE '+condition+' ORDER BY doc,ordinal',args):
+            page = dict(json.loads(p['payload']), entities=[], gaps=[])
+            pages[p['ref']] = page
+            documents[p['doc']]['pages'].append(page)
+        for table, field in (('parsed_entities','entities'),('parsed_gaps','gaps')):
+            sql = f'SELECT e.ref,e.payload FROM {table} e JOIN pages p ON p.lot=e.lot AND p.ref=e.ref WHERE e.lot=?'
+            if doc is not None:
+                sql += ' AND p.doc=?'
+            for item in db.execute(sql+' ORDER BY e.ref,e.ordinal',args):
+                pages[item['ref']][field].append(json.loads(item['payload']))
+        if doc is not None:
+            parsed['document_hashes'] = {doc:parsed['document_hashes'][doc]}
+        return list(documents.values()), parsed
+
+    def _doc(self, db, lot, ref):
+        row = db.execute('SELECT doc FROM pages WHERE lot=? AND ref=?',(lot,ref)).fetchone()
+        if not row:
+            raise KeyError('Unknown page')
+        return row[0]
+
+    def _compose(self, db, lot, profile=Profile(), doc=None):
+        docs, parsed = self._baseline(db,lot,doc)
+        result = compose(docs,parsed,self._sources(db,lot,doc),profile)
+        result['revision'] = self._revision(db)
+        result['profile'] = asdict(profile)
+        return result
+
+    def compose(self, lot, profile=Profile()):
+        with self.transaction() as db:
+            return self._compose(db,lot,profile)
+
+    def _project(self, db, lot, result):
+        from collections import defaultdict
+        histories = defaultdict(list)
+        docs = result['documents']
+        local_sources = self._sources(db,lot,docs[0]['document_id']) if len(docs)==1 else self._sources(db,lot)
+        for row in local_sources:
+            if row['kind']=='history' and row['active']:
+                histories[row['ref']].append(row['payload'])
+        rows = []
+        for doc in result['documents']:
+            for page in doc['pages']:
+                ref = page['page_ref']
+                coverage = page_coverage(page)
+                rows.append((lot,ref,coverage['effective_ready'],
+                             sum(g['status']=='OPEN' for g in page['gaps']),
+                             coverage['not_recovered'],
+                             int(period_status(page,histories[ref],coverage)['eligible'])))
+        db.executemany('INSERT INTO page_projection VALUES(?,?,?,?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET '
+                       'ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,'
+                       'period_eligible=excluded.period_eligible',rows)
+
+    def _require_projection(self, db, lot):
+        row = db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
+        if not row:
+            raise KeyError('Lot not imported')
+        if row[0]!=POLICY:
+            raise ValueError('Composition policy changed; run workspace refresh')
+
+    def refresh(self, lot):
+        with self.transaction(write=True) as db:
+            result = self._compose(db,lot)
+            self._project(db,lot,result)
+            db.execute('UPDATE lots SET projection_policy=? WHERE id=?',(POLICY,lot))
+            return dict(revision=self._revision(db),ready_events=result['report']['ready_events'])
+
+    def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50):
+        with self.transaction() as db:
+            self._require_projection(db,lot)
+            limit = min(100,max(1,int(limit)))
+            offset = max(0,int(offset))
+            base = ' FROM pages p JOIN page_projection q ON p.lot=q.lot AND p.ref=q.ref WHERE p.lot=?'
+            condition = base+' AND instr(lower(coalesce(p.employee,\'\')),lower(?))>0 AND instr(lower(coalesce(p.filename,p.doc)),lower(?))>0'
+            args = [lot,employee,name]
+            if missing_period:
+                condition += ' AND q.period_eligible=1'
+            if open_only:
+                condition += ' AND (q.open_gaps>0 OR q.ai_missing>0)'
+            total = db.execute('SELECT count(*)'+condition,args).fetchone()[0]
+            rows = [dict(row) for row in db.execute(
+                'SELECT p.ref,p.doc,p.number,p.employee,p.filename,q.ready,q.open_gaps,q.ai_missing,q.period_eligible'
+                +condition+' ORDER BY p.employee,p.filename,p.doc,p.ordinal LIMIT ? OFFSET ?',args+[limit,offset])]
+            stats = dict(db.execute('SELECT count(*) AS pages,coalesce(sum(q.ready),0) AS ready_events,'
+                'coalesce(sum(q.open_gaps),0) AS open_gaps,coalesce(sum(q.ai_missing),0) AS ai_missing,'
+                'coalesce(sum(q.period_eligible),0) AS missing_periods'+base,(lot,)).fetchone())
+            return dict(revision=self._revision(db),total=total,offset=offset,rows=rows,summary=stats)
+
+    def import_lot(self, lot, artifacts):
+        root = Path(artifacts).resolve()
+        if not lot or not isinstance(lot,str):
+            raise ValueError('Lot ID required')
+        with run_lease(review_lock(root)), run_lease(parser_lock(root)):
+            parsed = current_parsed(root)
+            docs = list(read_documents(root,'parsed',parsed))
+            history = history_entries(root)
+            ai = json.loads((root/INPUT).read_text(encoding='utf-8-sig')) if (root/INPUT).is_file() else None
+            reviews = load_reviews(root)
+        with self.transaction(write=True) as db:
+            if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone():
+                raise ValueError('Lot already imported; baseline replacement requires an explicit migration')
+            db.execute('INSERT INTO lots VALUES(?,?,?,?)',(lot,dump(parsed),str(root),POLICY))
+            for doc in docs:
+                validate_document(doc)
+                key = doc['document_id']
+                db.execute('INSERT INTO documents VALUES(?,?,?)',
+                           (lot,key,dump({k:v for k,v in doc.items() if k!='pages'})))
+                for ordinal,page in enumerate(doc['pages']):
+                    ref = page['page_ref']
+                    db.execute('INSERT INTO pages VALUES(?,?,?,?,?,?,?,?)',
+                        (lot,ref,key,ordinal,int(page['page_record'].get('page_no') or ordinal+1),page['page_record'].get('source_employee'),page['page_record'].get('source_file_name'),
+                         dump({k:v for k,v in page.items() if k not in ('entities','gaps')})))
+                    for i,e in enumerate(page['entities']):
+                        attrs = event_attributes(e) if e['type']=='event' else {}
+                        db.execute('INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)',
+                            (lot,ref,i,e['id'],e['type'],attrs.get('date'),attrs.get('time'),attrs.get('direction'),dump(e)))
+                    for i,g in enumerate(page['gaps']):
+                        db.execute('INSERT INTO parsed_gaps VALUES(?,?,?,?,?,?,?)',
+                            (lot,ref,i,g['gap_id'],g['type'],g['status'],dump(g)))
+            for item in history:
+                self._add_source(db,lot,item['page_ref'],'history',
+                                 'manual' if item.get('source_origin') in ('manual_integration','human_observation') or (item.get('source') or {}).get('type')=='human' else 'ai',item)
+            if ai:
+                self._insert_ai(db,lot,ai,docs)
+            for ref,review in reviews.items():
+                self._add_source(db,lot,ref,'review','manual',review)
+            result = self._compose(db,lot)
+            self._project(db,lot,result)
+            revision = self._record(db,'import',lot,detail={'generation':parsed['generation']})
+            return dict(revision=revision,documents=len(docs),ready_events=result['report']['ready_events'],
+                        gap_states=result['report']['gap_states'])
+
+    def _insert_ai(self, db, lot, payload, docs):
+        validate_review(payload,canonical_views(docs))
+        refs = [p['page_ref'] for p in payload['pages']]
+        if len(set(refs)) != len(refs):
+            raise ValueError('Duplicate AI page')
+        ids = []
+        for page in payload['pages']:
+            ref = page['page_ref']
+            existing = db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? AND kind='ai' AND active=1",(lot,ref)).fetchone()
+            ids.append(self._add_source(db,lot,ref,'ai','ai',
+                        dict(schema=payload['schema'],source=payload['source'],pages=[page]),active=not bool(existing)))
+        return ids
+
+    def import_ai(self, lot, payload, *, expected=None):
+        """For already authorized/routed AI payloads; CLI enforces package routing."""
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            docs,_ = self._baseline(db,lot)
+            ids = self._insert_ai(db,lot,payload,docs)
+            for doc in {self._doc(db,lot,p['page_ref']) for p in payload['pages']}:
+                self._project(db,lot,self._compose(db,lot,doc=doc))
+            revision = self._record(db,'import_ai',lot,detail={'sources':ids})
+            return dict(revision=revision,sources=ids)
+
+    def sources(self, lot):
+        with self.transaction() as db:
+            return self._sources(db,lot)
+
+    @staticmethod
+    def _page(result, ref):
+        for doc in result['documents']:
+            for page in doc['pages']:
+                if page['page_ref']==ref:
+                    return page
+        raise KeyError('Unknown page')
+
+    def _page_result(self, db, lot, ref, result):
+        page = self._page(result,ref)
+        baseline, _ = self._baseline(db,lot,self._doc(db,lot,ref))
+        parsed = self._page({'documents':baseline},ref)
+        local = [s for s in self._sources(db,lot,self._doc(db,lot,ref)) if s['ref']==ref]
+        history = [s['payload'] for s in local if s['active'] and s['kind']=='history']
+        decisions = [d for d in result['decisions'] if d['page_ref']==ref]
+        coverage = page_coverage(page,decisions)
+        return dict(revision=self._revision(db),page=page,parsed=parsed,decisions=decisions,coverage=coverage,
+                    period=period_status(page,history,coverage),sources=local,
+                    ready=sum(e['type']=='event' and event_pairing_status(e)=='READY' for e in page['entities']))
+
+    def page(self, lot, ref, profile=Profile()):
+        with self.transaction() as db:
+            return self._page_result(db,lot,ref,self._compose(db,lot,profile,doc=self._doc(db,lot,ref)))
+
+    def set_period(self, lot, ref, period, *, expected=None):
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc = self._doc(db,lot,ref)
+            docs,_ = self._baseline(db,lot,doc)
+            original = self._page({'documents':docs},ref)
+            before = self._compose(db,lot,doc=doc)
+            local = [s['payload'] for s in self._sources(db,lot,doc)
+                     if s['ref']==ref and s['active'] and s['kind']=='history']
+            item = prepare_period(original,self._page(before,ref),local,period)
+            ident = self._add_source(db,lot,ref,'history','manual',item)
+            after = self._compose(db,lot,doc=doc)
+            self._project(db,lot,after)
+            result = self._page_result(db,lot,ref,after)
+            result['revision'] = self._record(db,'set_period',lot,ident)
+            result['source_id'] = ident
+            result['ready_delta'] = after['report']['ready_events']-before['report']['ready_events']
+            return result
+
+    def set_active(self, lot, source_id, active, *, expected=None, replace=False):
+        if type(active) is not bool or type(replace) is not bool:
+            raise ValueError('Boolean active required')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            row = db.execute('SELECT ref,active,kind FROM sources WHERE lot=? AND id=?',(lot,source_id)).fetchone()
+            if row is None:
+                raise KeyError('Unknown source')
+            doc = self._doc(db,lot,row['ref'])
+            if bool(row['active']) != active:
+                if active and row['kind']=='ai' and replace:
+                    others = db.execute("SELECT id FROM sources WHERE lot=? AND ref=? AND kind='ai' AND active=1 AND id<>?",(lot,row['ref'],source_id)).fetchall()
+                    for other in others:
+                        db.execute('UPDATE sources SET active=0 WHERE id=?',(other[0],))
+                        self._record(db,'revoke',lot,other[0],{'replacement':source_id})
+                db.execute('UPDATE sources SET active=? WHERE id=?',(int(active),source_id))
+                result = self._compose(db,lot,doc=doc)
+                self._project(db,lot,result)
+                self._record(db,'activate' if active else 'revoke',lot,source_id)
+            else:
+                result = self._compose(db,lot,doc=doc)
+            return self._page_result(db,lot,row['ref'],result)

@@ -237,3 +237,12 @@ __marimo__/
 
 # Backend state (may contain personnel data)
 .nursind-server/
+
+# Workspace source data (personnel records)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/workspace/

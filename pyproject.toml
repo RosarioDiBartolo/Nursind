@@ -36,3 +36,6 @@ warn_unused_configs = true
 ignore_missing_imports = true
 explicit_package_bases = true
 files = ["src/core", "src/scripts"]
+
+[tool.setuptools.package-data]
+"core.workspace" = ["schema.sql"]

@@ -99,7 +99,14 @@ def _materialize(page, item):
             source_page_no=record['page_no'],source_line_id=line,source_line_no=item.get('evidence',{}).get('line_no'),
             event_ts=event_minute(item)+':00',dow=calendar_dow(date.fromisoformat(item['date'])),
             event_time_hhmm=item['time'],event_kind=item['direction'],event_raw=item.get('evidence',{}).get('text') or item['time'])
-        add('event',eid,value,row,anchor)
+        ident = add('event',eid,value,row,anchor)
+        if item.get('derived_from_period'):
+            entity = entities[ident]
+            entity['derived_from_period'] = item['derived_from_period']
+            entity['attribute_provenance'] = {
+                'date': {'origin':origin,'integration_id':item['derived_from_period'],'method':'manual_period_and_day'},
+                'time': {'origin':'parser','method':'documentary_candidate'},
+                'direction': {'origin':'parser','method':'documentary_candidate'}}
 
 
 def merge_page(page, view, items):
