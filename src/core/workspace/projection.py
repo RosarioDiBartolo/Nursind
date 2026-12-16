@@ -34,7 +34,11 @@ def identities(document_hash, sources):
     """The order of active sources is significant for replay; inactive ones are not."""
     composition = fingerprint([COMPOSITION_POLICY, document_hash,
                                [s['id'] for s in sources if s['active']]])
-    return composition, fingerprint([composition, PROJECTION_POLICY])
+    return composition, projection_identity(composition)
+
+
+def projection_identity(composition):
+    return fingerprint([composition,PROJECTION_POLICY])
 
 
 def page_detail(page, decisions, history, coverage=None):
@@ -45,7 +49,7 @@ def page_detail(page, decisions, history, coverage=None):
                 ready=coverage['effective_ready'])
 
 
-def project_document(lot, original, effective, decisions, sources):
+def project_document(lot, original, effective, decisions, sources, *, include_parsed=True):
     histories = defaultdict(list)
     by_page = defaultdict(list)
     reviewed = set()
@@ -90,7 +94,7 @@ def project_document(lot, original, effective, decisions, sources):
         ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities']
                           if e['type']=='event' and event_pairing_status(e)=='READY')
         rows.append((lot,ref,coverage['effective_ready'],opened,len(selected['unrecovered']),int(period['eligible'])))
-    for ordinal,page in enumerate(original['pages'],1):
+    for ordinal,page in enumerate(original['pages'] if include_parsed else (),1):
         row=project_page(page,key,ordinal,'parsed',[],legacy=False)['row']
         row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))
         ui.append((lot,page['page_ref'],'parsed',dump(row)))
@@ -98,7 +102,7 @@ def project_document(lot, original, effective, decisions, sources):
                 gap_states=dict(gaps),recovery_pages=recovery)
 
 
-def build_document(lot, original, parsed, sources, cached=None):
+def build_document(lot, original, parsed, sources, cached=None, include_parsed=True):
     """Recompose or regenerate projections from a verified composition identity."""
     started=perf_counter()
     if cached is None:
@@ -109,7 +113,7 @@ def build_document(lot, original, parsed, sources, cached=None):
     else:
         effective,decisions=cached
     composed=perf_counter()
-    result=project_document(lot,original,effective,decisions,sources)
+    result=project_document(lot,original,effective,decisions,sources,include_parsed=include_parsed)
     result['timings']=dict(composition=0 if cached is not None else composed-started,
                            projection=perf_counter()-composed)
     return result

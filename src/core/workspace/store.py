@@ -26,7 +26,7 @@ from core.workspace.composition import Profile, compose
 from core.workspace.profile_settings import SETTINGS, public_settings
 from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
-from core.workspace.projection import POLICY, identities, build_document, project_document, page_detail
+from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail
 from core.pipeline.progress import progress_operation
 
 
@@ -177,7 +177,9 @@ class Workspace:
             original,=self._baseline(db,lot,key,parsed=parsed)[0]
             sources=self._sources(db,lot,key)
             local=[d for p in doc['pages'] for d in decisions[p['page_ref']]]
-            self._write_projection(db,lot,project_document(lot,original,doc,local,sources),
+            old=db.execute('SELECT composition_key,projection_key FROM document_projection WHERE lot=? AND doc=?',(lot,key)).fetchone()
+            include_parsed=not old or old[1]!=projection_identity(old[0])
+            self._write_projection(db,lot,project_document(lot,original,doc,local,sources,include_parsed=include_parsed),
                                    identities(parsed['document_hashes'][key],sources))
 
     def _cached_document(self, db, lot, original):
@@ -197,6 +199,30 @@ class Workspace:
             return None
         return dict(original,pages=pages),decisions
 
+    def _document_plan(self, db, lot, hashes, *, force=False):
+        checkpoint=db.execute("SELECT 1 FROM sqlite_master WHERE name='document_projection'").fetchone()
+        old={r['doc']:(r['composition_key'],r['projection_key']) for r in db.execute(
+            'SELECT * FROM document_projection WHERE lot=?',(lot,))} if checkpoint else {}
+        active=defaultdict(list)
+        for r in db.execute('SELECT p.doc,s.id FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref '
+                            'WHERE s.lot=? AND s.active=1 ORDER BY s.rowid',(lot,)):
+            active[r['doc']].append(dict(id=r['id'],active=True))
+        plan=[]
+        stats=Counter(documents=len(hashes),recomposed=0,reprojected=0,reused=0)
+        for key,digest in sorted(hashes.items()):
+            keys=identities(digest,active[key])
+            if not force and old.get(key)==keys:
+                stats['reused']+=1
+                continue
+            plan.append((key,keys))
+        return old,plan,stats
+
+    def projection_status(self, db, lot, hashes):
+        old,plan,stats=self._document_plan(db,lot,hashes)
+        compose=sum(key not in old or old[key][0]!=keys[0] for key,keys in plan)
+        return dict(composition_pending=compose,projection_pending=len(plan)-compose,
+                    reusable_documents=stats['reused'])
+
     def _rebuild(self, db, lot, *, workers=1, force=False, originals=None, executor=None):
         """One atomic publication per lot, bounded in-flight pure document jobs."""
         if type(workers) is not int or not 1<=workers<=32:
@@ -204,24 +230,10 @@ class Workspace:
         started=perf_counter()
         parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
         hashes=parsed['document_hashes']
-        old={r['doc']:(r['composition_key'],r['projection_key']) for r in db.execute(
-            'SELECT * FROM document_projection WHERE lot=?',(lot,))}
-        # Read only source IDs to plan unchanged documents, never deserialize their payloads.
-        active=defaultdict(list)
-        for r in db.execute('SELECT p.doc,s.id FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref '
-                            'WHERE s.lot=? AND s.active=1 ORDER BY s.rowid',(lot,)):
-            active[r['doc']].append(dict(id=r['id'],active=True))
-        plan=[]
-        stats=Counter(documents=len(hashes),recomposed=0,reprojected=0,reused=0)
+        old,plan,stats=self._document_plan(db,lot,hashes,force=force)
         timings=Counter(read=0.0,composition=0.0,projection=0.0,sqlite=0.0)
         gaps=Counter()
         original_map={d['document_id']:d for d in originals or []}
-        for key,digest in sorted(hashes.items()):
-            keys=identities(digest,active[key])
-            if not force and old.get(key)==keys:
-                stats['reused']+=1
-                continue
-            plan.append((key,keys))
         def task(key,keys):
             t=perf_counter()
             original=original_map.get(key)
@@ -231,7 +243,8 @@ class Workspace:
             cached=(self._cached_document(db,lot,original) if not force and key in old and old[key][0]==keys[0] else None)
             timings['read']+=perf_counter()-t
             stats['reprojected' if cached is not None else 'recomposed']+=1
-            return lot,original,dict(parsed,document_hashes={key:hashes[key]}),sources,cached
+            include_parsed=force or key not in old or old[key][1]!=projection_identity(old[key][0])
+            return lot,original,dict(parsed,document_hashes={key:hashes[key]}),sources,cached,include_parsed
         def publish(result,keys,progress):
             for name,value in result['timings'].items():
                 timings[name]+=value
@@ -271,13 +284,23 @@ class Workspace:
                         raise
             progress.finish(details=f'ricomposti={stats["recomposed"]} | riproiettati={stats["reprojected"]} | riusati={stats["reused"]}')
         totals=db.execute('SELECT count(*),coalesce(sum(ready),0) FROM page_projection WHERE lot=?',(lot,)).fetchone()
-        recovery=db.execute("SELECT count(*) FROM explorer_projection WHERE lot=? AND stage='effective' "
-                            "AND json_array_length(payload,'$.operational_issues')>0",(lot,)).fetchone()[0]
+        # Use the same identity and extraction-error inventory as Explorer.
+        root=Path(db.execute('SELECT artifacts FROM lots WHERE id=?',(lot,)).fetchone()[0])
+        # A stale lot policy is published only after this transaction succeeds;
+        # aggregate directly without asking overview to validate the old policy.
+        from core.semantic.delivery_gaps import failures
+        recovery=set(tuple(row) for row in db.execute("SELECT json_extract(payload,'$.source_file_id'),json_extract(payload,'$.page') "
+                            "FROM explorer_projection WHERE lot=? AND stage='effective' "
+                            "AND json_array_length(payload,'$.operational_issues')>0",(lot,)))
+        technical=failures(root)
+        for fid,entry in technical.items():
+            recovery.update((fid,number) for number in entry['pages'])
         if stats['reused']:
             # Full gap-state report is unnecessary for refreshes. Do not report a
             # partial counter as the total of the lot.
             gaps=None
-        return dict(**stats,pages=totals[0],ready_events=totals[1],recovery_pages=recovery,
+        return dict(**stats,pages=totals[0],ready_events=totals[1],recovery_pages=len(recovery),
+                    documents_without_page=sum(not item['pages'] for item in technical.values()),
                     gap_states=dict(gaps) if gaps is not None else None,
                     timings={**{k:round(v,3) for k,v in timings.items()},
                              'wall':round(perf_counter()-started,3)})
@@ -323,7 +346,8 @@ class Workspace:
             return dict(revision=self._revision(db),total=total,offset=offset,rows=rows,summary=stats)
 
     def _insert_baseline(self, db, lot, docs):
-        for doc in docs:
+        from core.pipeline.completion import track_progress
+        for doc in track_progress(docs,total=len(docs),stage='Workspace | registrazione Parsed in SQLite'):
             validate_document(doc)
             key = doc['document_id']
             db.execute('INSERT INTO documents VALUES(?,?,?)',
@@ -350,7 +374,11 @@ class Workspace:
             raise ValueError('Lot ID required')
         with run_lease(review_lock(root)), run_lease(parser_lock(root)):
             parsed = current_parsed(root)
-            docs = list(read_documents(root,'parsed',parsed))
+            with progress_operation('Workspace | lettura Parsed',total=len(parsed['document_hashes'])) as progress:
+                docs=[]
+                for doc in read_documents(root,'parsed',parsed):
+                    docs.append(doc)
+                    progress.advance()
             history = history_entries(root)
             ai = json.loads((root/INPUT).read_text(encoding='utf-8-sig')) if (root/INPUT).is_file() else None
             reviews = load_reviews(root)
@@ -678,7 +706,11 @@ class Workspace:
                 changed={key for key,digest in new_hashes.items() if old_hashes.get(key)!=digest}
                 removed=set(old_hashes)-set(new_hashes)
                 affected=(changed|removed)&set(old_hashes)
-                docs=list(read_documents(root,'parsed',dict(parsed,document_hashes={k:new_hashes[k] for k in changed})))
+                with progress_operation('Workspace | lettura Parsed modificati',total=len(changed)) as progress:
+                    docs=[]
+                    for doc in read_documents(root,'parsed',dict(parsed,document_hashes={k:new_hashes[k] for k in changed})):
+                        docs.append(doc)
+                        progress.advance()
                 def identity(context):
                     return context['revision'],context['page'].get('source_digest')
                 after={p['page_ref']:identity(p['integration_context']) for d in docs for p in d['pages']}

@@ -20,13 +20,13 @@ logger=logging.getLogger(__name__)
 def plan_lots(workspace,runs,block=None,lot=None,*,action='update',force=False):
     """Read-only plan. A manifest identity is a hint; sync validates under lease."""
     runs=Path(runs).resolve(strict=True)
-    discovered=discover_lots(runs)
+    discovered=discover_lots(runs,block)
     registered={}
     if workspace.path.is_file():
         with workspace.transaction() as db:
             registered={r['id']:dict(r) for r in db.execute('SELECT * FROM lots')}
     # Registered lots remain selectable when the old artifact tree is offline.
-    selected={**{key:Path(row['artifacts']) for key,row in registered.items()},**discovered}
+    selected={**discovered,**{key:Path(row['artifacts']) for key,row in registered.items()}}
     selected={key:root for key,root in selected.items()
               if (block is None or key==block or key.startswith(block+'/'))
               and (lot is None or key==lot or key.rsplit('/',1)[-1]==lot
@@ -50,7 +50,11 @@ def plan_lots(workspace,runs,block=None,lot=None,*,action='update',force=False):
                     raise ValueError('Manifest Parsed non valido')
         except (ValueError,OSError,TypeError):
             error='invalid_parsed'
-        stale=bool(row and row['projection_policy']!=POLICY)
+        metrics=dict(composition_pending=0,projection_pending=0,reusable_documents=0)
+        if row:
+            with workspace.transaction() as db:
+                metrics=workspace.projection_status(db,key,stored['document_hashes'])
+        stale=bool(row and (row['projection_policy']!=POLICY or metrics['composition_pending'] or metrics['projection_pending']))
         parsed_state=(error or ('missing' if current is None else 'new' if stored and
                      stored['generation']!=current['generation'] else 'current'))
         if action=='import':
@@ -67,7 +71,7 @@ def plan_lots(workspace,runs,block=None,lot=None,*,action='update',force=False):
             operation='import' if current and not error else 'missing_parsed'
         result.append(dict(lot=key,root=str(root),operation=operation,managed=bool(row),
                            parsed=parsed_state,projection='outdated' if stale else 'current' if row else 'missing',
-                           documents=len((current or stored or {}).get('document_hashes',{}))))
+                           documents=len((current or stored or {}).get('document_hashes',{})),**metrics))
     return result
 
 
@@ -98,7 +102,7 @@ def update_scope(workspace,runs,block=None,lot=None,*,action='update',workers=1,
                     row=dict(status='refreshed',**workspace.refresh(key,workers=workers,force=force,executor=executor))
                 elif operation=='sync':
                     result=workspace.sync_lot(key,workers=workers,force=force,executor=executor)
-                    if not result['changed'] and not workspace.status(key)['projection_current']:
+                    if not result['changed'] and (force or not workspace.status(key)['projection_current'] or item['composition_pending'] or item['projection_pending']):
                         result=workspace.refresh(key,workers=workers,force=force,executor=executor)
                     row=dict(status='synced',**result)
                 elif operation=='skip':
@@ -110,8 +114,8 @@ def update_scope(workspace,runs,block=None,lot=None,*,action='update',workers=1,
                 logger.debug('Dettaglio errore lotto',exc_info=True)
                 row=dict(status='failed',error=type(exc).__name__,detail=str(exc))
             seconds=round(perf_counter()-start,3)
-            logger.info('Workspace | %s | %s | %.1fs | ricomposti=%s | riproiettati=%s | riusati=%s',
-                        key,row['status'],seconds,row.get('recomposed','-'),row.get('reprojected','-'),row.get('reused','-'))
+            logger.info('Workspace | %s | %s | %.1fs | ricomposti=%s | riproiettati=%s | riusati=%s | pagine=%s | timbrature=%s | da revisionare=%s',
+                        key,row['status'],seconds,row.get('recomposed','-'),row.get('reprojected','-'),row.get('reused','-'),row.get('pages','-'),row.get('ready_events','-'),row.get('recovery_pages','-'))
             report.append(dict(lot=key,operation=operation,seconds=seconds,parsed=item['parsed'],**row))
             progress.advance()
         counts={kind:sum(r['status']==kind for r in report) for kind in

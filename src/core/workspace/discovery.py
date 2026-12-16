@@ -3,10 +3,13 @@ import os
 from pathlib import Path
 
 
-def discover_lots(runs):
+def discover_lots(runs, block=None):
     root=Path(runs).resolve()
+    scope=(root/block).resolve() if block else root
+    if not scope.is_relative_to(root):
+        raise ValueError('Invalid block scope')
     lots={}
-    for parent,directories,_ in os.walk(root):
+    for parent,directories,_ in os.walk(scope):
         base=Path(parent)
         if 'documents' in directories and (base/'documents/docs').is_dir():
             lots[base.relative_to(root).as_posix()]=base

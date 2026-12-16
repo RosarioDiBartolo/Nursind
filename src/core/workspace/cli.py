@@ -90,14 +90,15 @@ def _table(headers,rows):
 
 
 def _plan_output(plan):
-    _table(['Lotto','Parsed','Proiezioni','Operazione','Documenti'],
-           [[r['lot'],r['parsed'],r['projection'],r['operation'].upper(),r['documents']] for r in plan])
+    _table(['Lotto','Parsed','Proiezioni','Operazione','Documenti','Da comporre','Da proiettare','Riusabili'],
+           [[r['lot'],r['parsed'],r['projection'],r['operation'].upper(),r['documents'],
+             r['composition_pending'],r['projection_pending'],r['reusable_documents']] for r in plan])
 
 
 def _result_output(result):
-    _table(['Lotto','Esito','Secondi','Ricomposti','Riproiettati','Riusati','Timbrature'],
+    _table(['Lotto','Esito','Secondi','Ricomposti','Riproiettati','Riusati','Timbrature','Da revisionare'],
            [[r['lot'],LABELS.get(r['status'],r['status']),r['seconds'],r.get('recomposed','-'),
-             r.get('reprojected','-'),r.get('reused','-'),r.get('ready_events','-')] for r in result['lots']])
+             r.get('reprojected','-'),r.get('reused','-'),r.get('ready_events','-'),r.get('recovery_pages','-')] for r in result['lots']])
     print(f"\nEsito: {result['status'].upper()} | durata {result['seconds']:.1f}s")
     print(' | '.join(f'{LABELS.get(k,k)}: {v}' for k,v in result['counts'].items() if v))
     print('Report: '+result['report'])
@@ -132,10 +133,15 @@ def run(args):
                         key=row['lot']
                         row['sources']=dict(db.execute('SELECT kind,count(*) FROM sources WHERE lot=? AND active=1 GROUP BY kind',(key,)))
                         row['checkpoint_documents']=db.execute('SELECT count(*) FROM document_projection WHERE lot=?',(key,)).fetchone()[0] if has_checkpoint else 0
-            if args.json or args.command=='inspect':
+            if args.json:
                 print(json.dumps(dict(plan=plan),ensure_ascii=False,indent=2))
             else:
                 _plan_output(plan)
+                if args.command=='inspect':
+                    print('\nFonti attive e checkpoint:')
+                    _table(['Lotto','AI','Storico','Decisioni manuali','Documenti con checkpoint'],
+                           [[r['lot'],r.get('sources',{}).get('ai',0),r.get('sources',{}).get('history',0),
+                             r.get('sources',{}).get('review',0),r.get('checkpoint_documents',0)] for r in plan if r['managed']])
             return 0
         if args.verbose or args.debug:
             result=update_scope(ws,args.runs,block,lot,action=action,workers=args.workers,force=args.force,dry_run=args.dry_run)
@@ -212,8 +218,10 @@ def summary(result):
 
 
 def main(argv=None):
+    from dotenv import load_dotenv
+    load_dotenv(Path.cwd()/'.env',override=False)
     parser=configure(argparse.ArgumentParser(prog='nursind workspace',description=__doc__))
     try:
         return run(parser.parse_args(argv))
     except (ValueError,OSError,KeyError) as exc:
-        parser.exit(1,f'Workspace: {exc}\\n'.replace('\\n','\n'))
+        parser.exit(1,f'Workspace: {exc}\n')

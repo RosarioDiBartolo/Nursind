@@ -103,6 +103,13 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:
         validate_document(doc)
+    if not build_report:
+        # Preserve the same structural invariants checked by final_report,
+        # without collecting the full diagnostic and provenance report.
+        original={p['page_ref']:{g['gap_id'] for g in p['gaps']} for d in documents for p in d['pages']}
+        final={p['page_ref']:{g['gap_id'] for g in p['gaps']} for p in pages}
+        if original.keys()!=final.keys() or any(not gaps<=final[ref] for ref,gaps in original.items()):
+            raise ValueError('Canonical page or parser gap lost during composition')
     if build_report:
         report.update(_quality_report(pages))
         report.update(final_report(pages, baseline))
