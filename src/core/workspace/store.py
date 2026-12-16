@@ -1,5 +1,6 @@
 """Transactional Workspace source store. Existing runs are imported once, never edited."""
 from contextlib import contextmanager, closing
+from collections import Counter
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -17,7 +18,13 @@ from core.semantic.models import validate_document, event_pairing_status
 from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
 from core.semantic.event_coverage import page_coverage
-from core.workspace.composition import Profile, compose, POLICY
+from core.workspace.composition import Profile, compose, POLICY as COMPOSITION_POLICY
+from core.explorer.index_projection import project_page
+from core.semantic.delivery_gaps import page_selection
+from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.manual_gap_review import reviewed_gaps, MANUAL
+
+POLICY = fingerprint([COMPOSITION_POLICY, 'workspace-explorer-v1'])
 
 
 def dump(value):
@@ -151,15 +158,38 @@ class Workspace:
         for row in local_sources:
             if row['kind']=='history' and row['active']:
                 histories[row['ref']].append(row['payload'])
+        reviewed = {s['ref'] for s in local_sources if s['active'] and s['kind']=='review'}
+        decisions = defaultdict(list)
+        for d in result['decisions']:
+            decisions[d['page_ref']].append(d)
         rows = []
+        ui = []
         for doc in result['documents']:
-            for page in doc['pages']:
+            for ordinal,page in enumerate(doc['pages'],1):
                 ref = page['page_ref']
-                coverage = page_coverage(page)
+                coverage = page_coverage(page,decisions[ref])
+                item = project_page(page,doc['document_id'],ordinal,'effective',decisions[ref])
+                selected = page_selection(page,classify_gaps(page,reviewed=reviewed),reviewed,coverage)
+                row = item['row']
+                row.update(events=coverage['effective_ready'],source_file_id=page['page_record'].get('source_file_id'),manual_reviewed=ref in reviewed,
+                           manual_closed=sum(g['status']==MANUAL for g in page['gaps']),
+                           manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']),
+                           period_eligible=period_status(page,histories[ref],coverage)['eligible'],
+                           operational_issues=[dict(source='review',kind=k,count=n) for k,n in selected['counts'].items() if k!='ai_not_recovered'] +
+                               [dict(source='review',kind=k,count=n) for k,n in selected['reasons'].items()])
+                row['issues'] = [i for i in row['issues'] if i['source']!='gap'] + [dict(source='gap',kind=k,count=n) for k,n in Counter(g['reason'] for g in page['gaps'] if g['status']=='OPEN' and g.get('reviewable',True)).items()]
+                ui.append((lot,ref,'effective',dump(row)))
                 rows.append((lot,ref,coverage['effective_ready'],
                              sum(g['status']=='OPEN' for g in page['gaps']),
                              coverage['not_recovered'],
                              int(period_status(page,histories[ref],coverage)['eligible'])))
+        original,_ = self._baseline(db,lot,docs[0]['document_id'] if len(docs)==1 else None)
+        for doc in original:
+            for ordinal,page in enumerate(doc['pages'],1):
+                row=project_page(page,doc['document_id'],ordinal,'parsed',[])['row']
+                row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))
+                ui.append((lot,page['page_ref'],'parsed',dump(row)))
+        db.executemany('INSERT INTO explorer_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload',ui)
         db.executemany('INSERT INTO page_projection VALUES(?,?,?,?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET '
                        'ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,'
                        'period_eligible=excluded.period_eligible',rows)
@@ -172,11 +202,12 @@ class Workspace:
             raise ValueError('Composition policy changed; run workspace refresh')
 
     def refresh(self, lot):
+        self.initialize()
         with self.transaction(write=True) as db:
             result = self._compose(db,lot)
             self._project(db,lot,result)
             db.execute('UPDATE lots SET projection_policy=? WHERE id=?',(POLICY,lot))
-            return dict(revision=self._revision(db),ready_events=result['report']['ready_events'])
+            return dict(revision=self._record(db,'refresh',lot),ready_events=result['report']['ready_events'])
 
     def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50):
         with self.transaction() as db:
@@ -339,3 +370,41 @@ class Workspace:
             else:
                 result = self._compose(db,lot,doc=doc)
             return self._page_result(db,lot,row['ref'],result)
+
+    def set_review(self, lot, ref, checked, *, expected=None):
+        if type(checked) is not bool:
+            raise ValueError('Boolean review required')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            page=self._page(self._compose(db,lot,doc=doc),ref)
+            if page['page_record'].get('source_mismatch'):
+                raise ValueError('Source mismatch')
+            for source in self._sources(db,lot,doc):
+                if source['ref']==ref and source['kind']=='review' and source['active']:
+                    db.execute('UPDATE sources SET active=0 WHERE id=?',(source['id'],))
+                    self._record(db,'revoke',lot,source['id'])
+            if checked:
+                ident=self._add_source(db,lot,ref,'review','manual',reviewed_gaps(page))
+                db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
+                self._record(db,'review',lot,ident)
+            after=self._compose(db,lot,doc=doc)
+            self._project(db,lot,after)
+            return self._page_result(db,lot,ref,after)
+
+    def profiles(self, lot):
+        with self.transaction() as db:
+            return {r['name']:json.loads(r['payload']) for r in db.execute('SELECT name,payload FROM profiles WHERE lot=? ORDER BY name',(lot,))}
+
+    def save_profile(self, lot, name, values, *, expected=None):
+        if not isinstance(name,str) or not name.strip() or len(name)>80 or name=='Operativo':
+            raise ValueError('Invalid profile name')
+        if not isinstance(values,dict) or set(values)-{'ai','manual','historical_ai','adjacent_recovery','period_recovery'} or any(type(v) is not bool for v in values.values()):
+            raise ValueError('Invalid profile')
+        profile=asdict(Profile(**values))
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            db.execute('INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(lot,name) DO UPDATE SET payload=excluded.payload',(lot,name,dump(profile)))
+            return dict(revision=self._record(db,'profile',lot,detail={'name':name}),profile=profile)

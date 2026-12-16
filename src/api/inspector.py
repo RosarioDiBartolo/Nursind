@@ -15,6 +15,7 @@ from threading import RLock
 from pathlib import Path
 
 from core.workspace.store import Workspace
+from core.workspace.explorer import explore as explore_workspace
 from core.workspace.composition import Profile
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
@@ -46,7 +47,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -627,7 +628,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/profile"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -684,6 +685,8 @@ class InspectorService:
                     result = self.workspace.status(lot)
                 elif not self.workspace.has_lot(lot):
                     return error_reply(404,'Workspace lot not imported')
+                elif route == '/api/workspace/profiles':
+                    result = self.workspace.profiles(lot)
                 elif route == '/api/workspace/pages':
                     result = self.workspace.pages(lot,employee=q.get('employee',''),name=q.get('name',''),
                         missing_period=q.get('missing_period')=='1',open_only=q.get('open_only')=='1',
@@ -706,6 +709,8 @@ class InspectorService:
             result = catalog.block_overview(q.get("block", ""))
         elif route == "/api/explorer":
             try:
+                if self.workspace.has_lot(q["lot"]):
+                    return Reply(body=explore_workspace(self.workspace,catalog,q,box))
                 result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
                 if "stale_generation" in result:
                     return Reply(409, headers={"X-Published-Generation": result["stale_generation"]})
@@ -758,6 +763,10 @@ class InspectorService:
                         return error_reply(409,'Workspace not imported or revision missing')
                     if route == '/api/workspace/period':
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
+                    elif route == '/api/workspace/review':
+                        result = self.workspace.set_review(lot,payload['ref'],payload['checked'],expected=payload['revision'])
+                    elif route == '/api/workspace/profile':
+                        return Reply(201,self.workspace.save_profile(lot,payload['name'],payload['profile'],expected=payload['revision']))
                     else:
                         result = self.workspace.set_active(lot,payload['source_id'],payload['active'],
                             expected=payload['revision'],replace=payload.get('replace',False))

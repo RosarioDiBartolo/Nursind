@@ -48,3 +48,13 @@ CREATE TABLE IF NOT EXISTS page_projection (
 );
 CREATE INDEX IF NOT EXISTS projection_period ON page_projection(lot,period_eligible);
 CREATE INDEX IF NOT EXISTS projection_gaps ON page_projection(lot,open_gaps,ai_missing);
+
+-- Derived UI records, independently rebuildable from source tables.
+CREATE TABLE IF NOT EXISTS explorer_projection (
+    lot TEXT NOT NULL, ref TEXT NOT NULL, stage TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(lot,ref,stage), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
+);
+CREATE TABLE IF NOT EXISTS profiles (
+    lot TEXT NOT NULL REFERENCES lots(id), name TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(lot,name)
+);
