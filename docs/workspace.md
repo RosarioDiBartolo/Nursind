@@ -95,3 +95,10 @@ backend .env; never put the token in VITE_* variables. Keep the remote Worker
 protected. Employee source documents must not be exposed through an anonymous
 public tunnel. Local-only development works without authentication, with ngrok
 stopped.
+
+For the no-browser-login development option set the Worker runtime
+NURSIND_ALLOWED_CLIENT_IPS to the exact trusted public IP(s), and the same
+NURSIND_BACKEND_TOKEN in Worker secrets and the local backend .env.
+No explicit mode is required. Do not remove Cloudflare Access until the
+allowlist has been tested from an unapproved network. Public operational
+access without a network or identity restriction is intentionally not enabled.

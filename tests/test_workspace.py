@@ -137,3 +137,80 @@ def test_projection_contains_only_ready_events_and_updates_incrementally(tmp_pat
     ws.set_active('lot',result['source_id'],False)
     with ws.transaction() as db:
         assert db.execute('SELECT count(*) FROM ready_projection WHERE lot=?',('lot',)).fetchone()[0]==0
+
+
+def test_original_explorer_reads_live_sources_without_effective_manifest(tmp_path):
+    from api.server import create_app
+    from api.security import SecuritySettings
+    from fastapi.testclient import TestClient
+    root=tmp_path/'Block'/'lot'
+    original,_=setup(root)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.initialize()
+    ws.import_lot('Block/lot',root)
+    # A missing/stale legacy publication must not affect the new contract.
+    (root/'effective/run_manifest.json').unlink()
+    ref=original['pages'][0]['page_ref']
+    with TestClient(create_app(tmp_path,tmp_path/'state',SecuritySettings()),base_url='http://localhost') as client:
+        query={'lot':'Block/lot','stage':'effective'}
+        rows=client.get('/api/explorer',params=query)
+        assert rows.status_code==200,rows.text
+        assert rows.json()['workspace'] and rows.json()['total']==1
+        detail=client.get('/api/explorer',params={**query,'doc':'card.json','page':1})
+        assert detail.status_code==200,detail.text
+        assert detail.json()['semantic']['parsed']['layout_matches']
+        assert detail.json()['manual_period']['eligible']
+        revision=detail.json()['workspace_revision']
+        saved=client.post('/api/workspace/period',json={'lot':'Block/lot','ref':ref,'period':'2020-11','revision':revision})
+        assert saved.status_code==201,saved.text
+        detail=client.get('/api/explorer',params={**query,'doc':'card.json','page':1})
+        assert detail.status_code==200,detail.text
+        assert any(i.get('pairing_status')=='READY' for i in detail.json()['semantic']['effective']['items'])
+        assert not (root/'effective/run_manifest.json').exists()
+
+
+def test_sync_preserves_original_reading_and_quarantines_changed_revision(tmp_path):
+    root=tmp_path/'Block'/'lot'
+    original,_=setup(root)
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.initialize()
+    ws.import_lot('Block/lot',root)
+    old=ws.sources('Block/lot')
+    publish(root,has_period=True,resolved=True)
+    publish_parsed(root)
+    result=ws.sync_lot('Block/lot')
+    assert result['changed'] and result['detached']==1
+    assert ws.detached('Block/lot')[0]['payload']==old[0]['payload']
+    assert ws.pages('Block/lot')['summary']['ready_events']==2
+    assert not ws.sync_lot('Block/lot')['changed']
+
+
+def test_delivery_uses_workspace_not_effective_and_reuses_employee_counts(tmp_path):
+    import json
+    from core.workspace.delivery import build_lot
+    block=tmp_path/'Block'
+    root=block/'City'/'artifacts'
+    setup(root,has_period=True,observations=[dict(type='event',day=12,time='18:00',direction='U')])
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.initialize()
+    lot='Block/City/artifacts'
+    ws.import_lot(lot,root)
+    (root/'scan').mkdir()
+    (root/'scan/included.index.json').write_text(json.dumps({'root_id':'root','files':{'card':{
+        'file_name':'card.pdf','employee':'Test','employee_id':'employee','drive_path':'City/Test/card.pdf'}}}))
+    (root/'documents/included_documents.index.json').write_text(json.dumps({'files':{'card':{'outputs':{'doc_json':'docs/card.json'}}}}))
+    (root/'documents/excluded_documents.index.json').write_text(json.dumps({'files':{}}))
+    (block/'City/pipeline.json').write_text(json.dumps({'pipeline':{'base_output_dir':str(root)},'drive':{'root_id':'root'}}))
+    (block/'indice.json').write_text(json.dumps({'runs':[{'config':'City/pipeline.json','criterio':'M P N'}]}))
+    (root/'effective/run_manifest.json').unlink()
+    before=build_lot(ws,lot,tmp_path,publish=False)
+    assert before['total_shifts']==1
+    assert before['employees_recomputed']==1
+    again=build_lot(ws,lot,tmp_path,publish=False)
+    assert again['total_shifts']==1 and again['employees_recomputed']==0
+    receipt=build_lot(ws,lot,tmp_path)
+    assert receipt['total_shifts']==1 and receipt['revision']==before['revision']
+    folder=tmp_path/receipt['output']/'City'
+    assert (folder/'conteggi.xlsx').is_file()
+    assert (folder/'lacune_file.pdf').is_file()
+    assert not (root/'effective/run_manifest.json').exists()
