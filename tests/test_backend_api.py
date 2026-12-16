@@ -171,7 +171,9 @@ def test_public_demo_isolated_from_operational_catalog(tmp_path, monkeypatch):
     with TestClient(create_app(operational, private_state, settings)) as client:
         assert client.get("/api/health").status_code == 401
         assert client.get("/api/health", headers={"x-nursind-backend-token": token}).status_code == 401
-        assert client.get("/api/health", headers=headers).json()["mode"] == "demo"
+        response = client.get("/api/health", headers=headers)
+        assert response.json()["mode"] == "demo"
+        assert response.headers["X-Nursind-Mode"] == "demo"
         assert client.get("/api/lots", headers=headers).json() == ["DEMO/SINTETICO"]
         assert client.get("/api/documents?lot=PRIVATE", headers=headers).status_code == 404
         assert client.get("/api/explorer?lot=DEMO/SINTETICO&stage=effective", headers=headers).status_code == 200

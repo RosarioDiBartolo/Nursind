@@ -83,6 +83,8 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
             return render(error_reply(405, "Public demo is read-only"))
         response = await call_next(request)
         response.headers["Cache-Control"] = "private, no-store"
+        if security.demo:
+            response.headers["X-Nursind-Mode"] = "demo"
         return response
 
     def execute(route, action, method):
