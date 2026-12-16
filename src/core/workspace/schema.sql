@@ -65,3 +65,9 @@ CREATE TABLE IF NOT EXISTS detached_sources (
     id TEXT NOT NULL, lot TEXT NOT NULL REFERENCES lots(id), generation TEXT NOT NULL,
     reason TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(id,generation)
 );
+
+-- Derived READY punch stream, updated atomically with the page list.
+CREATE TABLE IF NOT EXISTS ready_projection (
+    lot TEXT NOT NULL, ref TEXT NOT NULL, entity_id TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(lot,ref,entity_id), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
+);

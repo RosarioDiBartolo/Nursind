@@ -46,7 +46,10 @@ class SecuritySettings:
 
     @classmethod
     def from_env(cls, mode=None):
-        mode = mode or os.getenv("NURSIND_AUTH_MODE", "access").strip()
+        mode = mode or os.getenv("NURSIND_AUTH_MODE", "").strip()
+        if not mode:
+            mode = "proxy" if os.getenv("NURSIND_BACKEND_TOKEN") else (
+                "access" if os.getenv("NURSIND_ACCESS_ISSUER") or os.getenv("NURSIND_ACCESS_AUDIENCE") else "local")
         if mode == "local":
             return cls()
         raw = os.getenv("NURSIND_ALLOWED_ORIGINS")
@@ -62,7 +65,7 @@ class SecuritySettings:
             token = os.getenv("NURSIND_BACKEND_TOKEN", "")
             if not token:
                 raise ValueError("Proxy authentication requires NURSIND_BACKEND_TOKEN")
-            return cls(origins, proxy_token=token)
+            return cls(tuple(dict.fromkeys((*origins,*LOCAL_ORIGINS))), proxy_token=token)
         if mode != "access":
             raise ValueError("Unsupported NURSIND_AUTH_MODE")
         return cls(origins, os.getenv("NURSIND_ACCESS_ISSUER", "").strip().rstrip("/"),

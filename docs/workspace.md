@@ -86,5 +86,12 @@ production composition. `counts LOT` runs the same counting services without
 publishing. The current delivery inventory and configured counting question
 remain prerequisites. A lot belonging to a multi-lot delivery group is clearly
 marked partial; cross-lot employee histories are not included. No Effective or
-Filtered publication is required. Counts are on demand, not a persistent live
-employee cache.
+Filtered publication is required. Counts use the incremental READY projection and the existing disposable employee pairing cache. The button recalculates only changed employee histories; results are pinned to the returned database revision, not pushed automatically.
+
+For local and remote use together, the server infers private proxy configuration
+from NURSIND_BACKEND_TOKEN when no explicit NURSIND_AUTH_MODE is set.
+The loopback-only Vite dev server forwards this token server-side from the
+backend .env; never put the token in VITE_* variables. Keep the remote Worker
+protected. Employee source documents must not be exposed through an anonymous
+public tunnel. Local-only development works without authentication, with ngrok
+stopped.

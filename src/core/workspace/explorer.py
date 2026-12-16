@@ -105,13 +105,12 @@ def overview(workspace, lot, root):
             "SELECT payload FROM explorer_projection WHERE lot=? AND stage='effective'",(lot,))]
         counts=Counter()
         recovery=set()
-        page_ids={(r.get('source_file_id'),r['page']) for r in rows}
         for row in rows:
             issues=row.get('operational_issues') or []
             if issues:
                 recovery.add((row.get('source_file_id'),row['page']))
-            for issue in issues:
-                counts[page_issue_priority(issue['kind'])]+=issue['count']
+            for kind,count in row.get('delivery_counts',{}).items():
+                counts[page_issue_priority(kind)]+=count
         failed=failures(root)
         missing=0
         for fid,entry in failed.items():

@@ -24,7 +24,7 @@ from core.semantic.delivery_gaps import page_selection
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.manual_gap_review import reviewed_gaps, MANUAL
 
-POLICY = fingerprint([COMPOSITION_POLICY, 'workspace-explorer-v1'])
+POLICY = fingerprint([COMPOSITION_POLICY, 'workspace-explorer-v2'])
 
 
 def dump(value):
@@ -164,6 +164,7 @@ class Workspace:
             decisions[d['page_ref']].append(d)
         rows = []
         ui = []
+        ready_rows = []
         for doc in result['documents']:
             for ordinal,page in enumerate(doc['pages'],1):
                 ref = page['page_ref']
@@ -171,7 +172,7 @@ class Workspace:
                 item = project_page(page,doc['document_id'],ordinal,'effective',decisions[ref])
                 selected = page_selection(page,classify_gaps(page,reviewed=reviewed),reviewed,coverage)
                 row = item['row']
-                row.update(events=coverage['effective_ready'],source_file_id=page['page_record'].get('source_file_id'),manual_reviewed=ref in reviewed,
+                row.update(delivery_counts=selected['counts'],events=coverage['effective_ready'],source_file_id=page['page_record'].get('source_file_id'),manual_reviewed=ref in reviewed,
                            manual_closed=sum(g['status']==MANUAL for g in page['gaps']),
                            manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']),
                            period_eligible=period_status(page,histories[ref],coverage)['eligible'],
@@ -179,6 +180,8 @@ class Workspace:
                                [dict(source='review',kind=k,count=n) for k,n in selected['reasons'].items()])
                 row['issues'] = [i for i in row['issues'] if i['source']!='gap'] + [dict(source='gap',kind=k,count=n) for k,n in Counter(g['reason'] for g in page['gaps'] if g['status']=='OPEN' and g.get('reviewable',True)).items()]
                 ui.append((lot,ref,'effective',dump(row)))
+                db.execute('DELETE FROM ready_projection WHERE lot=? AND ref=?',(lot,ref))
+                ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities'] if e['type']=='event' and event_pairing_status(e)=='READY')
                 rows.append((lot,ref,coverage['effective_ready'],
                              sum(g['status']=='OPEN' for g in page['gaps']),
                              coverage['not_recovered'],
@@ -189,6 +192,7 @@ class Workspace:
                 row=project_page(page,doc['document_id'],ordinal,'parsed',[])['row']
                 row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))
                 ui.append((lot,page['page_ref'],'parsed',dump(row)))
+        db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?)',ready_rows)
         db.executemany('INSERT INTO explorer_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload',ui)
         db.executemany('INSERT INTO page_projection VALUES(?,?,?,?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET '
                        'ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,'
@@ -536,7 +540,7 @@ class Workspace:
                     else:
                         self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
                             source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
-                for table in ('explorer_projection','page_projection','sources','parsed_entities','parsed_gaps','pages','documents'):
+                for table in ('ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps','pages','documents'):
                     db.execute(f'DELETE FROM {table} WHERE lot=?',(lot,))
                 db.execute('UPDATE lots SET manifest=?,projection_policy=? WHERE id=?',(dump(parsed),POLICY,lot))
                 self._insert_baseline(db,lot,docs)

@@ -123,3 +123,17 @@ def test_workspace_review_and_profile(tmp_path):
     assert not any(g['status']=='MANUAL_CLOSED' for g in after['page']['gaps'])
     ws.save_profile('lot','No AI',{'ai':False},expected=after['revision'])
     assert ws.profiles('lot')['No AI']['ai'] is False
+
+
+def test_projection_contains_only_ready_events_and_updates_incrementally(tmp_path):
+    root=tmp_path/'lot'
+    original,_=setup(root,pages=2)
+    ws=workspace(tmp_path)
+    ws.import_lot('lot',root)
+    ref=original['pages'][0]['page_ref']
+    result=ws.set_period('lot',ref,'2020-11')
+    with ws.transaction() as db:
+        assert db.execute('SELECT count(*) FROM ready_projection WHERE lot=?',('lot',)).fetchone()[0]==result['ready']
+    ws.set_active('lot',result['source_id'],False)
+    with ws.transaction() as db:
+        assert db.execute('SELECT count(*) FROM ready_projection WHERE lot=?',('lot',)).fetchone()[0]==0
