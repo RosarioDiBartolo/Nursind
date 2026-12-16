@@ -92,7 +92,7 @@ Cloudflare Worker named nursindexplorer (Static Assets). Configure:
 - deploy command: npx wrangler deploy
 - build variable NODE_VERSION: 22
 - build token: Cloudflare-generated token
-- VITE_API_BASE_URL: https://YOUR-API-HOSTNAME
+- VITE_API_BASE_URL: unset for same-origin Worker proxy; use an HTTPS API hostname only for the separate-origin deployment
 
 Connect the frontend custom domain and configure its exact origin in
 NURSIND_ALLOWED_ORIGINS. Git pushes to NursindExplorer/main rebuild and deploy the Worker
@@ -106,3 +106,57 @@ is required even if the frontend is also protected.
 
 The Cloudflare account, domains, Access policy and named tunnel must be
 configured by the operator. They are not provisioned by this repository.
+
+## No custom domain: Worker Access + ngrok
+
+Use the existing workers.dev URL as the only browser-facing application. The
+Worker proxies /api/* to the local backend through ngrok. Access protects the
+entire Worker, including static assets; use a production policy restricted to
+specific authorized reviewers. Find the application AUD tag in Zero Trust
+> Access > Applications and the HTTPS team domain in Zero Trust settings.
+The Worker and the Python API both validate the same signed Access JWT.
+
+Set these **runtime** variables (Worker Settings > Variables and Secrets):
+
+- NURSIND_BACKEND_URL: HTTPS ngrok dev-domain origin (no path)
+- NURSIND_ACCESS_ISSUER: HTTPS Cloudflare Access team domain
+- NURSIND_ACCESS_AUDIENCE: Worker Access application AUD tag
+
+Remove VITE_API_BASE_URL from the Worker build variables if present, so the
+browser calls /api/* on its own origin. Redeploy after a build-variable change.
+Runtime variables are preserved by Wrangler across Git deployments.
+
+Stop any existing tunnel and unauthenticated backend before configuring.
+In a PowerShell terminal with the venv activated:
+
+```powershell
+New-Item -ItemType Directory -Force runs-test | Out-Null
+$env:NURSIND_ACCESS_ISSUER = "https://YOUR-TEAM.cloudflareaccess.com"
+$env:NURSIND_ACCESS_AUDIENCE = "YOUR-WORKER-ACCESS-AUD"
+$env:NURSIND_ALLOWED_ORIGINS = "https://nursindexplorer.YOUR-SUBDOMAIN.workers.dev"
+nursind serve --runs runs-test --state-dir .nursind-server/test --port 8765
+```
+
+Before opening the tunnel, check anonymous access on loopback:
+
+```powershell
+curl.exe -i http://127.0.0.1:8765/api/health
+```
+
+It must return HTTP 401. If it returns 200, stop and fix authentication.
+Then start ngrok in another terminal with `ngrok http 8765`. Disable ngrok
+Full Capture in account observability settings and disable local web inspection
+if supported by the installed agent. Do not retain tokens or review content
+in proxy logs. Keep Worker request logging of sensitive paths disabled.
+
+Verify the direct ngrok /api/health request with no JWT returns 401 (use the
+ngrok-skip-browser-warning request header), and that the workers.dev site
+prompts for login in a private browser window. After authorized login, open
+the Worker's /api/health (expect status ok) and /runs (empty test catalog).
+Check the browser uses the workers.dev origin for all API requests.
+Exercise PDF ranges, rejected origins and review writes on synthetic data.
+Only after tests and approval for processing employee data via Cloudflare and
+ngrok, stop the test backend and run with --runs runs and the same Access
+configuration. The public ngrok endpoint must never run with local-only mode.
+No Cloudflare domain purchase is needed. The operator must provision the
+Access policy and runtime variables; code deployment alone is not sufficient.
