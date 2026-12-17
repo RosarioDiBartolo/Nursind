@@ -93,3 +93,53 @@ def test_index_rejects_mismatched_artifacts(tmp_path):
     ]}))
     with pytest.raises(ValueError, match='discordanti'):
         recovery_roots(tmp_path)
+
+
+def balance_page(body):
+    from core.pdf import group_words_into_lines
+    p = page()
+    lines = ['Stampa del 01/01/2026 10.00.00',
+             'AZIENDA SANITARIA',
+             'RILEVAZIONE DEL MESE DI GENNAIO 2022',
+             'MATR: 12345', *body]
+    words = []
+    for y, line in enumerate(lines, 1):
+        x = 5
+        for token in line.split():
+            width = len(token) * 2
+            words.append(dict(text=token, x0=x, x1=x+width, y0=y*10,
+                              y1=y*10+4, word_index=len(words)))
+            x += width+3
+    layout = dict(page_no=1, width=300, height=500, words=words,
+                  lines=group_words_into_lines(words, page_index=1, y_tolerance=3))
+    p['diagnostics']['rows'] = []
+    p['integration_context']['spatial_context'] = layout
+    p['geometry']['layout_revision'] = fingerprint(layout)
+    return p
+
+
+def test_summary_continuation_requires_balanced_accounting_rows():
+    from core.tools.block_recovery import summary_continuation_candidate
+    body = ['CODEA ( PERMESSI PERSONALI 18.00 06.00 12.00',
+            'CODEB ( RECUPERO ORE 02.45 00.00 02.45',
+            'CODEC ( VISITA MEDICA 270 35 235']
+    assert summary_continuation_candidate(balance_page(body))
+    assert not summary_continuation_candidate(balance_page([body[0]]))
+    assert not summary_continuation_candidate(balance_page(body + [
+        'CODED ( RECUPERO ORE 02.45 00.00 01.45']))
+
+
+def test_summary_continuation_rejects_mixed_daily_content_and_ocr():
+    from core.tools.block_recovery import summary_continuation_candidate
+    body = ['CODEA ( PERMESSI PERSONALI 18.00 06.00 12.00',
+            'CODEB ( RECUPERO ORE 02.45 00.00 02.45']
+    assert not summary_continuation_candidate(balance_page(body + ['12 LU E08:00 U14:00']))
+    assert not summary_continuation_candidate(balance_page(body + ['contenuto non identificato']))
+    p = balance_page(body)
+    p['diagnostics']['punches'] = [{'time':'08:00','direction':'E'}]
+    assert not summary_continuation_candidate(p)
+    p = balance_page(body)
+    layout = p['integration_context']['spatial_context']
+    layout['words'][0]['confidence'] = 95
+    p['geometry']['layout_revision'] = fingerprint(layout)
+    assert not summary_continuation_candidate(p)
