@@ -305,9 +305,9 @@ do not edit managed files concurrently with publication. A partial upload
 can be resumed. Status reports the last recorded publication, not a live
 remote integrity check. Re-running publish verifies remote state again.
 
-Explorer exposes local delivery status, generation, and block/group links.
-Drive publication remains CLI-only (there is no remote write endpoint or
-new browser authorization role). For large blocks, prefer CLI generation
-to a long HTTP request through the remote proxy. Generation and publication
+Explorer exposes read-only local delivery status and block/group links.
+Generation, counts and Drive publication are operated from the CLI.
+The existing local-generation API remains available, but has no browser
+button; there is no remote Drive publication endpoint. Generation and publication
 never run automatically after manual review. Use --dry-run, --json,
 --verbose, or --quiet; local operation reports are stored in .delivery-state.
