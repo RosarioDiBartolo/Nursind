@@ -193,3 +193,13 @@ def test_demo_mode_requires_separate_secret(monkeypatch):
     monkeypatch.setenv("NURSIND_BACKEND_TOKEN", "a" * 64)
     with pytest.raises(ValueError):
         SecuritySettings.from_env("demo")
+
+
+def test_second_local_vite_port_can_submit_without_allowing_remote_origins(tmp_path):
+    with TestClient(create_app(tmp_path,tmp_path/'state',SecuritySettings()),base_url='http://localhost') as client:
+        route='/api/workspace/event'
+        for origin in ('http://127.0.0.1:5174','http://localhost:5174'):
+            # Missing lot is rejected by the mutation handler, not by origin security.
+            result=client.post(route,json={},headers={'Origin':origin})
+            assert result.status_code==409
+        assert client.post(route,json={},headers={'Origin':'https://evil.example'}).status_code==403
