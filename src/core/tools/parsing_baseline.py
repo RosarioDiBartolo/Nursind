@@ -121,7 +121,8 @@ def compare_page(parsed, effective):
 
 def summarize(rows):
     states, references, matrix, status = Counter(), Counter(), Counter(), Counter()
-    missing_attrs, failure_signals = Counter(), Counter()
+    missing_attrs, failure_signals, missing_by_state = Counter(), Counter(), Counter()
+    signals_by_state = {}
     total = Counter()
     for row in rows:
         states[row['parser_state']] += 1
@@ -132,7 +133,10 @@ def summarize(rows):
                       'matched_keys', 'missing_keys'):
             total[field] += row[field]
         missing_attrs.update(row['incomplete_reference'])
-        failure_signals.update(signal_counts([row]))
+        signals = signal_counts([row])
+        failure_signals.update(signals)
+        missing_by_state[row['parser_state']] += row['missing_keys']
+        signals_by_state.setdefault(row['parser_state'], Counter()).update(signals)
         if row['classification_comparable']:
             matrix[f"{row['parser_state']} -> {row['reference_class']}"] += 1
             total['classification_comparable_pages'] += 1
@@ -153,7 +157,9 @@ def summarize(rows):
     return dict(**total, reference_recall_pct=round(100 * total['matched_keys'] / denominator, 2)
                 if denominator else None, parser_states=dict(states), reference_classes=dict(references),
                 reference_statuses=dict(status), classification_matrix=dict(matrix),
-                incomplete_reference=dict(missing_attrs), missing_failure_signals=dict(failure_signals))
+                incomplete_reference=dict(missing_attrs), missing_failure_signals=dict(failure_signals),
+                missing_by_parser_state=dict(missing_by_state),
+                failure_signals_by_parser_state={state: dict(counts) for state, counts in signals_by_state.items()})
 
 
 def audit_lot(root):
