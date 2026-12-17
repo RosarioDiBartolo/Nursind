@@ -16,6 +16,7 @@ from core.integration.review import select_lots
 from core.pipeline.progress import progress_operation
 from core.semantic.models import event_pairing_status
 from core.semantic.publication import manifest, read_documents
+from core.tools.parsing_failure_signals import diagnose_missing, signal_counts
 
 
 EXCLUDED = frozenset({'EMPTY_VALID', 'NON_ATTENDANCE'})
@@ -34,7 +35,7 @@ def ready_keys(page):
     return result
 
 
-def independent_reference(review):
+def independent_reference(review, positions=None):
     raw = [normalize_observation(item) for item in review.get('observations', ())]
     metadata = review.get('metadata') or {}
     inferred = {item['input_index'] for item in
@@ -65,7 +66,10 @@ def independent_reference(review):
             if not direction:
                 missing['direction'] += 1
             continue
-        keys.add((full, item['time'], direction))
+        key = (full, item['time'], direction)
+        keys.add(key)
+        if positions is not None:
+            positions.setdefault(key, []).append(item)
     return keys, count, dict(missing)
 
 
@@ -79,7 +83,7 @@ def compare_page(parsed, effective):
                reference_class='unknown', classification_comparable=False,
                ai_event_occurrences=0, ai_complete_keys=0, matched_keys=0,
                missing_keys=0, parser_only_keys=None, incomplete_reference={},
-               missing_events=[], parser_only_events=[])
+               missing_events=[], parser_only_events=[], missing_diagnostics=[])
     if not effective or not source_digest(parsed) or source_digest(parsed) != source_digest(effective):
         row['reference_status'] = 'source_unverified'
         return row
@@ -90,7 +94,8 @@ def compare_page(parsed, effective):
     row['reference_status'] = status
     if status not in ('ok', 'partial', 'truncated'):
         return row
-    reference, count, missing = independent_reference(review)
+    positions = {}
+    reference, count, missing = independent_reference(review, positions)
     page_type = ((review.get('metadata') or {}).get('document_classification') or {}).get('page_type')
     row['ai_page_type'] = page_type
     row['ai_event_occurrences'] = count
@@ -104,7 +109,8 @@ def compare_page(parsed, effective):
         row['classification_comparable'] = True
     absent = reference - keys
     row.update(ai_complete_keys=len(reference), matched_keys=len(reference & keys),
-               missing_keys=len(absent), missing_events=sorted(absent))
+               missing_keys=len(absent), missing_events=sorted(absent),
+               missing_diagnostics=diagnose_missing(parsed, absent, positions))
     # Parser-only is a disagreement, not a proven false positive. Do not
     # compute it when the reference is partial, uncertain or incomplete.
     if status == 'ok' and not missing and (count or row['classification_comparable']):
@@ -115,7 +121,7 @@ def compare_page(parsed, effective):
 
 def summarize(rows):
     states, references, matrix, status = Counter(), Counter(), Counter(), Counter()
-    missing_attrs = Counter()
+    missing_attrs, failure_signals = Counter(), Counter()
     total = Counter()
     for row in rows:
         states[row['parser_state']] += 1
@@ -126,6 +132,7 @@ def summarize(rows):
                       'matched_keys', 'missing_keys'):
             total[field] += row[field]
         missing_attrs.update(row['incomplete_reference'])
+        failure_signals.update(signal_counts([row]))
         if row['classification_comparable']:
             matrix[f"{row['parser_state']} -> {row['reference_class']}"] += 1
             total['classification_comparable_pages'] += 1
@@ -146,7 +153,7 @@ def summarize(rows):
     return dict(**total, reference_recall_pct=round(100 * total['matched_keys'] / denominator, 2)
                 if denominator else None, parser_states=dict(states), reference_classes=dict(references),
                 reference_statuses=dict(status), classification_matrix=dict(matrix),
-                incomplete_reference=dict(missing_attrs))
+                incomplete_reference=dict(missing_attrs), missing_failure_signals=dict(failure_signals))
 
 
 def audit_lot(root):
