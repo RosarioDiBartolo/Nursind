@@ -75,8 +75,8 @@ def page_row(parsed, effective, reviewed):
     current = effective if effective is not None else parsed
     parsed_ready, current_ready = ready_count(parsed), ready_count(current)
     gaps = classify_gaps(current, reviewed=reviewed)
-    selected = page_selection(current, gaps, reviewed=reviewed)
     coverage = page_coverage(current)
+    selected = page_selection(current, gaps, reviewed=reviewed, coverage=coverage)
     is_flagged = flagged(current)
     # This is a diagnostic worklist, not review authorization. A closed
     # page with a residual delivery issue is still visible.
@@ -179,7 +179,8 @@ def audit_lot(root):
     summary.update(extraction_failed_files=len(failed),
                    extraction_failed_page_refs=sum(len(set(item.get('pages', ()))) for item in failed.values()))
     return dict(parsed_generation=parsed['generation'], effective_generation=effective['generation'] if effective else None,
-                effective_status=effective_status, summary=summary, families=groups, pages=rows)
+                effective_status=effective_status, summary=summary, families=groups, pages=rows,
+                extraction_failures={fid: sorted(set(item.get('pages', ()))) for fid, item in failed.items()})
 
 
 def audit_run(run, lots, out):
