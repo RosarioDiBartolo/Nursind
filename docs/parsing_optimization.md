@@ -87,3 +87,56 @@ OCR, or review exclusions.
   including alternative engines only if measured recovery justifies them.
 
 No changes to production parsing or exclusion rules in A1.
+
+
+## Operational priority — Blocco 1 recovery
+
+A1/A2 completed on the BENEVENTO/CATANZARO pilot; retain those tools as
+regression diagnostics. The current goal is recovery of Blocco 1 before any
+new AI review. Do not automatically start new OCR, review, merge or delivery.
+
+### M0/M1 — census and coarse structural families
+
+    git pull --ff-only
+    $python = "..\Nursind\.venv\Scripts\python.exe"
+    $env:PYTHONPATH = (Resolve-Path .\src).Path
+    & $python -m pytest -q tests/test_block_recovery.py
+    & $python src/scripts/block_recovery.py --run "../Nursind/runs/Blocco 1-input" --out "runs/benchmarks/blocco1-census.json" --json
+
+Run from the experimental worktree. Adjust --run if the real folder has a
+different name. A new --out is required on each run. Canonical Parsed is
+required; aligned Effective is optional. Missing/stale Effective is explicitly
+reported and the census uses Parsed only for that lot. Do not use this fallback
+as proof that historical AI/manual integrations are absent. Review statuses
+and manual acknowledgements are used only with aligned Effective.
+
+The census reuses canonical gap classification and the existing delivery
+selection policy; `recovery_pending` is a diagnostic worklist (including
+flagged pages when only Parsed is available), not the authorized AI review
+queue. Extraction failures outside the canonical page inventory are reported
+separately and can overlap existing pages. Zero READY pages/documents do not
+prove absence of punches. A successful AI review without residual delivery
+issues does not automatically reenter the worklist.
+
+Families are deterministic coarse signatures, not employer-specific models:
+parser, structural header vocabulary, E/U columns, row/word count bands,
+attendance/administrative/absence/table/clock signals and layout orientation.
+Extraction method is only a hint from stored native signals or OCR word
+confidence, not a confirmed extraction method. No new OCR or PDF downloads.
+Detailed page references and representative examples remain in the local
+report; stdout has aggregate counts and the ten largest pending families.
+Never commit the output report or employee data.
+
+### Next operational milestones
+
+- M2: investigate representative pages from the largest actionable families,
+  improve existing structural engines and run isolated regression/replay.
+- M3: validate blank, non-attendance and genuinely empty attendance pages
+  before changing exclusion policy.
+- M4: targeted OCR only for residual extraction failures.
+- M5: compare candidate and baseline, preserving valid events and historical
+  integrations; validate additional events and page closures.
+- M6: authorize and export only residual pages requiring AI review.
+- M7: consolidate Effective, Filtered and deliveries after verification.
+
+M0/M1 implementation is pending local verification. No production changes.
