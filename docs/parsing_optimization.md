@@ -101,7 +101,7 @@ new AI review. Do not automatically start new OCR, review, merge or delivery.
     $python = "..\Nursind\.venv\Scripts\python.exe"
     $env:PYTHONPATH = (Resolve-Path .\src).Path
     & $python -m pytest -q tests/test_block_recovery.py
-    & $python src/scripts/block_recovery.py --run "../Nursind/runs/Blocco 1-input" --out "runs/benchmarks/blocco1-census.json" --json
+    & $python src/scripts/block_recovery.py --run "../Nursind/runs/Blocco 1" --out "runs/benchmarks/blocco1-census.json" --json
 
 Run from the experimental worktree. Adjust --run if the real folder has a
 different name. A new --out is required on each run. Canonical Parsed is
@@ -140,3 +140,5 @@ Never commit the output report or employee data.
 - M7: consolidate Effective, Filtered and deliveries after verification.
 
 M0/M1 implementation is pending local verification. No production changes.
+
+The recovery census uses `indice.json` when present, resolving each indexed config and its artifact root. Discovery is only the fallback when the index is absent. Mismatching artifact paths and overlapping roots are rejected. Compare the indexed lot list against the first census before interpreting it as the whole block.
