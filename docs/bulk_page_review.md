@@ -25,3 +25,18 @@ NursindExplorer. Existing single-page and table APIs remain available.
 Run `python -m pytest tests/test_bulk_page_review.py tests/test_workspace.py tests/test_backend_api.py`.
 Use a synthetic or disposable workspace for initial browser verification.
 The frontend branch requires the backend branch to be running before use.
+
+
+## Local worktree and Drive-backed documents
+
+The synthetic catalogue uses local PDFs, so its successful thumbnails do not
+prove that the separate worktree has access to Drive. Start the experimental
+backend from the normal Nursind checkout (using the experimental serve.py
+script by path), so the CLI loads the normal checkout's .env and relative
+Google token path. Set a separate --state-dir and --port for the experimental
+backend. Do not copy secrets into Git. The --runs directory also determines
+the Workspace database; use a separate test Workspace for destructive tests.
+The thumbnail grid reports safe error codes rather than exposing paths or
+credentials. A Drive configuration error, failed download, missing original,
+or hash mismatch must be resolved separately; no reconstruction is silently
+substituted for the original PDF.

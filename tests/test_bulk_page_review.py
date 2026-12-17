@@ -106,3 +106,30 @@ def test_bulk_api_updates_delivery_queue_and_filters(tmp_path):
         assert client.get('/api/explorer',params=query).json()['total']==0
         query=dict(lot=lot,stage='effective',source='all',view='pages',classification='EMPTY_VALID',state='EMPTY_VALID')
         assert client.get('/api/explorer',params=query).json()['total']==2
+
+
+def test_remote_thumbnail_uses_verified_pdf_and_reports_missing_configuration(tmp_path, monkeypatch):
+    from core.tools import inspector_pdf
+    from core.errors import ConfigurationError
+    from hashlib import sha256
+    with fitz.open() as pdf:
+        pdf.new_page(width=200,height=400)
+        data=pdf.tobytes()
+    payload={'source':{'file_id':'synthetic-drive-id'},'extraction':{'source_sha256':sha256(data).hexdigest()}}
+    remote=inspector_pdf.RemotePDFCache(tmp_path/'pdf')
+    thumbs=ThumbnailCache(tmp_path/'thumb')
+    def missing():
+        raise ConfigurationError('not configured')
+    monkeypatch.setattr(inspector_pdf,'load_creds',missing)
+    with pytest.raises(SourcePDFError,match='drive_configuration_missing'):
+        thumbs.get(payload,None,remote,1,320)
+    calls=[]
+    monkeypatch.setattr(inspector_pdf,'load_creds',lambda: object())
+    monkeypatch.setattr(inspector_pdf,'get_drive_service',lambda creds: object())
+    def download(*args,**kwargs):
+        calls.append(kwargs['file_id'])
+        return {'status':'success','data':data}
+    monkeypatch.setattr(inspector_pdf,'download_pdf_bytes_for_index_item',download)
+    assert thumbs.get(payload,None,remote,1,320).startswith(b'\x89PNG')
+    assert thumbs.get(payload,None,remote,1,640).startswith(b'\x89PNG')
+    assert calls==['synthetic-drive-id']
