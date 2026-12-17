@@ -184,6 +184,12 @@ class ReviewIndex:
         rows, kinds = [], set()
         for raw in self.rows:
             row = self.reviewed_row(raw, reviews)
+            if q.get('state') and row.get('state') != q['state']:
+                continue
+            if q.get('classification'):
+                decision = row.get('manual_classification') or {}
+                if (decision.get('state') or 'AUTO') != q['classification']:
+                    continue
             manual = q.get('manual', 'all')
             if manual == 'closed' and not row['manual_reviewed']:
                 continue

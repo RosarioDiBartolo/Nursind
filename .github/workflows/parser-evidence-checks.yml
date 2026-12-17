@@ -2,6 +2,8 @@ name: Pipeline and backend API checks
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 concurrency:
   group: parser-evidence-inspector-${{ github.ref }}

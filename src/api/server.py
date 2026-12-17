@@ -25,6 +25,8 @@ MAX_BODY = 1024 * 1024
 
 def render(reply: Reply):
     headers = {"Cache-Control": "private, no-store", **reply.headers}
+    if reply.image is not None:
+        return Response(reply.image, status_code=reply.status, media_type="image/png", headers=headers)
     if reply.pdf is not None:
         return FileResponse(reply.pdf, media_type="application/pdf", headers=headers,
                             stat_result=reply.pdf.stat())
