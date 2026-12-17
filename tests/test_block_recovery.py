@@ -58,3 +58,38 @@ def test_reviewed_but_unrepresented_ai_is_retained():
     row = page_row(p, effective, set())
     assert row['ai_not_recovered'] == 1
     assert row['recovery_pending']
+
+
+def test_index_is_authoritative_and_accepts_nonstandard_artifact_root(tmp_path):
+    import json
+    from core.tools.block_recovery import recovery_roots
+    for name in ('Bologna', 'Ragusa/2026', 'Archive'):
+        folder = tmp_path / name
+        folder.mkdir(parents=True)
+        (folder / 'pipeline.json').write_text(json.dumps({
+            'pipeline': {'base_output_dir': '.' if name == 'Bologna' else 'artifacts'},
+            'drive': {'root_id': name}}), encoding='utf-8')
+    (tmp_path / 'indice.json').write_text(json.dumps({'runs': [
+        {'folder':'Bologna', 'config':'Bologna/pipeline.json', 'artifacts':'Bologna'},
+        {'config':'Ragusa/2026/pipeline.json'}
+    ]}), encoding='utf-8')
+    assert recovery_roots(tmp_path) == {
+        'Bologna': tmp_path / 'Bologna',
+        'Ragusa/2026': tmp_path / 'Ragusa/2026/artifacts'}
+    assert recovery_roots(tmp_path, ['Ragusa/2026']) == {
+        'Ragusa/2026': tmp_path / 'Ragusa/2026/artifacts'}
+
+
+def test_index_rejects_mismatched_artifacts(tmp_path):
+    import json
+    import pytest
+    from core.tools.block_recovery import recovery_roots
+    folder = tmp_path / 'A'
+    folder.mkdir()
+    (folder / 'pipeline.json').write_text(json.dumps({
+        'pipeline': {'base_output_dir':'artifacts'}, 'drive':{'root_id':'A'}}))
+    (tmp_path / 'indice.json').write_text(json.dumps({'runs':[
+        {'folder':'A','config':'A/pipeline.json','artifacts':'Other'}
+    ]}))
+    with pytest.raises(ValueError, match='discordanti'):
+        recovery_roots(tmp_path)
