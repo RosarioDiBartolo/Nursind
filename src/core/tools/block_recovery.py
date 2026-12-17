@@ -191,13 +191,13 @@ def recovery_roots(run, lots=None):
     index = run / 'indice.json'
     if not index.is_file():
         return select_lots(run, lots)
-    wanted = {name.replace('\\\\', '/').rstrip('/') for name in lots} if lots else None
+    wanted = {name.replace(chr(92), '/').rstrip('/') for name in lots} if lots else None
     roots = {}
     seen = set()
     for entry in load_json(str(index))['runs']:
         config = inside(run, entry['config'])
         name = str(entry.get('folder') or config.parent.relative_to(run).as_posix())
-        name = name.replace('\\\\', '/').rstrip('/')
+        name = name.replace(chr(92), '/').rstrip('/')
         if wanted is not None and name not in wanted:
             continue
         if not name or name == '.' or name in roots:
