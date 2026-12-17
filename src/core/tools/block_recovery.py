@@ -5,7 +5,8 @@ from pathlib import Path
 import logging
 import re
 
-from core.drive.io_json import write_json
+from core.config import load_pipeline_config
+from core.drive.io_json import load_json, write_json
 from core.errors import PipelineError
 from core.integration.review import select_lots
 from core.pipeline.fingerprints import fingerprint
@@ -15,6 +16,7 @@ from core.semantic.event_coverage import page_coverage
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.models import CLOSED, event_pairing_status
 from core.semantic.publication import manifest, read_documents
+from core.tools.consegna.plan import inside
 
 logger = logging.getLogger(__name__)
 HEADER = re.compile(r'\b(?:giorn[oi]|data|gg|timbratur\w*|transiti|entrata|uscita|verso|ora|orario|giustificativ\w*|assenze|turno|lavorato|mensa|totali?|saldo|ferie|riposo|malattia)\b', re.I)
@@ -183,13 +185,44 @@ def audit_lot(root):
                 extraction_failures={fid: sorted(set(item.get('pages', ()))) for fid, item in failed.items()})
 
 
+def recovery_roots(run, lots=None):
+    """Prefer the explicit operational inventory over directory discovery."""
+    run = Path(run).resolve()
+    index = run / 'indice.json'
+    if not index.is_file():
+        return select_lots(run, lots)
+    wanted = {name.replace('\\\\', '/').rstrip('/') for name in lots} if lots else None
+    roots = {}
+    seen = set()
+    for entry in load_json(str(index))['runs']:
+        config = inside(run, entry['config'])
+        name = str(entry.get('folder') or config.parent.relative_to(run).as_posix())
+        name = name.replace('\\\\', '/').rstrip('/')
+        if wanted is not None and name not in wanted:
+            continue
+        if not name or name == '.' or name in roots:
+            raise ValueError(f'Identita lotto duplicata o non valida: {name}')
+        root = inside(run, load_pipeline_config(config).paths.pipeline_root)
+        if 'artifacts' in entry and inside(run, entry['artifacts']) != root:
+            raise ValueError(f'Artifacts discordanti dal config: {name}')
+        if any(root == other or root in other.parents or other in root.parents for other in seen):
+            raise ValueError(f'Artefatti sovrapposti: {name}')
+        roots[name] = root
+        seen.add(root)
+    if wanted is not None and wanted - roots.keys():
+        raise ValueError(f'Lotti assenti dall\'indice: {sorted(wanted - roots.keys())}')
+    if not roots:
+        raise ValueError('Nessun lotto operativo nell\'indice')
+    return roots
+
+
 def audit_run(run, lots, out):
     run, out = Path(run).resolve(), Path(out).resolve()
     if out == run or run in out.parents or any(p.casefold() == 'artifacts' for p in out.parts):
         raise ValueError('Output obbligatoriamente esterno alla run operativa e agli artifacts')
     if out.exists():
         raise ValueError('Il report esiste gia: scegliere un nuovo percorso')
-    roots = select_lots(run, lots)
+    roots = recovery_roots(run, lots)
     results, errors = {}, {}
     with progress_operation('Censimento recupero blocco', total=len(roots)) as progress:
         for lot, root in roots.items():
