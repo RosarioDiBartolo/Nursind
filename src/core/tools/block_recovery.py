@@ -72,6 +72,75 @@ def structure(page):
                 absence_signal=bool(evidence.get('absence_rows')))
 
 
+
+# Native monthly reports can contain continuation pages with only accounting
+# balances. A period/title alone does not establish a daily attendance table.
+_BALANCE_ROW = re.compile(
+    r"^\s*[A-Z][A-Z0-9]{2,9}\s+\(\s*(?P<description>.+?)\s+"
+    r"(?P<a>\d{1,5}(?:[.:]\d{2})?)\s+"
+    r"(?P<b>\d{1,5}(?:[.:]\d{2})?)\s+"
+    r"(?P<c>\d{1,5}(?:[.:]\d{2})?)\s*$", re.I)
+_BALANCE_DESCRIPTION = re.compile(
+    r"\b(?:ore|permess\w*|recuper\w*|ferie|malatti\w*|festivit\w*|"
+    r"assenze?|riposo|conged\w*|visita\s+medica|saldo|maternit\w*)\b", re.I)
+_MONTHLY_TITLE = re.compile(r"\brilevazione\s+del\s+mese\s+di\b", re.I)
+_PRINT_HEADER = re.compile(r"^\s*stampa\s+del\b", re.I)
+
+
+def _balance_value(value):
+    parts = re.split(r"[.:]", value)
+    if len(parts) == 1:
+        return int(value), 'integer'
+    hours, minutes = map(int, parts)
+    return (hours * 60 + minutes, 'duration') if minutes < 60 else (None, None)
+
+
+def _balance_row(text):
+    match = _BALANCE_ROW.fullmatch(text)
+    if not match or not _BALANCE_DESCRIPTION.search(match['description']):
+        return False
+    a, b, c = (_balance_value(match[k]) for k in ('a', 'b', 'c'))
+    return a[1] is not None and a[1] == b[1] == c[1] and a[0] - b[0] == c[0]
+
+
+def summary_continuation_candidate(page):
+    """High-specificity diagnostic only; not a page-classification decision.
+
+    Require a native monthly header, no independent daily/punch evidence,
+    at least two consistent balance rows, and no unknown trailing content.
+    """
+    from core.events.extraction.parsers.structural_rows import probable_daily_prefix, daily_table_header
+    from core.events.extraction.parsers.column_punches import _header
+    from core.events.extraction.parsers.common import iter_layout_lines
+    from core.events.extraction.parsers.explicit_punches import explicit_signals
+    evidence = page.get('diagnostics') or {}
+    signals = evidence.get('signals') or {}
+    if (state(page) != 'UNRECOGNIZED' or ready_count(page)
+            or page['page_record'].get('source_mismatch')
+            or not signals.get('native_text') or evidence.get('rows')
+            or evidence.get('punches') or evidence.get('uncertain')
+            or evidence.get('columns') or evidence.get('inferred_tables')):
+        return False
+    layout = page.get('integration_context', {}).get('spatial_context') or {}
+    if (not layout or fingerprint(layout) != (page.get('geometry') or {}).get('layout_revision')
+            or any(w.get('confidence') is not None for w in layout.get('words', ()))):
+        return False
+    lines = [line for line in iter_layout_lines({'layout': {'pages': [layout]}}) if line.text.strip()]
+    if not lines or not any(_MONTHLY_TITLE.search(l.text) for l in lines[:8]) or not any(
+            _PRINT_HEADER.search(l.text) for l in lines[:3]):
+        return False
+    if any(probable_daily_prefix(l.text) or daily_table_header(l.text) or _header(l)
+           or explicit_signals(l, 1, '') for l in lines):
+        return False
+    # A summary code is not sufficient. Every line after the first balance
+    # row must itself be a balanced accounting row or a visual separator.
+    body = [i for i, line in enumerate(lines) if _balance_row(line.text)]
+    if len(body) < 2 or body[0] > 12:
+        return False
+    return all(_balance_row(l.text) or re.fullmatch(r"[\s_\-–|=]+", l.text)
+               for l in lines[body[0]:])
+
+
 def page_row(parsed, effective, reviewed):
     record = parsed['page_record']
     current = effective if effective is not None else parsed
@@ -96,7 +165,8 @@ def page_row(parsed, effective, reviewed):
                 gap_priorities=dict(Counter(p for _, p, _ in gaps.values())),
                 parser_reasons=sorted(set(filter(None, (record.get('quality_reasons') or '').split(';')))),
                 family=fingerprint(details)[:16] if details is not None else None,
-                structure=details)
+                structure=details,
+                summary_continuation_candidate=pending and not current_ready and summary_continuation_candidate(parsed))
 
 
 def summarize(rows):
@@ -105,10 +175,12 @@ def summarize(rows):
     counts = Counter(dict.fromkeys(('pages','parsed_ready','current_ready','parsed_zero_pages',
         'current_zero_pages','parsed_flagged','current_flagged','recovery_pending',
         'pending_zero_pages','pending_unreviewed','pending_review_incomplete','pending_review_ok',
-        'ai_not_recovered','documents','documents_without_ready','documents_pending'), 0))
+        'ai_not_recovered','documents','documents_without_ready','documents_pending',
+        'summary_continuation_candidates'), 0))
     doc_ready, pending_docs = Counter(), set()
     for row in rows:
         counts['pages'] += 1
+        counts['summary_continuation_candidates'] += bool(row.get('summary_continuation_candidate'))
         states[row['parsed_state']] += 1
         current_states[row['current_state']] += 1
         for field in ('parsed_ready','current_ready','parsed_flagged','current_flagged','recovery_pending','ai_not_recovered'):
@@ -128,8 +200,9 @@ def summarize(rows):
         categories.update(row['gap_categories'])
         priorities.update(row['gap_priorities'])
         family = families.setdefault(row['family'], dict(family=row['family'], structure=row['structure'],
-                    pages=0, zero_pages=0, states=Counter(), reasons=Counter(), categories=Counter(), examples=[]))
+                    pages=0, zero_pages=0, summary_continuation_candidates=0, states=Counter(), reasons=Counter(), categories=Counter(), examples=[]))
         family['pages'] += 1
+        family['summary_continuation_candidates'] += bool(row.get('summary_continuation_candidate'))
         family['zero_pages'] += not row['current_ready']
         family['states'][row['parsed_state']] += 1
         family['reasons'].update(row['parser_reasons'])
@@ -249,6 +322,7 @@ def audit_run(run, lots, out):
     # Bounded stdout: full examples and per-page records stay in the local report.
     top = [dict(family=g['family'], pages=g['pages'], zero_pages=g['zero_pages'],
                 structure=g['structure'], states=dict(g['states']),
+                summary_continuation_candidates=g['summary_continuation_candidates'],
                 top_reasons=dict(g['reasons'].most_common(3))) for g in groups[:10]]
     return dict(status=status, total=total, top_families=top, report=str(out),
                 lots={lot: dict(effective_status=result['effective_status'], **result['summary'])
