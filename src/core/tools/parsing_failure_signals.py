@@ -101,6 +101,9 @@ class PageEvidence:
                 return 'localized_tokens_clock_unrecognized', {}
             return 'localized_no_overlapping_tokens', {}
         # Page-level coincidences only: the same hour may recur on many days.
+        if any(a['direction'] == direction and a['date'] and a['date'] != date
+               and a['date'][-2:] == date[-2:] for a, _ in events):
+            return 'page_time_direction_same_day_other_month', {}
         if any(a['direction'] == direction and a['date'] != date for a, _ in events):
             return 'page_time_direction_other_date', {}
         if any(a['date'] == date and a['direction'] != direction for a, _ in events):
