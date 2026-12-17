@@ -72,3 +72,56 @@ def test_dependency_blocks_delete_without_losing_source(tmp_path):
     assert ws.sources('lot')==before
     ws.delete_manual_sources('lot',ref)
     assert not manual(ws,ref)
+
+
+def test_edit_ai_correction_keeps_original_and_source_count(tmp_path):
+    root=tmp_path/'lot'
+    original,_=setup(root,has_period=True,observations=[dict(type='event',day=12,time='18:00',direction='U')])
+    ref=original['pages'][0]['page_ref']
+    ws=Workspace(tmp_path/'workspace.sqlite')
+    ws.import_lot('lot',root)
+    before=ws.page('lot',ref)
+    ai=next(s for s in before['sources'] if s['origin']=='ai')
+    target=next(e for e in before['page']['entities'] if e['type']=='event' and e['value']['event_time_hhmm']=='18:00')
+    first=ws.edit_event('lot',ref,'UPDATE',{'time':'18:05'},target['id'],'PDF')
+    second=ws.edit_event('lot',ref,'UPDATE',{'time':'18:10'},target['id'],'PDF correction',expected=first['revision'])
+    source,=manual(ws,ref)
+    assert source['payload']['changes']['time']=='18:10'
+    assert any(e['id']==target['id'] and e['value']['event_time_hhmm']=='18:10' for e in second['page']['entities'])
+    assert next(s for s in second['sources'] if s['origin']=='ai')==ai
+    after=ws.delete_manual_sources('lot',ref,source['id'],expected=second['revision'])
+    assert after['page']==before['page']
+
+
+def test_manual_source_api_validates_scope_and_revision(tmp_path):
+    from api.server import create_app
+    from api.security import SecuritySettings
+    from fastapi.testclient import TestClient
+    root=tmp_path/'Block'/'lot'
+    original,_=setup(root,pages=2)
+    ref,other=[p['page_ref'] for p in original['pages']]
+    lot='Block/lot'
+    ws=Workspace(tmp_path/'.workspace.sqlite')
+    ws.import_lot(lot,root)
+    ws.set_page_state(lot,ref,'EMPTY_VALID')
+    ws.set_page_state(lot,other,'EMPTY_VALID')
+    state=ws.page(lot,ref)
+    source=next(s for s in state['sources'] if s['origin']=='manual')
+    ai=next(s for s in state['sources'] if s['origin']=='ai')
+    base=dict(lot=lot,ref=ref,revision=state['revision'])
+    with TestClient(create_app(tmp_path,tmp_path/'state',SecuritySettings()),base_url='http://localhost') as client:
+        route='/api/workspace/manual-source'
+        for payload in (dict(base,action='delete',source_id=None),
+                        dict(base,action='delete',source_id=ai['id']),
+                        dict(base,action='edit',source_id=ai['id'],changes={'state':'PARTIAL'}),
+                        dict(base,action='delete',ref=other,source_id=source['id']),
+                        dict(base,action='reset',revision=state['revision']-1)):
+            assert client.post(route,json=payload).status_code==409
+        response=client.post(route,json=dict(base,action='edit',source_id=source['id'],changes={'state':'PARTIAL'}))
+        assert response.status_code==201,response.text
+        assert response.json()['manual_classification']['state']=='PARTIAL'
+        response=client.post(route,json=dict(base,action='reset',revision=response.json()['revision']))
+        assert response.status_code==201,response.text
+        assert response.json()['manual_classification'] is None
+        assert ws.page(lot,other)['page']['quality']['manual_classification']['state']=='EMPTY_VALID'
+        assert next(s for s in ws.page(lot,ref)['sources'] if s['origin']=='ai')==ai

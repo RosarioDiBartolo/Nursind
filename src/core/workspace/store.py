@@ -542,7 +542,8 @@ class Workspace:
         docs,_=self._baseline(db,lot,doc)
         history=[s['payload'] for s in self._sources(db,lot,doc)
                  if s['active'] and s['kind']=='history' and not s['payload'].get('workspace_after_ai')]
-        history+=derive_period_recovery(docs,history)+derive_row_recovery(docs,history)
+        history+=derive_period_recovery(docs,history)
+        history+=derive_row_recovery(docs,history)
         status={('proposal',i['proposal_id']):i['status']
                 for i in reconcile(canonical_views(docs),history) if i.get('proposal_id')}
         for document in result['documents']:
@@ -567,6 +568,8 @@ class Workspace:
             self._check(db,expected)
             self._require_projection(db,lot)
             doc=self._doc(db,lot,ref)
+            if source_id is not None and (not isinstance(source_id,str) or not source_id):
+                raise ValueError('Source ID required')
             targets=([self._manual_source(db,lot,ref,source_id)] if source_id is not None
                      else [s for s in self._page_sources(db,lot,ref) if s['origin']=='manual' and s['kind']!='ai'])
             before=self._compose(db,lot,doc=doc)
