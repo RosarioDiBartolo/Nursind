@@ -1,4 +1,5 @@
 """Private bounded thumbnail cache; never render an entire source PDF."""
+from collections import OrderedDict
 from functools import lru_cache
 from threading import RLock
 import fitz
@@ -17,6 +18,24 @@ class ThumbnailCache:
     def __init__(self, root, max_bytes=256*1024*1024):
         self.root, self.max_bytes = root, max_bytes
         self.lock = RLock()
+        self.entries = None
+        self.total_bytes = 0
+
+    def _index(self):
+        if self.entries is not None:
+            return
+        self.entries = OrderedDict()
+        entries=[(p.stat(),p) for p in self.root.glob('*.png')]
+        for st,p in sorted(entries,key=lambda item:item[0].st_mtime_ns):
+            self.entries[p]=st.st_size
+            self.total_bytes+=st.st_size
+        self._trim()
+
+    def _trim(self):
+        while self.total_bytes>self.max_bytes and self.entries:
+            path,size=self.entries.popitem(last=False)
+            path.unlink(missing_ok=True)
+            self.total_bytes-=size
 
     def get(self, payload, local, remote, page, width):
         if type(page) is not int or page<1 or width not in (160,320,640,1280):
@@ -37,9 +56,16 @@ class ThumbnailCache:
         key=fingerprint(['thumbnail-png-v1',digest,page,width])
         dest=self.root/(key+'.png')
         with self.lock:
-            if cacheable and dest.is_file():
-                dest.touch()
-                return dest.read_bytes()
+            if cacheable:
+                self._index()
+                if dest.is_file():
+                    data=dest.read_bytes()
+                    self.total_bytes-=self.entries.pop(dest,0)
+                    self.entries[dest]=len(data)
+                    self.total_bytes+=len(data)
+                    dest.touch()
+                    self._trim()
+                    return data
             path=local if local is not None else remote.get(payload)
             try:
                 with fitz.open(path) as doc:
@@ -56,11 +82,8 @@ class ThumbnailCache:
                 self.root.mkdir(parents=True,exist_ok=True)
                 with atomic_output(dest,'wb') as stream:
                     stream.write(data)
-                entries=[(p.stat(),p) for p in self.root.glob('*.png')]
-                total=sum(st.st_size for st,_ in entries)
-                for st,p in sorted(entries,key=lambda item:item[0].st_mtime_ns):
-                    if total<=self.max_bytes:
-                        break
-                    p.unlink(missing_ok=True)
-                    total-=st.st_size
+                self.total_bytes-=self.entries.pop(dest,0)
+                self.entries[dest]=len(data)
+                self.total_bytes+=len(data)
+                self._trim()
             return data
