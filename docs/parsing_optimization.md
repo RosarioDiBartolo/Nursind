@@ -44,10 +44,33 @@ Report contains local page references and event keys; never commit the report
 or employee records. The full report includes both generation IDs and individual
 page comparisons. Stdout JSON is aggregate-only.
 
-## Next milestones (not implemented)
+## A2 — missing-punch signals (implemented; local verification pending)
 
-- A2: classify missing keys against original extraction tokens, geometry and
-  candidate evidence; distinguish unavailable evidence from a confirmed OCR error.
+Run the same CLI with a new output file. The report now assigns exactly one
+primary diagnostic signal to every missing reference key and aggregates it by
+parser state and lot. It uses the layout saved in Parsed only when its revision
+matches the canonical page geometry, and the original parser candidate evidence.
+The report does not reread PDFs or classify a disagreement as a confirmed OCR error.
+
+Localized signals use a narrow AI bbox or point, with the original PDF-to-layout
+rotation transform and overlap. AI geometry is unverified. These signals indicate
+same-clock event date/direction disagreements, unresolved parser candidates,
+recognizable clock without an output event, tokens without a recognized clock,
+or a region with no overlapping tokens. Without a localizable reference, same
+clock/direction on other dates or same date/time with different direction are
+page-level coincidences only; another month's same day is reported separately.
+Clock presence or absence uses the current lexical recognizers and is not proof
+that the intended physical punch was or was not extracted. Conflicting positions
+or unavailable layouts have distinct signals. Page-level coincidences must not
+be counted as confirmed calendar errors. No changes to the production parser,
+OCR, or review exclusions.
+
+    git pull --ff-only
+    $python = "..\Nursind\.venv\Scripts\python.exe"
+    & $python -m pytest -q tests/test_parsing_baseline.py tests/test_parsing_failure_signals.py
+    & $python src/scripts/parsing_baseline.py --run "../Nursind/runs/Blocco 2-input" --lot BENEVENTO CATANZARO --out "runs/benchmarks/baseline-a2.json" --json
+
+## Next milestones (not implemented)
 - A3: stratified manually verified reference set, including already-closed pages;
   keep document/lot holdouts and separate development from validation.
 - B1: verified physically blank pages using raster evidence; distinguish sparse
