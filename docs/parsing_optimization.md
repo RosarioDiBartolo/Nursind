@@ -142,3 +142,23 @@ Never commit the output report or employee data.
 M0/M1 implementation is pending local verification. No production changes.
 
 The recovery census uses `indice.json` when present, resolving each indexed config and its artifact root. Discovery is only the fallback when the index is absent. Mismatching artifact paths and overlapping roots are rejected. Compare the indexed lot list against the first census before interpreting it as the whole block.
+
+
+### M3 pilot — accounting continuation pages
+
+Three inspected La Spezia layout reconstructions show monthly accounting
+continuations with a print header, a monthly title, and coded descriptions
+followed by three amounts, not daily punches. The diagnostic
+`summary_continuation_candidates` tests this hypothesis without changing
+page states. It requires verified native layout, no READY event or detected
+daily/punch evidence, at least two recognized balance rows with consistent
+subtraction (integer amounts or hours/minutes), and no unknown trailing
+content. It also checks daily headers, punch columns and explicit punch
+signals. This is intentionally a narrow candidate rule, not evidence that
+all pages in the three structural families are non-attendance. Original
+PDF and negative-control inspection are needed before operational exclusion.
+
+    & $python -m pytest -q tests/test_block_recovery.py
+    & $python src/scripts/block_recovery.py --run "../Nursind/runs/Blocco 1" --lot "La Spezia" --out "runs/benchmarks/laspezia-summary-pilot.json" --json
+
+No parser or OCR modification. Local verification pending.
