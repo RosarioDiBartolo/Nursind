@@ -34,6 +34,12 @@ def dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
+class ManualDependencyError(ValueError):
+    def __init__(self, identities):
+        self.identities=sorted(set(identities))
+        super().__init__('Manual integration has dependent revisions or proposals')
+
+
 class Workspace:
     def __init__(self, path):
         self.path = Path(path).resolve()
@@ -517,16 +523,188 @@ class Workspace:
             result['ready_delta'] = after['report']['ready_events']-before['report']['ready_events']
             return result
 
+    def _remove_manual(self, db, lot, source):
+        if source['origin']!='manual' or source['kind']=='ai':
+            raise ValueError('Only manual integrations can be deleted')
+        db.execute('DELETE FROM sources WHERE lot=? AND id=?',(lot,source['id']))
+        self._record(db,'delete_manual_source',lot,source['id'],{'ref':source['ref']})
+
+    def _manual_source(self, db, lot, ref, source_id):
+        source=next((s for s in self._page_sources(db,lot,ref) if s['id']==source_id),None)
+        if not source or source['origin']!='manual' or source['kind']=='ai':
+            raise ValueError('Only manual integrations can be edited or deleted')
+        return source
+
+    def _dependency_status(self, db, lot, doc, result):
+        # Check both legacy proposals and revisions over composed entities.
+        from core.integration.service import reconcile
+        from core.workspace.period_recovery import derive_period_recovery, derive_row_recovery
+        docs,_=self._baseline(db,lot,doc)
+        history=[s['payload'] for s in self._sources(db,lot,doc)
+                 if s['active'] and s['kind']=='history' and not s['payload'].get('workspace_after_ai')]
+        history+=derive_period_recovery(docs,history)+derive_row_recovery(docs,history)
+        status={('proposal',i['proposal_id']):i['status']
+                for i in reconcile(canonical_views(docs),history) if i.get('proposal_id')}
+        for document in result['documents']:
+            for page in document['pages']:
+                for item in page.get('entity_revisions',[]):
+                    status['revision',item['revision_id']]=item['status']
+        return status
+
+    @staticmethod
+    def _check_manual_dependencies(before, after, removed):
+        valid={'active','redundant','superseded'}
+        blocked=[key[1] for key,status in before.items()
+                 if key not in removed and status in valid and key in after and after[key] not in valid]
+        # Derived recovery proposals may disappear with their source period.
+        # Persisted dependent proposals remain present and are checked above.
+        if blocked:
+            raise ManualDependencyError(blocked)
+
+    def delete_manual_sources(self, lot, ref, source_id=None, *, expected=None):
+        """Remove one manual source or all manual sources on exactly one page."""
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            targets=([self._manual_source(db,lot,ref,source_id)] if source_id is not None
+                     else [s for s in self._page_sources(db,lot,ref) if s['origin']=='manual' and s['kind']!='ai'])
+            before=self._compose(db,lot,doc=doc)
+            if not targets:
+                return self._page_result(db,lot,ref,before)
+            return self._delete_manual_in_transaction(db,lot,ref,doc,targets,before)
+
+    def _delete_manual_in_transaction(self, db, lot, ref, doc, targets, before):
+        status=self._dependency_status(db,lot,doc,before)
+        removed={(kind,s['payload'][key]) for s in targets
+                 for kind,key in (('revision','revision_id'),('proposal','proposal_id')) if s['payload'].get(key)}
+        for source in targets:
+            self._remove_manual(db,lot,source)
+        after=self._compose(db,lot,doc=doc)
+        self._check_manual_dependencies(status,self._dependency_status(db,lot,doc,after),removed)
+        self._project(db,lot,after)
+        return self._page_result(db,lot,ref,after)
+
+    def _replace_manual_payload(self, db, lot, source, payload):
+        # Preserve replay order and the semantic revision identity (CREATE IDs
+        # depend on it), but refresh the content-addressed source ID.
+        ident=fingerprint([lot,source['ref'],source['kind'],payload])
+        if ident!=source['id'] and db.execute('SELECT 1 FROM sources WHERE id=?',(ident,)).fetchone():
+            raise ValueError('Equivalent manual integration already exists')
+        db.execute('UPDATE sources SET id=?,payload=? WHERE lot=? AND id=?',
+                   (ident,dump(payload),lot,source['id']))
+        self._record(db,'edit_manual_source',lot,ident,{'ref':source['ref'],'previous_id':source['id']})
+        return ident
+
+    def _edit_manual_event_source(self, db, lot, ref, doc, source, changes, reason, before):
+        from core.integration.revision_values import validate_changes
+        from core.events.extraction.versioning import utc_now
+        item=source['payload']
+        if not source['active'] or not item.get('workspace_after_ai') or item.get('operation')!='ENTITY_REVISION' or item.get('action') not in ('CREATE','UPDATE','DELETE'):
+            raise ValueError('Unsupported manual event source')
+        if not isinstance(reason,str) or not reason.strip() or len(reason)>4000 or not isinstance(changes,dict):
+            raise ValueError('Explicit manual reason required')
+        if item['action']=='DELETE':
+            if changes:
+                raise ValueError('Exclusion has no editable attributes')
+            values={}
+        else:
+            values={**item['changes'],**changes}
+            validate_changes(values)
+            if item['action']=='CREATE' and not all(values.get(k) for k in ('date','time','direction')):
+                raise ValueError('Complete punch required')
+        status=self._dependency_status(db,lot,doc,before)
+        replacement={**item,'changes':values,'reason':reason.strip(),'accepted_at':utc_now()}
+        self._replace_manual_payload(db,lot,source,replacement)
+        after=self._compose(db,lot,doc=doc)
+        applied=next((i for i in self._page(after,ref).get('entity_revisions',[])
+                      if i['revision_id']==item['revision_id']),None)
+        if not applied or applied['status']!='active':
+            raise ValueError('Manual revision rejected')
+        self._check_manual_dependencies(status,self._dependency_status(db,lot,doc,after),set())
+        self._project(db,lot,after)
+        return self._page_result(db,lot,ref,after)
+
+    def edit_manual_source(self, lot, ref, source_id, changes, *, expected=None):
+        """Edit supported manual source types, without touching AI or Parsed."""
+        from core.events.extraction.versioning import utc_now
+        from core.integration.service import reconcile
+        from core.integration.validation import prepare
+        from core.semantic.page_classification import is_classification
+        if not isinstance(changes,dict):
+            raise ValueError('Invalid manual edit')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            source=self._manual_source(db,lot,ref,source_id)
+            if not source['active']:
+                raise ValueError('Inactive legacy sources can only be deleted')
+            doc=self._doc(db,lot,ref)
+            before=self._compose(db,lot,doc=doc)
+            item=source['payload']
+            if item.get('operation')=='ENTITY_REVISION':
+                if set(changes)-{'attributes','reason'}:
+                    raise ValueError('Invalid event edit')
+                return self._edit_manual_event_source(db,lot,ref,doc,source,changes.get('attributes',{}),
+                    changes.get('reason',item.get('reason','')),before)
+            status=self._dependency_status(db,lot,doc,before)
+            # Temporarily omit the edited source when deriving replacement
+            # evidence; rollback restores it if any check fails.
+            db.execute('UPDATE sources SET active=0 WHERE id=?',(source_id,))
+            baseline=self._compose(db,lot,doc=doc)
+            page=self._page(baseline,ref)
+            if source['kind']=='review' and is_classification(item):
+                if set(changes)-{'state','reason'}:
+                    raise ValueError('Invalid classification edit')
+                replacement=prepare_classification(page,changes.get('state',item['state']),
+                                                   changes.get('reason',item.get('reason','')))
+            elif item.get('manual_page_period') or item.get('manual_row_date'):
+                if set(changes)!={'date'}:
+                    raise ValueError('Date required')
+                original=self._parsed_page(db,lot,ref)
+                local=[s['payload'] for s in self._page_sources(db,lot,ref) if s['active'] and s['kind']=='history']
+                if item.get('manual_page_period'):
+                    replacement=prepare_period(original,page,local,changes['date'])
+                else:
+                    view=page['integration_context']
+                    target=item['target']
+                    info=view['targets'].get(target)
+                    if not info or info['kind']!='date' or not info.get('line') or view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                        raise ValueError('Unverified row date target')
+                    replacement=prepare(dict(page_ref=ref,revision=view['revision'],target=target,date=changes['date'],
+                        time='',direction='',bbox='',depends_on=''),view,info)
+                    replacement.update(source_origin='manual_integration',manual_row_date=True,accepted_at=utc_now(),
+                        proposal_id=fingerprint(['manual-row-date',ref,view['revision'],target,changes['date']]))
+                    evaluated=reconcile({ref:view},local+[replacement])
+                    if evaluated[-1]['status']!='active':
+                        raise ValueError('Row date conflicts with existing evidence')
+            else:
+                raise ValueError('Unsupported legacy source edit')
+            ident=self._replace_manual_payload(db,lot,source,replacement)
+            db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
+            after=self._compose(db,lot,doc=doc)
+            new_status=self._dependency_status(db,lot,doc,after)
+            if replacement.get('proposal_id') and new_status.get(('proposal',replacement['proposal_id'])) not in ('active','redundant'):
+                raise ValueError('Manual proposal rejected')
+            self._check_manual_dependencies(status,new_status,{('proposal',item.get('proposal_id'))})
+            self._project(db,lot,after)
+            return self._page_result(db,lot,ref,after)
+
     def set_active(self, lot, source_id, active, *, expected=None, replace=False):
         if type(active) is not bool or type(replace) is not bool:
             raise ValueError('Boolean active required')
         with self.transaction(write=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
-            row = db.execute('SELECT ref,active,kind FROM sources WHERE lot=? AND id=?',(lot,source_id)).fetchone()
+            row = db.execute('SELECT ref,active,kind,origin FROM sources WHERE lot=? AND id=?',(lot,source_id)).fetchone()
             if row is None:
                 raise KeyError('Unknown source')
             doc = self._doc(db,lot,row['ref'])
+            if row['origin']=='manual':
+                if active:
+                    raise ValueError('Manual integrations cannot be reactivated')
+                source=self._manual_source(db,lot,row['ref'],source_id)
+                return self._delete_manual_in_transaction(db,lot,row['ref'],doc,[source],self._compose(db,lot,doc=doc))
             if bool(row['active']) != active:
                 if active and row['kind'] in ('ai','review'):
                     others = db.execute("SELECT id FROM sources WHERE lot=? AND ref=? AND kind=? AND active=1 AND id<>?",(lot,row['ref'],row['kind'],source_id)).fetchall()
@@ -555,8 +733,7 @@ class Workspace:
                 raise ValueError('Source mismatch')
             for source in self._sources(db,lot,doc):
                 if source['ref']==ref and source['kind']=='review' and source['active']:
-                    db.execute('UPDATE sources SET active=0 WHERE id=?',(source['id'],))
-                    self._record(db,'revoke',lot,source['id'])
+                    self._remove_manual(db,lot,source)
             if checked:
                 ident=self._add_source(db,lot,ref,'review','manual',reviewed_gaps(page))
                 db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
@@ -578,8 +755,7 @@ class Workspace:
             # Rollback restores all old decisions if the new one is incompatible.
             for source in self._page_sources(db,lot,ref):
                 if source['kind']=='review' and source['active']:
-                    db.execute('UPDATE sources SET active=0 WHERE id=?',(source['id'],))
-                    self._record(db,'revoke',lot,source['id'])
+                    self._remove_manual(db,lot,source)
             before=self._compose(db,lot,doc=doc)
             if state!='AUTO':
                 payload=prepare_classification(self._page(before,ref),state,reason)
@@ -634,6 +810,21 @@ class Workspace:
             target=next((e for e in page['entities'] if e['id']==target_id and e['type']=='event' and not e.get('excluded')),None)
             if action!='CREATE' and target is None:
                 raise ValueError('Target unavailable')
+            # A single current manual correction is editable in place.
+            # Older chained histories must be edited explicitly or reset.
+            if target is not None:
+                applied_ids={i['revision_id'] for i in page.get('entity_revisions',[])
+                             if i.get('effective_entity_id')==target_id and i['status'] in ('active','superseded')}
+                existing=[s for s in self._page_sources(db,lot,ref) if s['active'] and s['origin']=='manual'
+                          and s['payload'].get('revision_id') in applied_ids and s['payload'].get('workspace_after_ai')]
+                if len(existing)==1:
+                    source=existing[0]
+                    if action=='UPDATE' and source['payload']['action'] in ('CREATE','UPDATE'):
+                        return self._edit_manual_event_source(db,lot,ref,doc,source,changes,reason,before)
+                    if action=='DELETE' and source['payload']['action']=='CREATE':
+                        return self._delete_manual_in_transaction(db,lot,ref,doc,[source],before)
+                elif len(existing)>1 and action=='UPDATE':
+                    raise ValueError('Edit the original manual integration from the sources panel')
             item=dict(operation=OPERATION,source_origin='manual_integration',workspace_after_ai=True,
                 page_ref=ref,revision=view['revision'],source_digest=view['page']['source_digest'],
                 action=action,changes=changes or {},reason=reason.strip(),accepted_at=utc_now(),

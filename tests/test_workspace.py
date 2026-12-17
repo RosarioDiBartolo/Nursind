@@ -43,7 +43,10 @@ def test_import_matches_existing_merge_and_keeps_source_files_immutable(tmp_path
     revoked = ws.set_active('lot',result['source_id'],False,expected=result['revision'])
     assert revoked['ready']==0 and revoked['coverage']['represented']==0
     assert ws.pages('lot',missing_period=True)['total']==2
-    assert ws.set_active('lot',result['source_id'],True)['ready']==result['ready']
+    assert all(s['id']!=result['source_id'] for s in ws.sources('lot'))
+    with pytest.raises(KeyError):
+        ws.set_active('lot',result['source_id'],True)
+    assert ws.set_period('lot',original['pages'][0]['page_ref'],'2020-11')['ready']==result['ready']
     assert list(read_documents(root,'parsed'))==[original]
     assert list(read_documents(root,'effective'))==old_effective
     assert (root/INPUT).read_bytes()==raw
@@ -403,7 +406,7 @@ def test_manual_empty_classification_reconciles_every_operational_view(tmp_path)
     assert composed['report']['ready_events']==0
     assert ws.page(lot,ref)['parsed']==before['parsed']
     assert next(s for s in ws.sources(lot) if s['id']==ai['id'])==ai
-    assert any(s['kind']=='review' and not s['active'] for s in ws.sources(lot))
+    assert sum(s['kind']=='review' for s in ws.sources(lot))==1
     assert ws.page(lot,ref,Profile(manual=False))['page']['quality'].get('manual_classification') is None
     assert ws.set_page_state(lot,ref,'AUTO')['page']['quality'].get('manual_classification') is None
     assert overview(ws,lot,root)['counts']['recovery_pages']==1

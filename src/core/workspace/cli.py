@@ -49,7 +49,7 @@ def configure(parser):
             cmd.add_argument('--force',action='store_true',help='Ricomponi anche documenti invariati')
             cmd.add_argument('--dry-run',action='store_true',help='Mostra il piano senza scrivere')
             cmd.add_argument('--report',type=Path,help='Percorso report JSON dettagliato')
-    for name in ('sources','pages','compose','compare','period','revoke','activate','integrate','delivery','counts','detached'):
+    for name in ('sources','pages','compose','compare','period','revoke','activate','delete-manual','reset-manual','edit-manual','integrate','delivery','counts','detached'):
         cmd=sub.add_parser(name)
         _options(cmd)
         cmd.add_argument('lot')
@@ -60,6 +60,12 @@ def configure(parser):
         if name=='period':
             cmd.add_argument('page_ref')
             cmd.add_argument('period')
+        if name in ('delete-manual','reset-manual','edit-manual'):
+            cmd.add_argument('page_ref')
+            if name!='reset-manual':
+                cmd.add_argument('source_id')
+            if name=='edit-manual':
+                cmd.add_argument('changes',type=json.loads)
         if name in ('revoke','activate'):
             cmd.add_argument('source_id')
             if name=='activate':
@@ -199,6 +205,12 @@ def run_legacy(args,ws):
     elif args.command=='period':
         page = ws.set_period(args.lot,args.page_ref,args.period)
         result = {k:page[k] for k in ('revision','source_id','ready_delta','coverage')}
+    elif args.command in ('delete-manual','reset-manual','edit-manual'):
+        if args.command=='edit-manual':
+            page=ws.edit_manual_source(args.lot,args.page_ref,args.source_id,args.changes)
+        else:
+            page=ws.delete_manual_sources(args.lot,args.page_ref,getattr(args,'source_id',None))
+        result={k:page[k] for k in ('revision','ready','coverage')}
     elif args.command in ('revoke','activate'):
         page = ws.set_active(args.lot,args.source_id,args.command=='activate',replace=getattr(args,'replace',False))
         result = {k:page[k] for k in ('revision','ready','coverage')}

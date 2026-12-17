@@ -14,7 +14,7 @@ from functools import lru_cache
 from threading import RLock
 from pathlib import Path
 
-from core.workspace.store import Workspace
+from core.workspace.store import Workspace, ManualDependencyError
 from core.workspace.discovery import discover_lots
 from core.workspace.explorer import explore as explore_workspace
 from core.workspace.profile_settings import profile_from_query
@@ -629,7 +629,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -784,6 +784,18 @@ class InspectorService:
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
                     elif route == '/api/workspace/page-state':
                         result = self.workspace.set_page_state(lot,payload['ref'],payload['state'],payload.get('reason',''),expected=payload['revision'])
+                    elif route == '/api/workspace/manual-source':
+                        action=payload.get('action')
+                        if action=='delete':
+                            if not isinstance(payload.get('source_id'),str) or not payload['source_id']:
+                                raise ValueError('Source ID required')
+                            result=self.workspace.delete_manual_sources(lot,payload['ref'],payload['source_id'],expected=payload['revision'])
+                        elif action=='reset':
+                            result=self.workspace.delete_manual_sources(lot,payload['ref'],expected=payload['revision'])
+                        elif action=='edit':
+                            result=self.workspace.edit_manual_source(lot,payload['ref'],payload['source_id'],payload['changes'],expected=payload['revision'])
+                        else:
+                            raise ValueError('Unknown manual source action')
                     elif route == '/api/workspace/review':
                         result = self.workspace.set_review(lot,payload['ref'],payload['checked'],expected=payload['revision'])
                     elif route in ('/api/workspace/delivery','/api/workspace/counts'):
@@ -829,6 +841,8 @@ class InspectorService:
                     if route != "/api/merge":
                         result = {**result, "published": False, "merge_required": True}
             return Reply(201, result)
+        except ManualDependencyError as exc:
+            return Reply(409, {'detail':'manual_dependencies','dependencies':exc.identities})
         except (ValueError, TypeError, KeyError, FileNotFoundError):
             if route in REVISION_ROUTES:
                 return error_reply(409, "Revision rejected; refresh Inspector")
