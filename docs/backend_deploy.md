@@ -302,3 +302,35 @@ remain running with ngrok inspection disabled. Cloudflare account settings
 and real-user login tests must be completed by the operator.
 All authorized users currently have full operational read/write access;
 per-user audit and read-only roles are not yet implemented.
+
+
+## Permanent private Cloudflare Tunnel via Workers VPC
+
+For the existing Google-login Access-proxy deployment, the ngrok transport
+can be replaced with a permanent Cloudflare Tunnel and an HTTP VPC Service
+on the same Windows machine as the Python backend. No custom domain or
+public hostname route is required. Install cloudflared as a Windows service
+using the dashboard's private tunnel token (never commit or share the token).
+Create a VPC Service for IPv4 127.0.0.1 and HTTP port 8765 on that tunnel.
+
+The backend .env and local Vite configuration stay unchanged:
+keep NURSIND_HOST=127.0.0.1, NURSIND_PORT=8765, the existing
+NURSIND_BACKEND_TOKEN, and NURSIND_ALLOWED_ORIGINS containing the Worker origin.
+Run the backend in proxy mode, not local-only mode. Workers VPC is a transport,
+not a replacement for origin authentication.
+
+The frontend Worker supports NURSIND_BACKEND_TRANSPORT=vpc with
+NURSIND_AUTH_MODE=access-proxy and a VPC Service binding named NURSIND_API.
+The actual service ID must be added to the frontend's wrangler.jsonc
+before enabling this runtime transport. Until then keep the transport
+unset (HTTPS). See the frontend README for the binding and permissions.
+When VPC mode is selected, the Worker never falls back to public HTTPS.
+Keep existing issuer, audience, and matching token, leave VITE_API_BASE_URL
+unset. No Workspace migration is involved.
+
+Check local health (anonymous request must return 401), confirm the tunnel
+is healthy and verify authenticated /api/health at the existing workers.dev
+URL. Test local Vite and authorized/unauthorized remote users with synthetic
+data, including PDF ranges. Once verified, stop ngrok and remove the old
+Worker NURSIND_BACKEND_URL. The Worker URL and Cloudflare Access application
+do not need to change.
