@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 from core.drive.logging_utils import setup_logging
+from core.errors import PipelineError
 from core.semantic.cli import add_scope, add_json_option, print_result
 from core.tools.block_recovery import audit_run
 
@@ -20,7 +21,7 @@ def main():
     setup_logging(args.verbose)
     try:
         result = audit_run(args.run, args.lot, args.out)
-    except (ValueError, OSError) as exc:
+    except (PipelineError, ValueError, OSError, KeyError, TypeError) as exc:
         print_result(dict(status='failed', error=str(exc)), str(exc), full_json=args.json)
         return 1
     total = result['total']
