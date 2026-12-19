@@ -40,7 +40,7 @@ def test_upgrade_only_active_preserves_history_and_filter(tmp_path, monkeypatch)
         assert not (root/stage/'gap_summary.json').exists()
         folder = publication.generation(root, stage)
         summary = json.loads((folder/'gap_summary.json').read_bytes())
-        assert summary['schema_version'] == 2 and summary['generation'] == folder.name
+        assert summary['schema_version'] == 3 and summary['generation'] == folder.name
     assert merge_integrations(root)['generation'] == folder.name
     assert recover(tmp_path)[0] == result
 
@@ -64,7 +64,7 @@ def test_stalled_summary_reports_wait(tmp_path, monkeypatch, caplog):
     assert 'heartbeat' in caplog.text and 'stato=failed' in caplog.text
 
 
-def test_delivery_selects_only_open_critical_gaps():
+def test_delivery_distinguishes_critical_missing_events_from_pending_review():
     page = dict(page_record={'source_employee':'test'}, entities=[],
                 integration_context={'targets':{'p':dict(kind='event', line='l',
                     evidence=dict(date='2024-01-01', time='10:00', direction='E'))}},
@@ -78,9 +78,10 @@ def test_delivery_selects_only_open_critical_gaps():
     result = summarize([dict(document_id='d', pages=[page, page, high_only, covered_only]),
                         dict(document_id='high', pages=[high_only])],
                        failed={'failed': dict(employee='test', pages=[1])})
-    assert result['delivery'] == dict(gaps=3, pages=3, documents=2, employees=1)
-    assert result['delivery_files']['d']['pages'] == [1, 2]
-    assert result['delivery_files']['d']['counts'] == {'critical': 2}
+    assert result['delivery'] == dict(gaps=5, pages=5, documents=3, employees=1)
+    assert result['delivery_files']['d']['pages'] == [1, 2, 3]
+    assert result['delivery_files']['d']['counts'] == {'critical': 2, 'review_pending':1}
+    assert result['delivery_files']['high']['counts'] == {'review_pending':1}
     from core.semantic.delivery_gaps import page_selection
     from core.semantic.gap_diagnostics import classify_gaps
     selected = page_selection(page, classify_gaps(page))
@@ -88,7 +89,7 @@ def test_delivery_selects_only_open_critical_gaps():
     assert selected['counts'] == {'critical': 1}
     assert selected['unrecovered'] == []
     assert result['delivery_files']['failed']['counts'] == {'extraction_error': 1}
-    assert result['delivery_priorities'] == {'critical': 3, 'high': 0, 'medium': 0, 'low': 0}
+    assert result['delivery_priorities'] == {'critical': 3, 'high': 2, 'medium': 0, 'low': 0}
     assert result['priorities']['high']['pages'] == 4
     assert result['priorities']['critical']['pages'] == 2
     assert result['resolution']['methods'] == {'ai_row_date':3}

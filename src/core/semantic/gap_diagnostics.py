@@ -6,6 +6,7 @@ import re
 from core.integration.revision_values import event_attributes
 from core.semantic.models import event_pairing_status
 from core.semantic.issue_priorities import gap_priority, residual_gap_priority
+from core.semantic.page_state import PENDING
 
 CLOCK = re.compile(r'(?<!\d)(?:[01]?\d|2[0-4])[:.,][0-5]\d(?!\d)')
 DAY = re.compile(r'\b\d{2}/\d{2}/\d{4}\b')
@@ -71,12 +72,14 @@ def classify_gaps(page, *, reviewed=None):
             by_time[attrs['time']].append((entity, attrs))
     result = {}
     dependents = defaultdict(set)
-    pending = [g for g in page['gaps'] if g['status'] == 'OPEN']
+    pending = [g for g in page['gaps'] if g['status'] in PENDING]
     for gap in pending:
         if gap['type'] != 'unresolved_event':
             continue
         target = targets.get(gap.get('integration_target'))
-        if target:
+        if gap['status'] == 'CONFLICTING':
+            item = ('EVENT_CONFLICT', 'high', None)
+        elif target:
             row = view.get('row_dates', {}).get(target.get('line')) or {}
             item = _event(target, row, by_time)
         else:
@@ -97,12 +100,14 @@ def classify_gaps(page, *, reviewed=None):
             target = targets.get(gap.get('integration_target')) or {}
             evidence = target.get('evidence') or {}
             row = view.get('row_dates', {}).get(target.get('line')) or {}
-            if row.get('weekday_mismatch') or evidence.get('weekday_mismatch') or _day(evidence,row)[1]:
+            if gap['status'] == 'CONFLICTING' or row.get('weekday_mismatch') or evidence.get('weekday_mismatch') or _day(evidence,row)[1]:
                 result[key] = ('DATE_CONFLICT', 'high', None)
             elif dependents[key] == {'EXPECTED_EVENT'} and not evidence.get('time'):
                 result[key] = ('EXPECTED_DATE', 'low', None)
             else:
                 result[key] = ('UNRESOLVED_DATE', 'high', None)
+        elif gap['type'] in {'ocr_quality','technical_blocker','revision_conflict','historical_conflict','incomplete_event','ai_review','manual_review'}:
+            result[key] = (gap['type'].upper(), 'high', None)
         else:
             result[key] = ('PAGE_REVIEW', 'medium', None)
     return {key: (category, residual_gap_priority(page, gap_priority(category,

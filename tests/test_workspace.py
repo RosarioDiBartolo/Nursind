@@ -18,6 +18,34 @@ def workspace(tmp_path):
     return ws
 
 
+def test_parser_sync_prefers_runs_wide_workspace(tmp_path, monkeypatch):
+    from core.workspace import store
+
+    runs = tmp_path / 'runs'
+    block = runs / 'block'
+    root = block / 'lot' / 'artifacts'
+    root.mkdir(parents=True)
+    for parent in (runs, block):
+        (parent / '.workspace.sqlite').touch()
+    registered = {runs / '.workspace.sqlite': 'block/lot/artifacts',
+                  block / '.workspace.sqlite': 'lot/artifacts'}
+
+    class RegisteredWorkspace:
+        def __init__(self, path):
+            self.path = path
+
+        def has_lot(self, lot):
+            return registered.get(self.path) == lot
+
+        def sync_lot(self, lot):
+            return self.path, lot
+
+    monkeypatch.setattr(store, 'Workspace', RegisteredWorkspace)
+    assert store.sync_registered(root) == (runs / '.workspace.sqlite', 'block/lot/artifacts')
+    registered.pop(runs / '.workspace.sqlite')
+    assert store.sync_registered(root) == (block / '.workspace.sqlite', 'lot/artifacts')
+
+
 def test_import_matches_existing_merge_and_keeps_source_files_immutable(tmp_path):
     root = tmp_path/'lot'
     original, info = setup(root,pages=2)
@@ -455,7 +483,8 @@ def test_complete_acknowledgement_keeps_ready_events_and_never_implicitly_exclud
         ws.set_page_state('lot',ref,'EMPTY_VALID')
     after=ws.set_page_state('lot',ref,'COMPLETE')
     assert after['ready']==before['ready']
-    assert after['page']['quality']['effective_state']=='COMPLETE'
+    assert after['page']['quality']['effective_state']=='CLOSED_WITH_LIMITATIONS'
+    assert after['page']['quality']['manual_classification']['state']=='COMPLETE'
     assert overview(ws,'lot',root)['counts']['recovery_pages']==0
     # Technical failures are outside the operator's classification.
     doc=ws.compose('lot')['documents']

@@ -16,6 +16,7 @@ from core.workspace.composition import Profile
 from core.workspace.profile_settings import profile_from_query
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
 from core.semantic.page_classification import is_classification, classification, closed_classification
+from core.tools.inspector_pdf import SourcePDFError
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -33,6 +34,25 @@ class WorkspaceIndex(ReviewIndex):
         if q.get('strategy'):
             self.rows = [r for r in self.rows if matches_strategy(r,q['strategy'])]
         return super().query(q,reviews)
+
+
+def source_document(workspace, catalog, lot, name):
+    """Resolve an imported document independently of pending legacy publication."""
+    if not name or '/' in name or '\\' in name or not name.endswith('.json'):
+        raise KeyError('Unknown document')
+    with workspace.transaction() as db:
+        present = db.execute("""SELECT json_extract(p.payload,'$.page_record.source_digest'),
+            json_extract(p.payload,'$.page_record.source_mismatch')
+            FROM explorer_projection e JOIN pages p ON p.lot=e.lot AND p.ref=e.ref
+            WHERE e.lot=? AND e.stage='parsed' AND json_extract(e.payload,'$.doc')=? LIMIT 1""",
+            (lot, name)).fetchone()
+    if not present:
+        raise KeyError('Unknown document')
+    payload = catalog.cache.layout(catalog.lots[lot] / 'documents/docs' / name)
+    expected, mismatch = present
+    if mismatch or (expected and payload.get('extraction', {}).get('source_sha256') != expected):
+        raise SourcePDFError('source_pdf_hash_mismatch', 409)
+    return payload
 
 
 def explore(workspace, catalog, q, box):

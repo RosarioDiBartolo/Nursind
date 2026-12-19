@@ -47,19 +47,35 @@ multiple documents, but does not split one large PDF among processes.
 
 ## Local OCR for scanned pages
 
-For dense low-confidence OCR with fewer than three recognized attendance days,
-the extractor also tries quarter-turn rotations. It accepts a retry when it
-recognizes an attendance heading and at least three different days. A recovered
-layout records `rotation_ccw` in degrees. Its dimensions and word boxes describe
-the upright page in PDF points. To overlay these boxes, rotate the original page
-counterclockwise by the recorded angle first.
+OCR uses a bounded adaptive strategy on scanned pages. Dense, weak readings are
+checked with smaller previews at 90, 270 and 180 degrees, and the full-resolution
+retry must improve observed attendance structure. Strong sideways glyph geometry
+triggers these previews before a full-resolution OCR pass in the original orientation.
+An ordered sequence of at least
+six printed day labels suffices even when the title has been cut off; a title
+and at least three days also provide positive evidence. Small skew is corrected
+only when multiple consistent long horizontal strokes support it. Word and line
+boxes are mapped back through the inverse affine transform, so the existing
+viewer coordinate space stays unchanged. `rotation_ccw` still describes the
+quarter-turn relative to the source PDF; `ocr_deskew_degrees` is diagnostic only.
 
-OCR is optional and disabled by default. It uses the existing pdfplumber/PDFium
-renderer and the Tesseract executable on the CPU; no cloud OCR or GPU is used.
-Native extraction remains unchanged when OCR is disabled. No additional Python
-package is required.
+OCR remains opt-in (`enabled: true`). Its default engine is RapidOCR PP-OCRv5
+Mobile (Latin recognition, ONNX Runtime CPU); Tesseract is an optional local
+fallback. Native PDF extraction retains the existing pdfplumber contract and
+uses PyMuPDF to recover weak native text layers where supported. Raster
+preparation uses OpenCV. No page is sent to an external OCR service.
 
-Install Tesseract 5 and the `ita` and `eng` language data following the
+Weak page readings may retry after illumination correction, grayscale conversion
+and noise suppression, but the result must improve structural evidence. On
+attendance tables the regional retry reads observed day, period, header and
+positively identified punch-column bands. Numeric candidates must match observed
+row and column geometry; existing valid clocks are retained and disagreement is
+recorded as `ocr_conflict`. Recovery counters are stored in `ocr_table_recovery`.
+
+Install Python dependencies with `python -m pip install -r requirements.txt`.
+On first use the RapidOCR mobile weights must be available (the library can
+download them). To enable the optional Tesseract fallback, install Tesseract 5
+and the `ita` and `eng` language data following the
 [official installation guidance](https://tesseract-ocr.github.io/tessdoc/Installation.html).
 On Windows, the standard `C:/Program Files/Tesseract-OCR/tesseract.exe` location
 is detected automatically; otherwise add it to PATH or configure `executable`.
@@ -73,29 +89,38 @@ Merge the following into `steps.extract_documents` in your existing `pipeline.js
   "max_in_flight": 2,
   "ocr": {
     "enabled": true,
+    "engine": "rapidocr",
+    "fallback": true,
+    "gpu": false,
+    "threads": 1,
     "language": "ita+eng",
     "dpi": 300,
     "psm": 6,
-    "timeout_seconds": 120
+    "timeout_seconds": 120,
+    "auto_orient": true,
+    "deskew": true,
+    "preprocess": true,
+    "region_ocr": true
   }
 }
 ```
 
-One extraction worker and one Tesseract thread are appropriate starting values
+One extraction worker and one OCR thread are appropriate starting values
 for the i7-3770 / 32 GB RAM machine. Pages are processed sequentially within each
 document. The default limit is 25 million rendered pixels per page; oversized
-pages fail before rendering. Temporary page images are removed after each OCR
-attempt, including failures. Tesseract runs locally and does not upload pages.
+pages are rendered at a reduced DPI. Page images are passed in memory via PNG
+to a reusable, bounded local RapidOCR subprocess (or to Tesseract via stdin).
 Downloads from Drive retain their existing behavior.
 
 Run the usual `src/scripts/extract_documents.py` command. The extraction and full
 pipeline notebooks also read `ocr` from the same configuration. The single- and
 multi-document core services accept an optional `OcrOptions` instance.
 
-To retry previously excluded scans, temporarily set `reprocess_excluded: true`
-in the same step configuration. To revisit mixed documents previously included
-with only their native pages, use `reprocess_included: true`. These settings retry
-all documents in the respective indexes, so remove them after the intended run.
+With the default persistent task executor a normal Extract Documents run retries
+failed tasks and selectively invalidates old OCR pages. Verified native and blank
+checkpoints are reused when compatible. Do not set `reprocess_included` or
+`reprocess_excluded` for the engine migration: these flags bypass reuse. See
+[task execution](task_execution.md).
 
 ### Page selection and outputs
 
@@ -106,10 +131,24 @@ Defaults: image regions covering at least 25% of the page need at least 100 nati
 characters and 5 native lines inside the region. These thresholds are heuristic,
 not proof that a page is complete; large photos can also trigger OCR. Configure
 `min_native_chars`, `min_native_lines`, and `min_image_area_ratio` to tune them.
-The default PSM 6 treats the page as one text block; try PSM 3 for automatic layout
-segmentation if needed. Rotated scans are not automatically deskewed/oriented.
+The PSM 6 setting applies only to the Tesseract engine/fallback. The four adaptive
+options above default to true for OCR-enabled extraction and can be individually
+disabled. Low-quality primary readings may be retried after grayscale/denoise;
+a higher confidence alone does not justify replacing an attendance layout.
+Raster requests are in-memory; no temporary raster files are needed.
 
-OCR TSV words are converted from image pixels to PDF points and grouped into the
+When a coherent printed daily sequence establishes table geometry, the extractor
+can re-read the header, the day column and positively labelled entry/exit strips.
+The day and punch regions use restricted OCR alphabets; long rules may be removed
+in the retry image only. Each page has a bounded number of region retries.
+New clocks must be valid, located in an observed row and a positively labelled
+column; conflicting valid primary readings are retained, not silently replaced.
+The layout records `ocr_table_recovery` counters for added header/period/day/punch
+evidence and disagreements, `ocr_source` on recovered words, and optional retry
+failures. Coordinates always refer to the original upright page. An absent
+printed header or period is not reconstructed from adjacent pages.
+
+OCR detection/word boxes are converted from image pixels to PDF points and grouped into the
 same canonical line structure used by the parsers. Native pages retain their
 original layout. Entirely empty PDF pages retain their page positions. Scanned
 pages producing no recognized words fail explicitly unless a conservative raster
@@ -139,19 +178,30 @@ Artifacts retain schema `text_layout_v1`, with additive extraction metadata:
 - `pages`: page number, selected method (`normal`, `vertical`, `ocr`, `blank`),
   original text-layer presence, OCR reason, quality scores, and OCR confidence.
 - `ocr_pages`: count of pages actually processed with OCR.
-- OCR words include Tesseract `confidence` (0–100). Page `ocr_confidence` is its
+- OCR words include engine-specific `confidence` (0–100). Page `ocr_confidence` is its
   arithmetic word mean, not a calibrated probability or guarantee of correctness.
 
 Reports count `used_ocr` documents and `ocr_pages`. Missing executables or language
 packs fail runtime preflight before indexes are changed. The extractor lowers rendering DPI to stay within the pixel budget. A page-level
 failure preserves usable native text and the remaining pages. Partial documents
 record numbered `page_errors` in extraction metadata and the run report. When
-no page yields usable text the document is excluded. Existing exclusion/reprocessing behavior still applies.
+no page yields usable text or verified blank evidence the document is excluded. Existing exclusion/reprocessing behavior still applies.
 
-Before processing a whole archive, compare 20–30 representative pages against
-manual transcription, especially dates, times, row alignment, and missing events.
-The extractor does not infer missing punches or fix OCR numbers silently. Parser
-accuracy and throughput need a real Tesseract benchmark on the target machine.
+The extractor does not infer missing punches or fix OCR numbers silently.
+Quality gaps use concrete token, row and layout evidence, not the page mean
+confidence. The existing crop benchmark informed the engine choice; end-to-end
+quality should be assessed after publishing Parsed/Effective.
+
+Pilot (Grosseto, 18 December 2026, 300 DPI, five manually checked pages):
+the stored canonical layouts matched 51/130 expected clocks in the printed
+row and punch area; M1–M3 matched 74/130, with four wrong clocks in both
+layouts and no spurious clocks in the two empty-table controls. The difficult,
+sideways B9 and title-less D6 were rechecked after optimizing the orientation
+preflight: 44.6 s and 22.7 s respectively, including regional retries. A
+separate four-thread engine benchmark on manually bounded crops found
+Tesseract 50/130 (median 1.51 s) and RapidOCR 119/130 (median 3.29 s,
+six false/wrong clocks). Crop accuracy is not end-to-end parser accuracy;
+the incremental migration reprocesses obsolete OCR rather than forcing every page.
 
 ### Extraction progress logs
 

@@ -15,7 +15,7 @@ RECEIPT = '.complete.json'
 def retire_external_summary(root, info):
     """Only retire the previous recovery tool's sidecar after successful activation."""
     stage = info['stage']
-    if stage not in ('parsed', 'effective') or info.get('gap_summary_version') != 2:
+    if stage not in ('parsed', 'effective') or info.get('gap_summary_version', 0) < 2:
         return
     path = root / stage / 'gap_summary.json'
     if path.is_file() and not path.is_symlink():

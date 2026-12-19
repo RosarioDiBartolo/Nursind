@@ -2,7 +2,6 @@
 
 from io import BytesIO
 import json
-from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
@@ -30,7 +29,7 @@ TSV = (
 
 def test_unmapped_font_requests_ocr_even_with_a_dense_native_layer():
     text = "(cid:0)(cid:0)(cid:7)" * 100
-    assert ocr_reason(None, text, {}, OcrOptions(enabled=True), 0.72) == "unmapped_pdf_glyphs"
+    assert ocr_reason(None, text, {}, OcrOptions(enabled=True, engine="tesseract"), 0.72) == "unmapped_pdf_glyphs"
 
 
 def make_pdf(*kinds: str) -> bytes:
@@ -56,7 +55,7 @@ def extract(data: bytes) -> dict:
         data,
         min_normal_score=0.72,
         min_score_delta=0.08,
-        ocr=OcrOptions(enabled=True),
+        ocr=OcrOptions(enabled=True, engine="tesseract"),
     )
 
 
@@ -65,10 +64,10 @@ def fake_tesseract(monkeypatch):
     calls = []
     monkeypatch.setattr(engine, "check_tesseract", lambda _options: "tesseract")
 
-    def run(arguments, options):
-        path = Path(arguments[1])
-        with Image.open(path) as image:
-            calls.append((path, image.size))
+    def run(arguments, options, png=None):
+        assert arguments[1] == 'stdin'
+        with Image.open(BytesIO(png)) as image:
+            calls.append(('stdin', image.size))
         return TSV
 
     monkeypatch.setattr(engine, "_run_tesseract", run)
@@ -92,7 +91,7 @@ def test_mixed_pdf_keeps_native_text_page_numbers_coordinates_and_blank_pages(fa
     assert scan["words"][0]["x0"] == 24.0
     assert scan["words"][0]["confidence"] == 91.5
     assert result["pages"][1]["ocr_confidence"] == 79.0
-    assert not fake_tesseract[0][0].exists()
+    assert fake_tesseract[0][0] == 'stdin'
 
 
 def test_native_header_does_not_hide_scanned_body(fake_tesseract):
@@ -104,8 +103,8 @@ def test_native_header_does_not_hide_scanned_body(fake_tesseract):
 
 def test_sideways_attendance_requires_recognizable_rotated_rows(monkeypatch):
     monkeypatch.setattr(engine, "check_tesseract", lambda _: "tesseract")
-    def recognize(arguments, _options):
-        with Image.open(arguments[1]) as image:
+    def recognize(arguments, _options, png=None):
+        with Image.open(BytesIO(png)) as image:
             upright = image.width > image.height
         tokens = ["Cartellino", "1 lun", "2 mar", "3 mer"] if upright else ["xx"] * 30
         records = [f"5\t1\t1\t1\t{i}\t1\t50\t{i * 80}\t50\t20\t40\t{word}"
@@ -114,6 +113,28 @@ def test_sideways_attendance_requires_recognizable_rotated_rows(monkeypatch):
     monkeypatch.setattr(engine, "_run_tesseract", recognize)
     layout = extract(make_pdf("scan"))["layout"]["pages"][0]
     assert (layout["rotation_ccw"], layout["width"], layout["height"]) == (90, 400, 300)
+
+
+def test_rotated_month_without_title_is_accepted_from_observed_day_sequence(monkeypatch):
+    monkeypatch.setattr(engine, 'check_tesseract', lambda _: 'tesseract')
+    monkeypatch.setattr(engine, 'likely_sideways', lambda _: True)
+    calls = []
+    def recognize(arguments, _options, png=None):
+        with Image.open(BytesIO(png)) as image:
+            upright = image.width > image.height
+        calls.append(upright)
+        tokens = ['1 lun','2 mar','3 mer','4 gio','5 ven','6 sab','7 dom','8 lun'] if upright else ['xx']*30
+        return '\n'.join([TSV.splitlines()[0], *[
+            f'5\t1\t1\t1\t{i}\t1\t50\t{i*80}\t50\t20\t60\t{word}' for i,word in enumerate(tokens,1)
+        ]])
+    monkeypatch.setattr(engine, '_run_tesseract', recognize)
+    monkeypatch.setattr(engine, 'recover_period_cell', lambda _image,layout,_read:layout)
+    result = extract_document_pages(make_pdf('scan'),min_normal_score=.72,min_score_delta=.08,
+                                    ocr=OcrOptions(enabled=True, engine="tesseract",region_ocr=False))
+    layout=result['layout']['pages'][0]
+    assert layout['rotation_ccw']==90
+    assert '8 lun' in result['text']
+    assert calls == [True, True]  # preview and confirmed full pass, no sideways full OCR
 
 
 @pytest.mark.parametrize("kind", ["native", "numeric"])
@@ -131,7 +152,7 @@ def test_scanned_artifact_records_original_text_layer_and_layout(tmp_path, fake_
         str(tmp_path),
         0.72,
         0.08,
-        OcrOptions(enabled=True),
+        OcrOptions(enabled=True, engine="tesseract"),
     )
     assert result["status"] == "success"
     assert result["has_text_layer"] is False
@@ -154,7 +175,7 @@ def test_failed_scanned_page_keeps_surrounding_native_pages(tmp_path, monkeypatc
         str(tmp_path),
         0.72,
         0.08,
-        OcrOptions(enabled=True),
+        OcrOptions(enabled=True, engine="tesseract"),
     )
     assert result["status"] == "success"
     assert result["page_errors"] == [{"page_no": 2, "error": f"OcrError: {failure}"}]
@@ -228,7 +249,7 @@ def test_missing_language_fails_even_if_tesseract_can_run(monkeypatch):
     monkeypatch.setattr(engine.shutil, "which", lambda _: "tesseract")
     monkeypatch.setattr(engine, "_run_tesseract", lambda *_: "List of languages (1):\neng\n")
     with pytest.raises(OcrError, match="ocr_missing_languages: ita"):
-        engine.check_tesseract(OcrOptions(enabled=True))
+        engine.check_tesseract(OcrOptions(enabled=True, engine="tesseract"))
     engine.check_tesseract.cache_clear()
 
 
@@ -237,7 +258,7 @@ def test_oversized_page_reduces_render_resolution(fake_tesseract):
         make_pdf("scan"),
         min_normal_score=0.72,
         min_score_delta=0.08,
-        ocr=OcrOptions(enabled=True, dpi=600, max_pixels=1_000_000),
+        ocr=OcrOptions(enabled=True, engine="tesseract", dpi=600, max_pixels=1_000_000),
     )
     _, (width, height) = fake_tesseract[0]
     assert width * height <= 1_000_000
@@ -263,6 +284,9 @@ def test_oversized_page_is_rejected_before_render(monkeypatch):
         {"max_pixels": 0},
         {"language": ""},
         {"executable": None},
+        {"auto_orient": "false"},
+        {"deskew": 1},
+        {"region_ocr": None},
     ],
 )
 def test_invalid_ocr_settings_fail_early(values):

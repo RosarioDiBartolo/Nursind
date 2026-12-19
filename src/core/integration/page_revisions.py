@@ -13,7 +13,8 @@ from core.semantic.models import CLOSED
 
 OPERATIONS = frozenset({'SET_PAGE_STATE', 'RESET_PAGE_STATE'})
 STATES = ('COMPLETE', 'PARTIAL', 'AMBIGUOUS', 'UNRECOGNIZED',
-          'UNSUPPORTED', 'EMPTY_VALID', 'NON_ATTENDANCE')
+          'UNSUPPORTED', 'EMPTY_VALID', 'NON_ATTENDANCE',
+          'READY', 'REVIEW_REQUIRED', 'BLOCKED', 'EXCLUDED', 'CLOSED_WITH_LIMITATIONS')
 
 
 def is_page_revision(item):
@@ -73,6 +74,11 @@ def submit_page_revision(root, *, document_id, page_ref, expected_revision,
         parsed = current_parsed(root)
         page = read_page(root, 'parsed', document_id, page_ref, parsed)
         view = page['integration_context']
+        if not reset and value in {'READY','BLOCKED','EXCLUDED','CLOSED_WITH_LIMITATIONS'}:
+            from core.semantic.page_classification import incompatibility
+            problem = incompatibility(page, value)
+            if problem:
+                raise ValueError(problem)
         if view['revision'] != expected_revision or view['page'].get('source_mismatch'):
             raise ValueError('Revisione della pagina cambiata: aggiornare Inspector')
         path = root / HISTORY

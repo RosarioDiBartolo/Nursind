@@ -89,10 +89,9 @@ Dal computer, un unico ZIP per il blocco (include anche i lotti annidati):
 .venv\Scripts\python.exe src\scripts\review.py prepare --run "runs/Blocco 2-input" --out "runs/review-blocco-2.zip"
 ```
 
-Per impostazione predefinita seleziona le pagine segnalate dal parser, comprese
-quelle non riconosciute; non presume che siano tutte cartellini. `--all-pages`
-include anche le pagine chiuse dal parser; `--lot` restringe il lotto e
-`--limit 5` prepara un pilot. Le integrazioni precedenti non vengono cancellate.
+Seleziona esclusivamente le pagine `REVIEW_REQUIRED` della generazione
+corrente (Effective se valido, altrimenti Parsed), come in Explorer.
+`--lot` restringe il lotto e `--limit 5` prepara un pilot. Le integrazioni precedenti non vengono cancellate.
 Lo ZIP esistente non viene sovrascritto: scegliere un nuovo nome se necessario.
 
 Nel [notebook Colab](https://colab.research.google.com/drive/1TIAG3X5Z-WGrWY98ATlUkRn2jO_5jShO)

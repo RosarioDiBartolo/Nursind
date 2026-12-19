@@ -406,7 +406,7 @@ def parse_document_pages(
         page_text = page_texts.get(page_no, "")
         if not page_text and page_rows_input:
             page_text = "\n".join(row.line.text for row in page_rows_input if row.line.text)
-        if not page_text and page_no == 1:
+        if not page_text and page_no == 1 and not extraction_metadata.get(page_no, {}).get("blank_verified"):
             page_text = document_text(document)
 
         page_parser_error = None
@@ -647,6 +647,11 @@ def parse_document_pages(
             quality['quality_state'] = 'AMBIGUOUS'
             quality['review_required'] = True
             quality['quality_reasons'] = ';'.join(filter(None, [quality['quality_reasons'], 'parser_disagreement']))
+        classification = evidence.get("classification_evidence", {})
+        if quality["quality_state"] == "NON_ATTENDANCE" and classification.get("non_attendance_family"):
+            decision_reason = classification["non_attendance_family"]
+        elif quality["quality_state"] == "EMPTY_VALID" and classification.get("empty_punch_region"):
+            decision_reason = classification["empty_punch_region"]["method"]
         if decision == "skipped_non_event" and evidence["relevance"] == "attendance":
             decision = "error_unrecognized_page"
             decision_reason = "attendance_evidence_without_parsed_rows"

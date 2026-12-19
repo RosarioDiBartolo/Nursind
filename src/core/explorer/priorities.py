@@ -3,6 +3,7 @@ import re
 from core.semantic.diagnostics import spatial_warning
 from core.semantic.gap_diagnostics import inferred
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
+from core.semantic.page_state import PENDING
 
 LABELS = {
     'EXPECTED_EVENT': 'Entrata o uscita ipotizzata sulla riga, senza una timbratura identificata',
@@ -18,6 +19,13 @@ LABELS = {
     'UNASSOCIATED_EVENT': 'Segnale orario o movimento da associare',
     'AMBIGUOUS_EVENT': 'Corrispondenza non univoca',
     'PAGE_REVIEW': 'Revisione complessiva della pagina',
+    'OCR_QUALITY': 'Evidenza OCR incerta da verificare',
+    'TECHNICAL_BLOCKER': 'Impedimento tecnico nella sorgente o estrazione',
+    'REVISION_CONFLICT': 'Revisione incompatibile con le evidenze attuali',
+    'HISTORICAL_CONFLICT': 'Integrazione storica incompatibile con le nuove evidenze',
+    'INCOMPLETE_EVENT': 'Timbratura incompleta',
+    'AI_REVIEW': 'Osservazione AI non risolta',
+    'MANUAL_REVIEW': 'Revisione richiesta manualmente',
 }
 
 CLOCK = re.compile(r'(?<![\d./])(?:[01]?\d|2[0-4]):[0-5]\d(?!\d)')
@@ -32,6 +40,8 @@ def _classify(gap, target, blocking):
     status = gap['status']
     if status == 'MANUAL_CLOSED':
         return 'resolved', 'Chiusa manualmente, senza attestare una correzione della timbratura'
+    if status in ('ACCEPTED','UNRESOLVABLE'):
+        return 'resolved', 'Limitazione definitiva o accettata'
     if status == 'COVERED':
         return 'resolved', 'Coperto indirettamente da timbrature AI verificate'
     if status == 'RESOLVED':
@@ -58,7 +68,7 @@ def annotate(items, targets, diagnostics=None):
     blocking = set()
     for gap in gaps.values():
         target = targets.get(gap.get('integration_target'), {})
-        if (gap['status'] == 'OPEN' and gap.get('reviewable', True)
+        if (gap['status'] in PENDING and gap.get('reviewable', True)
                 and gap['type'] == 'unresolved_event' and _clock(target)):
             blocking.update(gap.get('depends_on', []))
     for item in items:

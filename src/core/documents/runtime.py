@@ -13,7 +13,7 @@ from core.drive.schema import IndexFile
 from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
 
-from core.documents.ocr import check_tesseract
+from core.documents.ocr import check_ocr
 from core.documents.progress import completed_with_progress
 from core.documents.scheduling import document_results
 from core.documents.task_runtime import task_document_results
@@ -171,7 +171,7 @@ def _run_extraction(
     logger.info("Starting document extraction pipeline at out=%s", options.out)
 
     if options.ocr.enabled:
-        check_tesseract(options.ocr)
+        check_ocr(options.ocr)
     state = prepare_extraction_run(options)
     stats = state["stats"]
     docs = state["docs"]

@@ -938,9 +938,11 @@ class Workspace:
 
 
 def sync_registered(root):
-    """Called after the parser has released its writer lease."""
+    """Sync the outermost registered Workspace, as used by the block Explorer."""
     root=Path(root).resolve()
-    for parent in root.parents:
+    # Older standalone block databases can coexist with the runs-wide one.
+    # Do not let a nested copy intercept synchronization of a managed lot.
+    for parent in reversed(root.parents):
         ws=Workspace(parent/'.workspace.sqlite')
         if ws.path.is_file():
             lot=root.relative_to(parent).as_posix()

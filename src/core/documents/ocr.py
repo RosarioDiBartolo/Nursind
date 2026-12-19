@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import csv
+from contextlib import ExitStack
 from functools import lru_cache
-from io import StringIO
+from io import BytesIO, StringIO
 import math
 import logging
 import os
@@ -10,13 +11,17 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 
 from core.documents.ocr_options import OcrOptions
-from core.documents.ocr_regions import raster_is_blank, recover_period_cell
+from core.documents.ocr_image import clean_raster, deskew, restore_boxes, likely_sideways, require_opencv
+from core.documents.ocr_regions import raster_is_blank, recover_period_cell, header_period
+from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves
+from core.documents.ocr_table import recover_table_regions
 from core.documents.movement_cells import mark_blank_date_cells, recover_movement_columns
+from core.pipeline.progress import progress_operation
 from core.pdf import group_words_into_lines
 from core.parsing import parse_day_header
+from PIL import ImageOps
 
 
 logger = logging.getLogger(__name__)
@@ -26,14 +31,12 @@ class OcrError(RuntimeError):
     """An OCR dependency or page failed; never silently accept partial documents."""
 
 
-def _run_tesseract(arguments: list[str], options: OcrOptions) -> str:
+def _run_tesseract(arguments: list[str], options: OcrOptions, png: bytes | None = None) -> str:
     try:
         result = subprocess.run(
             arguments,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            input=png,
             timeout=options.timeout_seconds,
             check=False,
             env={**os.environ, "OMP_THREAD_LIMIT": "1"},
@@ -44,12 +47,17 @@ def _run_tesseract(arguments: list[str], options: OcrOptions) -> str:
     except subprocess.TimeoutExpired as exc:
         raise OcrError(f"ocr_timeout: exceeded {options.timeout_seconds}s") from exc
     if result.returncode:
-        raise OcrError(f"ocr_failed: {result.stderr.strip()[:1000]}")
-    return result.stdout
+        raise OcrError(f"ocr_failed: exit status {result.returncode}")
+    return result.stdout.decode('utf-8', 'replace')
 
 
 @lru_cache(maxsize=8)
 def check_tesseract(options: OcrOptions) -> str:
+    if options.auto_orient or options.deskew or options.preprocess:
+        try:
+            require_opencv()
+        except ImportError as exc:
+            raise OcrError('ocr_preprocess_unavailable: install opencv-python-headless') from exc
     executable = shutil.which(options.executable)
     if executable is None and options.executable == "tesseract" and os.name == "nt":
         candidate = (
@@ -107,87 +115,188 @@ def layout_from_tsv(
     }
 
 
+def check_ocr(options):
+    if options.engine == 'tesseract':
+        check_tesseract(options)
+    else:
+        try:
+            import rapidocr  # noqa: F401
+            import onnxruntime
+            if options.gpu and 'CUDAExecutionProvider' not in onnxruntime.get_available_providers():
+                raise OcrError('RapidOCR CUDA provider unavailable; set ocr.gpu=false')
+        except ImportError as exc:
+            if not options.fallback:
+                raise OcrError('RapidOCR or ONNX Runtime unavailable') from exc
+            check_tesseract(options)
+
+
 def recognize_page(page, options: OcrOptions) -> dict:
-    executable = check_tesseract(options)
+    from dataclasses import replace
+    try:
+        return _recognize_page(page, options)
+    except OcrError:
+        if options.engine != 'rapidocr' or not options.fallback:
+            raise
+        logger.warning('RapidOCR page %s failed; retrying with Tesseract', page.page_number)
+        result = _recognize_page(page, replace(options, engine='tesseract'))
+        result['ocr_fallback'] = True
+        return result
+
+
+def _recognize_page(page, options: OcrOptions) -> dict:
+    executable = check_tesseract(options) if options.engine == 'tesseract' else None
     dpi = options.dpi
     while math.ceil(page.width * dpi / 72) * math.ceil(page.height * dpi / 72) > options.max_pixels:
         dpi -= 1
         if dpi < 1:
             raise OcrError(f"ocr_page_too_large: page {page.page_number}")
-    image = page.to_image(resolution=dpi, force_mediabox=True).original
-    try:
-        with TemporaryDirectory(prefix="nursind-ocr-") as directory:
-            image_path = Path(directory) / "page.png"
-            image.save(image_path)
-            arguments = [
-                executable, str(image_path), "stdout", "-l", options.language,
-                "--dpi", str(dpi), "--psm", str(options.psm), "tsv",
-            ]
+    with ExitStack() as stack, progress_operation(f'OCR | page {page.page_number}', quiet=True) as progress:
+        raw = stack.enter_context(page.to_image(resolution=dpi, force_mediabox=True, antialias=True).original)
+        origin = (float(page.bbox[0]), float(page.bbox[1]))
+        errors = []
 
-            def recognize(image_size, width, height):
-                return layout_from_tsv(
-                    _run_tesseract(arguments, options), page_no=page.page_number,
-                    width=float(width), height=float(height), image_size=image_size,
-                    origin=(float(page.bbox[0]), float(page.bbox[1])),
-                )
+        def recognize(raster, width, height, *, start=origin, psm=options.psm, alphabet='', render_dpi=dpi):
+            if options.engine == 'rapidocr':
+                from core.documents.rapid_ocr import recognize
+                result = recognize(raster, options, page_no=page.page_number, width=width, height=height, origin=start)
+                return result
+            buffer = BytesIO()
+            raster.save(buffer, format='PNG')
+            args = [executable, 'stdin', 'stdout', '-l', options.language,
+                    '--dpi', str(render_dpi), '--psm', str(psm)]
+            if alphabet:
+                args.extend(['-c', f'tessedit_char_whitelist={alphabet}'])
+            return layout_from_tsv(_run_tesseract(args+['tsv'], options, buffer.getvalue()),
+                                   page_no=page.page_number, width=width, height=height,
+                                   image_size=raster.size, origin=start)
 
-            original = recognize(image.size, page.width, page.height)
-            def recognize_strip(strip, sx, sy, alphabet):
-                strip.save(image_path)
-                args = [*arguments[:-1]]
-                if alphabet:
-                    args.extend(["-c", f"tessedit_char_whitelist={alphabet}"])
-                args.append("tsv")
-                return layout_from_tsv(_run_tesseract(args, options), page_no=page.page_number,
-                                       width=strip.width / sx, height=strip.height / sy,
-                                       image_size=strip.size)["words"]
+        def oriented(angle):
+            raster = raw if not angle else stack.enter_context(raw.rotate(angle, expand=True))
+            prepared, inverse, skew = deskew(raster) if options.deskew else (raster, None, 0)
+            if prepared is not raster:
+                stack.enter_context(prepared)
+            width, height = (page.height, page.width) if angle in (90,270) else (page.width,page.height)
+            progress.set_activity(f'full-page OCR, orientation {angle}')
+            result = recognize(prepared, width, height)
+            return prepared, inverse, skew, result
 
-            recover_movement_columns(image, original, recognize_strip)
-            mark_blank_date_cells(image, original)
-            if not original["words"] and raster_is_blank(image):
-                return {**original, "raster_blank": True}
-            explicit_punches = re.findall(
-                r"\b[EU]\d{2}[:.]\d{2}\b",
-                " ".join(word["text"] for word in original["words"]), re.I)
-            if _attendance_rows(original) >= 3 or len(explicit_punches) >= 6:
-                def recognize_cell(crop, box, border):
-                    crop.save(image_path)
-                    arguments_cell = [executable, str(image_path), "stdout", "-l", options.language,
-                                      "--dpi", str(dpi), "--psm", "7", "tsv"]
-                    sx, sy = page.width / image.width, page.height / image.height
-                    return layout_from_tsv(
-                        _run_tesseract(arguments_cell, options), page_no=page.page_number,
-                        width=crop.width * sx, height=crop.height * sy, image_size=crop.size,
-                        origin=(page.bbox[0] + (box[0] - border) * sx,
-                                page.bbox[1] + (box[1] - border) * sy))
+        attempted=set()
+
+        def try_rotations(base, angles):
+            for candidate_angle in angles:
+                if candidate_angle in attempted:
+                    continue
+                attempted.add(candidate_angle)
                 try:
-                    original = recover_period_cell(image, original, recognize_cell)
-                except OcrError as exc:
-                    logger.warning("Page %s: period header fallback failed: %s", page.page_number, exc)
-            if len(original["words"]) < 30 or _attendance_rows(original) >= 3:
-                return original
-            # Only dense, low-confidence output warrants the extra renderings.
-            confidences = sorted(w["confidence"] for w in original["words"])
-            if confidences[len(confidences) // 2] >= 75:
-                return original
-            image.close()
-            image = page.to_image(resolution=dpi, force_mediabox=True, antialias=True).original
-            for angle in (90, 270):
-                with image.rotate(angle, expand=True) as rotated:
-                    rotated.save(image_path)
-                    try:
-                        candidate = recognize(rotated.size, page.height, page.width)
-                    except OcrError:
+                    progress.set_activity(f'orientation preview {candidate_angle}')
+                    with raw.rotate(candidate_angle,expand=True) as rotated:
+                        factor=min(1.,1800/max(rotated.size))
+                        with rotated.resize(tuple(max(1,round(v*factor)) for v in rotated.size)) as preview:
+                            width,height=(page.height,page.width) if candidate_angle in (90,270) else (page.width,page.height)
+                            preview_dpi=max(72,round(dpi*factor))
+                            trial=recognize(preview,width,height,render_dpi=preview_dpi)
+                    if not rotation_improves(base,evidence(trial)):
                         continue
-                title = " ".join(l["text"] for l in candidate["lines"]).lower()
-                if _attendance_rows(candidate) >= 3 and re.search(
-                    r"timbratur|cartellino|rilevazione presenze", title
-                ):
-                    candidate["rotation_ccw"] = angle
-                    return candidate
-            return original
-    finally:
-        image.close()
+                    candidate_image, candidate_inverse, candidate_skew, candidate = oriented(candidate_angle)
+                except OcrError as exc:
+                    errors.append(type(exc).__name__)
+                    continue
+                if rotation_improves(base, evidence(candidate)):
+                    return candidate_image,candidate_inverse,candidate_skew,candidate,candidate_angle
+                candidate_image.close()
+            return None
+
+        # Strong raster-sideways evidence makes an upright full-page attempt wasteful.
+        # A preview must demonstrate the printed attendance geometry before the full pass.
+        selected=None
+        if options.auto_orient and likely_sideways(raw):
+            selected=try_rotations(evidence({'words':[],'lines':[]}), (90,270))
+        if selected:
+            image,inverse,skew,layout,angle=selected
+        else:
+            image,inverse,skew,layout=oriented(0)
+            angle=0
+            if not layout['words'] and raster_is_blank(raw):
+                return {**layout,'raster_blank':True,'ocr_engine':layout.get('ocr_engine',options.engine)}
+            base=evidence(layout)
+            if options.auto_orient and base['days'] < 6 and (len(layout['words']) >= 25 or not layout['words']) and base['median'] < 75:
+                selected=try_rotations(base,(90,270,180))
+                if selected:
+                    if image is not raw:
+                        image.close()
+                    image,inverse,skew,layout,angle=selected
+        base=evidence(layout)
+        if options.preprocess and base['median'] < 65 and (base['days'] < 12 or not base['labels']) and len(layout['words']) >= 25:
+            progress.set_activity('adaptive denoise / full-page retry')
+            try:
+                with clean_raster(image) as cleaned:
+                    candidate = recognize(cleaned, layout['width'], layout['height'])
+                if cleaning_improves(base, evidence(candidate)):
+                    layout = candidate
+                    layout['ocr_preprocessed'] = True
+            except OcrError as exc:
+                errors.append(type(exc).__name__)
+
+        sx, sy = layout['width']/image.width, layout['height']/image.height
+
+        def recognize_strip(strip, scale_x, scale_y, alphabet):
+            progress.set_activity('movement column retry')
+            return recognize(strip, strip.width/scale_x, strip.height/scale_y, start=(0,0),
+                             alphabet=alphabet)['words']
+
+        def recognize_cell(crop, box, border):
+            progress.set_activity('isolated period cell retry')
+            return recognize(crop,crop.width*sx,crop.height*sy,psm=7,
+                             start=(origin[0]+(box[0]-border)*sx,origin[1]+(box[1]-border)*sy))
+
+        def read_region(box, psm, alphabet, rules):
+            x0,y0,x1,y1 = box
+            pixel_box = (max(0,round((x0-origin[0])/sx)),max(0,round((y0-origin[1])/sy)),
+                         min(image.width,round((x1-origin[0])/sx)),min(image.height,round((y1-origin[1])/sy)))
+            if pixel_box[2]-pixel_box[0]<8 or pixel_box[3]-pixel_box[1]<8:
+                return {'words':[], 'lines':[]}
+            progress.set_activity('attendance region retry')
+            try:
+                with image.crop(pixel_box) as cropped:
+                    border=10
+                    start=(origin[0]+(pixel_box[0]-border)*sx, origin[1]+(pixel_box[1]-border)*sy)
+                    if options.preprocess:
+                        with clean_raster(cropped,remove_rules=rules) as cleaned:
+                            with ImageOps.expand(cleaned,border=border,fill='white') as padded:
+                                return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet)
+                    with ImageOps.expand(cropped,border=border,fill='white') as padded:
+                        return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet)
+            except OcrError as exc:
+                errors.append(type(exc).__name__)
+                return {'words':[], 'lines':[]}
+
+        try:
+            recover_movement_columns(image, layout, recognize_strip)
+            mark_blank_date_cells(image, layout)
+        except OcrError as exc:
+            errors.append(type(exc).__name__)
+        explicit = re.findall(r'\b[EU]\d{2}[:.]\d{2}\b', ' '.join(w['text'] for w in layout['words']),re.I)
+        if options.region_ocr:
+            layout = recover_table_regions(layout, read_region)
+        upper = [line for line in layout['lines'] if line['y0'] < layout['height']*.15]
+        if (_attendance_rows(layout) >= 3 or len(explicit) >= 6) and not header_period(upper):
+            try:
+                layout = recover_period_cell(image, layout, recognize_cell)
+            except OcrError as exc:
+                errors.append(type(exc).__name__)
+        if angle:
+            layout['rotation_ccw'] = angle
+        if skew:
+            layout['ocr_deskew_degrees'] = skew
+            restore_boxes(layout, image.size, inverse, origin)
+        if errors:
+            layout['ocr_optional_failures'] = len(errors)
+            logger.warning('OCR page %s: %s optional retries failed; usable primary layout retained',page.page_number,len(errors))
+        progress.finish(status='partial' if errors else 'success',details=f'rotation={angle} deskew={skew} words={len(layout["words"])} optional_failures={len(errors)}')
+        layout.setdefault('ocr_engine', options.engine)
+        if not layout['words'] and not raster_is_blank(raw):
+            raise OcrError('ocr_empty_page')
+        return layout
 
 
 def _attendance_rows(layout: dict) -> int:

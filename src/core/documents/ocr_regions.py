@@ -29,6 +29,17 @@ def printed_period(text):
     return None
 
 
+def header_period(lines):
+    """Recognize an explicit month/year pair even beside an unrelated print timestamp."""
+    periods = set()
+    for line in lines:
+        text = normalize_text(line['text'])
+        for month, year in re.findall(r'\b([a-z]{4,})\s*[,.-]?\s*(19\d{2}|20\d{2})\b', text):
+            if month in MONTH_WORDS and int(year) <= date.today().year:
+                periods.add((int(year), MONTH_WORDS[month]))
+    return next(iter(periods)) if len(periods) == 1 else None
+
+
 def recover_period_cell(image, layout, recognize):
     """Read isolated text bands in the upper-right monthly attendance header."""
     width, height = image.size

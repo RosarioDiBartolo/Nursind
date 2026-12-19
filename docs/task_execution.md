@@ -101,19 +101,25 @@ metadata and content hashes. ZIP members share the archive acquisition on disk.
 A changed source with the same file ID invalidates its dependent extraction work.
 
 Extraction fingerprints include semantic extraction code, relevant options,
-Python extraction library versions, the Tesseract binary and discoverable language
-data. Nonstandard OCR data paths must be exposed through `TESSDATA_PREFIX` for
+Python extraction library versions, engine/model configuration and cached mobile
+model hashes, and the Tesseract binary/language data when enabled. Nonstandard OCR data paths must be exposed through `TESSDATA_PREFIX` for
 language-data changes to be detected. Event-parser-only changes do not invalidate
 extraction; parser task versioning is not yet part of this executor.
 
-Old included documents without task fingerprints are re-extracted once. Complete
+Old included documents without task fingerprints are re-extracted once. For a
+changed extraction signature the executor can reuse verifiable native/blank
+checkpoints from the previous completed generation with the same PDF SHA-256;
+obsolete OCR and failed checkpoints are retried. Unverifiable legacy checkpoints
+are not trusted. Complete
 unchanged local documents can be skipped before worker startup. Remote included
 documents are checked against Drive before reuse. Partial and excluded documents
 are reconsidered on a normal task-engine run. Explicit reprocessing flags force
 a fresh extraction generation, bypassing page reuse for the selected documents.
 
-Complete document snapshots are removed after publication. Shared downloaded
-remote files/archives are removed after IO workers drain. Incomplete snapshots,
+Local complete document snapshots are removed after publication (the original
+local PDF remains available); verified remote document snapshots are retained
+for future incremental extraction. Shared downloaded remote files/archives are
+removed after IO workers drain. Incomplete snapshots,
 page checkpoints and journal rows remain intentionally for recovery; they are
 persistent artifacts, not temporary pilots. There is no automatic retention policy
 for old checkpoint generations yet.

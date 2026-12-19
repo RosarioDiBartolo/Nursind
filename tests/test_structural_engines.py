@@ -24,6 +24,13 @@ def reconcile(d):
 def punches(rows):
     return [(e.day,e.event_kind,e.event_time_hhmm) for row in rows for e in row.events]
 
+
+def test_column_ocr_label_and_printed_card_marker_keep_numeric_time():
+    d=document([[(10,'Giorno'),(90,'Ent-l'),(130,'Usc-l'),(180,'Totale')],
+                [(10,'17'),(28,'Lu'),(90,'07:15o'),(130,'14:20o'),(180,'07:05')]])
+    _,rows,_=reconcile(d)
+    assert punches(rows)==[(17,'E','07:15'),(17,'U','14:20')]
+
 def test_registry_has_exactly_three_engines():
     assert {p.parser_id for p in load_parsers()} == {
         "explicit_punches","column_punches","movement_list"

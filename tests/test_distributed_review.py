@@ -173,9 +173,9 @@ def test_collect_loads_lot_once_and_sees_prior_batch(tmp_path, monkeypatch):
     reads = []
     original = service.current
     @contextmanager
-    def counted(root):
+    def counted(root, **kwargs):
         reads.append(root)
-        with original(root) as state:
+        with original(root, **kwargs) as state:
             yield state
     monkeypatch.setattr(service, "current", counted)
     result = collect(tmp_path)

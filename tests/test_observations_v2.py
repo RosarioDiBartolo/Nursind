@@ -137,7 +137,7 @@ def test_v2_documentary_observations_accept_complete_pages_without_reopening(tmp
     assert load_observations(tmp_path,[{'type':'event','time':'07:30','direction':'E','day':12}])['persisted']==2
     page=effective(tmp_path)
     assert page['observations'][0]['reconciliation']['state']=='MATCHED'
-    assert page['quality']['effective_state']=='COMPLETE'
+    assert page['quality']['effective_state']=='READY'
 
 
 def test_ai_approval_precedence_and_compare_and_swap(tmp_path):
@@ -231,7 +231,7 @@ def test_supporting_document_observations_and_inference_statuses(tmp_path):
     page=effective(tmp_path)
     assert len(page['observations'])==3
     assert {r['agent_status'] for r in page['agent_reviews']}=={'ok','error','truncated'}
-    assert page['quality']['effective_state']=='PARTIAL'
+    assert page['quality']['effective_state']=='REVIEW_REQUIRED'
     assert not page['revision_proposals']
 
 
@@ -329,7 +329,7 @@ def test_http_operator_resolution_and_revocation(tmp_path,monkeypatch,caplog):
             assert not post(state,'/api/page-revisions')[1]['published']
             semantic=page()['semantic']
             assert semantic['effective'] is None
-            assert semantic['preview']['quality']['effective_state']==value
+            assert semantic['preview']['quality']['effective_state']=='REVIEW_REQUIRED'  # The unresolved observation survives either classification.
         assert not merges
         assert (root/'effective/run_manifest.json').read_bytes()==pointer
         def unavailable(_):
@@ -344,7 +344,7 @@ def test_http_operator_resolution_and_revocation(tmp_path,monkeypatch,caplog):
         assert post({},'/api/merge')[1]['published']
         assert merges==[root]
         assert 'Inspector | applicazione modifiche' in caplog.text and 'pubblicata=1' in caplog.text
-        assert page()['semantic']['effective']['quality']['effective_state']=='AMBIGUOUS'
+        assert page()['semantic']['effective']['quality']['effective_state']=='REVIEW_REQUIRED'
         assert next(read_documents(root,'parsed'))==original
 
 

@@ -2,6 +2,7 @@
 from dataclasses import asdict
 from core.integration.catalog import line_key, allowed_page
 from core.semantic.anchors import Anchors
+from core.semantic.ocr_gaps import ocr_issues
 from core.semantic.models import Entity, Gap, Provenance, SpatialAnchor, CLOSED, entity_id
 
 
@@ -69,14 +70,21 @@ def build_page(page, evidence, events, layout, origin, view):
             deps.append(dates[info['line']])
         gap = Gap(entity_id(ref,'gap',target), ref, 'unresolved_'+info['kind'], None,
                   parent if parent in entities else ref, item.get('reason') or 'missing_'+info['kind'],
-                  anchors.locate(item), view['revision'], allowed_page(page),
+                  anchors.locate(item), view['revision'], True,
                   depends_on=tuple(entity_id(ref,'gap',dep) for dep in deps), integration_target=target)
         gaps.append(asdict(gap))
-    if page.get('quality_state') not in CLOSED:
+    if page.get('quality_state') not in CLOSED or page.get('quality_reasons'):
         # A page-level gap explicitly records uncertainty not covered by individual targets.
         reasons = page.get('quality_reasons') or 'unknown_page_quality'
         gaps.append(asdict(Gap(entity_id(ref,'gap','page'), ref,'page_review',None,ref,reasons,
-                    SpatialAnchor(),view['revision'],allowed_page(page),status='OPEN' if allowed_page(page) else 'NOT_REVIEWABLE')))
+                    SpatialAnchor(),view['revision'],True,status='OPEN')))
+    for item in ocr_issues(layout, evidence):
+        reason = item['reason']
+        gap = asdict(Gap(entity_id(ref,'gap',['ocr',reason,item]), ref, 'ocr_quality', None, ref, reason,
+                         anchors.locate(item),view['revision'],True))
+        gap['ocr_evidence'] = item
+        if not any(g['gap_id'] == gap['gap_id'] for g in gaps):
+            gaps.append(gap)
     return {'page_ref':ref,'geometry':anchors.geom,'entities':list(entities.values()),
             'quality':{'parser':page.get('quality_state'),'effective_complete':page.get('quality_state') in CLOSED},
             'diagnostics':evidence, 'page_record':page, 'gaps':gaps}

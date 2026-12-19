@@ -7,7 +7,7 @@ from .base import BaseFormatParser
 from .punch_columns import parse_time
 from .structural_rows import pages, daily_rows, daily_header, summary_regions
 
-_LABEL = re.compile(r"(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])([0-9]+|i)?[abcd]?$")
+_LABEL = re.compile(r"(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])([0-9]+|i|l)?[abcd]?$")
 _ACCOUNT = re.compile(r"(tot(?:ale|ali)?|saldo|ore|durata|straord(?:inario)?|mensa|debito|credito|assenza|giustificativi|orario|turno|anomalie)$")
 _ALIASES = {"eont1":"ent1","entwl":"ent1","entel":"ent1","entt":"ent1",
             "user":"usc1","userl":"usc1","use2":"usc2","usce2":"usc2","use72":"usc2"}
@@ -38,7 +38,7 @@ def _header(line):
         if m and (len(m[1]) > 1 or m[2]):
             number = m[2]
             # Split labels, such as Ent 1. Use the label as the anchor.
-            if not number and i + 1 < len(words) and re.fullmatch(r"\d+|i", _token(words[i+1])):
+            if not number and i + 1 < len(words) and re.fullmatch(r"\d+|[il]", _token(words[i+1])):
                 number = _token(words[i+1])
                 i += 1
             direction = "U" if m[1].startswith("u") else "E"
@@ -69,6 +69,9 @@ def _read(word):
     # Explicit prefixes/suffixes remain visible to the independent text engine.
     clean = re.sub(r"^[EU]\s*", "", clean, flags=re.I)
     clean = re.sub(r"\s*[EU]$", "", clean, flags=re.I)
+    # A printed lowercase o after a punctuated clock is a card marker, not a digit.
+    if re.fullmatch(r"\d{1,2}[:.,]\d{2}[oO]", clean):
+        clean = clean[:-1]
     if re.fullmatch(r"\d{3,4}", clean):
         clean = clean[:-2] + ":" + clean[-2:]
     return parse_time(clean)
@@ -143,7 +146,7 @@ class ColumnPunchesEngine(BaseFormatParser):
                     group,time = slots[slot][0]
                     indices = [i for i,_ in group]
                     raw = " ".join(str(w["text"]) for _,w in group)
-                    slot_name = ("ent_" if direction=="E" else "usc_") + (str(counts[direction]) if not number else number.replace("i","1"))
+                    slot_name = ("ent_" if direction=="E" else "usc_") + (str(counts[direction]) if not number else number.replace("i","1").replace("l","1"))
                     events.append(ParsedEvent(line, day,dow,direction,time,raw,
                         "column_punches:"+slot_name, source_origin="layout_column",
                         source_slot=slot_name, source_word_start=min(indices),source_word_end=max(indices),

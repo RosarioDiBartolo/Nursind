@@ -10,6 +10,7 @@ from core.semantic.issue_priorities import LEVELS, page_issue_priority
 from core.semantic.manual_gap_review import MANUAL, original_gap
 from core.semantic.models import event_pairing_status
 from core.semantic.page_calendar import page_calendar
+from core.semantic.page_state import PENDING, functional_state
 
 AI_ISSUES = {'ambiguous', 'unresolved', 'global_conflict', 'skipped', 'protected'}
 
@@ -26,7 +27,7 @@ def project_page(page, document, ordinal, stage, decisions, *, coverage=None, le
     for gap in page['gaps']:
         published_manual += gap['status'] == MANUAL
         base = original_gap(gap) if stage == 'effective' else gap
-        if base['status'] != 'OPEN':
+        if base['status'] not in PENDING:
             continue
         if legacy:
             gaps.append([base['gap_id'], fingerprint(base), base['reason'], base.get('reviewable', True)])
@@ -62,7 +63,7 @@ def project_page(page, document, ordinal, stage, decisions, *, coverage=None, le
         origins[origin] += 1
     row = dict(doc=doc, key=key, ref=ref, page=number, name=record.get('source_file_name') or doc,
                employee=record.get('source_employee') or '', events=int(record.get('events_extracted') or 0),
-               state=record['quality_state'], issues=[dict(source=s, kind=k, count=n)
+               state=functional_state(page), issues=[dict(source=s, kind=k, count=n)
                     for (s,k),n in counts.items()], event_coverage=ai,
                calendar=page_calendar(page), ready_by_origin=dict(origins),
                operational_issues=None)

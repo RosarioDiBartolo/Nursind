@@ -15,10 +15,15 @@ from core.semantic.ai_quality import reassess
 from core.integration.ai_review_state import ALGORITHM
 
 
-def validate_review(payload, views):
+def validate_review(payload, views, *, historical=False):
     for page in payload['pages']:
-        if page['page_ref'] not in views or page['revision'] != views[page['page_ref']]['revision']:
+        view = views.get(page['page_ref'])
+        if not historical and (not view or page['revision'] != view['revision']):
             raise ValueError('Osservazioni AI obsolete: revisione parser diversa')
+        if not view or view['page'].get('source_mismatch') or not page.get('source_digest') or page['source_digest'] != view['page'].get('source_digest'):
+            raise ValueError('Osservazioni AI incompatibili: identita PDF/pagina diversa')
+    # Observations are documentary readings, not parser targets. Keep the
+    # accepted revision and re-associate with the new entities on the same PDF.
     report, entries = evaluate_v2(payload, views, [], 'ai_integration')
     if any(code != 'ACCEPTED' and count for code, count in report['counts'].items()):
         raise ValueError('Contratto o identita delle osservazioni AI non validi')
@@ -33,10 +38,18 @@ def merge_ai_sources(documents, payloads, *, adjacent_recovery=True):
     """Compose independent AI batches; overlapping page readings require explicit selection."""
     views = canonical_views(documents)
     by_page, pages_input, sources = defaultdict(list), {}, {}
+    incompatible = []
     for payload in payloads:
-        for item in validate_review(payload, views):
+        compatible = []
+        for reading in payload['pages']:
+            view = views.get(reading['page_ref'])
+            if not view or view['page'].get('source_mismatch') or not reading.get('source_digest') or reading['source_digest'] != view['page'].get('source_digest'):
+                incompatible.append(dict(page_ref=reading['page_ref'], action='global_conflict', reason='historical_source_identity_changed'))
+                continue
+            compatible.append(reading)
+        for item in validate_review({**payload, 'pages':compatible}, views, historical=True):
             by_page[item['page_ref']].append(item)
-        for p in payload['pages']:
+        for p in compatible:
             ref = p['page_ref']
             if ref in pages_input:
                 raise ValueError('Multiple active AI readings for the same page; select one source')
@@ -45,7 +58,15 @@ def merge_ai_sources(documents, payloads, *, adjacent_recovery=True):
     source_pages = {p['page_ref']: p for doc in documents for p in doc['pages']}
     documents = [{**doc, 'pages': [deepcopy(p) if p['page_ref'] in pages_input else p
                                    for p in doc['pages']]} for doc in documents]
-    decisions = []
+    decisions = list(incompatible)
+    conflicts = {d['page_ref'] for d in incompatible}
+    for doc in documents:
+        for index, page in enumerate(doc['pages']):
+            if page['page_ref'] in conflicts:
+                from core.semantic.page_state import issue_gap, refresh_state
+                page = deepcopy(page)
+                page['gaps'].append(issue_gap(page, 'historical_conflict', 'historical_source_identity_changed'))
+                doc['pages'][index] = refresh_state(page)
     for doc in track_progress(documents, total=len(documents), stage='AI Review | unione documenti'):
         for index, page in enumerate(doc['pages']):
             ref = page['page_ref']

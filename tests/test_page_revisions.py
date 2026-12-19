@@ -32,26 +32,28 @@ def test_classification_is_reversible_and_never_resolves_gaps(tmp_path):
     original = deepcopy(parsed_page(tmp_path))
     original_csv = (generation(tmp_path, 'parsed') / 'events.csv').read_bytes()
     change(tmp_path, 'COMPLETE')
-    assert snapshot(tmp_path)['coverage']['effective_complete'] == 1
+    assert snapshot(tmp_path)['coverage']['effective_complete'] == 0  # Parsed is still active
     merge_integrations(tmp_path)
+    assert snapshot(tmp_path)['coverage']['effective_complete'] == 1
     page = effective_page(tmp_path)
-    assert page['quality']['parser_state'] == 'PARTIAL'
-    assert page['quality']['computed_state'] == 'PARTIAL'
-    assert page['quality']['effective_state'] == 'COMPLETE'
+    assert page['quality']['parser_state'] == 'REVIEW_REQUIRED'
+    assert page['quality']['computed_state'] == 'CLOSED_WITH_LIMITATIONS'
+    assert page['quality']['effective_state'] == 'CLOSED_WITH_LIMITATIONS'
     assert page['quality']['state_origin'] == 'manual_override'
     assert page['entities'] == original['entities']
-    assert page['gaps'] == original['gaps']
+    assert {g['gap_id'] for g in page['gaps']} == {g['gap_id'] for g in original['gaps']}
+    assert all(g['status'] == 'ACCEPTED' and g['accepted_status'] == 'OPEN' for g in page['gaps'])
     assert parsed_page(tmp_path) == original
     assert (generation(tmp_path, 'effective') / 'events.csv').read_bytes() == original_csv
     row, = csv.DictReader((generation(tmp_path, 'effective') / 'pages.csv').open())
-    assert row['quality_state'] == 'COMPLETE'
+    assert row['quality_state'] == 'CLOSED_WITH_LIMITATIONS'
     change(tmp_path, 'AMBIGUOUS')
     merge_integrations(tmp_path)
-    assert effective_page(tmp_path)['quality']['effective_state'] == 'AMBIGUOUS'
+    assert effective_page(tmp_path)['quality']['effective_state'] == 'REVIEW_REQUIRED'
     change(tmp_path, None, reset=True)
     merge_integrations(tmp_path)
     q = effective_page(tmp_path)['quality']
-    assert q['effective_state'] == 'PARTIAL'
+    assert q['effective_state'] == 'REVIEW_REQUIRED'
     assert q['state_origin'] == 'parser'
     assert [i['status'] for i in q['state_history']] == ['superseded', 'revoked', 'active']
 
@@ -64,7 +66,7 @@ def test_reparse_marks_changed_classification_conflicting(tmp_path):
     publish_parsed(tmp_path)
     merge_integrations(tmp_path)
     q = effective_page(tmp_path)['quality']
-    assert q['effective_state'] == 'COMPLETE'
+    assert q['effective_state'] == 'REVIEW_REQUIRED'
     assert q['state_conflict']
     assert q['state_history'][-1]['status'] == 'conflicting'
 
@@ -80,6 +82,6 @@ def test_revision_compare_and_swap_and_closed_to_open(tmp_path):
             expected_history=old, value='COMPLETE', reason='stale client')
     merge_integrations(tmp_path)
     q = effective_page(tmp_path)['quality']
-    assert q['parser_state'] == 'COMPLETE'
-    assert q['effective_state'] == 'UNRECOGNIZED'
+    assert q['parser_state'] == 'READY'
+    assert q['effective_state'] == 'REVIEW_REQUIRED'
     assert snapshot(tmp_path)['coverage']['effective_complete'] == 0

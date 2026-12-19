@@ -23,7 +23,7 @@ def combine_page_records(records, *, min_normal_score, min_score_delta,
     errors = [{"page_no": page["page_no"], "error": page["error"]}
               for page in metadata if page.get("error")]
     if native_candidates:
-        if not any(page["has_text_layer"] for page in metadata) and not errors:
+        if not any(page["has_text_layer"] for page in metadata) and not errors and not all(p.get("blank_verified") for p in metadata):
             raise ValueError("PDF_HAS_NO_TEXT_LAYER")
         selection = select_best_text(
             normal, lambda: "\n".join(record["vertical_text"] or "" for record in records),
@@ -47,7 +47,9 @@ def combine_page_records(records, *, min_normal_score, min_score_delta,
     if not text.strip():
         if errors:
             raise OcrError(str(errors[0]["error"]))
-        raise ValueError("Extracted text is empty after native/OCR attempts")
+        if not metadata or not all(p.get("blank_verified") for p in metadata):
+            raise ValueError("Extracted text is empty after native/OCR attempts")
+        mode = "blank"
     return {"text": text, "mode": mode,
             "has_text_layer": any(page["has_text_layer"] for page in metadata),
             "tried_vertical": tried_vertical, "normal_quality": score_text_quality(normal),

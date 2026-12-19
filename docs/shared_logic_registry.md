@@ -1,5 +1,17 @@
 # Shared Logic Registry
 
+`semantic/page_state.py` owns functional page states and the canonical review
+predicate. `semantic/ocr_gaps.py` owns concrete OCR evidence gaps. See
+[the functional contract](functional_page_state.md).
+
+Adaptive OCR M1–M3: `documents/ocr_image.py` owns reversible deskew and raster
+cleanup; `ocr_structure.py` owns observed day/column evidence and orientation
+selection; `ocr_table.py` owns bounded header/day/punch region retries and
+conservative merging. `ocr.py` coordinates RapidOCR (adapter `rapid_ocr.py`) and optional Tesseract fallback and leaves the canonical
+layout/coordinate contract unchanged. `documents/versioning.py` fingerprints
+the new modules and imaging dependencies. Regression coverage: `test_ocr_adaptive.py`,
+`test_document_ocr.py`, and `test_structural_engines.py`.
+
 The [Effective gap contract](riconciliazione_gap.md) is authoritative for
 reconciliation. `semantic/gap_coverage.py` projects indirect event, row and
 month evidence before dependency traversal. Use `semantic/gap_association.py` for secondary matches and audited AI edits. Test with `test_gap_coverage.py` and `test_gap_v4.py`.
@@ -151,6 +163,14 @@ is shared by JSON, manifests, event CSVs and streamed source acquisition.
 Completion waits now live in `core.pipeline.completion`, with the document import
 retained for compatibility. See [task execution](task_execution.md) for limits and recovery.
 
+Blocco 1 M1–M4 classification: `events/extraction/page_relevance.py` owns
+positive accounting-family evidence, `parsers/punch_regions.py` owns labelled
+punch/accounting geometry, and `empty_page_evidence.py` owns native empty-region
+proof. `page_evidence.analyze_page` combines them with existing structural
+evidence; `validate_page` retains the final state and conflict checks. All three
+engines still share `parsers/structural_rows.daily_rows`. No duplicate parser,
+review policy or permanent diagnostic executable is introduced.
+
 | Module | Responsibility |
 |---|---|
 | `core.drive.names.is_macos_metadata` | Shared AppleDouble / __MACOSX exclusion for Drive scans, ZIP members and local indexes |
@@ -213,6 +233,14 @@ Semantic progress: `core.pipeline.progress.progress_operation` is the shared
 heartbeat/outcome context for long synchronous work (including blocking I/O).
 `core.pipeline.completion.track_progress` reuses it for measurable iterators;
 `completed_with_progress` remains the shared worker-future waiting helper.
+
+Run diagnostics reuses `select_lots`, semantic generation receipts,
+`current_parsed`, `effective_inputs_match` and `gap_summary.totals`.
+`semantic/run_diagnostic_data.py` reads compact immutable stage files and
+compares physical-page/event identities; `semantic/run_diagnostic.py`
+orchestrates scope, freshness and report publication. It does not duplicate
+gap classification or delivery policy. See [run diagnostics](run_diagnostics.md)
+and `tests/test_run_diagnostic.py`.
 
 
 Review admission: `core.integration.review_policy.review_policies` reconciles

@@ -15,6 +15,9 @@ from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
+from .parsers.punch_regions import labelled_region, accounting_box
+from .page_relevance import accounting_document, native_layout, header_print_timestamp
+from .empty_page_evidence import empty_punch_region
 from .table_geometry import infer_punch_grid
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
@@ -121,6 +124,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     rows, punches, uncertain, labels = [], [], [], []
     columns = ()
     punch_region = None
+    accounting_region = None
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
     admin = bool(ADMIN.search(normalize_text(text)))
     absence_rows = 0
@@ -128,6 +132,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     clock_signals = 0
     unclassified_clock_signals = 0
     accounting_clock_signals = 0
+    outside_daily_clock_signals = 0
     headers = []
     column_labels = []
     views = iter_preferred_lines({"layout": {"pages": [{**layout, "words": layout.get("words", [])}]},
@@ -156,12 +161,17 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
         if id(view) in summaries or summary_line(raw):
             columns, punch_region = (), None
+            accounting_region = None
             labels.append(dict(kind="summary", text=raw, line_id=lid, bbox=bbox(line)))
             continue
+        # A labelled boundary identifies accounting durations independently of
+        # whether they look like HH:MM. Retain the older punch-region detection
+        # for layouts whose adjacent label does not prove accounting.
         ordered = sorted(lw, key=lambda w: float(w["x0"]))
         for label, following in zip(ordered, ordered[1:]):
             if str(label.get("text", "")).casefold() in {"timbrature", "transiti"}:
                 punch_region = None
+                accounting_region = labelled_region(view)
                 if re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
@@ -169,6 +179,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         if detected:
             columns = detected
             punch_region = None
+            accounting_region = None
             punch_columns = [(center, direction) for center,direction,_ in detected if direction]
             labels.append(dict(kind="punch_header", text=raw, line_id=lid, line_no=view.line_no, bbox=bbox(line)))
             headers.append(dict(line_id=lid, line_no=view.line_no, centers=[x for x,_ in punch_columns],
@@ -178,6 +189,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
                                           direction=direction, center=center,
                                           line_id=lid, line_no=view.line_no, bbox=bbox(nearest)))
+        elif daily_table_header(raw) and not labelled_region(view):
+            accounting_region = None
         movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
         daily = id(view) in structural or movement_daily
         if not daily and (detected or daily_table_header(raw)):
@@ -266,7 +279,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 continue
             # A bare adjacent E/U in reading order is not sufficient: the
             # shared explicit recognizer already validates physical proximity.
-            accounting = False
+            accounting = daily and accounting_box(box, accounting_region)
             if kind is None and columns and daily and box:
                 center = (box[0] + box[2]) / 2
                 slot = min(range(len(columns)), key=lambda j: abs(columns[j][0] - center))
@@ -297,6 +310,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     accounting_clock_signals += 1
                 else:
                     unclassified_clock_signals += 1
+            else:
+                outside_daily_clock_signals += 1
         # Explicit markers can be embedded in a single OCR word. Keep unmatched
         # textual signals as uncertain rather than inventing their geometry.
         # A textual match lost during word association remains independently
@@ -317,11 +332,31 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           reason="incompatible_source_anchor"))
     meta = extraction_meta or {}
     native = meta.get("method") == "native" or meta.get("has_text_layer") is True
+    # Positive exclusion is separate from zero-row routing. A payroll or
+    # balance signature may contain many duration-shaped values and a print
+    # timestamp; neither establishes attendance. A credible daily/movement
+    # signal (including a signal hidden in a summary region) vetoes exclusion.
+    family = accounting_document(text) if native_layout(meta) else None
+    leading_text = "\n".join(view.text for view in views[:8])
+    exclusion = (family and not rows and not punches and not uncertain and not movement
+                 and not any((probable_daily_prefix(view.text)
+                              and not (i < 3 and header_print_timestamp(view.text, leading_text)))
+                             or explicit_signals(view, 1, "") for i, view in enumerate(views)))
+    # Existing justified rows can coexist with blank days. Geometry does not
+    # depend on knowing a justification code or vocabulary.
+    empty_region = (empty_punch_region(layout, views, structural, meta)
+                    if not extraction_error and rows and not punches and not uncertain and not movement
+                    else None)
     # Prose is a strong exclusion signal only with native text and no clock,
     # day, attendance or table evidence. OCR-only exclusions stay conservative.
     prose = native and prose_lines >= 5 and len(text.split()) >= 80 and not clock_signals
-    if extraction_error or not text.strip():
+    verified_blank = bool((extraction_meta or {}).get('blank_verified') and not extraction_error and not text.strip() and not layout.get('words'))
+    if verified_blank:
+        relevance = 'non_attendance'
+    elif extraction_error or not text.strip():
         relevance = "unknown"
+    elif exclusion:
+        relevance = "non_attendance"
     elif (labels and any(label["kind"] == "summary" for label in labels)
           and not rows and not punches and not uncertain
           and not any(probable_daily_prefix(view.text) or explicit_signals(view, 1, "") for view in views)
@@ -340,7 +375,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                          "prose_lines": prose_lines, "clock_signals": clock_signals,
                          "unclassified_clock_signals": unclassified_clock_signals,
                          "accounting_clock_signals": accounting_clock_signals,
+                         "outside_daily_clock_signals": outside_daily_clock_signals,
                          "table_present": bool(layout.get("tables")), "native_text": native},
+                classification_evidence={"non_attendance_family": "verified_blank" if verified_blank else family if exclusion else None,
+                                         "empty_punch_region": empty_region},
                 absence_rows=absence_rows,
                 has_absence=bool(rows) and absence_rows == len(rows))
 
@@ -422,34 +460,39 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     direction_resolved = sum(bool(p.get("direction") or p.get("resolved_direction")) for p in candidates)
     dated = sum(bool(events[i].get("event_ts")) for i in used)
     reasons = []
+    unresolved_rows = any(getattr(row, "events", ()) or getattr(row, "unresolved_reason", None)
+                          for row in parsed_rows)
+    empty_proven = evidence["has_absence"] or bool(
+        evidence.get("classification_evidence", {}).get("empty_punch_region"))
     if extraction_error:
         state = "EXTRACTION_ERROR"
     elif legacy_decision == "error_parser_exception":
         state = "PARSER_ERROR"
+    elif evidence.get("classification_evidence", {}).get("non_attendance_family") == "verified_blank" and not events and not candidates:
+        state = "NON_ATTENDANCE"
     elif conflicts or any(p["status"] == "conflict" for p in candidates):
         state = "AMBIGUOUS"
         reasons.append("conflicting_source_event")
     elif legacy_decision.startswith("error"):
         state = "PARTIAL" if events else "UNRECOGNIZED"
         reasons.append(legacy_decision)
-    elif evidence["relevance"] == "non_attendance" and not events:
+    elif (evidence["relevance"] == "non_attendance" and not events and not candidates
+          and not evidence["uncertain"] and not evidence["rows"] and not parsed_rows):
         state = "NON_ATTENDANCE"
     elif missing or evidence["uncertain"] or matched_rows < len(evidence["rows"]):
         state = "PARTIAL" if events else "UNRECOGNIZED"
     elif events and candidates and len(used) == len(events) and dated == len(events):
         state = "COMPLETE"
-    elif (not events and not candidates and not conflicts and evidence["has_absence"]
+    elif (not events and not candidates and not conflicts and empty_proven
           and evidence["rows"] and matched_rows == len(evidence["rows"])
-          and not any(getattr(row, "events", ()) or getattr(row, "unresolved_reason", None)
-                      for row in parsed_rows)):
+          and not unresolved_rows):
         state = "EMPTY_VALID"
     else:
         state = "PARTIAL" if events else "UNRECOGNIZED"
     if state == "UNRECOGNIZED" and evidence["rows"] and not events and not candidates:
-        if not evidence["has_absence"]:
+        if not empty_proven:
             reasons.append("absence_not_proven_for_all_daily_rows")
-        elif any(getattr(row, "events", ()) or getattr(row, "unresolved_reason", None)
-                 for row in parsed_rows):
+        elif unresolved_rows:
             reasons.append("unresolved_parser_rows")
     if dated < len(used):
         reasons.append("missing_event_timestamp")

@@ -9,7 +9,9 @@ from core.semantic.event_coverage import page_coverage
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.semantic.page_classification import classification, closed_classification
 
-POLICY = 'residual-v4'
+from core.semantic.page_state import functional_state, PENDING
+
+POLICY = 'residual-v6'
 SOFT = {'EXPECTED_EVENT', 'EXPECTED_DATE', 'INFERRED_DIRECTION', 'PAGE_REVIEW'}
 SIGNALS = {'unmatched_punch_candidates', 'uncertain_clock_signals', 'error_unresolved_movements'}
 
@@ -28,7 +30,8 @@ def spatial_warning(entity):
 def diagnose(page, decisions=(), *, reviewed=None):
     gaps = classify_gaps(page, reviewed=reviewed)
     record, quality = page['page_record'], page['quality']
-    state = quality.get('effective_state', quality['parser'])
+    state = quality.get('documentary_state', quality['parser'])
+    functional = functional_state(page)
     categories = Counter(category for category, _, _ in gaps.values())
     warnings = Counter(filter(None, map(spatial_warning, page['entities'])))
     events = [e for e in page['entities'] if e['type']=='event' and not e.get('excluded')]
@@ -72,9 +75,9 @@ def diagnose(page, decisions=(), *, reviewed=None):
             residual = residual - SIGNALS
         if residual:
             blockers.add('PAGE_REVIEW')
-    if quality.get('state_revision') and state not in ('COMPLETE','EMPTY_VALID','NON_ATTENDANCE'):
+    if quality.get('state_revision') and functional == 'REVIEW_REQUIRED':
         blockers.add('MANUAL_REVIEW')
-    if closed_classification(page):
+    if closed_classification(page) and functional in {'READY','EXCLUDED','CLOSED_WITH_LIMITATIONS'}:
         # The raw coverage and rejected observations remain available for audit,
         # but the human decision settles the documentary discrepancies.
         issues.clear()
@@ -89,7 +92,7 @@ def diagnose(page, decisions=(), *, reviewed=None):
         extraction = 'unknown'
     elif blockers:
         extraction = 'partial' if ready else 'unknown'
-    elif state == 'COMPLETE' or (ready and categories['PAGE_REVIEW']):
+    elif state == 'COMPLETE' or (ready and functional == 'READY') or (ready and categories['PAGE_REVIEW']):
         extraction = 'complete'
     else:
         extraction = 'unknown'
@@ -99,7 +102,7 @@ def diagnose(page, decisions=(), *, reviewed=None):
     if superseded and reliability == 'no_alerts':
         reliability = 'unverified'
     impact = impacts(page, gaps)
-    return gaps, dict(operational_impact=dict(Counter(i for i, _ in impact.values())),
+    return gaps, dict(functional_state=functional, operational_impact=dict(Counter(i for i, _ in impact.values())),
                       date_causes=dict(Counter(c for _, c in impact.values() if c)),
                       extraction=extraction, reliability=reliability, superseded_evidence=dict(superseded),
                       traceability='warnings' if warnings else 'no_alerts' if page['entities'] else 'unknown',
@@ -112,7 +115,7 @@ def diagnostics_report(pages, report):
     decisions = defaultdict(list)
     for d in report.get('ai_review', {}).get('decisions', []):
         decisions[d['page_ref']].append(d)
-    totals = {k:Counter() for k in ('extraction','reliability','traceability','categories',
+    totals = {k:Counter() for k in ('functional_state','extraction','reliability','traceability','categories',
                                    'operational_impact','date_causes','priorities','spatial_issues','superseded_evidence','residual_reasons','blockers','ai_issues','ai_priorities')}
     by_page = {}
     inferred_count = 0
@@ -125,7 +128,7 @@ def diagnostics_report(pages, report):
         for field in totals.keys() - {'priorities'}:
             value = summary[field]
             totals[field].update([value] if isinstance(value,str) else value)
-    if len(by_page) != report['total_pages'] or sum(totals['categories'].values()) != report['gap_states'].get('OPEN',0):
+    if len(by_page) != report['total_pages'] or sum(totals['categories'].values()) != sum(report['gap_states'].get(s,0) for s in PENDING):
         raise ValueError('Inconsistent diagnostic projection')
     return dict(policy=POLICY, inferred_events=inferred_count, by_page=by_page,
                 **{k:dict(v) for k,v in totals.items()})

@@ -21,6 +21,8 @@ CLOSED = {"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"}
 
 
 def allowed_page(page):
+    if "functional_state" in page:
+        return page["functional_state"] == "REVIEW_REQUIRED"
     return page["quality_state"] in ALLOWED or (page.get("semantic_review", False) and
             page["quality_state"] in {"UNRECOGNIZED", "UNSUPPORTED"})
 
@@ -192,7 +194,9 @@ def catalogue(root, *, include_semantic=False, verify_pdf=True, directory=None):
             page["source_mismatch"] = mismatch or bool(captured and captured != digest)
             if semantic_review and page["quality_state"] in {"UNRECOGNIZED", "UNSUPPORTED"}:
                 page["semantic_review"] = True
-            if allowed_page(page):
+            concrete = (any(c.get('status') != 'matched' for c in evidence.get('punches', ()))
+                        or evidence.get('uncertain') or evidence.get('validation', {}).get('issues'))
+            if allowed_page(page) or (include_semantic and concrete):
                 layout = [dict(line_id=l.get("line_id"), line_no=i, text=l.get("text"))
                           for i, l in enumerate(layouts.get(page["page_no"], {}).get("lines", []), 1)]
                 result[key] = page_catalog(page, evidence, events, layout)

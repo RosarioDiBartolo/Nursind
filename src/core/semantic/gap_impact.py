@@ -34,7 +34,7 @@ def impacts(page, opened):
         cause = date_cause(row, evidence) if category == 'DATE_CONFLICT' else None
         day, conflict = _day(evidence, row)
         clock = evidence.get('time') or target.get('time')
-        if gap['type'] == 'page_review':
+        if gap['type'] in {'page_review','ocr_quality','technical_blocker','revision_conflict','historical_conflict','ai_review','manual_review','incomplete_event'}:
             impact = 'page'
         elif gap['type'] != 'unresolved_event':
             impact = 'calendar'

@@ -23,6 +23,56 @@ No document-format profiles, employer routing, fixed coordinate templates or leg
 
 Run against the annotated Caltanissetta pages with the same extract_documents artifacts as the baseline. Compare correct punches, missing punches, false positives and unresolved OCR/structure separately. The new synthetic test includes a glued weekday, delimited continuation, underscores in a clock, missing entry slot and accounting columns.
 
+## Native page classification and daily-row recovery (Blocco 1, M1–M4)
+
+Page classification remains independent of engine routing. A page with no
+parsed rows is not automatically irrelevant. `page_relevance.accounting_document`
+recognizes positive combinations of labels for payroll statements, absence
+balances and attendance-accounting summaries. The new exclusion requires a
+selected native layout and is vetoed by independently observed daily or
+movement signals, candidate punches, uncertain signals, parser rows, emitted
+events or engine errors. Print timestamps and duration-shaped values alone do
+not establish attendance. The existing summary and administrative rules are
+retained.
+
+`parsers.punch_regions` distinguishes a labelled punch area from its adjacent
+accounting area. Bare durations in the latter contribute diagnostic accounting
+counts, not missing-punch candidates. Explicit direction signals remain
+protected; an unlabelled clock cannot determine a direction.
+
+`EMPTY_VALID` can be established without a known absence code when native
+geometry proves a single labelled punch area (or E/U columns) is empty and at
+least 20 distinct, consecutive, ordered daily cells are identified. All source
+words in the daily section are inspected, including detached/unrecognized
+tokens and the interval after the last known day until a positive summary
+boundary or the page end. Conflicts, unresolved parser rows, missing row
+matches and non-placeholder occupancy prevent closure. The existing coded and
+textual absence rules still apply. The new proof does not depend on OCR-only
+layout, and is intentionally conservative for short or fragmented calendars.
+
+M4 extends the shared day-cell recognizer to explicit day/weekday pairs
+separated by printed bars or delimiters and to bare day tokens with cell
+borders in a corroborated, ordered day column. Source line/word anchors and the
+weekday/calendar checks are unchanged. No extra engine or per-employer rule
+is registered.
+
+New positive proofs are recorded in page evidence `classification_evidence`
+and the published `decision_reason` (`payroll_statement`,
+`absence_balance_summary`, `attendance_balance_summary`, or
+`native_empty_punch_region`). The historical decision and quality-state
+contracts are unchanged. `tests/test_page_classification_evidence.py` protects
+classification, geometry, conflicting evidence and source anchors.
+
+Local Blocco 1 verification (2026-12-18, existing extracted artifacts, no
+generation published): a targeted sample recovered 42 of 60 previously
+unrecognized native empty-calendar candidates, leaving 18 unresolved; all 20
+sampled Meyer accounting summaries were classified as `NON_ATTENDANCE`.
+Across 33 complete control pages from 11 lots, the 1,201 timestamp/direction
+pairs exactly matched the active Parsed artifact, including multiplicity.
+The focused regression suite finished with 107 passes and the same three
+pre-existing failures in classic delimited columns and parser document fixtures.
+These are sample results, not a full-block coverage estimate.
+
 ## Known migration risks
 
 - No actual Caltanissetta recovery count or full test result has been measured in this remote-only edit. The historical fixtures retain their event expectations so regressions are visible.

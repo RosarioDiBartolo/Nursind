@@ -8,7 +8,8 @@ from core.pipeline.completion import track_progress
 REVIEWABLE = frozenset(ALLOWED | {'UNRECOGNIZED', 'UNSUPPORTED'})
 
 
-def review_policies(views, history):
+def review_policies(views, history, *, selection=None, generation=None):
+    selection = selection or {}
     revisions = defaultdict(list)
     for item in reconcile_page_revisions(views, history):
         revisions[item['page_ref']].append(item)
@@ -16,13 +17,14 @@ def review_policies(views, history):
     for ref, view in track_progress(views.items(), total=len(views), stage='Review | autorizzazioni pagine'):
         override = active_page_revision(revisions[ref])
         page = view['page']
-        state = override['value'] if override else page['quality_state']
-        permitted = state in REVIEWABLE if override else allowed_page(page)
+        state = selection.get(ref) or page.get('functional_state') or (override['value'] if override else page['quality_state'])
+        permitted = state == 'REVIEW_REQUIRED' if 'functional_state' in page else (state in REVIEWABLE if override else allowed_page(page))
+        receipt = override['revision_id'] if override and permitted else (generation if permitted and not allowed_page(page) else None)
         result[ref] = {'can_review': permitted,
                        'effective_state': state, 'parser_state': page['quality_state'],
-                       'authorization': ({'revision_id': override['revision_id'],
+                       'authorization': ({'revision_id': receipt,
                            'revision': view['revision'], 'source_digest': page.get('source_digest')}
-                           if override and permitted else None)}
+                           if receipt else None)}
     return result
 
 

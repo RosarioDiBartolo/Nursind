@@ -6,15 +6,15 @@ from core.drive.io_json import load_json
 from core.pipeline.fingerprints import code_digest, fingerprint
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.event_coverage import page_coverage
-from core.semantic.models import CLOSED
+from core.semantic.page_state import functional_state
 from core.semantic.issue_priorities import manually_reviewed
 from core.semantic.manual_gap_review import MANUAL, load_reviews, original_gap
-from core.semantic.page_classification import classification, closed_classification
+from core.semantic.page_classification import classification
 
 DELIVERY_GAP_CATEGORIES = frozenset({'MISSING_EVENT'})
 POLICY = code_digest([__file__, Path(__file__).with_name('gap_diagnostics.py'),
                       Path(__file__).with_name('event_coverage.py'),
-                      Path(__file__).with_name('issue_priorities.py')])
+                      Path(__file__).with_name('issue_priorities.py'), Path(__file__).with_name('page_state.py')])
 
 
 def failures(root):
@@ -55,7 +55,18 @@ def page_selection(page, opened, reviewed=None, coverage=None):
     coverage = coverage if coverage is not None else page_coverage(page)
     if record.get('source_mismatch'):
         counts['source_mismatch'] = 1
-    if closed_classification(page):
+    # Legacy delivery dashboard may be refreshed against the current reversible
+    # checkbox without rewriting the pinned semantic generation. Reproject its
+    # original gaps only when that acknowledgement has actually been removed.
+    state_page = page
+    if reviewed is not None and not manual and not classification(page) and any(g['status'] == MANUAL for g in page['gaps']):
+        state_page = dict(page, gaps=[original_gap(g) for g in page['gaps']])
+    state = functional_state(state_page)
+    if state == 'BLOCKED':
+        if not counts:
+            counts['extraction_error'] = 1
+        return dict(counts=dict(counts), gap_ids=[], unrecovered=[], reasons={})
+    if state in {'READY','EXCLUDED','CLOSED_WITH_LIMITATIONS'}:
         return dict(counts=dict(counts),gap_ids=[],unrecovered=[],reasons={})
     if coverage['not_recovered']:
         counts['ai_not_recovered'] = coverage['not_recovered']
@@ -70,9 +81,7 @@ def page_selection(page, opened, reviewed=None, coverage=None):
         counts['critical'] += len(gap_ids)
         if not gap_ids:
             counts.pop('critical', None)
-        quality = page.get('quality') or {}
-        parser = quality.get('effective_state') or record.get('quality_state') or quality.get('parser')
-        if parser and parser not in CLOSED and not counts:
+        if state == 'REVIEW_REQUIRED' and not counts:
             counts['review_pending'] = 1
     if classification(page) and not counts:
         counts['review_pending'] = 1
@@ -115,7 +124,11 @@ class DeliveryGaps:
         fid = record.get('source_file_id') or document
         number = int(record.get('page_no') or ordinal)
         self.employees[fid] = record.get('source_employee') or self.employees.get(fid)
-        self._add(fid, number, selected['counts'], selected['reasons'])
+        counts = dict(selected['counts'])
+        existing = self.files.get(fid, {}).get('page_details', {}).get(str(number), {}).get('counts', {})
+        if 'extraction_error' in existing:
+            counts.pop('extraction_error', None)
+        self._add(fid, number, counts, selected['reasons'])
 
     def finish(self):
         for item in self.files.values():

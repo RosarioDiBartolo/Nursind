@@ -139,7 +139,8 @@ The suite is intentionally small and behavior-focused. It runs offline and
 protects configuration, canonical paths, parser fixtures, Drive/index edge
 cases, traceability, and the filesystem shift pipeline.
 
-Scanned PDFs can use an optional CPU-only Tesseract fallback, selected per page.
+Scanned PDFs use RapidOCR PP-OCRv5 Mobile when OCR is enabled (CPU by default,
+optional CUDA, configurable Tesseract fallback). Native text remains preferred.
 Setup, configuration, and retry instructions are in
 [the local OCR guide](docs/ingestion.md#local-ocr-for-scanned-pages).
 
@@ -148,6 +149,9 @@ adaptive page ranges for long PDFs. See [task execution](docs/task_execution.md)
 for worker settings, checkpoint recovery and compatibility limits.
 
 ## Semantic Pipeline
+
+[Functional page states and the RapidOCR migration](docs/functional_page_state.md)
+define canonical Review admission and the incremental extraction command.
 
 See [Semantic Pipeline v2](docs/semantic_pipeline_v2.md) for non-destructive
 migration, Parse Documents, Generate Review, Merge Integrations, effective

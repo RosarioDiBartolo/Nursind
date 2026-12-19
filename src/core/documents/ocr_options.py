@@ -6,9 +6,13 @@ import math
 
 @dataclass(frozen=True, slots=True)
 class OcrOptions:
-    """Opt-in CPU OCR; one Tesseract thread per extraction worker."""
+    """Local OCR; RapidOCR PP-OCRv5 Mobile with an optional Tesseract fallback."""
 
     enabled: bool = False
+    engine: str = "rapidocr"
+    fallback: bool = True
+    gpu: bool = False
+    threads: int = 1
     executable: str = "tesseract"
     language: str = "ita+eng"
     dpi: int = 300
@@ -18,10 +22,19 @@ class OcrOptions:
     min_native_lines: int = 5
     min_image_area_ratio: float = 0.25
     max_pixels: int = 25_000_000
+    auto_orient: bool = True
+    deskew: bool = True
+    preprocess: bool = True
+    region_ocr: bool = True
 
     def __post_init__(self) -> None:
-        if not isinstance(self.enabled, bool):
-            raise ValueError("ocr.enabled must be a boolean")
+        for name in ('enabled','fallback','gpu','auto_orient','deskew','preprocess','region_ocr'):
+            if not isinstance(getattr(self,name), bool):
+                raise ValueError(f'ocr.{name} must be a boolean')
+        if self.engine not in {"rapidocr", "tesseract"}:
+            raise ValueError("ocr.engine must be rapidocr or tesseract")
+        if type(self.threads) is not int or not 1 <= self.threads <= 32:
+            raise ValueError("ocr.threads must be an integer in [1, 32]")
         for name in ("executable", "language"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():

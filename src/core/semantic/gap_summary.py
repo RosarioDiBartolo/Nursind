@@ -8,8 +8,10 @@ from core.semantic.delivery_gaps import DeliveryGaps, POLICY as DELIVERY_POLICY
 from core.semantic.event_coverage import page_coverage, COUNTS
 from core.semantic.issue_priorities import LEVELS, page_issue_priority
 
-VERSION = 2
-FIELDS = ('coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery', 'event_coverage', 'delivery_priorities')
+from core.semantic.page_state import functional_state, PENDING
+
+VERSION = 3
+FIELDS = ('page_states', 'coverage', 'gap_states', 'resolution', 'priorities', 'categories', 'residual', 'delivery', 'event_coverage', 'delivery_priorities')
 
 
 def payload(info, summary, report=None, parsed=None):
@@ -47,7 +49,7 @@ class Scope:
 
 
 def summarize(documents, failed=None, *, reviewed=None, decisions=()):
-    states, methods = Counter(), Counter()
+    states, methods, page_states = Counter(), Counter(), Counter()
     categories = defaultdict(Scope)
     priorities = {level: Scope() for level in LEVELS}
     coverage, residual = Scope(), Scope()
@@ -62,6 +64,7 @@ def summarize(documents, failed=None, *, reviewed=None, decisions=()):
         key = doc['document_id']
         coverage.documents.add(key)
         for ordinal, page in enumerate(doc['pages'], 1):
+            page_states[functional_state(page)] += 1
             employee = page['page_record'].get('source_employee')
             unnamed += int(not employee)
             coverage.add_page(len(page['gaps']), key, employee)
@@ -84,14 +87,14 @@ def summarize(documents, failed=None, *, reviewed=None, decisions=()):
                 priorities[level].add_page(count, key, employee)
             for category, count in Counter(c for c, _, _ in opened.values()).items():
                 categories[category].add_page(count, key, employee)
-    if residual.gaps != states['OPEN']:
+    if residual.gaps != sum(states[s] for s in PENDING):
         raise ValueError('Totale lacune aperte incoerente')
     selected, files = delivery.finish()
     delivery_priorities = Counter(dict.fromkeys(LEVELS, 0))
     for item in files.values():
         for kind, count in item['counts'].items():
             delivery_priorities[page_issue_priority(kind)] += count
-    return dict(coverage=dict(**coverage.counts(), ready_events=ready, pages_without_employee=unnamed),
+    return dict(coverage=dict(**coverage.counts(), ready_events=ready, pages_without_employee=unnamed), page_states=dict(page_states),
                 gap_states=dict(states), resolution=dict(methods=dict(methods)),
                 priorities={k:v.counts() for k,v in priorities.items()},
                 categories={k:v.counts() for k,v in sorted(categories.items())},

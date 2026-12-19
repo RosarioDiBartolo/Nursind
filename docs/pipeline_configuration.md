@@ -49,7 +49,10 @@ regola se si trovano nel repository.
 ## Opzioni dei passaggi
 
 Lo schema elenca tipi, limiti e default di tutti i parametri letti dal runner.
-`extract_documents.ocr.enabled` è `false` per default: impostarlo a `true` per usare Tesseract sui documenti che lo richiedono.
+`extract_documents.ocr.enabled` è `false` per default: impostarlo a `true` per usare RapidOCR PP-OCRv5 Mobile sui documenti che lo richiedono.
+`ocr.engine: "tesseract"` seleziona esplicitamente il motore precedente; `ocr.fallback`
+(default `true`) abilita il fallback Tesseract. `ocr.gpu` è `false` per default;
+`ocr.threads` controlla i thread ONNX CPU (default 1).
 `extract_documents.limit` uguale a `0` non limita il numero di documenti.
 `download_workers: null` lascia la scelta al comportamento predefinito del motore di estrazione.
 `task_engine: true` abilita il registro persistente e il parallelismo per intervalli

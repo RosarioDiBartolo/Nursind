@@ -41,12 +41,16 @@ def _seed_selective(root, work):
         raise ValueError('Selective parsing requires original parser provenance; use full Parse Documents')
     source = generation(root, 'parsed', info)
     work.mkdir(parents=True, exist_ok=True)
-    for name in ('events.csv', 'pages.csv'):
-        with (source / name).open('rb') as src, atomic_output(work / name, 'wb') as dst:
-            from shutil import copyfileobj
-            copyfileobj(src, dst)
+    with (source / 'events.csv').open('rb') as src, atomic_output(work / 'events.csv', 'wb') as dst:
+        from shutil import copyfileobj
+        copyfileobj(src, dst)
+    from core.events.extraction.writers import PAGE_COLUMNS, write_rows_csv
+    documents = list(read_documents(root, 'parsed', info))
+    rows = [dict(p['page_record'], quality_state=p['quality'].get('documentary_state', p['quality']['parser']),
+                 review_required=p['quality'].get('functional_state') == 'REVIEW_REQUIRED') for d in documents for p in d['pages']]
+    write_rows_csv(rows=rows, columns=PAGE_COLUMNS, out_csv=work/'pages.csv')
     with atomic_output(work / 'page_evidence.jsonl', encoding='utf-8') as stream:
-        for doc in read_documents(root, 'parsed', info):
+        for doc in documents:
             for page in doc['pages']:
                 stream.write(json.dumps({**page['diagnostics'], 'page_ref': page['page_ref']},
                                         ensure_ascii=False) + '\n')

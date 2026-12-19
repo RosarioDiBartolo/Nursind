@@ -10,6 +10,7 @@ from core.pipeline.task_store import run_lease
 from core.semantic.convert import build_page
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.models import ParsedDocument
+from core.semantic.page_state import refresh_state
 from core.semantic.publication import input_revision, publish
 
 
@@ -39,6 +40,8 @@ def publish_from_directory(root, directory):
                 if e['type']=='event':
                     e['value'] = {**e['value'], '_semantic_order':order[e['value']['event_id']]}
             parsed['integration_context'] = view
+            refresh_state(parsed)
+            parsed['quality']['parsed_state'] = parsed['quality']['functional_state']
             grouped[page['source_doc_json']].append(parsed)
         current_operation().phase("Parse Documents | assemblaggio documenti")
         docs = [asdict(ParsedDocument(key, pages[0]['page_record'].get('source_digest'), pages))

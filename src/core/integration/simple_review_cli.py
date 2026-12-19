@@ -11,7 +11,6 @@ def add_simple_commands(ops):
     prepare = ops.add_parser('prepare', help='Un unico ZIP pronto da caricare nel notebook Colab')
     add_scope(prepare)
     prepare.add_argument('--out',required=True,type=Path)
-    prepare.add_argument('--all-pages',action='store_true',help='Include anche pagine chiuse dal parser')
     prepare.add_argument('--limit',type=int)
     receive = ops.add_parser('receive', help='Acquisisci observations.json da Colab, senza approvare correzioni')
     receive.add_argument('--run',required=True,type=Path,help='Run locale originale del pacchetto')
@@ -31,7 +30,7 @@ def add_simple_commands(ops):
 def execute_simple(args):
     if args.action == 'prepare':
         result = prepare_package(args.run,args.out,lot=args.lot,
-                                 all_pages=args.all_pages,limit=args.limit)
+                                 limit=args.limit)
         message = (f'prepare | pagine uniche={result["pages"]} | copie riusate={result["duplicates"]}'
                    f' | ZIP={result["package"]}')
         failed = False

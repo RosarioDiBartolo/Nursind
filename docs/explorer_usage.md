@@ -6,13 +6,11 @@ ground-truth recall. Never equate the old rows-with-events ratio with accuracy.
 
 ## Review rules
 
-- NON_ATTENDANCE: strong administrative/prose evidence without attendance,
-  clock, row or table signals; extraction failures are never excluded.
-- EMPTY_VALID: all detected daily rows matched and all carry absence evidence.
-- COMPLETE: all detected punch evidence and output events correspond; no
-  unresolved clock signals. This does not certify the underlying OCR.
-- PARTIAL / UNRECOGNIZED: preserve usable events and queue unresolved pages.
-- EXTRACTION_ERROR: keep in review even if no text is available.
+The five functional states are derived from residual gaps by
+`core.semantic.page_state`. Review CLI and Explorer use the same selected
+canonical generation (current Effective, otherwise Parsed). See the
+[functional page state contract](functional_page_state.md). The original
+parser labels are retained as documentary evidence and are not admission rules.
 
 The generic attendance profile requires a printed attendance period, consistent
 weekdays, three supported daily rows, and either explicit directions or
@@ -23,7 +21,7 @@ replaced or unioned automatically.
 
 ## Artifacts
 
-Run the existing extract_events step on the canonical document manifests.
+Run Parse Documents on the canonical document manifests.
 The output includes:
 
 - events.csv: unchanged event contract;
@@ -35,8 +33,8 @@ The output includes:
 - unresolved_evidence.csv: individual candidate gaps;
 - review_queue.csv: pages selected for review.
 
-Use review_queue.csv as the work list; a whole document is excluded only if
-all its pages are NON_ATTENDANCE. For isolated replay of only documents referenced in the review queue, run:
+Use the canonical Review CLI as the work list; raw parser review_queue.csv is
+a diagnostic intermediate, not a functional selection. For isolated replay of only documents referenced in the review queue, run:
 
     python src/scripts/tools/replay_review.py --lot <artifact-root> --out <proposal-dir>
 
@@ -70,6 +68,12 @@ the source hash when available. Explorer falls back to the layout reconstruction
 when the PDF is unavailable; overlays require matching layout geometry and a
 verified source hash for PDF display. Cached PDFs and annotations stay in the
 backend state directory outside Git.
+
+For lots imported into Workspace, PDF retrieval resolves the document from
+the registered Parsed projection without waiting for a legacy parser
+publication. The extracted source hash must still match the Workspace baseline,
+when recorded, before the original PDF is returned. A pending parser job is
+not cleared by viewing a document and still blocks synchronization and delivery.
 
 ### Validation
 

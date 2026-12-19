@@ -2,7 +2,7 @@
 from collections import Counter
 
 from core.semantic.diagnostics import spatial_warning
-from core.semantic.models import CLOSED
+from core.semantic.page_state import functional_state, operational, PENDING
 
 
 def snapshot(pages):
@@ -10,11 +10,9 @@ def snapshot(pages):
     gaps = {}
     required = reviewable = 0
     for page in pages:
-        quality = page['quality']
-        state = quality.get('effective_state', quality['parser'])
+        state = functional_state(page)
         states[state] += 1
-        flag = page['page_record'].get('review_required')
-        required += state not in CLOSED if flag is None else str(flag).lower() in ('true', '1')
+        required += state == 'REVIEW_REQUIRED'
         current = gaps[page['page_ref']] = {}
         pending = False
         for gap in page['gaps']:
@@ -22,7 +20,7 @@ def snapshot(pages):
             current[gap['gap_id']] = status
             category = 'reviewable' if gap['reviewable'] else 'not_reviewable'
             categories[category, status] += 1
-            pending |= gap['reviewable'] and status == 'OPEN'
+            pending |= gap['reviewable'] and operational(gap) and status in PENDING
         reviewable += pending
         for entity in page['entities']:
             warning = spatial_warning(entity)

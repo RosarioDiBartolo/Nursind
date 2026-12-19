@@ -161,7 +161,7 @@ def test_mixed_ocr_ranges_reconstruct_the_same_page_layout_and_blank_positions(t
     path.write_bytes(data)
     options = ExtractDocumentsFromIndexOptions(
         out=str(tmp_path / "output"), index="", included="", excluded="",
-        ocr=OcrOptions(enabled=True),
+        ocr=OcrOptions(enabled=True, engine="tesseract"),
     )
     dependencies = {str(number): extract_range(
         str(path), number, number, str(tmp_path / "checkpoints"), options.ocr, .72, .08,

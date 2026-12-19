@@ -13,25 +13,30 @@ def load_reviews(root):
 
 def original_gap(gap):
     # Only the manual status is reversible. Automatic decisions are untouched.
-    return dict(gap, status='OPEN') if gap['status'] == MANUAL else gap
+    if gap['status'] != MANUAL:
+        return gap
+    result = dict(gap, status=gap.get('manual_previous_status', 'OPEN'))
+    result.pop('manual_previous_status', None)
+    return result
 
 
 def reviewed_gaps(page):
     return {g['gap_id']: fingerprint(g) for g in map(original_gap, page['gaps'])
-            if g['status'] == 'OPEN'}
+            if g['status'] in {'OPEN','CONFLICTING'} and g.get('reviewable', True)}
 
 
 def apply_gap(gap, review):
     base = original_gap(gap)
-    if (review is not None and base['status'] == 'OPEN'
+    if (review is not None and base['status'] in {'OPEN','CONFLICTING'} and base.get('reviewable', True)
             and review.get(base['gap_id']) == fingerprint(base)):
-        return dict(base, status=MANUAL)
+        return dict(base, status=MANUAL, **({'manual_previous_status':base['status']} if base['status'] != 'OPEN' else {}))
     return base
 
 
 def apply_page(page, review):
     gaps = [apply_gap(gap, review) for gap in page['gaps']]
-    return dict(page, gaps=gaps)
+    from core.semantic.page_state import refresh_state
+    return refresh_state(dict(page, gaps=gaps, quality=dict(page['quality']), page_record=dict(page['page_record'])))
 
 
 def submit_review(root, *, document_id, page_ref, expected_generation, checked):

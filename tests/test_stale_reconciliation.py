@@ -156,3 +156,23 @@ def test_old_reconciliation_generation_requires_merge_before_consumption(tmp_pat
     assert current['generation'] != old['generation']
     assert current_effective(tmp_path) == current
     assert available_generations(tmp_path)['status'] == 'current'
+
+
+@pytest.mark.parametrize('change', ['layout','unsealed'])
+def test_corroborated_historical_punch_survives_graphical_change(tmp_path, change):
+    publish(tmp_path)
+    publish_parsed(tmp_path)
+    view, = snapshot(tmp_path)['pages']
+    target = next(k for k, v in view['targets'].items() if v['kind']=='event')
+    path = tmp_path/'event.csv'
+    write_csv(path,[dict(page_ref=REF,revision=view['revision'],target=target,date='2020-11-12',
+                         time='14:00',direction='U',word_indices='[30]')])
+    assert submit(tmp_path,path,ingest=True)['persisted']==1
+    reparse(tmp_path,change)
+    item, = snapshot(tmp_path)['history']
+    assert item['status']=='active' and item['spatial_status']!='VALID'
+    merge_integrations(tmp_path)
+    page=next(read_documents(tmp_path,'effective'))['pages'][0]
+    event=next(e for e in page['entities'] if e['type']=='event' and e['provenance']['origin']=='ai_integration')
+    assert event['anchor']['method']=='none'
+    assert page['quality']['effective_state']=='READY'

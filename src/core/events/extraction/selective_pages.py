@@ -22,7 +22,7 @@ COMPLETE_STATES = frozenset({"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"})
 
 def is_complete_page(row):
     return (
-        row.get("quality_state") in COMPLETE_STATES
+        row.get("quality_state") in COMPLETE_STATES | {"READY", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"}
         and str(row.get("review_required", "")).lower() in {"false", "0"}
         and not str(row.get("decision", "")).startswith("error")
         and not row.get("parse_error")

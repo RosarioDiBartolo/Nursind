@@ -59,12 +59,9 @@ def main(argv=None):
         else:
             with progress_operation(f"Review Status | {args.run} | {args.lot or 'tutti'}"):
                 result = status(args.run, lot=args.lot)
-            message = "status | " + " | ".join(f"{k}={v}" for k, v in result["counts"].items())
+            message = "status | " + " | ".join(f"{k}={v}" for k, v in result["counts"].items()) + f" | root={result['root']}"
             failed = False
         print_result(result, message, full_json=args.json)
-        if args.action == "status" and not args.json:
-            for batch in result["batches"]:
-                print(f"{batch['name']} | {batch['state']} | pagine={batch['pages']}")
         return int(failed)
     except (ValueError, KeyError, OSError, RuntimeError, csv.Error, BadZipFile) as exc:
         cli.exit(1, f"{exc}\n")

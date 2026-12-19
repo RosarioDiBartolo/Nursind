@@ -18,6 +18,7 @@ from core.integration.observations import is_observation, evaluate_observations,
 from core.integration.validation import event_minute, incompatible, parser_status, proposals
 from core.pipeline.task_store import run_lease
 from core.pipeline.completion import track_progress
+from core.semantic.page_state import SETTLED
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +55,10 @@ def canonical_views(documents, *, review_pages=None):
             view = page["integration_context"]
             if ref in result or view["page"]["page_ref"] != ref:
                 raise ValueError(f"Inconsistent canonical page: {ref}")
-            result[ref] = view
+            from core.semantic.page_state import functional_state
+            result[ref] = {**view, 'page': {**view['page'], 'functional_state': functional_state(page)}}
             if review_pages is not None:
-                review_pages[ref] = {k: page[k] for k in ('entities', 'gaps', 'geometry', 'integration_context')}
+                review_pages[ref] = page
     return result
 
 
@@ -74,6 +76,24 @@ def event_key(page, item):
     return item['page_ref'], collision_key(page, event_minute(item), item['direction'])
 
 
+def exact_current_punch(item, view):
+    """Independent documentary corroboration, not an old geometric position.
+
+    Synthetic targets and ambiguous or changed dates still require a valid anchor.
+    """
+    if not view or item['kind'] != 'event':
+        return False
+    target = view['targets'].get(item['target'], {})
+    evidence = target.get('evidence') or {}
+    row = view['row_dates'].get(target.get('line'), {})
+    return bool(target.get('line') == item.get('line') and not row.get('weekday_mismatch')
+                and row.get('date') == item['date'] and evidence.get('status') != 'conflict'
+                and evidence.get('time') == item['time']
+                and evidence.get('direction') == item['direction']
+                and sum(c.get('time') == item['time'] and c.get('direction') == item['direction']
+                        and c.get('line_id') == target['line'] for c in view.get('candidates', ())) == 1)
+
+
 def classification(item, pages, *, assess=None):
     ref = item['page_ref']
     try:
@@ -84,7 +104,12 @@ def classification(item, pages, *, assess=None):
     # Current manual/legacy submissions may intentionally lack an anchor.
     # Replaying them on a changed context requires verifiable spatial evidence.
     needs_position = position['context_changed'] or bool(item.get('spatial_anchor'))
-    blocked = needs_position and position['spatial_status'] != 'VALID'
+    # Same verified PDF and uniquely corroborated punch: stale geometry is only
+    # a drawing warning. The old bounding box is never replayed on the new layout.
+    corroborated = (position['source_status'] == 'VERIFIED' and
+                    position['spatial_status'] in {'UNANCHORED','LAYOUT_CHANGED','LAYOUT_UNAVAILABLE'} and
+                    exact_current_punch(item, pages.get(ref)))
+    blocked = needs_position and position['spatial_status'] != 'VALID' and not corroborated
     status = 'conflicting' if semantic == 'active' and blocked else semantic
     reasons = ['SEMANTIC_CONFLICT'] if semantic == 'conflicting' else []
     if blocked:
@@ -154,7 +179,11 @@ def _check_dependencies(entries, views):
 @contextmanager
 def submission_session(root):
     """Reuse the catalogue under one lot writer lease."""
-    with current(root) as (pages, history):
+    parsed_pages = {} if (root / 'parsed/run_manifest.json').is_file() else None
+    with current(root, review_pages=parsed_pages) as (pages, history):
+        generation, selection = None, {}
+        if parsed_pages is not None:
+            generation, _, selection = current_review_selection(root, parsed_pages)
 
         def submit_batch(path, *, ingest, strict=False, origin="ai_integration",
                          authorized=None, anchored_contract=False, batch_id=None):
@@ -163,7 +192,7 @@ def submission_session(root):
             # AI admission cannot opt out through a direct caller or CLI.
             # Human operator submissions retain their explicit manual contract.
             anchored_contract = anchored_contract or origin == 'ai_integration'
-            policies = review_policies(pages, history)
+            policies = review_policies(pages, history, selection=selection, generation=generation)
             if path.suffix.lower() == '.json':
                 if not (root / 'parsed/run_manifest.json').is_file():
                     raise ValueError('Observations require canonical Parsed Documents')
@@ -225,12 +254,34 @@ def closed_by_integrations(view, active, *, recovered_reasons=()):
     return set(view["page"]["quality_reasons"].split(";")) <= explained
 
 
+def current_review_selection(root, parsed_pages):
+    """Use exactly the canonical generation available to Explorer."""
+    from core.semantic.inspection import available_generations
+    from core.semantic.publication import read_documents
+    from core.semantic.page_state import functional_state
+    active = available_generations(root)
+    if active['effective']:
+        info = active['effective']
+        selected = {p['page_ref']: p for doc in read_documents(root, 'effective', info) for p in doc['pages']}
+    else:
+        info = active['parsed']
+        selected = parsed_pages
+    return info['generation'], selected, {ref: functional_state(page) for ref, page in selected.items()}
+
+
 def snapshot(root, *, review_pages=None, documentary=False):
     started = perf_counter()
+    if review_pages is None and (root / "parsed/run_manifest.json").is_file():
+        review_pages = {}
     with current(root, review_pages=review_pages) as (pages, history):
         logger.info("Snapshot | riconciliazione di %d integrazioni", len(history))
         entries = reconcile(pages, history)
-        policies = review_policies(pages, history)
+        selection = {}
+        selected_generation = None
+        if review_pages is not None:
+            selected_generation, selected_pages, selection = current_review_selection(root, review_pages)
+            review_pages.update(selected_pages)
+        policies = review_policies(pages, history, selection=selection, generation=selected_generation)
         page_revisions = reconcile_page_revisions(pages, history)
         revisions_by_page = defaultdict(list)
         for item in page_revisions:
@@ -243,24 +294,28 @@ def snapshot(root, *, review_pages=None, documentary=False):
                 if item["kind"] in {"date", "period"}:
                     effective_dates[item["page_ref"]][item["line"] or "period"] = item["date"]
         revised_pages={}
-        if any(is_entity_revision(i) for i in history):
+        if not selection and any(is_entity_revision(i) for i in history):
             from core.integration.revision_admission import materialized
             revised_pages,_=materialized(root,history)
         parser = effective = 0
         review = []
-        for ref, view in pages.items():
+        for ref, view in track_progress(pages.items(), total=len(pages), stage="Snapshot | stati funzionali"):
             page = view["page"]
-            closed = page["quality_state"] in CLOSED
+            closed = page.get("functional_state") in SETTLED if "functional_state" in page else page["quality_state"] in CLOSED
             parser += closed
-            from core.semantic.gap_resolution import resolve_page
-            if allowed_page(page):
-                resolved, recovered = resolve_page(view, [], by_page[ref])
+            if ref in selection:
+                final = review_pages[ref]
+                resolved = {g.get('integration_target') for g in final['gaps']
+                            if g['status'] in {'RESOLVED','COVERED','REDUNDANT','MANUAL_CLOSED','ACCEPTED','UNRESOLVABLE'}}
+                state = selection[ref]
+                quality = {**final['quality'], 'effective_state': state, 'effective_complete': state in SETTLED}
             else:
-                resolved, recovered = set(), False
-            quality = (revised_pages[ref]['quality'] if ref in revised_pages else
-                       page_quality(page['quality_state'], recovered, revisions_by_page[ref]))
-            if ref in revised_pages:
-                resolved={g.get('integration_target') for g in revised_pages[ref]['gaps'] if g['status'] in {'RESOLVED','COVERED','REDUNDANT'}}
+                from core.semantic.gap_resolution import resolve_page
+                resolved, recovered = resolve_page(view, [], by_page[ref]) if allowed_page(page) else (set(), False)
+                quality = (revised_pages[ref]['quality'] if ref in revised_pages else
+                           page_quality(page['quality_state'], recovered, revisions_by_page[ref]))
+                if ref in revised_pages:
+                    resolved={g.get('integration_target') for g in revised_pages[ref]['gaps'] if g['status'] in {'RESOLVED','COVERED','REDUNDANT'}}
             effective += quality['effective_complete']
             if not documentary and not policies[ref]['can_review']:
                 continue
@@ -279,4 +334,5 @@ def snapshot(root, *, review_pages=None, documentary=False):
         if (root / "parsed/run_manifest.json").is_file():
             from core.semantic.publication import manifest
             result["parsed_generation"] = manifest(root, "parsed")["generation"]
+            result['selection_generation'] = selected_generation
         return result

@@ -19,9 +19,33 @@ def apply_lot(root, payload):
     with progress_operation('AI Review | pubblicazione effective') as progress, run_lease(review_lock(root)):
         old = load_json(str(path)) if path.exists() else None
         if old is not None:
-            old_refs = {p['page_ref'] for p in old['pages']}
-            if not old_refs <= {p['page_ref'] for p in payload['pages']}:
-                raise ValueError('La nuova lettura perderebbe pagine AI gia applicate: fornire un risultato cumulativo')
+            if not payload['pages']:
+                raise ValueError('La nuova lettura perderebbe pagine AI gia applicate')
+            previous = {p['page_ref']: p for p in old['pages']}
+            incoming = {p['page_ref']: p for p in payload['pages']}
+            if len(incoming) != len(payload['pages']):
+                raise ValueError('Letture duplicate per la stessa pagina')
+            # Keep disjoint accepted pages when the provenance is identical.
+            # A different source cannot silently relabel or replace history in
+            # the single-source direct contract; use separate review sources.
+            if old['source'] != payload['source']:
+                raise ValueError('Provenienza AI diversa: conservare la lettura accettata come fonte separata')
+            for ref in previous.keys() & incoming.keys():
+                before = Counter(fingerprint(o) for o in previous[ref]['observations'])
+                after = Counter(fingerprint(o) for o in incoming[ref]['observations'])
+                if before - after:
+                    raise ValueError('La nuova lettura perderebbe osservazioni AI gia applicate')
+            payload = {**payload, 'pages': [*incoming.values(), *(p for ref,p in previous.items() if ref not in incoming)]}
+        # Only unchanged accepted readings may carry an older parser revision.
+        from core.integration.ai_review_materialization import validate_review
+        from core.integration.service import canonical_views
+        from core.semantic.source import current_parsed
+        from core.semantic.publication import read_documents
+        views = canonical_views(read_documents(root, 'parsed', current_parsed(root)))
+        accepted = ({p['page_ref']: p for p in old['pages']} if old and
+                    {k:v for k,v in old.items() if k != 'pages'} == {k:v for k,v in payload.items() if k != 'pages'} else {})
+        new = [p for p in payload['pages'] if accepted.get(p['page_ref']) != p]
+        validate_review({**payload, 'pages':new}, views)
         write_json(str(path), payload)
         try:
             info = _merge_integrations(root)

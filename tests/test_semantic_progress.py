@@ -282,3 +282,17 @@ def test_resume_dry_plan_does_not_create_artifacts(tmp_path):
     assert [item['step'] for item in plan] == ['scan', 'extract_documents', 'parse_documents']
     assert all(item['action'] == 'run' for item in plan)
     assert not (lot / 'artifacts').exists()
+
+
+def test_review_status_keeps_batch_details_opt_in(monkeypatch, capsys, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'src/scripts'))
+    import review
+    result=dict(root=str(tmp_path),total=1,counts={'PENDING':1},batches=[{'name':'batch-sensitive-detail','state':'PENDING','pages':9}])
+    monkeypatch.setattr(review,'status',lambda *a,**kw:result)
+    args=['status','--run',str(tmp_path)]
+    assert review.main(args)==0
+    normal=capsys.readouterr().out
+    assert 'PENDING=1' in normal and 'batch-sensitive-detail' not in normal
+    assert review.main([*args,'--verbose'])==0 and capsys.readouterr().out==normal
+    assert review.main([*args,'--json'])==0
+    assert json.loads(capsys.readouterr().out)==result

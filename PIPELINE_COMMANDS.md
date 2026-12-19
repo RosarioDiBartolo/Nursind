@@ -45,6 +45,23 @@ are closed. Use `--verbose` for debug logging and `--json` for structured output
 Selected stages execute in canonical order; existing stage-level caches and
 checkpoints remain in use. Use `--resume` for conservative V2 reuse and `--verify-retirement --json` after adoption to inspect legacy artifact candidates. The old supervisor entry points have been retired; `--config` is reserved for historical non-migrated configurations and cannot execute on published V2 lots.
 
+## Diagnostica di un blocco o lotto
+
+```powershell
+python src/scripts/diagnose.py --run "runs/Blocco 1"
+python src/scripts/diagnose.py --run "runs/Blocco 1" --lot Bologna --stage parsed
+# Save a baseline before reprocessing and compare afterwards.
+python src/scripts/diagnose.py --run "runs/Blocco 1" --stage parsed --out "runs/Blocco 1/diagnostics/baseline.json"
+python src/scripts/diagnose.py --run "runs/Blocco 1" --stage parsed --baseline "runs/Blocco 1/diagnostics/baseline.json"
+# If exactly one other completed Parsed generation exists:
+python src/scripts/diagnose.py --run "runs/Blocco 1" --stage parsed --previous
+```
+
+By default the command saves a timestamped aggregate JSON in the run's
+`diagnostics/` directory and prints only a concise outcome (including with
+`--verbose`). Use `--json` for the whole report on stdout. `--out` must be a
+new JSON file outside artifacts. See [run diagnostics](docs/run_diagnostics.md).
+
 Optional legacy tools:
 
 ```powershell
@@ -129,3 +146,14 @@ Solo proiezioni SQLite Parsed/Effective, con `--lot`, `--force` e `--json`.
 La pipeline li produce automaticamente; questo comando serve per artefatti già
 pubblicati, cambi del contratto dell'indice o riparazione. Non modifica i manifest
 semantici, le integrazioni, Filtered o le consegne.
+
+## Migrazione OCR e stati funzionali (Blocco 1)
+
+Vedi [contratto stati funzionali](docs/functional_page_state.md) per la
+rigenerazione incrementale, la cache e la preparazione della nuova Review AI.
+
+```powershell
+$run = "runs/Blocco 1"
+python src/scripts/run_pipeline.py --run $run --from extract_documents --through merge_integrations
+python src/scripts/review.py prepare --run $run --out "runs/review-blocco1-rapidocr.zip"
+```

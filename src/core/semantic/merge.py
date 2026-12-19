@@ -18,6 +18,7 @@ from core.parsing import calendar_dow
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_store import run_lease
 from core.semantic.ai_quality import POLICY as AI_GAP_POLICY, reassess
+from core.semantic.page_state import refresh_state, apply_page_revision, functional_state
 from core.semantic.quality_report import snapshot, final_report
 from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page
 from core.semantic.diagnostics import POLICY as DIAGNOSTIC_POLICY, diagnostics_report
@@ -33,7 +34,7 @@ from core.semantic.generation_storage import PROTOCOL, receipt_files, verify_gen
 from core.integration.ai_review_state import INPUT as AI_INPUT, review_metadata, review_lock, review_has_issues
 
 # Bump when materialization or gap reconciliation semantics change.
-MERGE_ALGORITHM = 18
+MERGE_ALGORITHM = 21
 
 
 def history_revision(root):
@@ -45,6 +46,8 @@ def history_revision(root):
 def effective_inputs_match(info, parsed, history, *, root=None):
     """Versioned freshness predicate shared by consumers and Inspector."""
     expected = _merge_metadata(parsed, history, review_metadata(root) if root is not None else None)
+    if root is not None and ((root / REVIEWS).is_file() or 'manual_gap_revision' in info):
+        expected['manual_gap_revision'] = fingerprint(load_reviews(root))
     return _matches_metadata(info, expected)
 
 
@@ -112,6 +115,7 @@ def _materialize(page, item):
 def merge_page(page, view, items):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
+    page['quality'].setdefault('parsed_state', functional_state(page))
     entity_revisions = [i for i in items if is_entity_revision(i)]
     revisions = [i for i in items if is_page_revision(i)]
     observations = [i for i in items if is_observation(i)]
@@ -152,7 +156,13 @@ def merge_page(page, view, items):
     if items or entity_revisions or page["gaps"]:
         reassess(page, [])
     page['page_record']['events_extracted'] = sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
-    return page
+    for item in items:
+        if item['status'] == 'conflicting':
+            from core.semantic.page_state import issue_gap
+            gap = issue_gap(page, 'historical_conflict', item['target'])
+            if not any(g['gap_id'] == gap['gap_id'] for g in page['gaps']):
+                page['gaps'].append(gap)
+    return apply_page_revision(refresh_state(page))
 
 
 def _by_page(entries):

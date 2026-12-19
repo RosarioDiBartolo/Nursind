@@ -27,7 +27,7 @@ def test_reassess_after_merge_updates_publications_and_preserves_input(tmp_path)
     folder = generation(tmp_path, 'effective', info)
     page = list(read_documents(tmp_path,'effective'))[0]['pages'][0]
     assert all(g['status']=='RESOLVED' and g['resolved_by'] for g in page['gaps'])
-    assert page['quality']['effective_state']=='COMPLETE'
+    assert page['quality']['effective_state']=='READY'
     with (folder/'pages.csv').open(encoding='utf-8-sig') as stream:
         assert next(csv.DictReader(stream))['review_required']=='False'
     summary = json.loads((folder/'gap_summary.json').read_bytes())
@@ -36,7 +36,7 @@ def test_reassess_after_merge_updates_publications_and_preserves_input(tmp_path)
     assert merged['effective_complete']==1
     assert merged['gap_resolution']['newly_resolved'] == 2
     assert merged['gap_categories']['parsed']['reviewable'] == {'OPEN':2}
-    assert merged['page_states']['effective'] == {'COMPLETE':1}
+    assert merged['page_states']['effective'] == {'READY':1}
     assert merged['review_required']['effective'] == 0
     assert info['ai_gap_policy'] == POLICY
     args = current_parsed(tmp_path), history_revision(tmp_path)
@@ -99,9 +99,10 @@ def test_dependency_order_cycles_and_manual_priority(tmp_path):
         reassess(blocked,report['decisions'])
         assert all(g['status']=='OPEN' for g in blocked['gaps'])
     reassess(page,report['decisions'])
-    assert all(g['status']=='RESOLVED' for g in page['gaps'])
-    assert page['quality']['computed_state']=='COMPLETE'
-    assert page['quality']['effective_state']=='PARTIAL'
+    assert all(g['status']=='RESOLVED' for g in page['gaps'] if g['type']!='manual_review')
+    assert any(g['type']=='manual_review' and g['status']=='OPEN' for g in page['gaps'])
+    assert page['quality']['computed_state']=='REVIEW_REQUIRED'
+    assert page['quality']['effective_state']=='REVIEW_REQUIRED'
     assert page['page_record']['review_required']
 
 

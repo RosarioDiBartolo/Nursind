@@ -12,20 +12,34 @@ from core.pipeline.task_store import published_artifact_valid
 def extraction_signature(options):
     root = Path(__file__).resolve().parents[1]
     modules = [root / "documents" / name for name in (
-        "ocr.py", "ocr_options.py", "page_extraction.py", "page_results.py",
+        "ocr.py", "rapid_ocr.py", "native_recovery.py", "ocr_options.py", "page_extraction.py", "page_results.py",
         "quality.py", "task_workers.py", "workers.py", "ocr_regions.py", "movement_cells.py",
+        "ocr_image.py", "ocr_structure.py", "ocr_table.py",
     )] + [root / "pdf.py", root / "parsing.py"]
     packages = {}
-    for name in ("pdfplumber", "pdfminer.six", "pypdfium2", "Pillow"):
+    for name in ("pdfplumber", "pdfminer.six", "pypdfium2", "Pillow", "opencv-python-headless", "opencv-python", "numpy", "PyMuPDF", "rapidocr", "onnxruntime", "onnxruntime-gpu"):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:
             packages[name] = "missing"
     ocr_runtime = {}
-    if options.ocr.enabled:
+    if options.ocr.enabled and options.ocr.engine == 'rapidocr':
+        import importlib.util
+        spec = importlib.util.find_spec('rapidocr')
+        if spec and spec.origin:
+            models = Path(spec.origin).parent / 'models'
+            for name in ('ch_PP-OCRv5_det_mobile.onnx','latin_PP-OCRv5_rec_mobile.onnx'):
+                model = models / name
+                ocr_runtime[name] = file_digest(model) if model.is_file() else 'not_cached'
+    if options.ocr.enabled and (options.ocr.engine == "tesseract" or options.ocr.fallback):
         import os
         from core.documents.ocr import check_tesseract
-        executable = Path(check_tesseract(options.ocr))
+        try:
+            executable = Path(check_tesseract(options.ocr))
+        except RuntimeError:
+            if options.ocr.engine == 'tesseract':
+                raise
+            executable = Path('missing-tesseract')
         if executable.is_file():
             ocr_runtime["executable"] = file_digest(executable)
         data = Path(os.environ.get("TESSDATA_PREFIX") or executable.parent / "tessdata")
@@ -70,3 +84,22 @@ def reusable_local_rows(rows, source_files, out, signature):
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return valid
+
+
+def previous_page_directory(doc, out, source_hash):
+    """Find the old task namespace only when its document receipt is verified."""
+    prior = doc.get('existing_doc_json')
+    if not prior:
+        return None
+    artifact = Path(out) / prior
+    root = Path(out) / '.tasks'
+    try:
+        if not published_artifact_valid(root / 'tasks.sqlite', artifact):
+            return None
+        metadata = load_json(str(artifact))['extraction']
+        if metadata.get('source_sha256') != source_hash or not metadata.get('signature'):
+            return None
+        folder = root / 'pages' / fingerprint([doc['file_id'], source_hash, metadata['signature'], None])
+        return str(folder) if folder.is_dir() else None
+    except (OSError, KeyError, ValueError, TypeError):
+        return None

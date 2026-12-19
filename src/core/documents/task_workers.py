@@ -4,8 +4,10 @@ from pathlib import Path
 import os
 
 import pdfplumber
+import pymupdf
 
-from core.documents.page_extraction import extract_page_record
+from core.documents.page_extraction import extract_page_record, ocr_reason
+from core.documents.quality import select_best_text, score_text_quality
 from core.documents.page_results import combine_page_records, failed_page
 from core.documents.workers import extract_and_write
 from core.drive.io_json import load_json, write_json
@@ -31,7 +33,38 @@ def inspect_pdf(path, artifact):
     return result
 
 
-def extract_range(path, first, last, directory, ocr, min_normal_score, min_score_delta):
+def reusable_native(record, page, ocr, min_normal_score, min_score_delta):
+    if not record:
+        return None
+    meta = record['metadata']
+    if meta.get('error') or meta.get('ocr_reason') or meta.get('method') == 'ocr':
+        # A raster explicitly proved blank can be retained across OCR versions.
+        if not meta.get('error') and record['layout'].get('raster_blank'):
+            meta['blank_verified'] = True
+            return record
+        return None
+    if meta.get('method') == 'blank':
+        if page.images or page.chars or page.lines or page.curves or page.rects:
+            return None
+        meta['blank_verified'] = True
+        return record
+    native = record['normal_text']
+    if not native.strip():
+        return None
+    if not ocr.enabled:
+        return None  # document-wide native selection requires all candidates
+    if ocr_reason(page, native, record['layout'], ocr, min_normal_score):
+        return None
+    from core.pdf import extract_page_text
+    selection = select_best_text(native, lambda: record['vertical_text'] or extract_page_text(page, vertical=True),
+                                 min_normal_score, min_score_delta)
+    record['text'] = selection['text']
+    meta.update(method=selection['mode'], tried_vertical=selection['tried_vertical'],
+                selected_quality=score_text_quality(selection['text']))
+    return record
+
+
+def extract_range(path, first, last, directory, ocr, min_normal_score, min_score_delta, previous_directory=None):
     root = Path(directory)
     manifest = root / f"range-{first}-{last}.json"
     previous = {}
@@ -43,17 +76,22 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
     pages = []
     errors = []
     processed = reused = 0
-    with pdfplumber.open(path) as pdf:
+    with pdfplumber.open(path) as pdf, pymupdf.open(path) as native:
         for number in range(first, last + 1):
             artifact = root / f"page-{number}.json"
             record = read_page_checkpoint(artifact)
-            if record and record["metadata"].get("error"):
+            if record and (record["metadata"].get("error") or record["metadata"].get("ocr_fallback")):
                 record = None
+            if record is None and previous_directory and Path(previous_directory) != root:
+                record = reusable_native(read_page_checkpoint(Path(previous_directory) / f'page-{number}.json'),
+                                         pdf.pages[number-1], ocr, min_normal_score, min_score_delta)
+                if record is not None:
+                    write_json(str(artifact), {'record':record, 'sha256':fingerprint(record)})
             if record is None:
                 record = extract_page_record(
                     pdf.pages[number - 1], min_normal_score=min_normal_score,
                     min_score_delta=min_score_delta, ocr=ocr,
-                    native_candidates=not ocr.enabled,
+                    native_candidates=not ocr.enabled, mupdf_page=native[number-1],
                 )
                 write_json(str(artifact), {"record": record, "sha256": fingerprint(record)})
                 processed += 1

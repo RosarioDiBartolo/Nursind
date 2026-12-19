@@ -8,7 +8,7 @@ from core.pipeline.completion import track_progress
 from core.pipeline.task_store import run_lease
 from core.pipeline.progress import progress_operation
 from core.semantic.diagnostics import POLICY
-from core.semantic.gap_summary import FIELDS, comparison, totals
+from core.semantic.gap_summary import FIELDS, VERSION, comparison, totals
 from core.semantic.source import parser_lock
 from core.semantic.summary_migration import migrate_active
 from core.semantic.publication import generation, manifest
@@ -36,7 +36,7 @@ def _lot(root, lot):
                 logger.info('%s | %s | pagine critiche=%d | output=%s',
                             lot, stage, reports[stage]['delivery']['pages'], path)
         progress.finish(details=f'manifest aggiornati={len(changed)} | riepiloghi=2 | output={root}')
-    return dict(schema_version=2, lot=lot, generations=data['generations'], diagnostic_policy=POLICY,
+    return dict(schema_version=VERSION, lot=lot, generations=data['generations'], diagnostic_policy=POLICY,
                 policy=data['policy'], merge_algorithm=data['merge_algorithm'], comparison=data['comparison'],
                 **{stage:{k:reports[stage][k] for k in FIELDS} for stage in STAGES})
 
@@ -61,7 +61,7 @@ def recover(run, lots=None):
             for lot, item in results.items():
                 _check(roots[lot], item['generations'])
             stages = {s:totals(item[s] for item in results.values()) for s in STAGES}
-            block = dict(schema_version=2, stage='block', diagnostic_policy=POLICY,
+            block = dict(schema_version=VERSION, stage='block', diagnostic_policy=POLICY,
                          **stages, comparison=comparison(**stages), lots=results)
             output = run / 'gap_summary.json'
             write_json(str(output), block)

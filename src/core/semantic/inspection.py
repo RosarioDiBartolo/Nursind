@@ -4,8 +4,9 @@ from core.integration.service import HISTORY
 from core.semantic.review_preview import preview_page
 from core.pipeline.fingerprints import fingerprint
 from core.semantic.merge import history_revision, effective_inputs_match
-from core.semantic.models import CLOSED, event_extraction_status, event_pairing_status
+from core.semantic.models import event_extraction_status, event_pairing_status
 from core.semantic.event_coverage import page_coverage
+from core.semantic.page_state import functional_state
 from core.semantic.page_calendar import page_calendar
 from core.integration.revision_values import event_attributes
 from core.semantic.publication import manifest, read_page
@@ -94,11 +95,10 @@ def page_projection(root, document_id, ref, layout, generations, *, reader=read_
                                   max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None})
         quality = dict(page['quality'])
         original = quality.get('parser')
-        computed = 'COMPLETE' if quality.get('effective_complete') and original not in CLOSED else original
-        quality.setdefault('parser_state', original)
-        quality.setdefault('computed_state', computed)
-        quality.setdefault('effective_state', computed)
-        quality.setdefault('state_origin', 'integration_computed' if computed != original else 'parser')
+        state = functional_state(page)
+        quality.setdefault('parser_state', state)
+        quality['computed_state'] = quality['functional_state'] = quality['effective_state'] = state
+        quality.setdefault('state_origin', 'integration_computed' if state != original else 'parser')
         result[stage] = {'generation':None if stage == 'preview' else info['generation'],
                          'published':stage != 'preview','quality':quality,
                          'event_coverage':page_coverage(page) if stage == 'effective' else None,

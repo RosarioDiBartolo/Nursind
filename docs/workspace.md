@@ -81,6 +81,10 @@ whose page revision/digest changed are retained in detached_sources, not applied
 to unrelated evidence. Inspect their metadata with `detached LOT`. Re-admission
 requires explicit validation of the new source; do not copy old revisions.
 
+When a legacy standalone block database coexists with the runs-wide
+Workspace, automatic parser synchronization prefers the outermost registered
+database. The nested copy is not removed or silently synchronized.
+
 `delivery LOT` creates a new revision-stamped delivery directly from a pinned
 production composition. `counts LOT` runs the same counting services without
 publishing. The current delivery inventory and configured counting question
@@ -209,8 +213,9 @@ Workspace projections once after upgrading to v4.
 ### Manual page classification and residual delivery work
 
 For imported lots, `POST /api/workspace/page-state` accepts lot, ref,
-revision, state and optional reason. The operator chooses AUTO, COMPLETE,
-PARTIAL, AMBIGUOUS, UNRECOGNIZED, UNSUPPORTED, EMPTY_VALID or NON_ATTENDANCE.
+revision, state and optional reason. The operator chooses AUTO or a functional
+state (READY, REVIEW_REQUIRED, BLOCKED, EXCLUDED, CLOSED_WITH_LIMITATIONS).
+Historical documentary classifications remain readable.
 The decision is an immutable manual source in the existing review source
 table, not a change to Parsed or the raw AI reading. AUTO revokes the active
 page decision (including a legacy acknowledgement if present); selecting
@@ -220,8 +225,9 @@ manual integrations in a preview removes the classification.
 Classification is applied after integration and recovery. Closed states
 acknowledge the exact composed evidence inspected, close the remaining open
 semantic gaps and dismiss unrepresented AI observations from operational
-work (raw coverage is preserved for audit). COMPLETE requires at least one
-READY punch; EMPTY_VALID and NON_ATTENDANCE require zero READY punches.
+work (raw coverage is preserved for audit). READY requires no operational gaps;
+EXCLUDED requires no READY punches. CLOSED_WITH_LIMITATIONS acknowledges
+remaining gaps against the exact evidence. BLOCKED requires a technical blocker.
 No classification deletes or excludes a READY punch. New or changed evidence
 invalidates a closed decision until the operator explicitly confirms it again.
 Open classifications remain in the operational queue. Extraction failures

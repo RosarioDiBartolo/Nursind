@@ -16,7 +16,7 @@ from pathlib import Path
 
 from core.workspace.store import Workspace, ManualDependencyError
 from core.workspace.discovery import discover_lots
-from core.workspace.explorer import explore as explore_workspace
+from core.workspace.explorer import explore as explore_workspace, source_document
 from core.workspace.profile_settings import profile_from_query
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
@@ -284,7 +284,7 @@ class Catalog:
                 continue
             docs[path.name] = dict(id=path.name, name=source.get("file_name") or path.name,
                 employee=source.get("employee"),
-                pages={n: {"quality_state": "NOT_PROCESSED", "review_required": "True"}
+                pages={n: {"quality_state": "BLOCKED", "documentary_state": "NOT_PROCESSED", "review_required": "False"}
                        for n in range(1, count + 1)})
         logger.info("documents_loaded | lot=%s | documents=%d | pages=%d | duration_ms=%.1f",
                     lot_id(lot), len(docs), sum(len(d["pages"]) for d in docs.values()),
@@ -473,7 +473,7 @@ class Catalog:
             raise ArtifactUnavailable()
         diagnostic = dict(doc["pages"][number])
         provenance = self.parser_version(lot, version=version)
-        if diagnostic.get("quality_state") == "NOT_PROCESSED":
+        if diagnostic.get("documentary_state") == "NOT_PROCESSED" or diagnostic.get("quality_state") == "NOT_PROCESSED":
             provenance = {**provenance, "status": "not_processed", "run": None}
         elif provenance["run"]:
             original = page_parser_run(provenance["run"], diagnostic.get("page_ref"))
@@ -744,15 +744,28 @@ class InspectorService:
         elif route == "/api/page":
             result = catalog.page(q["lot"], q["doc"], number)
         elif route == "/api/pdf":
-            payload, _ = catalog.consistent(q["lot"], lambda version:
-                catalog.payload(q["lot"], q["doc"], version))
-            path = catalog.local_pdf(payload)
-            if not path:
-                path = self.pdf_cache.get(payload)
-            else:
-                expected = payload.get("extraction", {}).get("source_sha256")
-                if expected and file_digest(path) != expected:
-                    raise SourcePDFError("source_pdf_hash_mismatch", 409)
+            lot = q['lot']
+            with progress_operation(f'Explorer | PDF | lotto={lot_id(lot)}', total=1) as progress:
+                progress.set_activity('risoluzione sorgente')
+                if self.workspace.has_lot(lot):
+                    try:
+                        payload = source_document(self.workspace, catalog, lot, q['doc'])
+                    except (KeyError, FileNotFoundError):
+                        raise ArtifactUnavailable() from None
+                else:
+                    payload, _ = catalog.consistent(lot, lambda version:
+                        catalog.payload(lot, q['doc'], version))
+                progress.set_activity('lettura e verifica PDF originale')
+                path = catalog.local_pdf(payload)
+                if not path:
+                    path = self.pdf_cache.get(payload)
+                else:
+                    expected = payload.get("extraction", {}).get("source_sha256")
+                    if expected and file_digest(path) != expected:
+                        raise SourcePDFError("source_pdf_hash_mismatch", 409)
+                progress.advance()
+                progress.finish(details='PDF disponibile | impronta=' +
+                                ('verificata' if payload.get('extraction', {}).get('source_sha256') else 'non disponibile'))
             return Reply(pdf=path)
         return Reply(body=result)
 

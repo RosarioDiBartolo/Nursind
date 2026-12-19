@@ -83,14 +83,13 @@ anche a queste il filtro mezzanotte. Per i lotti integrati, `integrazioni.json` 
 date, eventi, stato e copertura al momento della consegna. In `copertura_file.csv`,
 `eventi_parser` e `eventi_integrati` compongono il totale prima del filtro.
 
-Entrambe le coperture usano tutte le pagine di `pages.csv` come denominatore. Il numeratore
-del parser comprende le pagine chiuse (`COMPLETE`, `EMPTY_VALID`, `NON_ATTENDANCE`).
-Quello effettivo aggiunge le pagine per cui tutte le lacune censite sono risolte e ogni
-motivazione è riconducibile a candidati, segnali orari, conflitti localizzati o eventi
-scartati per periodo mancante che trovano riscontro nelle integrazioni. Se restano
-problemi di riconoscimento o validazione, gli eventi integrati possono contribuire alla
-consegna anche quando la pagina resta aperta.
-
+Entrambe le coperture usano tutte le pagine di `pages.csv` come denominatore.
+Il contratto [stati funzionali](functional_page_state.md) distingue READY,
+REVIEW_REQUIRED, BLOCKED, EXCLUDED e CLOSED_WITH_LIMITATIONS in Parsed ed
+Effective. Le etichette documentali originali restano per audit. Gli eventi
+semanticamente validi contribuiscono alla consegna anche se la pagina richiede
+ancora revisione. La selezione delle nuove Review usa la generazione Effective
+corrente, altrimenti Parsed, e ammette solo REVIEW_REQUIRED.
 
 ## Review per lotto: modalit? CSV legacy
 

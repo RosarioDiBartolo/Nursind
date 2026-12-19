@@ -54,6 +54,7 @@ PAGE_COLUMNS = [
     "header_preview",
     "parse_error",
     "quality_state",
+    "documentary_state",
     "attendance_relevance",
     "review_required",
     "row_coverage",

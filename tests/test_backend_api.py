@@ -129,6 +129,61 @@ def test_pdf_bytes_and_range_are_private(tmp_path):
         assert client.get("/api/pdf", params=params, headers=headers).status_code == 409
 
 
+def test_workspace_pdf_remains_available_during_pending_parse(tmp_path, caplog, monkeypatch):
+    import json
+    from hashlib import sha256
+    from time import sleep
+    from api import inspector
+    from core.pipeline.progress import progress_operation
+    from core.semantic.parsing import publish_parsed
+    from core.semantic.source import pending_path
+    from core.workspace.store import Workspace
+    from test_semantic_pipeline import publish
+
+    root = tmp_path / 'lot'
+    publish(root)
+    source = tmp_path / 'source.pdf'
+    data = b'%PDF-1.4\nsynthetic source\n'
+    source.write_bytes(data)
+    card = root / 'documents/docs/card.json'
+    payload = json.loads(card.read_text())
+    payload['source'] = {'local': True, 'drive_path': str(source)}
+    payload['extraction']['source_sha256'] = sha256(data).hexdigest()
+    card.write_text(json.dumps(payload))
+    publish_parsed(root)
+    workspace = Workspace(tmp_path / '.workspace.sqlite')
+    workspace.initialize()
+    workspace.import_lot('lot', root)
+    pending_path(root).write_text('{"phase":"running"}')
+    caplog.set_level('INFO')
+    monkeypatch.setattr(inspector, 'progress_operation', lambda *args, **kwargs:
+                        progress_operation(*args, interval=.01, **kwargs))
+    digest = inspector.file_digest
+    def slow_digest(path):
+        sleep(.05)
+        return digest(path)
+    monkeypatch.setattr(inspector, 'file_digest', slow_digest)
+    service = inspector.InspectorService(inspector.Catalog(tmp_path), tmp_path / 'state')
+    params = {'lot': 'lot', 'doc': 'card.json'}
+    assert service.get('/api/pdf', params).pdf.read_bytes() == data
+    assert 'PDF disponibile | impronta=verificata' in caplog.text
+    assert 'nessun elemento completato' in caplog.text
+    with pytest.raises(inspector.ArtifactUnavailable):
+        service.get('/api/pdf', dict(params, doc='../card.json'))
+    (card.parent / 'unregistered.json').write_text(json.dumps(payload))
+    with pytest.raises(inspector.ArtifactUnavailable):
+        service.get('/api/pdf', dict(params, doc='unregistered.json'))
+    changed_payload = dict(payload, extraction={'source_sha256': '0' * 64})
+    card.write_text(json.dumps(changed_payload))
+    with pytest.raises(inspector.SourcePDFError, match='source_pdf_hash_mismatch'):
+        service.get('/api/pdf', params)
+    card.write_text(json.dumps(payload))
+    source.write_bytes(b'%PDF-1.4\nchanged')
+    with pytest.raises(inspector.SourcePDFError, match='source_pdf_hash_mismatch'):
+        service.get('/api/pdf', params)
+    assert pending_path(root).is_file()
+
+
 def test_proxy_mode_authentication(tmp_path, monkeypatch):
     import secrets
     token = secrets.token_hex(32)

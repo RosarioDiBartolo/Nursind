@@ -5,13 +5,15 @@ from core.integration.revision_values import event_attributes
 from core.integration.service import closed_by_integrations
 from core.semantic.models import event_pairing_status
 from core.semantic.gap_evidence import final_evidence
+from core.semantic.page_state import refresh_state, operational, PENDING
+from core.semantic.ocr_gaps import reconcile_ocr_gaps
 from core.semantic.gap_dependencies import resolve_proofs
 from core.semantic.gap_coverage import indirect_proofs, add_final_proofs
 from core.semantic.effective_calendar import calendar_proofs
 from core.semantic.gap_rows import row_proofs
 from core.semantic.gap_calendar_override import calendar_override_proofs
 
-POLICY = 'ai-gap-v7'
+POLICY = 'ai-gap-v8'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
@@ -21,6 +23,7 @@ def reassess(page, decisions):
     if decisions or page.get('ai_review'):
         quality['gap_policy'] = POLICY
     if page['page_record'].get('source_mismatch'):
+        refresh_state(page, decisions=decisions)
         return
     gaps = page['gaps'] = [dict(g) for g in page['gaps']]
     live = {e['id']:e for e in page['entities'] if not e.get('excluded')}
@@ -72,6 +75,7 @@ def reassess(page, decisions):
             gap['calendar_proof'] = audit[gap['gap_id']]
         if gap['gap_id'] in done and gap['gap_id'] in historical:
             gap.update(historical[gap['gap_id']])
+    reconcile_ocr_gaps(page, decisions)
     covered = {g.get('integration_target') for g in gaps if g['gap_id'] in done}
     # Exact protected observations leave existing evidence intact. They never
     # supply a proof. A protected disagreement or exclusion still blocks closure.
@@ -79,8 +83,8 @@ def reassess(page, decisions):
                    d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready)
                    for d in decisions) or quality.get('state_conflict')
                or any(r['status']=='conflicting' for r in page.get('entity_revisions', []))
-               or any(g['status'] in ('CONFLICTING','NOT_REVIEWABLE') or
-                      (g['type'] != 'page_review' and g['gap_id'] not in done) for g in gaps))
+               or any(operational(g) and g['type'] != 'page_review' and
+                      (g['status'] in PENDING or g['status'] == 'NOT_REVIEWABLE') for g in gaps))
     # Discount only parser signals explained by final witnesses. Preserve
     # every unrelated validation failure and the original review workspace.
     explained = set()
@@ -106,3 +110,5 @@ def reassess(page, decisions):
     quality.update(page_quality(quality['parser'], recovered, quality.get('state_history', [])))
     page['page_record'].update(quality_state=quality['effective_state'],
                                review_required=not quality['effective_complete'])
+
+    refresh_state(page, decisions=decisions)

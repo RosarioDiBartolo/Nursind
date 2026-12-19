@@ -190,6 +190,44 @@
                   "default": 25000000,
                   "minimum": 1000000,
                   "maximum": 100000000
+                },
+                "auto_orient": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "deskew": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "preprocess": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "region_ocr": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "rapidocr",
+                    "tesseract"
+                  ],
+                  "default": "rapidocr"
+                },
+                "fallback": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "gpu": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "threads": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32,
+                  "default": 1
                 }
               },
               "additionalProperties": false

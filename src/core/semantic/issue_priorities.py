@@ -8,6 +8,8 @@ GAP_LEVELS = {
     'UNRESOLVED_DATE': 'high', 'UNRESOLVED_PERIOD': 'high',
     'UNKNOWN_DIRECTION': 'high', 'UNASSOCIATED_EVENT': 'high',
     'INFERRED_DIRECTION': 'medium', 'PAGE_REVIEW': 'medium',
+    'OCR_QUALITY': 'high', 'TECHNICAL_BLOCKER': 'critical', 'REVISION_CONFLICT': 'high',
+    'HISTORICAL_CONFLICT': 'high', 'INCOMPLETE_EVENT': 'high', 'AI_REVIEW': 'high', 'MANUAL_REVIEW': 'high',
     'EXPECTED_EVENT': 'low', 'EXPECTED_DATE': 'low',
 }
 PAGE_LEVELS = {

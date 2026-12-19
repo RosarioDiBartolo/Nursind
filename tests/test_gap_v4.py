@@ -23,7 +23,7 @@ def sample():
             for k, t in targets.items()]
     gaps.append(dict(gap_id='page', type='page_review', status='OPEN', reviewable=True))
     events = [punch('a', 12, '08:00', 'E'), punch('b', 12, '14:00', 'U'), punch('c', 13, '14:00', 'U')]
-    view = dict(targets=targets, row_dates={}, validation={}, engine_conflicts=[],
+    view = dict(revision="parser-revision", targets=targets, row_dates={}, validation={}, engine_conflicts=[],
                 page=dict(quality_reasons='error_unresolved_movements'))
     page = dict(page_ref='p', page_record={}, quality=dict(parser='PARTIAL'), gaps=gaps,
                 integration_context=view, entities=events)

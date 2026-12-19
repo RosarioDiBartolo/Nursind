@@ -34,3 +34,20 @@
 ## Operational Shift Counts
 - Save operational count runs, such as Ragusa and Pisa, under `runs/<run-name>/`. Set `pipeline.base_output_dir` to that folder for the run's configurations.
 - Keep the count spreadsheets, coverage reports, and artifacts needed to verify the results together. Use temporary storage for pilots and tests, and remove them when the run is complete.
+## Mandatory Git Commit and Push
+
+Every agent that modifies the repository MUST commit and push its changes to GitHub before concluding its task.
+
+- Review the working tree and the final diff.
+- Run the relevant tests and validation checks.
+- Create descriptive, logically scoped commits.
+- Include only changes related to the assigned task.
+- Push all resulting commits to the appropriate remote branch.
+- Verify that the push succeeded.
+- Report the commit hash, target branch, test results, and push status in the final response.
+
+Agents MUST NOT commit credentials, secrets, sensitive operational data, temporary artifacts, or unrelated user changes.
+
+If commit or push fails, investigate and attempt to resolve the issue without destructive operations. If the failure cannot be resolved, explicitly report the blocker.
+
+A task involving repository modifications MUST NOT be declared complete until its changes have been successfully committed and pushed.

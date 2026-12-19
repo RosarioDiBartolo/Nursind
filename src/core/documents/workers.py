@@ -201,7 +201,7 @@ def extract_and_write(
                 )
                 layout = extracted["layout"]
         extracted_text = extracted.get("text", "")
-        if not extracted_text.strip():
+        if not extracted_text.strip() and not (extracted.get("pages") and all(p.get("blank_verified") for p in extracted["pages"])):
             raise ValueError("Extracted text is empty; skipping output write")
         doc_json = write_text_extraction_doc(
             out_dir,

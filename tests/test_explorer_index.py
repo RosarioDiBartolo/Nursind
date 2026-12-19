@@ -59,25 +59,31 @@ def test_new_catalog_and_detail_never_rebuild_from_canonical_documents(tmp_path,
     assert detail['semantic']['effective']['calendar'][0]['period']=='2020-11'
 
 
-def test_manual_review_updates_selection_without_rebuilding_index(tmp_path, monkeypatch):
+def test_manual_review_republishes_functional_state_and_selection(tmp_path, monkeypatch):
     from core.explorer import summary_cache, index_store
+    from core.integration.service import snapshot
+    from core.semantic.inspection import available_generations
     root = tmp_path/'lot'
     publish(root,page_count=2)
     publish_parsed(root)
     info=merge_integrations(root)
     doc=next(read_documents(root,'effective'))
-    path=index_path(root,'effective')
-    before=path.read_bytes()
     def forbidden(*args,**kwargs):
         raise AssertionError('Summary must come from precomputed selections')
     monkeypatch.setattr(summary_cache,'published_summary',forbidden)
     for checked, count in [(True,1),(False,2)]:
         submit_review(root,document_id=doc['document_id'],page_ref=doc['pages'][0]['page_ref'],
                       expected_generation=info['generation'],checked=checked)
+        assert available_generations(root)['effective'] is None
+        previous=info['generation']
+        info=merge_integrations(root)
+        assert info['generation'] != previous
         records,summary=indexed_projection(root,info)
         assert summary['delivery']['pages']==count
         assert summary['delivery_files']==published_summary(root,info)['delivery_files']
-        assert path.read_bytes()==before
+        expected = {r['row']['ref'] for r in records if r['row']['state']=='REVIEW_REQUIRED'}
+        assert expected == {v['page']['page_ref'] for v in snapshot(root)['pages']}
+        assert len(expected) == count
     index_store._load.cache_clear()
 
 

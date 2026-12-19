@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from core.documents.acquisition import DiskAcquisition
 from core.documents.task_workers import inspect_pdf, extract_range, assemble_document
-from core.documents.versioning import document_signature
+from core.documents.versioning import document_signature, previous_page_directory
 from core.drive.logging_utils import setup_logging
 from core.pipeline.completion import completed_with_progress
 from core.pipeline.fingerprints import fingerprint
@@ -36,6 +36,7 @@ def _expand(graph, job, options, root, signature, force):
     count = graph.results[job["inspect"]]["page_count"]
     batch = options.page_batch_size if count >= options.page_parallel_threshold else count
     ranges, tasks = [], []
+    previous_pages = previous_page_directory(doc, options.out, source_hash) if not force else None
     for first in range(1, count + 1, batch):
         last = min(count, first + batch - 1)
         key = fingerprint([base, "pages", first, last])
@@ -43,7 +44,7 @@ def _expand(graph, job, options, root, signature, force):
         tasks.append(Task(
             key, "extract_pages", extract_range,
             (acquired["path"], first, last, str(root / "pages" / fingerprint(base)), options.ocr,
-             options.min_normal_score, options.min_score_delta),
+             options.min_normal_score, options.min_score_delta, previous_pages),
             dependencies=(job["inspect"],), identity=[base, first, last],
             group=doc["file_id"],
         ))
@@ -123,8 +124,9 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                             output = {"status": "failed", "doc": job["doc"],
                                       "stage": "download" if terminal == acquire_key else "extract",
                                       "reason": output.get("error") or "task_failed"}
-                        elif not output.get("page_errors"):
-                            acquisition.release(job["doc"])
+                        elif not output.get('page_errors') and job['doc'].get('local'):
+                            acquisition.release(job['doc'])
+                        # Retain verified remote PDF snapshots for incremental extraction.
                         del active[key]
                         graph.forget(job["keys"])
                         yield output

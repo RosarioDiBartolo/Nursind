@@ -10,6 +10,10 @@ from .common import iter_preferred_lines
 
 _SHORT_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s+(L|M|G|V|S|D)(?=\s|[!|]|$)", re.I)
 _LONG_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)(?=[!|:;*])", re.I)
+_DELIMITED_DAY = re.compile(
+    r"^\s*[!|]*\s*(?:(?P<day1>0?[1-9]|[12]\d|3[01])\s*[!|]+\s*"
+    r"(?P<dow1>lu|ma|me|gi|ve|sa|do)|(?P<dow2>lu|ma|me|gi|ve|sa|do)\.?"
+    r"\s*[*!|]+\s*(?P<day2>0?[1-9]|[12]\d|3[01]))(?=\s|[!|;*]|$)", re.I)
 _CLOCK = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3])[:.,][0-5]\d(?!\d)|(?<!\d)24[:.,]00(?!\d)")
 _STOP = re.compile(r"\b(?:totali?|riepilogo|saldo|intestazione|elaborazione|stampa)\b", re.I)
 
@@ -29,7 +33,14 @@ def daily_table_header(text):
 
 
 def probable_daily_prefix(text):
-    return bool(daily_header(text) or _DATE_CELL.match(text) or re.match(
+    if daily_header(text) or _DATE_CELL.match(text):
+        return True
+    # GIO is the printed three-letter weekday abbreviation, not GI plus
+    # an OCR zero. It is common on weekly accounting summaries. A separate
+    # damaged day cell following a three-letter weekday is still a signal.
+    if re.match(r"^\s*gio(?=\s|[!|:;*]|$)", text, re.I):
+        return bool(re.match(r"^\s*gio\s+[*!|. ]*[0-9OIlS]{1,2}(?=\s|[!|;*]|$)", text, re.I))
+    return bool(re.match(
         r"^\s*(?:lu|ma|me|gi|ve|sa|do)[* .]?\s*[0-9OIlS]{1,2}(?=\s|[!|:;*]|$)", text, re.I))
 
 
@@ -66,6 +77,12 @@ def daily_header(text, period=(None, None)):
     header = parse_day_header(text) or parse_day_header(text.split("!", 1)[0].split("|", 1)[0])
     if header:
         return header
+    # A printed cell divider can separate the weekday and day number, rather
+    # than follow them. Accept only the explicit pair; never reinterpret an
+    # arbitrary digit, clock, justification code or full date as a day.
+    m = _DELIMITED_DAY.match(text)
+    if m:
+        return int(m["day1"] or m["day2"]), (m["dow1"] or m["dow2"]).upper()
     m = _LONG_DAY.match(text)
     if m:
         return int(m[1]), m[2].upper()
@@ -143,8 +160,13 @@ def _day_column_anchors(lines,boxes,period):
         for i,(line,box) in enumerate(zip(lines,boxes)):
             if not box or box[1] < bottom or not line.words:
                 continue
-            first = min(line.words,key=lambda w:float(w["x0"]))
-            raw = str(first.get("text","")).strip()
+            ordered = sorted(line.words, key=lambda w: float(w["x0"]))
+            # Standalone cell borders are not the day cell. Preserve the
+            # actual token coordinates for the sequence/column check below.
+            first = next((w for w in ordered if not re.fullmatch(r"[!|]+", str(w.get("text", "")).strip())), None)
+            if first is None:
+                continue
+            raw = str(first.get("text","")).strip().strip("!|").strip()
             if not re.fullmatch(r"0?[1-9]|[12]\d|3[01]",raw):
                 continue
             try:

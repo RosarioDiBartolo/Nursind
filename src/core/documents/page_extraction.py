@@ -5,6 +5,8 @@ import logging
 import re
 
 import pdfplumber
+import pymupdf
+from core.documents.native_recovery import recover_native
 
 from core.documents.ocr import OcrError, recognize_page
 from core.documents.ocr_options import OcrOptions
@@ -53,7 +55,7 @@ def ocr_reason(
 
 
 def extract_page_record(
-    page, *, min_normal_score, min_score_delta, ocr, native_candidates=False,
+    page, *, min_normal_score, min_score_delta, ocr, native_candidates=False, mupdf_page=None,
 ):
     """Extract an independent page, retaining original numbering and failure details."""
     index = page.page_number
@@ -61,7 +63,7 @@ def extract_page_record(
     vertical_text = None
     mode = "blank"
     reason = error = confidence = None
-    tried_vertical = has_text_layer = False
+    tried_vertical = has_text_layer = blank_verified = False
     layout = {"page_no": index, "width": float(page.width), "height": float(page.height),
               "words": [], "lines": []}
     try:
@@ -70,10 +72,14 @@ def extract_page_record(
         selected_text = native_text
         mode = "normal" if native_text.strip() else "blank"
         layout = extract_page_layout(page, page_index=index)
+        native_text, layout = recover_native(page, mupdf_page, native_text, layout, min_normal_score)
+        selected_text = native_text
         if native_text.strip():
+            mode = 'normal'
+            has_text_layer = True
             def vertical_text_factory():
                 nonlocal vertical_text
-                vertical_text = extract_page_text(page, vertical=True)
+                vertical_text = native_text if layout.get("native_backend") == "pymupdf" else extract_page_text(page, vertical=True)
                 return vertical_text
 
             if native_candidates:
@@ -94,6 +100,8 @@ def extract_page_record(
                 confidence = round(sum(w["confidence"] for w in recognized["words"])
                                    / len(recognized["words"]), 3)
             layout, selected_text, mode = recognized, text, "ocr" if text.strip() else "blank"
+        blank_verified = mode == 'blank' and (layout.get('raster_blank', False) or not (
+            page.images or page.chars or page.lines or page.curves or page.rects))
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         logger.warning("Page %s: %s", index, error)
@@ -106,7 +114,8 @@ def extract_page_record(
                      "ocr_reason": reason, "tried_vertical": tried_vertical, "error": error,
                      "normal_quality": score_text_quality(native_text),
                      "selected_quality": score_text_quality(selected_text),
-                     "ocr_confidence": confidence},
+                     "ocr_confidence": confidence, "ocr_engine": layout.get("ocr_engine"),
+                     "ocr_fallback": layout.get("ocr_fallback", False), "blank_verified": bool(blank_verified and not error)},
     }
 
 
@@ -118,7 +127,7 @@ def extract_document_pages(
     from core.documents.page_results import combine_page_records
 
     records = []
-    with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+    with pdfplumber.open(BytesIO(pdf_bytes)) as pdf, pymupdf.open(stream=pdf_bytes, filetype="pdf") as native:
         total_pages = len(pdf.pages)
         logger.info("PDF opened: %s | %s pages", document_label, total_pages)
         for page in pdf.pages:
@@ -127,7 +136,7 @@ def extract_document_pages(
                 logger.info("Page %s/%s started: %s", index, total_pages, document_label)
             records.append(extract_page_record(
                 page, min_normal_score=min_normal_score,
-                min_score_delta=min_score_delta, ocr=ocr,
+                min_score_delta=min_score_delta, ocr=ocr, mupdf_page=native[index-1],
             ))
             if index == total_pages:
                 logger.info("Page %s/%s finished: %s", index, total_pages, document_label)

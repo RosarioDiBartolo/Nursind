@@ -14,6 +14,7 @@ from core.explorer.summary_cache import operational_summary
 from core.explorer.index_store import indexed_projection, page_decisions
 from core.explorer.index_projection import operational_issues, AI_ISSUES
 from core.semantic.manual_gap_review import MANUAL, original_gap
+from core.semantic.page_state import PENDING, functional_state, STATES as FUNCTIONAL_STATES
 
 logger = logging.getLogger(__name__)
 
@@ -105,11 +106,12 @@ class ReviewIndex:
                 if gap['status'] == MANUAL:
                     self.published_manual[ref] += 1
                 base = original_gap(gap) if stage == 'effective' and 'files' not in info else gap
-                if base['status'] == 'OPEN':
+                if base['status'] in PENDING:
                     self.open_gaps[ref].append((base['gap_id'], fingerprint(base), base['reason'],
                                                 base.get('reviewable', True)))
                     if base.get('reviewable', True):
                         counts[ref]['gap', base['reason']] += 1
+        historical_states = {}
         with checked('pages.csv').open(encoding='utf-8-sig', newline='') as stream:
             for row in csv.DictReader(stream):
                 ref, key = row['page_ref'], row['source_doc_json']
@@ -120,8 +122,16 @@ class ReviewIndex:
                     if 'docs/' + fingerprint(key) + '.json' not in info['files']:
                         raise ValueError("Unknown historical document")
                     info['document_hashes'][key] = None
-                if row.get('review_required', '').lower() == 'true':
-                    counts[ref]['page', row['quality_state']] += 1
+                state = row['quality_state']
+                if state not in FUNCTIONAL_STATES:
+                    if key not in historical_states:
+                        document = load_json(str(checked('docs/' + fingerprint(key) + '.json')))
+                        if document['document_id'] != key or ('files' not in info and fingerprint(document) != info['document_hashes'][key]):
+                            raise ValueError('Historical document identity mismatch')
+                        historical_states[key] = {p['page_ref']: functional_state(p) for p in document['pages']}
+                    state = historical_states[key][ref]
+                if state == 'REVIEW_REQUIRED':
+                    counts[ref]['page', state] += 1
                 punch_coverage = coverage.get(ref)
                 if punch_coverage:
                     for reason, count in punch_coverage['not_recovered_reasons'].items():
@@ -138,7 +148,7 @@ class ReviewIndex:
                                        for k, n in detail.get('reasons', {}).items())
                 self.pages[doc,number] = dict(doc=doc, key=key, ref=ref, page=number,
                     name=row.get('source_file_name') or doc, employee=row.get('source_employee') or '',
-                    events=int(row.get('events_extracted') or 0), state=row['quality_state'], issues=issues, event_coverage=punch_coverage,
+                    events=int(row.get('events_extracted') or 0), state=state, issues=issues, event_coverage=punch_coverage,
                     operational_issues=operational)
         self.rows = sorted(self.pages.values(), key=row_order)
         logger.info("Explorer | indice pronto | pagine=%d", len(self.rows))
@@ -157,7 +167,8 @@ class ReviewIndex:
         ref = row['ref']
         if reviews is None:
             return dict(row, manual_reviewed=bool(self.published_manual[ref]),
-                        manual_closed=self.published_manual[ref], manual_remaining=0)
+                        manual_closed=self.published_manual[ref],
+                        manual_remaining=max(0,len(self.open_gaps[ref]) - (self.published_manual[ref] if self.persistent else 0)))
         review = reviews.get(ref)
         gaps = self.open_gaps.get(ref, ())
         closed = [g for g in gaps if review is not None and review.get(g[0]) == g[1]]
@@ -181,10 +192,13 @@ class ReviewIndex:
         limit = min(100, max(1, int(q.get('limit', 40))))
         offset = max(0, int(q.get('offset', 0)))
         review = q.get('view') == 'to-review'
+        functional_review = review and not (self.info['generation'].startswith('workspace:') and q.get('stage','effective') == 'effective')
         rows, kinds = [], set()
         for raw in self.rows:
             row = self.reviewed_row(raw, reviews)
             manual = q.get('manual', 'all')
+            if functional_review and manual != 'closed' and row['state'] != 'REVIEW_REQUIRED':
+                continue
             if manual == 'closed' and not row['manual_reviewed']:
                 continue
             if manual == 'open' and row['manual_reviewed'] and not row['manual_remaining'] and not row.get('operational_issues'):
@@ -193,11 +207,13 @@ class ReviewIndex:
                       or (source == 'review' and i['source'] == 'ai' and i['kind'] != 'protected')]
             if source == 'review' and row.get('operational_issues') is not None:
                 issues = row['operational_issues']
+            elif source == 'review' and functional_review:
+                issues = row['issues']
             kinds.update(i['kind'] for i in issues)
             if kind:
                 issues = [i for i in issues if i['kind'] == kind]
             count = sum(i['count'] for i in issues)
-            if count < minimum or (review and not count and manual != 'closed') or (q.get('zero') == '1' and row['events']):
+            if count < minimum or (review and not functional_review and not count and manual != 'closed') or (functional_review and kind and not count) or (q.get('zero') == '1' and row['events']):
                 continue
             if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
                 continue

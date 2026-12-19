@@ -36,7 +36,7 @@ def package_manifest(path):
     return manifest
 
 
-def prepare_package(run, output, *, lot=None, all_pages=False, limit=None):
+def prepare_package(run, output, *, lot=None, limit=None):
     run, output = Path(run).resolve(), Path(output).resolve()
     if output.exists():
         raise ValueError('Output gia esistente: scegliere un nuovo ZIP; gli input non vengono sovrascritti')
@@ -55,7 +55,7 @@ def prepare_package(run, output, *, lot=None, all_pages=False, limit=None):
                 if remaining == 0:
                     break
                 for entry, pdf, _ in export_pages(name,root,report,documentary=True,
-                                                  review_only=not all_pages,limit=remaining):
+                                                  limit=remaining):
                     raw_count += 1
                     yield dict(context=entry,pdf=pdf,pdf_sha256=sha256(pdf).hexdigest(),batch='simple')
                 errors.extend(report['errors'])
@@ -76,7 +76,7 @@ def prepare_package(run, output, *, lot=None, all_pages=False, limit=None):
                 if not unique:
                     raise ValueError('Nessuna pagina selezionata; nessun ZIP pubblicato')
                 pages = [item['context'] for item in unique]
-                manifest = dict(schema=SCHEMA,run=str(run),selection='all' if all_pages else 'parser_flagged',pages=pages)
+                manifest = dict(schema=SCHEMA,run=str(run),selection='review_required',pages=pages)
                 manifest['package_id'] = fingerprint([manifest['run'],pages])
                 progress.phase('Prepare Review | pubblicazione manifest',total=1)
                 archive.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False))

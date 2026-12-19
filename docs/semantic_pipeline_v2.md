@@ -10,8 +10,8 @@ gap files, verifies their checksums before activation and publishes a new
 immutable generation. Running it again with the same inputs and policy
 reuses the generation. Downstream filters are pinned to generation IDs.
 
-The original review state and gap status remain authoritative for existing
-workflows. Extraction completeness answers a separate question. A page may
+The residual gap status is authoritative for the functional page state.
+[Functional page states](functional_page_state.md) are shared by all canonical consumers. Extraction completeness answers a separate question. A page may
 have all observed punches extracted while direction still needs verification.
 The projection does not add events, change manual decisions or grant review
 permission. An empty AI response cannot establish completeness.
@@ -43,7 +43,7 @@ manual review, unresolved AI decisions and validation errors remain visible.
 Explorer derives the same classification from the selected generation, even
 for older reports. It never writes a resolution while displaying a page.
 
-## Effective diagnostics (merge algorithm 9)
+## Effective diagnostics (merge algorithm 19)
 
 The [gap reconciliation contract](riconciliazione_gap.md) defines direct and
 indirect proofs. Both RESOLVED and COVERED leave the open queue. Count
@@ -51,7 +51,7 @@ OPEN to COVERED separately using gap_resolution.newly_covered.
 
 Run `python src/scripts/merge_integrations.py --run $run --lot $lot` to replay
 accepted history and the saved AI observations. When AI input exists the
-manifest also requires `ai_gap_policy=ai-gap-v7`. Old generations remain
+manifest also requires `ai_gap_policy=ai-gap-v8`. Old generations remain
 readable by explicit ID. Consumers requiring current inputs must remerge first.
 No new parser or model run is needed for unchanged inputs. Check downstream
 generation references before using earlier filtered outputs.
@@ -60,8 +60,8 @@ After collision rollback, only unique, eligible final events can support AI
 matches. Multiple aliases of the same punch may share one witness.
 A missing dependency, cycle, unexplained contradictory date or competing event
 keeps the affected gap open. A protected exact match preserves independent
-proof without providing new evidence. Manual page state takes precedence
-over computed state. Graphical warnings alone do not change completeness.
+proof without providing new evidence. Manual classification creates or acknowledges evidence-bound gaps; the final
+functional state is computed from the resulting residual gaps. Graphical warnings alone do not change completeness.
 
 The existing `merge_report.json` retains `counts`, `history`, AI decisions,
 `gap_states`, `integration_anchors`, `effective_complete` and sparse
@@ -74,7 +74,7 @@ of any earlier Effective generation.
 | gap_resolution | Status transitions per page and gap ID, including NEW records, methods, OPEN to RESOLVED and RESOLVED to OPEN totals |
 | gap_categories | Status counts by reviewability, for parsed and effective |
 | graphical_warnings | Counts by entity type and warning, separate from semantic gap totals |
-| page_states | All page states for each stage. The closed count includes COMPLETE, EMPTY_VALID and NON_ATTENDANCE |
+| page_states | All page states for each stage. The settled count includes READY, EXCLUDED and CLOSED_WITH_LIMITATIONS |
 | review_required | Count of flagged pages at each stage |
 | pages_with_reviewable_gaps | Pages with at least one reviewable OPEN gap, independently of admission to a review batch |
 
@@ -82,9 +82,9 @@ Use the generation's `pages.csv` and `gap_report.jsonl` for details.
 `gap_summary.json` counts all final statuses. A page review may summarize
 multiple individual gaps. Never treat a gap count as a count of lost punches.
 
-The semantic flow is the canonical operational CLI. The original structural engines and v1 artifact readers
-remain intact until operational regression testing has been completed. Do not
-use v2 for a released delivery before comparing it with the existing pipeline.
+The semantic flow is the canonical operational CLI. Structural engines retain
+raw documentary labels for evidence and historical readings. Regenerate the
+canonical generations before consuming the new functional state contract.
 
 ## Recover an existing publication (no OCR or reparse)
 
@@ -129,8 +129,8 @@ acceptance. `--origin manual_integration` records a manual submission. Optional
 normalized coordinates. Existing bbox uses PDF layout points. All old CSV
 headers remain accepted. Tokens and points require a verifiable layout and
 current review revision. Existing review packages and CSVs remain immutable.
-V2 enables review of UNRECOGNIZED/UNSUPPORTED pages as well as PARTIAL/AMBIGUOUS;
-closed pages remain protected. A page-level gap alone does not establish a valid
+V2 selects only REVIEW_REQUIRED in the current canonical generation; documentary
+parser labels alone never authorize review. Settled pages remain protected. A page-level gap alone does not establish a valid
 shift or make a page complete.
 
 All semantic stage commands use --run and optionally --lot. Without --lot,
