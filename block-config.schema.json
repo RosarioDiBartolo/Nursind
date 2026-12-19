@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {"type": "string"},
+    "steps": {"$ref": "pipeline.schema.json#/properties/steps"},
+    "overrides": {"type": "object", "additionalProperties": {"$ref": "pipeline.schema.json#/properties/steps"}}
+  },
+  "additionalProperties": false
+}

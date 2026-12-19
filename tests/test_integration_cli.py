@@ -91,10 +91,8 @@ def test_ingest_delivery_and_new_parser(tmp_path):
     assert snap["coverage"]["parser_ratio"] == 0 and snap["coverage"]["effective_ratio"] == 1
 
     lot = root.parent
-    (lot / "pipeline.json").write_text(json.dumps({"pipeline": {"base_output_dir": "artifacts"},
-                                                  "drive": {"root_id": "root"}}))
-    (tmp_path / "indice.json").write_text(json.dumps({"runs": [{"config": "Lotto/pipeline.json",
-                                                               "criterio": "M P N"}]}))
+    from conftest import declare_lot
+    declare_lot(tmp_path, 'Lotto', 'root', counting_rule='M P N')
     for file, payload in {
         "scan/included.index.json": {"root_id": "root", "files": {"card": {
             "employee": "Test", "employee_id": "employee", "file_name": "card.pdf", "drive_path": "Test/card.pdf"}}},

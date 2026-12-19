@@ -27,38 +27,10 @@ GOOGLE_TOKEN_PATH=token.json
 
 ## Configuration
 
-The complete configuration contract is [`pipeline.schema.json`](pipeline.schema.json).
-Copy [`pipeline.example.json`](pipeline.example.json) to `pipeline.json` for a
-complete starting point. See [`docs/pipeline_configuration.md`](docs/pipeline_configuration.md)
-for requirements and path behavior.
-
-The canonical scripts accept `--run` and optional `--lot`; each lot contains
-its own `pipeline.json`. Relative output paths are resolved from that config
-file's directory. Explicit `--config` is reserved for legacy tooling.
-
-```json
-{
-  "pipeline": {
-    "base_output_dir": "artifacts"
-  },
-  "drive": {
-    "root_id": "..."
-  },
-  "steps": {
-    "scan": {"workers": 8},
-    "pair_events": {"max_gap_hours": 16},
-    "enrich_shifts": {"min_hours": 6, "include_holidays": true},
-    "summarize_shifts": {
-      "format": "csv"
-    }
-  }
-}
-```
-
-`pipeline` is optional. `pipeline.name` is only a display label for logs/reports;
-it never changes output paths. Without a label, a configured Drive folder name
-or the configuration directory's name is used. Loading configuration requires
-no Drive access.
+Every operational block has one `config.json` for shared step settings and optional
+per-lot overrides. Each block and lot has a small `manifest.json` declaring its type
+and identity. Output is always `<lot>/artifacts`; no output-path setting is needed.
+See [configuration and migration](docs/pipeline_configuration.md).
 
 ## Pipeline
 
@@ -91,8 +63,7 @@ to process all discovered lots. The runner accepts `--dry-run` and
 step ranges. The review remains a separate operator-controlled stage.
 See [Pipeline Commands](PIPELINE_COMMANDS.md) for all commands.
 
-`pipeline.base_output_dir` for canonical lot scripts must point to the
-lot's `artifacts/` directory. The current parsed publication still reads the
+Canonical lot scripts derive the output from the manifest directory. The current parsed publication still reads the
 internal legacy event files: do not delete `events/` yet. Accepted history,
 review revisions and semantic generations must be preserved.
 

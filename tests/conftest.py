@@ -18,3 +18,22 @@ def write_csv():
         return path
 
     return _write
+
+
+def declare_block(block, steps=None):
+    import json
+    block.mkdir(parents=True, exist_ok=True)
+    (block / 'manifest.json').write_text(json.dumps({'type': 'block', 'name': block.name}))
+    config = block / 'config.json'
+    if not config.exists() or steps is not None:
+        config.write_text(json.dumps({'steps': steps or {}}))
+
+
+def declare_lot(block, lot, root_id='test', **meta):
+    import json
+    declare_block(block)
+    folder = block / lot
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'manifest.json').write_text(json.dumps({'type': 'lot', 'name': folder.name,
+                                                     'drive_root_id': root_id, **meta}))
+    return folder / 'artifacts'

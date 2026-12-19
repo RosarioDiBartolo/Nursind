@@ -75,7 +75,7 @@ def apply_review(run, package, response, *, out_run=None):
             progress.set_activity(f'lotto={lot} | verifica e pubblicazione')
             try:
                 if out_run is not None:
-                    root = snapshot_lot(root, output / lot / 'artifacts')
+                    root = snapshot_lot(root, output / lot / 'artifacts', out_run=output)
                 payload = {**routed['payload'], 'pages': routed['groups'][lot]}
                 info, report = apply_lot(root, payload)
                 counts.update(report['counts'])

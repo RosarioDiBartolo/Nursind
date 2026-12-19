@@ -6,6 +6,6 @@
 
 Reads `shifts/*.pairs.csv`, fixes overnight exits, computes duration, and
 assigns holiday/time-of-day classifications. Settings come from
-`steps.enrich_shifts` in `pipeline.json`.
+`steps.enrich_shifts` in the block `config.json`.
 
 Implementation: `core.shifts.enrichment` and `core.shift_logic`.

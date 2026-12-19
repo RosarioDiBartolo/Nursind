@@ -1,3 +1,4 @@
+from conftest import declare_lot
 import json
 import logging
 import subprocess
@@ -166,9 +167,8 @@ def test_configured_semantic_runner_and_output_scope(tmp_path):
     lot = tmp_path / 'LATINA'
     root = lot / 'artifacts'
     publish(root)
-    config = lot / 'pipeline.json'
-    config.write_text(json.dumps({'pipeline': {'base_output_dir': 'artifacts'},
-                                  'drive': {'root_id': 'test'}}))
+    declare_lot(tmp_path, 'LATINA')
+    config = tmp_path / 'config.json'
     def run(script, *args):
         return subprocess.run([sys.executable, str(scripts / script), '--run', str(tmp_path),
                                '--lot', 'LATINA', *args], capture_output=True, text=True, timeout=30)
@@ -176,11 +176,10 @@ def test_configured_semantic_runner_and_output_scope(tmp_path):
     result = run('run_pipeline.py', '--steps', 'merge_integrations,filter_events')
     assert result.returncode == 0, result.stderr
     assert (root / 'filtered/run_manifest.json').is_file()
-    config.write_text(json.dumps({'pipeline': {'base_output_dir': '../wrong'},
-                                  'drive': {'root_id': 'test'}}))
+    config.write_text(json.dumps({'pipeline': {'base_output_dir': '../wrong'}}))
     result = run('run_pipeline.py', '--steps', 'merge_integrations', '--json')
     assert result.returncode == 1
-    assert 'base_output_dir' in json.loads(result.stdout)['errors']['LATINA']
+    assert 'Configurazione blocco non valida' in json.loads(result.stdout)['errors']['LATINA']
     assert not (tmp_path / 'wrong').exists()
 
 
@@ -188,7 +187,7 @@ def test_configured_lot_discovered_before_scan(tmp_path):
     from core.integration.review import select_lots
     lot = tmp_path / 'NEW'
     lot.mkdir()
-    (lot / 'pipeline.json').write_text('{}')
+    declare_lot(tmp_path, 'NEW')
     assert select_lots(tmp_path) == {'NEW': lot / 'artifacts'}
     assert select_lots(tmp_path, 'NEW') == {'NEW': lot / 'artifacts'}
     with pytest.raises(ValueError):
@@ -200,10 +199,7 @@ def test_canonical_runner_multilot_plan_and_ranges(tmp_path):
     for name in ('LATINA', 'group/VERONA'):
         lot = tmp_path / name
         lot.mkdir(parents=True)
-        (lot / 'pipeline.json').write_text(json.dumps({
-            'pipeline': {'base_output_dir': 'artifacts'},
-            'drive': {'root_id': 'test'},
-        }))
+        declare_lot(tmp_path, name)
     args = [sys.executable, str(scripts/'run_pipeline.py'), '--run', str(tmp_path),
             '--lot', 'LATINA', 'group/VERONA', '--from', 'merge_integrations',
             '--through', 'enrich_shifts', '--skip', 'pair_events', '--dry-run', '--json']
@@ -272,8 +268,7 @@ def test_resume_dry_plan_does_not_create_artifacts(tmp_path):
     scripts = Path(__file__).resolve().parents[1] / 'src/scripts'
     lot = tmp_path / 'LOT'
     lot.mkdir()
-    (lot / 'pipeline.json').write_text(json.dumps({
-        'pipeline': {'base_output_dir': 'artifacts'}, 'drive': {'root_id': 'test'}}))
+    declare_lot(tmp_path, lot.name)
     result = subprocess.run([sys.executable, str(scripts / 'run_pipeline.py'),
         '--run', str(tmp_path), '--resume', '--dry-run', '--json', '--through', 'parse_documents'],
         capture_output=True, text=True, timeout=30)

@@ -76,10 +76,10 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
             progress.set_activity(lot)
             try:
                 if configured:
-                    from core.config import load_pipeline_config
-                    config = load_pipeline_config(root.parent / 'pipeline.json')
+                    from core.config import load_lot_config
+                    config = load_lot_config(root.parent)
                     if config.paths.pipeline_root != root:
-                        raise ValueError('pipeline.base_output_dir deve puntare agli artifacts del lotto')
+                        raise ValueError('Percorso artifacts non canonico')
                     result = action(config, args.verbose)
                 else:
                     result = action(root)

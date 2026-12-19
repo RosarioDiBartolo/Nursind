@@ -1,7 +1,4 @@
-"""Run canonical semantic stages for one or more lots.
-
-Explicit --config is retained for existing V1 coordinators.
-"""
+"""Run canonical semantic stages for one or more declared lots."""
 import argparse
 from dataclasses import replace
 import logging
@@ -10,12 +7,9 @@ from pathlib import Path
 from _bootstrap import bootstrap
 bootstrap()
 
-from core.config import load_pipeline_config
 from core.drive.logging_utils import setup_logging
 from core.errors import PipelineError
-from core.pipeline.runner import run_pipeline_steps, select_pipeline_steps
-from core.pipeline.progress import progress_operation
-from core.semantic.cli import add_cleanup_option, add_lot_option, add_json_option, print_result, run_lots
+from core.semantic.cli import add_cleanup_option, add_lot_option, add_json_option, run_lots
 from core.semantic.pipeline import STEPS, run, select_steps
 
 logger = logging.getLogger(__name__)
@@ -23,9 +17,7 @@ logger = logging.getLogger(__name__)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    scope = parser.add_mutually_exclusive_group(required=True)
-    scope.add_argument('--run', type=Path, help='Directory contenente i lotti')
-    scope.add_argument('--config', type=Path, help='Solo coordinatori legacy V1')
+    parser.add_argument('--run', type=Path, required=True, help='Blocco con manifest e config')
     add_lot_option(parser)
     parser.add_argument('steps', nargs='*', help='Step espliciti, prima delle opzioni')
     parser.add_argument('--steps', dest='steps_csv', help='Step separati da virgola')
@@ -47,18 +39,15 @@ def main(argv=None):
         selected.append(args.steps_csv)
 
     try:
-        if args.cleanup_generations and (args.config or args.dry_run or args.verify_retirement):
+        if args.cleanup_generations and (args.dry_run or args.verify_retirement):
             raise ValueError('--cleanup-generations richiede una esecuzione V2 reale con --run')
         if args.verify_retirement:
-            if args.config or selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages or args.dry_run:
+            if selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages or args.dry_run:
                 raise ValueError('--verify-retirement richiede --run senza selezione di step')
             from core.semantic.retirement import check_retirement
             return run_lots(args, check_retirement, description='Verifica dismissione V1')
-        if args.config and args.resume:
-            raise ValueError('--resume richiede --run (V2)')
-        selector = select_pipeline_steps if args.config else select_steps
-        steps = selector(steps=selected, start=args.start, end=args.end, skip=args.skip)
-        expected = ['extract_events'] if args.config else ['parse_documents']
+        steps = select_steps(steps=selected, start=args.start, end=args.end, skip=args.skip)
+        expected = ['parse_documents']
         if args.only_incomplete_pages and steps != expected:
             raise ValueError('--only-incomplete-pages richiede solo lo step di parsing')
 
@@ -67,21 +56,6 @@ def main(argv=None):
                 return config
             return replace(config, steps={**config.steps, 'extract_events': {
                 **config.step('extract_events'), 'only_incomplete_pages': True}})
-
-        if args.config:
-            if args.lot:
-                raise ValueError('--lot richiede --run')
-            logger.warning('Modalità V1 riservata ai coordinatori legacy; usare --run per V2')
-            config = prepare(load_pipeline_config(args.config))
-            if (config.paths.pipeline_root / 'parsed/run_manifest.json').exists():
-                raise ValueError('Lotto V2: usare --run e --lot; la modalità V1 non può modificare artefatti migrati')
-            with progress_operation('Pipeline V1 | ' + str(args.config)):
-                if not args.dry_run and steps:
-                    run_pipeline_steps(config, steps=steps, verbose=args.verbose)
-            print_result(dict(steps=steps, planned=args.dry_run),
-                         ('piano: ' if args.dry_run else 'step: ') + ', '.join(steps),
-                         full_json=args.json)
-            return 0
 
         def execute(config, verbose):
             config = prepare(config)

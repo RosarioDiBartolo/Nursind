@@ -10,21 +10,21 @@ from _bootstrap import bootstrap
 
 bootstrap()
 
-from core.config import load_pipeline_config
+from _common import add_config_scope, resolve_config
 from core.drive.logging_utils import setup_logging
 from core.tools.deviation_export.service import export_deviations
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export post-filter shift deviations to CSV and monthly PDF reports.")
-    parser.add_argument("--config", default="pipeline.json")
+    add_config_scope(parser)
     parser.add_argument("--threshold-minutes", type=float, default=10)
     parser.add_argument("--schedules", type=Path, help="Explicit theoretical schedule JSON")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
     setup_logging(args.verbose)
     try:
-        config = load_pipeline_config(args.config)
+        config = resolve_config(args)
         report = export_deviations(config.paths.pipeline_root, config.paths.repository_root,
                                    threshold=args.threshold_minutes, schedules_path=args.schedules)
         logging.getLogger(__name__).info("Export %s: %s", report["status"], report["stats"])

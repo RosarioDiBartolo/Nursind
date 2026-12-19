@@ -1,11 +1,11 @@
 # Shift deviation reports
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through summarize_shifts
-.\.venv\Scripts\python.exe src\scripts\tools\deviation_export.py
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --run "runs/Blocco 1" --from parse_documents --through summarize_shifts
+.\.venv\Scripts\python.exe src\scripts\tools\deviation_export.py --run "runs/Blocco 1" --lot Bologna
 ```
 
-Both commands use `pipeline.json`; `--config` selects another configuration.
+Use `--run` and `--lot` to select operational settings; standalone utilities may use explicit `--config`.
 The optional tool writes to `<pipeline_root>/deviation_export/`:
 
 - `<employee>.scostamenti.pdf`: coverage summary and monthly tables of selected shifts;

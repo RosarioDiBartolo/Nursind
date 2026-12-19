@@ -122,8 +122,9 @@ def test_recovery_cli_only_writes_summaries(tmp_path):
     assert run('--lot','LOT').returncode == 0
     assert all(p.read_bytes() == value for p, value in before.items())
     assert {p for p in root.rglob('*') if p.is_file()} - before.keys() == set()
-    (tmp_path/'missing').mkdir()
-    (tmp_path/'missing'/'pipeline.json').write_text('{}')
+    from conftest import declare_lot
+    declare_lot(tmp_path, 'LOT')
+    declare_lot(tmp_path, 'missing')
     partial = run('--json')
     assert partial.returncode == 1 and 'missing' in json.loads(partial.stdout)['errors']
     assert b'stato=partial' in partial.stderr and block.read_bytes() == saved

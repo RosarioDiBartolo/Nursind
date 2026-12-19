@@ -1,71 +1,86 @@
-# Configurazione di pipeline.json
+# Configurazione centralizzata per blocco
 
-Lo schema canonico è [`pipeline.schema.json`](../pipeline.schema.json).
-L'esempio completo è [`pipeline.example.json`](../pipeline.example.json).
-Il file personale `pipeline.json` resta escluso da Git.
+Ogni blocco operativo contiene `manifest.json` e `config.json`. Ogni lotto contiene
+un piccolo `manifest.json`. Gli artifact sono sempre in `<lotto>/artifacts`.
+I file operativi sotto `runs/` non vengono versionati.
 
-## Struttura
+```text
+runs/Blocco 1/
+  manifest.json
+  config.json
+  Bologna/
+    manifest.json
+    artifacts/
+  Pisa AOUP/2024/
+    manifest.json
+    artifacts/
+```
 
-- `$schema`: `./pipeline.schema.json`, per suggerimenti e validazione negli editor compatibili.
-- `pipeline.name`: etichetta facoltativa per log e report; non influisce sui percorsi di output.
-- `pipeline.base_output_dir`: directory esatta dei risultati, predefinita `output`. I percorsi relativi sono risolti dalla cartella del file di configurazione; i percorsi assoluti sono usati direttamente. Il nome della pipeline non viene aggiunto.
-- `drive.root_id`: unico campo obbligatorio; ID non vuoto della cartella Google Drive.
-- `drive.folder_name`: etichetta locale usata se manca `pipeline.name`. Sono supportati anche gli alias `drive.name` e `drive.root_name`, in questo ordine. In assenza di queste etichette si usa il nome della cartella della configurazione; il caricamento non accede a Drive.
-- `steps`: opzioni facoltative dei singoli passaggi. I valori omessi usano i default descritti nello schema.
+Manifest del blocco:
 
-Esempio per tenere configurazione e risultati nella stessa cartella:
+```json
+{"type": "block", "name": "Blocco 1"}
+```
+
+Manifest del lotto (identita e perimetro di consegna):
 
 ```json
 {
-  "pipeline": {"base_output_dir": "artifacts"},
-  "drive": {"root_id": "ID_CARTELLA_DRIVE"}
+  "type": "lot", "name": "Pisa AOUP 2024", "drive_root_id": "ID_DRIVE",
+  "delivery_group": "Pisa AOUP", "counting_rule": "P N MF"
 }
 ```
 
-```text
-conteggio/
-  pipeline.json
-  artifacts/
-    scan/
-    documents/
-    events/
-    shifts/
-    enrichment/
-    aggregation/
+`question_file` opzionale e relativo al lotto (default `Quesito.md`);
+`question_status` conserva lo stato documentale. `census_manifest` opzionale
+nel blocco punta al censimento storico. Le cartelle intermedie sono semplici
+raggruppamenti e non devono duplicare l'identita dei lotti.
+
+`config.json`:
+
+```json
+{
+  "steps": {
+    "scan": {"workers": 8},
+    "extract_documents": {"extract_workers": 4, "ocr": {"enabled": true, "threads": 1}}
+  },
+  "overrides": {
+    "Pisa AOUP/2024": {"extract_documents": {"ocr": {"threads": 2}}}
+  }
+}
 ```
 
-`"."` scrive le directory degli step accanto al config; `"../artifacts"` usa una
-cartella sorella. Un percorso relativo passato a `--config` parte dalla directory
-corrente. Una volta individuato il config, gli output relativi dipendono soltanto
-dalla sua posizione. Senza `--config` si usa ancora il `pipeline.json` alla radice
-della repository.
+Le eccezioni sono keyed dal percorso relativo canonico del lotto (`/` anche su
+Windows). La fusione e ricorsiva: gli altri campi OCR restano ereditati. I valori
+omessi usano i default del motore. Lo [schema del config](../block-config.schema.json)
+riferisce le opzioni degli step gia documentate nello [schema delle opzioni](../pipeline.schema.json).
+Il resolver non accede a Drive e non scrive file. Non ammette override su lotti non
+dichiarati. CLI, Review, benchmark, consegne e Workspace condividono la discovery;
+Workspace conserva gli ID relativi agli artifact per non cambiare URL e registrazioni.
+I vecchi snapshot isolati senza manifest sono ancora leggibili fuori dai blocchi
+dichiarati, ma non possono essere eseguiti come lotti configurati.
 
-Per riprendere un conteggio esistente, `base_output_dir` deve puntare direttamente
-alla directory che contiene già `scan/`, `documents/` e gli altri step. I file
-esistenti non vengono trasferiti automaticamente. `output/` e `artifacts/` alla
-radice sono escluse da Git; altre basi personalizzate richiedono una propria
-regola se si trovano nel repository.
+## Migrazione offline
 
-## Opzioni dei passaggi
+Fermare pipeline, server e altri scrittori/readers che elaborano il blocco prima
+della migrazione. Eseguire prima il piano in sola lettura:
 
-Lo schema elenca tipi, limiti e default di tutti i parametri letti dal runner.
-`extract_documents.ocr.enabled` è `false` per default: impostarlo a `true` per usare RapidOCR PP-OCRv5 Mobile sui documenti che lo richiedono.
-`ocr.engine: "tesseract"` seleziona esplicitamente il motore precedente; `ocr.fallback`
-(default `true`) abilita il fallback Tesseract. `ocr.gpu` è `false` per default;
-`ocr.threads` controlla i thread ONNX CPU (default 1).
-`extract_documents.limit` uguale a `0` non limita il numero di documenti.
-`download_workers: null` lascia la scelta al comportamento predefinito del motore di estrazione.
-`task_engine: true` abilita il registro persistente e il parallelismo per intervalli
-dei PDF lunghi. `page_parallel_threshold` (32) è la soglia in pagine;
-`page_batch_size` (16) è la dimensione degli intervalli. Tutti condividono
-`extract_workers`; servono almeno due worker per elaborare intervalli contemporanei.
-Vedi [esecuzione dei task](task_execution.md) per ripresa e invalidazione.
-`summarize_shifts.format` accetta `csv` o `json`; gli anni e `min_hours` possono essere `null` quando non si vuole applicare un filtro esplicito.
+```powershell
+python src/scripts/migrate_manifests.py --run "runs/Blocco 1"
+python src/scripts/migrate_manifests.py --run "runs/Blocco 1" --apply
+python src/scripts/run_pipeline.py --run "runs/Blocco 1" --dry-run --through parse_documents
+```
 
-`clean_shifts_export` e `turni_custom_counts` configurano strumenti opzionali, eseguiti separatamente dai sette passaggi canonici. Aggiungerli a `steps` non li avvia automaticamente.
+La migrazione usa l'indice precedente solo come input storico (mai per la nuova
+discovery), sceglie i valori comuni piu frequenti e mantiene le eccezioni nel config.
+Prima di rimuovere i file precedenti confronta impostazioni effettive, percorso,
+nome, ID Drive, insieme dei lotti e gruppi/quesiti di consegna. L'inventario originale
+rimane come evidenza non operativa in `diagnostics/manifest_migration_inventory.json`.
+Non tocca documenti, generazioni Parsed/Effective/Filtered o integrazioni.
+Non lancia OCR, parsing o chiamate Drive. Non sovrascrive una migrazione precedente. Se la rimozione dei vecchi file fallisce dopo la verifica, il risultato e parziale (exit 2) e indica i file rimasti.
+`--json` restituisce il risultato completo; il default e un riepilogo.
 
-## Validazione
-
-Gli oggetti rifiutano campi sconosciuti nello schema, così l'editor può segnalare errori di battitura. I default sono descrittivi: lo schema non modifica il file.
-Il collegamento `$schema` abilita la validazione nell'editor; il programma conserva i propri controlli esistenti e non applica automaticamente l'intero JSON Schema durante l'avvio.
-Non inserire credenziali nel file: continuano a essere lette dall'ambiente o da `.env`.
+Lo standalone `map_drive.py --config mapping-config.json` e i demo isolati possono
+ancora caricare una configurazione esplicita con lo schema storico delle opzioni;
+non rappresentano una configurazione per lotto operativo. Il runner canonico non
+accetta piu `--config`.

@@ -14,7 +14,7 @@ from core.folder_mapping.runner import STEPS, run_mapping
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Map Drive PDFs using existing text and event extraction logic.")
-    parser.add_argument("--config", default="pipeline.json")
+    parser.add_argument("--config", required=True, help="Configurazione autonoma del censimento")
     parser.add_argument("--from", dest="start", choices=STEPS, default="scan")
     parser.add_argument("--through", choices=STEPS, default="extract_events")
     parser.add_argument("--input-csv", help="Drive file_id or file_url CSV")

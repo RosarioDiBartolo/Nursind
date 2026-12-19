@@ -1,7 +1,7 @@
 # Event Preparation
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through pair_events
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --run "runs/Blocco 1" --from parse_documents --through pair_events
 ```
 
 Event extraction writes `events.csv` and `pages.csv`. Cleanup writes
@@ -68,7 +68,7 @@ their timestamp semantics.
 After a parser correction, reuse canonical JSON documents:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --config pipeline.json --from extract_events --through summarize_shifts
+.\.venv\Scripts\python.exe src\scripts\run_pipeline.py --run "runs/Blocco 1" --from parse_documents --through summarize_shifts
 ```
 
 

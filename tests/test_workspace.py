@@ -231,8 +231,8 @@ def test_delivery_uses_workspace_not_effective_and_reuses_employee_counts(tmp_pa
         'file_name':'card.pdf','employee':'Test','employee_id':'employee','drive_path':'City/Test/card.pdf'}}}))
     (root/'documents/included_documents.index.json').write_text(json.dumps({'files':{'card':{'outputs':{'doc_json':'docs/card.json'}}}}))
     (root/'documents/excluded_documents.index.json').write_text(json.dumps({'files':{}}))
-    (block/'City/pipeline.json').write_text(json.dumps({'pipeline':{'base_output_dir':str(root)},'drive':{'root_id':'root'}}))
-    (block/'indice.json').write_text(json.dumps({'runs':[{'config':'City/pipeline.json','criterio':'M P N'}]}))
+    from conftest import declare_lot
+    declare_lot(block, 'City', 'root', counting_rule='M P N')
     (root/'effective/run_manifest.json').unlink()
     before=build_lot(ws,lot,tmp_path,publish=False)
     assert before['total_shifts']==1

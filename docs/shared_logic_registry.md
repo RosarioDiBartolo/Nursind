@@ -99,7 +99,9 @@ Read this file before adding helpers. Logic used by multiple steps belongs in
 
 | Module | Responsibility |
 |---|---|
-| `core.config` | Load config files and resolve output paths relative to their directory; names are display-only |
+| `core.config` | Resolve operational lot identity and shared block config; explicit standalone config loader for isolated experiments |
+| `core.run_manifest` | Canonical block/lot discovery, path safety, stable artifact roots and direct selection |
+| `core.manifest_migration` | One-way offline migration with exact settings and delivery equivalence checks |
 | `core.config_values` | Shared parsing helpers for optional scalar configuration values |
 | `core.pipeline` | Canonical pipeline step ordering, selection, and shared stage orchestration |
 | `core.csv_validation` | Shared required-column validation for CSV/DataFrame inputs |

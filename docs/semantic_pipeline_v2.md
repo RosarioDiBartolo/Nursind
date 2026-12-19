@@ -136,12 +136,12 @@ shift or make a page complete.
 All semantic stage commands use --run and optionally --lot. Without --lot,
 they process all discovered lots independently; failures are reported without
 stopping other lots and the exit code is nonzero if any lot failed.
-Configured stages load <run>/<lot>/pipeline.json and require its output to
+Configured stages resolve <run>/config.json and the lot manifest; the output is fixed to
 match <run>/<lot>/artifacts. Direct integration export/validate/ingest requires
 --lot because the input/output is a single lot. Semantic stage JSON output is
 {"lots": {<lot>: <result>}, "errors": {<lot>: <message>}}; manifests on disk
 are unchanged. The old --artifacts/--config flags are removed from these
-semantic CLI entry points. The runner uses V2 with --run; --config is reserved for legacy coordinators.
+semantic CLI entry points. The runner uses V2 with --run only.
 
 ## Canonical artifacts
 
@@ -260,7 +260,7 @@ python src/scripts/run_pipeline.py --run "runs/Blocco 2-input" --verify-retireme
 
 Il controllo è in sola lettura: richiede ricevuta sorgente, generazioni parsed/effective/filtered correnti e checksum validi. Elenca cartelle V1 candidate alla **archiviazione manuale**, non autorizza cancellazioni automatiche. Fermare tutti i processi prima di spostarle; conservare report storici e hold diagnostici. `Supervisione/` a livello di blocco va esaminata separatamente. Non toccare `documents/`, `integration/`, `review/`, `parsed/`, `effective/`, `filtered/` o `semantic_shifts/`.
 
-Il runner ordinario V2 è `run_pipeline.py --run ...`. Con `--resume` verifica il censimento locale e i documenti e riusa il parsing soltanto quando generazione sigillata, input, configurazione, anno e versioni dei motori corrispondono. Anche il fingerprint globale del parser deve corrispondere; un aggiornamento del codice può rendere necessario un nuovo parsing. L'adozione è distinta dalla ripresa: per non riparsare, adottare e selezionare solo merge/filtro. Merge e filtro possiedono già riuso per generazione; le elaborazioni turni sono rieseguite. `--dry-run --resume --json` mostra il piano indicativo senza scrivere. Gli entry point pubblici dei vecchi supervisori sono rimossi. I moduli interni storici e la modalità `--config` restano per i test e le run non migrate; il runner rifiuta questa modalità su lotti con una pubblicazione parsed.
+Il runner ordinario V2 è `run_pipeline.py --run ...`. Con `--resume` verifica il censimento locale e i documenti e riusa il parsing soltanto quando generazione sigillata, input, configurazione, anno e versioni dei motori corrispondono. Anche il fingerprint globale del parser deve corrispondere; un aggiornamento del codice può rendere necessario un nuovo parsing. L'adozione è distinta dalla ripresa: per non riparsare, adottare e selezionare solo merge/filtro. Merge e filtro possiedono già riuso per generazione; le elaborazioni turni sono rieseguite. `--dry-run --resume --json` mostra il piano indicativo senza scrivere. Gli entry point pubblici dei vecchi supervisori sono rimossi. I moduli interni storici riusano il resolver dei manifest per test e controlli isolati; il runner pubblico non accetta `--config`.
 
 ## Page classification revisions
 

@@ -35,15 +35,14 @@ def test_lot_plan_uses_content_version_and_config(tmp_path):
 
 
 def test_event_only_dry_run_and_continues_missing_lots(tmp_path, monkeypatch):
-    (tmp_path / "indice.json").write_text(json.dumps({"runs": [
-        {"folder": "A", "config": "A.json", "artifacts": "A"},
-        {"folder": "B", "config": "B.json", "artifacts": "B"},
-    ]}))
+    from conftest import declare_lot
+    for name in ('A','B'):
+        declare_lot(tmp_path, name)
     def load(path):
-        return SimpleNamespace(paths=SimpleNamespace(pipeline_root=tmp_path / path.stem), step=lambda _: {})
-    monkeypatch.setattr(block_events, "load_pipeline_config", load)
+        return SimpleNamespace(paths=SimpleNamespace(pipeline_root=path / 'artifacts'), step=lambda _: {})
+    monkeypatch.setattr(block_events, "load_lot_config", load)
     def plan(config, *args, **kwargs):
-        if config.paths.pipeline_root.name == "A":
+        if config.paths.pipeline_root.parent.name == "A":
             raise FileNotFoundError("missing documents")
         return "up_to_date", {"status": "complete", "stats": {"pages_total": 3}}
     monkeypatch.setattr(block_events, "lot_plan", plan)

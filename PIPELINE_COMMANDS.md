@@ -115,11 +115,11 @@ python src/scripts/run_pipeline.py --run $run --from merge_integrations --throug
 python src/scripts/rebuild_gap_summary.py --run $run
 ```
 
-Lo step legge le voci `runs` di `indice.json`, verifica il percorso degli
+Lo step legge i manifest dei lotti del blocco, verifica il percorso degli
 artefatti contro il config e unisce le timbrature per dipendente prima
 dell'abbinamento. La prima cartella del percorso identifica il gruppo. Il campo facoltativo `gruppo` permette di
 separare aziende o quesiti diversi nella stessa città.
-Per un nuovo blocco semplice può anche scoprire i `pipeline.json` direttamente.
+I lotti sono individuati dai manifest, anche prima della prima scansione.
 Se esistono configurazioni sovrapposte, elencare i soli lotti operativi
 nell'indice. Il Blocco 1 conserva i perimetri e i criteri storici.
 

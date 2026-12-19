@@ -24,7 +24,7 @@ def fixture(tmp_path):
     block=tmp_path/'Block'
     roots=[block/'City'/f'part{i}'/'artifacts' for i in (1,2)]
     ws=Workspace(tmp_path/'.workspace.sqlite')
-    rows=[]
+    from conftest import declare_lot
     for i,root in enumerate(roots,1):
         # Distinct file IDs for two lots of the same employee. Use a parser
         # fixture with both punches, then exercise a real manual correction.
@@ -38,10 +38,7 @@ def fixture(tmp_path):
         write_json(str(root/'documents/included_documents.index.json'),dict(files={
             card:dict(outputs=dict(doc_json=f'docs/{card}.json'))}))
         write_json(str(root/'documents/excluded_documents.index.json'),dict(files={}))
-        config=root.parent/'pipeline.json'
-        write_json(str(config),dict(pipeline=dict(base_output_dir=str(root)),drive=dict(root_id=f'root{i}')))
-        rows.append(dict(config=config.relative_to(block).as_posix(),gruppo='City',criterio='M P N'))
-    write_json(str(block/'indice.json'),dict(runs=rows))
+        declare_lot(block, f'City/part{i}', f'root{i}', delivery_group='City', counting_rule='M P N')
     group,=select_groups(tmp_path,block)
     return ws,block,roots,group
 

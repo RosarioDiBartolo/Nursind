@@ -3,15 +3,15 @@
 import logging
 from pathlib import Path
 from contextlib import nullcontext
-import subprocess
-import sys
-import time
+from dataclasses import replace
 
-from core.config import load_pipeline_config
+from core.config import load_lot_config
+from core.run_manifest import discover, read_manifest, read_lot
+from core.pipeline.progress import progress_operation
 from core.drive.io_json import load_json, write_json
 from core.drive.text_extraction_csv import load_text_extraction_rows
 from core.pipeline.fingerprints import code_digest, fingerprint
-from core.pipeline.runner import STEP_ORDER
+from core.pipeline.runner import STEP_ORDER, run_pipeline_steps
 from core.pipeline.task_store import run_lease
 from core.pipeline.supervisor_census import census_scopes, scan_differences
 from core.tools.consegna.resume_outputs import replace_stage
@@ -61,7 +61,9 @@ def stage_plan(config, step, saved):
 
 def select_lots(block, *, only=(), start_from=None):
     block = Path(block).resolve()
-    runs = load_json(str(block / "indice.json"))["runs"]
+    runs = [{"folder": key, "artifacts": root.relative_to(block).as_posix(),
+             "drive_root_id": read_lot(root.parent).manifest["drive_root_id"]}
+            for key, root in discover(block).items()]
     if only:
         for name in only:
             if not any(r["folder"].upper().startswith(name.upper()) for r in runs):
@@ -80,9 +82,11 @@ def select_lots(block, *, only=(), start_from=None):
 
 def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=False, through='summarize_shifts'):
     block = Path(block).resolve()
-    index = load_json(str(block / "indice.json"))
-    scopes = census_scopes(block, index)
-    runs = index["runs"]
+    meta = read_manifest(block, "block") or {}
+    inventory = {"runs": select_lots(block)}
+    if meta.get("census_manifest"):
+        inventory["manifest"] = meta["census_manifest"]
+    scopes = census_scopes(block, inventory)
     stages = STAGES[:STAGES.index(through) + 1]
     runs = select_lots(block, only=only, start_from=start_from)
     work = block / "Supervisione"
@@ -90,7 +94,7 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
     result = {"status": "planned" if dry_run else "running", "lots": []}
     with run_lease(work / "coordinator.lock"):
         for run in runs:
-            config = load_pipeline_config(block / run["config"])
+            config = load_lot_config(block / run["folder"])
             if scopes and run["drive_root_id"] != config.drive_root_id:
                 raise ValueError("Config root differs from census")
             if config.paths.pipeline_root != (block / run["artifacts"]).resolve():
@@ -159,60 +163,24 @@ def supervise(block, *, only=(), start_from=None, dry_run=False, defer_gaps=Fals
                             saved[dependent] = {"invalidated": True, "reason": "upstream_updated"}
                         saved[step] = {"running": True, "signature": current["signature"]}
                         write_json(str(state_path), saved)
-                        log_path = (
-                            work
-                            / f"{runs.index(run):02d}-{Path(run['config']).parent.name}-{step}-{time.time_ns()}.log"
-                        )
-                        record["log"] = str(log_path)
-                        execution_config = block / run["config"]
+                        execution_config = config
                         if step == "extract_documents":
                             audit = document_audit(config)
                             selected = audit["file_ids"]
-                            # Changed extraction settings/code require all source files.
-                            if (
-                                dirty
-                                or current["reason"]
-                                in {"code_or_settings_changed", "upstream_updated"}
-                                or not selected
-                            ):
-                                selected = list(
-                                    load_json(str(config.paths.scan_included_index))["files"]
-                                )
+                            if dirty or current["reason"] in {"code_or_settings_changed", "upstream_updated"} or not selected:
+                                selected = list(load_json(str(config.paths.scan_included_index))["files"])
                             if selected:
-                                payload = load_json(str(execution_config))
-                                payload.setdefault("pipeline", {})["base_output_dir"] = str(
-                                    config.paths.pipeline_root
-                                )
-                                settings = payload.setdefault("steps", {}).setdefault(step, {})
-                                settings.update(
-                                    file_ids=selected,
-                                    reprocess_included=False,
-                                    reprocess_excluded=False,
-                                    task_engine=True,
-                                    preserve_existing_on_failure=True,
-                                    limit=0,
-                                    flush_every=1,
-                                )
-                                execution_config = state_path.parent / "execution.json"
-                                write_json(str(execution_config), payload)
+                                settings = config.step(step)
+                                settings.update(file_ids=selected, reprocess_included=False,
+                                                reprocess_excluded=False, task_engine=True,
+                                                preserve_existing_on_failure=True, limit=0, flush_every=1)
+                                execution_config = replace(config, steps={**config.steps, step: settings})
                                 record["selected_file_ids"] = selected
                         write_json(str(work / "report.json"), result)
-                        with (nullcontext() if step in {'extract_documents', 'extract_events'} else replace_stage(config, step)), log_path.open("w", encoding="utf-8") as stream:
-                            proc = subprocess.run(
-                                [
-                                    sys.executable,
-                                    "-u",
-                                    str(config.repository_root / "src/scripts/run_pipeline.py"),
-                                    step,
-                                    "--config",
-                                    str(execution_config),
-                                ],
-                                cwd=config.repository_root,
-                                stdout=stream,
-                                stderr=subprocess.STDOUT,
-                            )
-                            if proc.returncode:
-                                raise RuntimeError(f"{step}: exit={proc.returncode}; log={log_path}")
+                        if (config.paths.pipeline_root / 'parsed/run_manifest.json').exists():
+                            raise ValueError('Lotto V2: usare run_pipeline.py --run')
+                        with (nullcontext() if step in {'extract_documents', 'extract_events'} else replace_stage(config, step)), progress_operation(f"Supervisione | {run['folder']} | {step}"):
+                            run_pipeline_steps(execution_config, steps=[step])
                     check = inspect_stage(config, step, defer_gaps=True) if defer_gaps else inspect_stage(config, step)
                     if scopes and step == "scan":
                         differences = scan_differences(config.paths, scopes[config.drive_root_id])

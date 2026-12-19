@@ -41,7 +41,7 @@ def find_repository_root(start: str | Path | None = None) -> Path:
     if current.is_file():
         current = current.parent
     for candidate in (current, *current.parents):
-        if (candidate / "pipeline.json").exists() or (candidate / ".git").exists():
+        if (candidate / ".git").exists():
             return candidate
     raise ConfigurationError(f"Unable to locate repository root from {current}")
 
@@ -71,9 +71,9 @@ def _resolve_pipeline_name(
     return fallback
 
 
-def load_pipeline_config(path: str | Path | None = None) -> PipelineConfig:
+def load_pipeline_config(path: str | Path) -> PipelineConfig:
     repository_root = find_repository_root()
-    config_path = Path(path).expanduser() if path is not None else repository_root / "pipeline.json"
+    config_path = Path(path).expanduser()
     config_path = config_path.resolve()
 
     try:
@@ -115,3 +115,51 @@ def load_pipeline_config(path: str | Path | None = None) -> PipelineConfig:
         drive_root_id=root_id,
         steps={str(key): dict(value) for key, value in steps.items() if isinstance(value, dict)},
     )
+
+
+def merge_steps(base: dict, overrides: dict) -> dict:
+    """Recursive overlay; lists and scalars replace rather than concatenate."""
+    from copy import deepcopy
+    result = deepcopy(base)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = merge_steps(result[key], value)
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def _step_settings(value, label):
+    if not isinstance(value, dict) or any(not isinstance(v, dict) for v in value.values()):
+        raise ConfigurationError(f'{label} must contain step objects')
+    return value
+
+
+def load_lot_config(folder: str | Path) -> PipelineConfig:
+    """Resolve identity from the lot manifest and settings from its owning block."""
+    from core.run_manifest import CONFIG, read_lot, read_manifest, relative_path
+    from core.drive.io_json import load_json
+    lot = read_lot(folder)
+    if lot.block is None:
+        raise ConfigurationError(f'Blocco con manifest mancante per {lot.folder}')
+    path = lot.block / CONFIG
+    if not path.is_file():
+        raise ConfigurationError(f'Configurazione blocco mancante: {path}')
+    payload = load_json(str(path))
+    if not isinstance(payload, dict) or set(payload) - {'$schema', 'steps', 'overrides'}:
+        raise ConfigurationError(f'Configurazione blocco non valida: {path} (solo steps e overrides)')
+    base = _step_settings(payload.get('steps', {}), 'steps')
+    overrides = payload.get('overrides', {})
+    if not isinstance(overrides, dict):
+        raise ConfigurationError('overrides must be an object keyed by lot path')
+    for key, settings in overrides.items():
+        if relative_path(key).as_posix() != key:
+            raise ConfigurationError(f'Percorso override non canonico: {key}')
+        target = lot.block / relative_path(key)
+        if target.resolve() != target or not read_manifest(target, 'lot'):
+            raise ConfigurationError(f'Override riferito a un lotto non dichiarato: {key}')
+        _step_settings(settings, f'overrides.{key}')
+    return PipelineConfig(config_path=path, repository_root=find_repository_root(),
+                          name=lot.manifest['name'], output_dir_stem=lot.artifacts,
+                          drive_root_id=lot.manifest['drive_root_id'],
+                          steps=merge_steps(base, overrides.get(lot.key, {})))

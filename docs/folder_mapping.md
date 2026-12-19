@@ -11,7 +11,7 @@ Il nome è solo un'etichetta; per isolare due conteggi usare directory di config
 distinte oppure directory di output distinte:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\map_drive.py --config pipeline.json
+.\.venv\Scripts\python.exe src\scripts\map_drive.py --config mapping-config.json
 ```
 
 Step eseguibili separatamente:

@@ -5,7 +5,7 @@
 .\.venv\Scripts\python.exe src\scripts\extract_documents.py --run "runs/Blocco 2-input"
 ```
 
-Both scripts read root `pipeline.json`. Scan writes included/filtered indexes
+Both scripts resolve the block `config.json` and lot manifest. Scan writes included/filtered indexes
 under `scan/`. Document extraction consumes the included index and writes
 employee manifests plus `documents/docs/*.json`.
 
@@ -81,7 +81,7 @@ On Windows, the standard `C:/Program Files/Tesseract-OCR/tesseract.exe` location
 is detected automatically; otherwise add it to PATH or configure `executable`.
 Check the installation with `tesseract --list-langs` (or its full executable path).
 
-Merge the following into `steps.extract_documents` in your existing `pipeline.json`:
+Merge the following into `steps.extract_documents` in the block `config.json`:
 
 ```json
 {
@@ -224,7 +224,7 @@ ZIP member discovery omits them. Such entries are metadata, not document PDFs.
 Da PowerShell, per elaborare un CSV con intestazione `file_id` o `file_url` e produrre i riepiloghi per dipendente:
 
 ```powershell
-.\.venv\Scripts\python.exe src\scripts\map_drive.py --config pipeline.json --input-csv input.csv --through summarize_shifts
+.\.venv\Scripts\python.exe src\scripts\map_drive.py --config mapping-config.json --input-csv input.csv --through summarize_shifts
 ```
 
 Senza `--input-csv`, lo step `scan` percorre la cartella Drive configurata e scrive `mapping/scan/inventory.csv`. L'estrazione considera i PDF. Gli eventuali termini di esclusione si configurano in `steps.scan.exclude_terms`. Per rianalizzare i JSON locali usare `--from extract_events --through summarize_shifts`.

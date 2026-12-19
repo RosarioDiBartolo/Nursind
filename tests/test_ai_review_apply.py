@@ -173,8 +173,8 @@ def test_invalid_revision_rolls_back_input_and_preserves_previous_publication(tm
 def test_cli_trial_publishes_isolated_effective_with_inference_and_concise_output(tmp_path,monkeypatch,mode):
     monkeypatch.setattr(tempfile,'tempdir',str(tmp_path))
     run=tmp_path/'source';root,_=setup_lot(run,'LOT')
-    (root.parent/'pipeline.json').write_text(json.dumps(dict(
-        pipeline=dict(base_output_dir='artifacts'), drive=dict(root_id='synthetic'))))
+    from conftest import declare_lot
+    declare_lot(run, 'LOT', 'synthetic')
     package=tmp_path/'review.zip';prepare_package(run,package)
     primary=package_manifest(package)['pages'][0]
     p={k:primary[k] for k in ('page_ref','revision','source_digest')}
@@ -193,8 +193,11 @@ def test_cli_trial_publishes_isolated_effective_with_inference_and_concise_outpu
     else:
         assert len(result.stdout.splitlines())==1 and 'apply | stato=success' in result.stdout
     trial=output/'LOT/artifacts'
-    config=json.loads((trial.parent/'pipeline.json').read_text())
-    assert Path(config['pipeline']['base_output_dir']) == trial.resolve()
+    from core.config import load_lot_config
+    config=load_lot_config(trial.parent)
+    assert config.base_output_dir == trial.resolve()
+    assert config.drive_root_id == 'synthetic'
+    assert not (trial.parent/'pipeline.json').exists()
     assert not (root/'effective').exists() and not (root/INPUT).exists()
     assert not (root/'integration/history.json').exists()
     added=next(e for e in load_events(trial) if e['value']['event_time_hhmm']=='14:00')

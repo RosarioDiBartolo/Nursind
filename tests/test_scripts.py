@@ -22,7 +22,7 @@ def test_primary_scripts_expose_run_scope() -> None:
         assert "--lot" in result.stdout
 
 
-def test_legacy_scripts_expose_explicit_config_scope() -> None:
+def test_pipeline_runner_has_no_explicit_legacy_config_scope() -> None:
     root = Path(__file__).resolve().parents[1]
     for script in ("run_pipeline.py",):
         result = subprocess.run(
@@ -30,4 +30,4 @@ def test_legacy_scripts_expose_explicit_config_scope() -> None:
             cwd=root, capture_output=True, text=True, check=False,
         )
         assert result.returncode == 0, result.stderr
-        assert "--config" in result.stdout
+        assert "--config" not in result.stdout

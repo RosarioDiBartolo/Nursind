@@ -8,6 +8,7 @@ import sys
 import time
 
 import pytest
+from conftest import declare_lot
 from reportlab.pdfgen.canvas import Canvas
 
 from core.documents.ocr_options import OcrOptions
@@ -26,7 +27,7 @@ from core.tools.benchmark_storage import seal
 
 
 def build_lot(run, lot):
-    root=run/lot/'artifacts'
+    root=declare_lot(run,lot)
     docs=root/'documents'
     docs.mkdir(parents=True)
     filename=run/lot/'fixture.pdf'
@@ -130,7 +131,7 @@ def test_failure_integrity_and_cli_modes(tmp_path):
 
 def test_wait_heartbeat_partial_scope_and_reference_absence(tmp_path,monkeypatch,caplog):
     run=tmp_path/'run';build_lot(run,'good')
-    (run/'missing').mkdir();(run/'missing/pipeline.json').write_text('{}')
+    declare_lot(run,'missing')
     original=benchmark_dataset._freeze_document
     def slow(*args,**kwargs):
         time.sleep(.10)

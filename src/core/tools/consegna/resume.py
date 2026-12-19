@@ -5,13 +5,13 @@ from pathlib import Path
 import logging
 import time
 
-from core.config import load_pipeline_config
+from core.config import load_lot_config
+from core.tools.consegna.plan import discover
 from core.documents.runtime import run_extraction
 from core.drive.io_json import load_json, write_json
 from core.pipeline.runner import STEP_ORDER
 from core.pipeline.steps import STEP_ACTIONS, build_extract_documents_options
 from core.pipeline.task_store import run_lease
-from core.tools.consegna.scopes import GROUPS
 from core.tools.consegna.resume_plan import document_audit, stage_status
 from core.tools.consegna.resume_outputs import replace_stage
 
@@ -19,14 +19,10 @@ logger = logging.getLogger(__name__)
 
 
 def source_lots(block):
-    for group, (_, lots) in GROUPS.items():
-        for lot in lots:
-            output = (block / group / lot).resolve()
-            if not output.is_relative_to(block):
-                raise ValueError("Output outside the selected block")
-            path = output.parent / "pipeline.json" if output.name == "artifacts" else output / "pipeline.json"
-            config = replace(load_pipeline_config(path), output_dir_stem=output)
-            yield group, lot, config
+    for group in discover(block):
+        for output in group.roots:
+            config = load_lot_config(output.parent)
+            yield group.name, output.parent.relative_to(block).as_posix(), config
 
 
 def resume_block(block, *, plan_only=False, extract_workers=None, through="summarize_shifts"):

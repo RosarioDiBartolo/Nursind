@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from conftest import declare_lot
 
 from core.pipeline import supervisor
 from core.pipeline.supervisor_checks import inspect_stage
@@ -22,15 +23,11 @@ def test_gate_checks_filter_multiset_not_only_counts(tmp_path):
 def test_supervisor_stops_before_downstream_and_rechecks_on_resume(tmp_path, monkeypatch):
     block = tmp_path / "block"
     block.mkdir()
-    (block / "indice.json").write_text(
-        json.dumps(
-            {"runs": [{"folder": "lot", "config": "pipeline.json", "artifacts": "artifacts"}]}
-        )
-    )
+    declare_lot(block, "lot")
     config = SimpleNamespace(
-        paths=SimpleNamespace(pipeline_root=block / "artifacts"), repository_root=tmp_path
+        paths=SimpleNamespace(pipeline_root=block / "lot/artifacts"), repository_root=tmp_path
     )
-    monkeypatch.setattr(supervisor, "load_pipeline_config", lambda _: config)
+    monkeypatch.setattr(supervisor, "load_lot_config", lambda _: config)
     monkeypatch.setattr(
         supervisor,
         "stage_plan",
@@ -109,28 +106,24 @@ def test_pipeline_document_selection_uses_existing_options(tmp_path):
 def test_failed_gate_persists_downstream_invalidation(tmp_path, monkeypatch):
     block = tmp_path / "block"
     block.mkdir()
-    (block / "indice.json").write_text(
-        json.dumps(
-            {"runs": [{"folder": "lot", "config": "pipeline.json", "artifacts": "artifacts"}]}
-        )
-    )
+    declare_lot(block, "lot")
     config = SimpleNamespace(
-        paths=SimpleNamespace(pipeline_root=block / "artifacts"), repository_root=tmp_path
+        paths=SimpleNamespace(pipeline_root=block / "lot/artifacts"), repository_root=tmp_path
     )
-    monkeypatch.setattr(supervisor, "load_pipeline_config", lambda _: config)
+    monkeypatch.setattr(supervisor, "load_lot_config", lambda _: config)
     monkeypatch.setattr(
         supervisor,
         "stage_plan",
         lambda *args: {"run": True, "reason": "missing_output", "signature": "a", "outputs": []},
     )
     monkeypatch.setattr(
-        supervisor.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0)
+        supervisor, "run_pipeline_steps", lambda *args, **kwargs: None
     )
     monkeypatch.setattr(
         supervisor, "inspect_stage", lambda *args: {"problems": ["incomplete scan"]}
     )
     assert supervisor.supervise(block)["status"] == "blocked"
-    state = json.loads((block / "artifacts/.supervisor/state.json").read_text())
+    state = json.loads((block / "lot/artifacts/.supervisor/state.json").read_text())
     assert state["scan"]["running"] is True
     assert state["extract_documents"]["invalidated"] is True
     assert state["filter_midnight"]["invalidated"] is True
@@ -139,16 +132,12 @@ def test_failed_gate_persists_downstream_invalidation(tmp_path, monkeypatch):
 def test_diagnostic_hold_prevents_any_step_from_starting(tmp_path, monkeypatch):
     block = tmp_path / "block"
     block.mkdir()
-    (block / "indice.json").write_text(
-        json.dumps(
-            {"runs": [{"folder": "lot", "config": "pipeline.json", "artifacts": "artifacts"}]}
-        )
-    )
+    declare_lot(block, "lot")
     config = SimpleNamespace(
-        paths=SimpleNamespace(pipeline_root=block / "artifacts"), repository_root=tmp_path
+        paths=SimpleNamespace(pipeline_root=block / "lot/artifacts"), repository_root=tmp_path
     )
-    monkeypatch.setattr(supervisor, "load_pipeline_config", lambda _: config)
-    hold = block / "artifacts/.supervisor/hold.json"
+    monkeypatch.setattr(supervisor, "load_lot_config", lambda _: config)
+    hold = block / "lot/artifacts/.supervisor/hold.json"
     hold.parent.mkdir(parents=True)
     hold.write_text(json.dumps({"reason": "ambiguous movements"}))
 
@@ -213,13 +202,8 @@ def test_small_parsing_gaps_warn_but_widespread_loss_stops(tmp_path):
 def test_resume_after_pairing_preserves_pairs_and_finishes_summary(tmp_path, monkeypatch, write_csv):
     lot = tmp_path / "lot"
     lot.mkdir()
-    (lot / "pipeline.json").write_text(json.dumps({
-        "pipeline": {"base_output_dir": "artifacts"}, "drive": {"root_id": "root"},
-    }))
-    (tmp_path / "indice.json").write_text(json.dumps({"runs": [
-        {"folder": "lot", "config": "lot/pipeline.json", "artifacts": "lot/artifacts"}
-    ]}))
-    config = supervisor.load_pipeline_config(lot / "pipeline.json")
+    declare_lot(tmp_path, 'lot', 'root')
+    config = supervisor.load_lot_config(lot)
     write_csv(config.paths.cleaned_events_csv, [
         {"event_kind": kind, "event_ts": f"2024-01-02 {hour}:00:00", "event_raw": kind,
          "source_employee": "Test", "source_file_id": "f", "source_file_name": "sample.pdf"}
@@ -227,17 +211,17 @@ def test_resume_after_pairing_preserves_pairs_and_finishes_summary(tmp_path, mon
     ])
     # Start with completed ingestion and run the actual three derived stage CLIs.
     monkeypatch.setattr(supervisor, "STAGES", supervisor.STEP_ORDER[4:])
-    launch = supervisor.subprocess.run
+    launch = supervisor.run_pipeline_steps
     attempts = []
 
-    def interrupted_once(command, **kwargs):
-        step = command[3]
+    def interrupted_once(config, **kwargs):
+        step, = kwargs["steps"]
         attempts.append(step)
         if step == "enrich_shifts" and attempts.count(step) == 1:
             raise KeyboardInterrupt
-        return launch(command, **kwargs)
+        return launch(config, **kwargs)
 
-    monkeypatch.setattr(supervisor.subprocess, "run", interrupted_once)
+    monkeypatch.setattr(supervisor, "run_pipeline_steps", interrupted_once)
     first = supervisor.supervise(tmp_path)
     assert first["status"] == "interrupted", first
     assert first["lots"][0]["interrupted_step"] == "enrich_shifts"

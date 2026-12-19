@@ -11,7 +11,7 @@ def census_scopes(block, index):
         return scopes
     roots = {run["drive_root_id"] for run in index["runs"]}
     if len(roots) != len(index["runs"]):
-        raise ValueError("Duplicate operational root in indice.json")
+        raise ValueError("Duplicate operational root in block manifests")
     for row in load_json(str(block / index["manifest"])):
         if not row["supported"]:
             continue

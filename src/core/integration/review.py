@@ -1,6 +1,5 @@
 """Portable, lot-scoped review packages built from the integration snapshot."""
 import logging
-import os
 from collections import defaultdict
 from itertools import groupby
 from hashlib import sha256
@@ -9,15 +8,20 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from core.drive.io_json import load_json
+from core.run_manifest import discover as _discover, select_lots as select_lots
+
 from core.integration.service import snapshot
 from core.integration.validation import FIELDS
 from core.integration.contract import CONTRACT, review_references
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import current_operation
 from core.tools.inspector_pdf import RemotePDFCache, SourcePDFError
-from core.semantic.models import CLOSED
 
 logger = logging.getLogger(__name__)
+
+def discover_lots(run):
+    return _discover(run, detached=True)
+
 
 SCHEMA = "nursind.integration.review.v2"
 CSV_FIELDS = [*FIELDS, "depends_on"]
@@ -96,66 +100,6 @@ Scrivi un CSV per lotto, senza cambiare intestazione. Nessuna riga per
 informazioni già risolte o non verificabili. Non eseguire ingest: sarà
 l'operatore a validare e importare le proposte.
 """
-
-
-def _is_artifacts(path):
-    return path.is_dir() and any((path / name).is_dir()
-                                 for name in ("parsed", "events", "documents", "scan"))
-
-
-def discover_lots(run):
-    """Discover lots once, pruning artifact and review trees."""
-    run = Path(run).resolve()
-    if not run.is_dir():
-        raise ValueError(f"Run inesistente: {run}")
-    started = perf_counter()
-    logger.info("Ricerca lotti nella run: %s", run)
-    found = {}
-    for directory, dirs, files in os.walk(run, topdown=True, followlinks=False):
-        folder = Path(directory)
-        root = folder / "artifacts"
-        if _is_artifacts(root) or "pipeline.json" in files:
-            if folder != run and root.resolve() == root:
-                found[folder.relative_to(run).as_posix()] = root
-                dirs[:] = []
-                continue
-        dirs[:] = sorted(name for name in dirs
-                         if not name.startswith(".") and name.casefold() not in {"artifacts", "review", "reviews"}
-                         and not (folder / name).is_symlink()
-                         and not getattr(folder / name, "is_junction", lambda: False)())
-    if not found:
-        raise ValueError(f"Nessun lotto con artefatti trovato in {run}")
-    logger.info("Ricerca completata: %d lotti (%.1fs)", len(found), perf_counter() - started)
-    return dict(sorted(found.items()))
-
-
-def select_lots(run, lot=None):
-    run = Path(run).resolve()
-    if not run.is_dir() or any(p.casefold() == "artifacts" for p in run.parts):
-        raise ValueError(f"Indicare una directory run valida, non artifacts: {run}")
-    if lot is None:
-        return discover_lots(run)
-    if not isinstance(lot, str):
-        if not lot:
-            raise ValueError("Selezione lotti vuota")
-        selected = {}
-        for name in lot:
-            selected.update(select_lots(run, name))
-        return selected
-    key = lot.replace("\\", "/").rstrip("/") or "."
-    relative = Path(key)
-    if relative.is_absolute() or relative.drive or any(
-        p == ".." or p.startswith(".") or p.casefold() in {"artifacts", "review", "reviews"}
-        for p in relative.parts
-    ):
-        raise ValueError(f"Lotto non valido: {lot}")
-    key = relative.as_posix()
-    folder = run / relative
-    root = folder / "artifacts"
-    if key == "." or root.resolve() != root or not (_is_artifacts(root) or (folder / "pipeline.json").is_file()):
-        raise ValueError(f"Lotto non trovato: {lot}")
-    logger.info("Lotto selezionato direttamente: %s", key)
-    return {key: root}
 
 
 def source_pdf(root, view, remote):

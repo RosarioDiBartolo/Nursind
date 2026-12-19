@@ -1,12 +1,12 @@
 """Version-aware, event-only execution of the indexed block."""
 import logging
-import subprocess
-import sys
-import time
+from dataclasses import replace
 from collections import Counter
 from pathlib import Path
 
-from core.config import load_pipeline_config
+from core.config import load_lot_config
+from core.pipeline.runner import run_pipeline_steps
+from core.pipeline.progress import progress_operation
 from core.drive.io_json import load_json, write_json
 from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_extraction_rows
 from core.events.extraction.source_context import load_manifest_document
@@ -110,7 +110,7 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
             item = {"folder": run["folder"], "status": "running"}
             result["lots"].append(item)
             try:
-                config = load_pipeline_config(block / run["config"])
+                config = load_lot_config(block / run["folder"])
                 if config.paths.pipeline_root != (block / run["artifacts"]).resolve():
                     raise ValueError("Config output differs from indexed lot")
                 selective = only_incomplete_pages or config.step("extract_events").get("only_incomplete_pages", False)
@@ -135,8 +135,6 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
                 else:
                     if current_parser() != current:
                         raise RuntimeError("Parser changed during block run; restart with the new version")
-                    log_path = work / f"events-{index:03d}-{time.time_ns()}.log"
-                    item["log"] = str(log_path)
                     write_json(str(report_path), summarize(result))
                     # Invalidate the existing supervisor's downstream checkpoint
                     # before publication; do not delete any derived artifacts.
@@ -146,14 +144,13 @@ def run_block_events(block, *, only=(), start_from=None, dry_run=False,
                     for step in ("filter_midnight", "pair_events", "enrich_shifts", "summarize_shifts"):
                         saved[step] = {"invalidated": True, "reason": "upstream_updated"}
                     write_json(str(state_path), saved)
-                    with log_path.open("w", encoding="utf-8") as stream:
-                        proc = subprocess.run(
-                            [sys.executable, "-u", str(config.repository_root / "src/scripts/run_pipeline.py"),
-                             "extract_events", "--config", str(config.config_path)]
-                            + (["--only-incomplete-pages"] if selective else []),
-                            cwd=config.repository_root, stdout=stream, stderr=subprocess.STDOUT)
-                    if proc.returncode:
-                        raise RuntimeError(f"extract_events exit={proc.returncode}; see {log_path}")
+                    if (config.paths.pipeline_root / 'parsed/run_manifest.json').exists():
+                        raise ValueError('Lotto V2: usare parse_documents.py --run')
+                    if selective:
+                        config = replace(config, steps={**config.steps, 'extract_events': {
+                            **config.step('extract_events'), 'only_incomplete_pages': True}})
+                    with progress_operation(f"Supervisione eventi | {run['folder']}"):
+                        run_pipeline_steps(config, steps=['extract_events'])
                     manifest = load_json(str(config.paths.events_dir / MANIFEST_NAME))
                     if manifest.get("code_fingerprint") != current["code_fingerprint"]:
                         raise RuntimeError("Published parser version differs from block version")

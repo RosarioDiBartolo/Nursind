@@ -250,7 +250,7 @@ nursind delivery generate --block "Blocco 2-input" --workers 4
 nursind delivery generate --block "Blocco 2-input" --lot COSENZA
 ```
 
-Delivery uses the complete group from indice.json / the existing delivery
+Delivery uses the complete group declared in the lot manifests / the existing delivery
 inventory. COSENZA's three lots are counted together with a shared employee
 history. A group is blocked if any member is missing or outdated in Workspace,
 or a newer Parsed generation is pending synchronization. A failed group
