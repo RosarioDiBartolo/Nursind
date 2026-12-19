@@ -19,9 +19,9 @@ from core.tools.benchmark_storage import checked
 logger = logging.getLogger(__name__)
 
 
-def _profiled_range(pdf, first, last, directory, options):
+def _profiled_range(pdf, first, last, directory, options, document_id=None):
     start = monotonic()
-    with capture_profiles() as profiles, compact_progress():
+    with capture_profiles(document_id) as profiles, compact_progress():
         result = extract_range(str(pdf), first, last, str(directory), options, .72, .08)
     return {'profiles': profiles, 'elapsed_seconds': monotonic() - start,
             'worker_pid': result['worker_pid'], 'page_errors': len(result['page_errors']),
@@ -83,7 +83,7 @@ def extract_frozen_documents(dataset, folder, documents, options, *, workers, ba
                         first, last = state['ranges'].popleft()
                         if state['ranges']:
                             queue.append(ident)
-                        future = pool.submit(_profiled_range, state['pdf'], first, last, state['directory'], options)
+                        future = pool.submit(_profiled_range, state['pdf'], first, last, state['directory'], options, ident)
                         pending[future] = ident
                     future = next(completed_with_progress(pending, stage='benchmark page ranges'))
                     ident = pending.pop(future)

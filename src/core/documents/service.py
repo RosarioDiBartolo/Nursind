@@ -437,6 +437,7 @@ def finalize_extraction_run(
                 "excluded_index": state["excluded_path"],
                 "employee_csv_files": employee_csv_files,
                 "report_json": state["report_path"],
+                **({"ocr_profile_json": state["profile_report"]} if state.get("profile_report") else {}),
             },
             stats=state["stats"],
             row_totals={"items": len(items), "issues": len(issues)},

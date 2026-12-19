@@ -299,7 +299,7 @@ def test_ocr_profile_counts_attempts_without_changing_canonical_layout(fake_tess
     from core.tools.benchmark_metrics import summarize_profiles
     data = make_pdf('native', 'scan', 'blank')
     baseline = extract(data)
-    with capture_profiles() as pages:
+    with capture_profiles('synthetic-document') as pages:
         result = extract(data)
     assert result == baseline  # profiling is strictly out-of-band
     assert set(pages) == {2}
@@ -307,11 +307,18 @@ def test_ocr_profile_counts_attempts_without_changing_canonical_layout(fake_tess
     assert page['status'] == 'success' and page['elapsed_seconds'] > 0
     assert page['phases']['rasterization'] > 0
     assert page['calls'][0]['purpose'] == 'primary'
+    call = page['calls'][0]
+    assert call['document_id'] == 'synthetic-document' and call['page_no'] == 2
+    assert call['call_no'] == 1 and call['dpi'] > 0 and call['orientation_ccw'] == 0
+    assert call['region']['bbox'] == [0, 0, call['width_px'], call['height_px']]
+    assert call['elapsed_ms'] > 0 and call['worker_pid'] > 0
     assert page['calls'][0]['phases']['png_encode'] > 0
     assert 'tesseract_subprocess' in page['calls'][0]['phases']
     summary = summarize_profiles(pages.values())
     assert summary['ocr_calls'] == 1 and summary['ocr_pages_attempted'] == 1
     assert summary['page_p95_seconds'] == page['elapsed_seconds']
+    assert summary['page_latency_ms']['p99'] == page['elapsed_ms']
+    assert summary['page_latency_ms']['count'] == 1
 
 
 def test_ocr_profile_keeps_failed_inference(monkeypatch, fake_tesseract):
@@ -323,6 +330,11 @@ def test_ocr_profile_keeps_failed_inference(monkeypatch, fake_tesseract):
         result = extract(make_pdf('native', 'scan'))
     assert result['page_errors'] and pages[2]['status'] == 'failed'
     assert pages[2]['calls'][0]['status'] == 'failed'
+    assert pages[2]['calls'][0]['timeout'] is True
+    from core.documents.ocr_metrics import summarize_profiles
+    summary = summarize_profiles(pages.values())
+    assert summary['ocr_pages_failed'] == summary['failed_calls'] == summary['timeout_calls'] == 1
+    assert summary['engine_stages_ms'] == {}  # Tesseract cannot expose these measurements
     assert 'tesseract_subprocess' in pages[2]['calls'][0]['phases']
 
 
@@ -337,7 +349,7 @@ def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
     initialized = []
     def make(*_):
         initialized.append(True)
-        return lambda _: SimpleNamespace(boxes=None, txts=None)
+        return lambda _: SimpleNamespace(boxes=None, txts=None, elapse_list=[.1, .2, .3])
     monkeypatch.setattr(rapid_ocr,'make_engine',make)
     conn = SimpleNamespace(recv_bytes=requests.popleft,send=responses.append,close=lambda:None)
     rapid_ocr._serve(conn, False, 1)
@@ -346,3 +358,50 @@ def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
     assert cold['cold_model'] and not warm['cold_model']
     assert 'model_init' in cold['worker_phases'] and 'model_init' not in warm['worker_phases']
     assert all({'png_decode','inference','reading_conversion'} <= result['worker_phases'].keys() for result in (cold,warm))
+    assert cold['engine_stages_seconds'] == {'detection': .1, 'classification': None, 'recognition': .3}
+    assert warm['ocr_worker_pid'] == cold['ocr_worker_pid']
+
+
+def test_operational_profiling_only_records_new_ocr_and_preserves_artifacts(tmp_path, monkeypatch, fake_tesseract):
+    from dataclasses import replace
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from test_document_tasks import prepare
+    from core.documents import task_runtime
+    from core.documents.runtime import run_extraction
+
+    monkeypatch.setattr(task_runtime, 'ProcessPoolExecutor', ThreadPoolExecutor)
+    _, options = prepare(tmp_path, make_pdf('native', 'scan'))
+    options = replace(options, profile_ocr=True, ocr=OcrOptions(enabled=True, engine='tesseract'))
+    report = run_extraction(options, auto_load_creds=False, return_report=True)
+    assert report['stats']['succeeded'] == 1
+    out = Path(options.out)
+    artifact = out / report['items'][0]['doc_json']
+    before = artifact.read_bytes()
+    summaries = list((out / 'ocr_profiles').glob('*/summary.json'))
+    assert len(summaries) == 1
+    first = json.loads(summaries[0].read_bytes())
+    assert first['status'] == 'success'
+    assert first['ocr_profile']['ocr_pages_attempted'] == first['ocr_profile']['ocr_calls'] == 1
+    assert first['pages_executed'] == 2
+    assert first['resources']['samples'] >= 2
+    previous_calls = len(fake_tesseract)
+    unprofiled = run_extraction(replace(options, profile_ocr=False), auto_load_creds=False, return_report=True)
+    assert unprofiled['stats']['skipped_included'] == 1
+    resumed = run_extraction(replace(options, ocr=replace(options.ocr, threads=2)), auto_load_creds=False, return_report=True)
+    assert resumed['stats']['skipped_included'] == 1
+    assert len(fake_tesseract) == previous_calls
+    assert artifact.read_bytes() == before
+    new_summary, = set((out / 'ocr_profiles').glob('*/summary.json')) - set(summaries)
+    second = json.loads(new_summary.read_bytes())
+    assert second['status'] == 'success'
+    assert second['ocr_profile']['ocr_calls'] == second['pages_executed'] == 0
+    assert second['documents_reused'] >= 1
+
+
+def test_missing_profile_sidecar_is_a_partial_diagnostic(tmp_path):
+    from core.documents.ocr_profile_io import publish_profile_summary
+    output = publish_profile_summary(tmp_path, stats={}, wall_seconds=1., resources=None, expected_ranges=1)
+    summary = json.loads(open(output, encoding='utf-8').read())
+    assert summary['status'] == 'partial'
+    assert summary['expected_ranges'] == 1 and summary['range_reports'] == 0

@@ -6,6 +6,7 @@ import logging
 from uuid import uuid4
 
 from core.documents.acquisition import DiskAcquisition
+from core.documents.ocr_profile_io import profiled_extract_range
 from core.documents.task_workers import inspect_pdf, extract_range, assemble_document, read_page_checkpoint, reusable_page
 from core.documents.versioning import document_signature, compatible_document
 from core.documents.checkpoint_history import checkpoint_bases, known_legacy_signatures, legacy_journal_directories, page_namespace
@@ -18,7 +19,7 @@ from core.pipeline.task_store import TaskStore
 logger = logging.getLogger(__name__)
 
 
-def _expand(graph, job, options, root, signature, provenance, bases, signatures, legacy_directories):
+def _expand(graph, job, options, root, signature, provenance, bases, signatures, legacy_directories, profile_directory=None):
     """Add only work whose document structure is now known; never create nested pools."""
     doc, keys = job["doc"], job["keys"]
     acquired = graph.results[job["acquire"]]
@@ -61,10 +62,14 @@ def _expand(graph, job, options, root, signature, provenance, bases, signatures,
         last = min(count, first + batch - 1)
         key = fingerprint([base, "pages", first, last])
         ranges.append((key, first, last))
+        args = (acquired["path"], first, last, str(root / "pages" / fingerprint(base)), options.ocr,
+                options.min_normal_score, options.min_score_delta, previous_pages, provenance, selected)
+        function = extract_range
+        if profile_directory:
+            function = profiled_extract_range
+            args = (str(Path(profile_directory) / f"range-{key}.json"), doc["file_id"], *args)
         tasks.append(Task(
-            key, "extract_pages", extract_range,
-            (acquired["path"], first, last, str(root / "pages" / fingerprint(base)), options.ocr,
-             options.min_normal_score, options.min_score_delta, previous_pages, provenance, selected),
+            key, "extract_pages", function, args,
             dependencies=(job["inspect"],), identity=[base, first, last],
             group=doc["file_id"],
         ))
@@ -135,7 +140,7 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                             graph.metrics["documents_reused"] = graph.metrics.get(
                                 "documents_reused", 0) + 1
                         elif graph.states[acquire_key] == "completed":
-                            _expand(graph, job, options, root, state["signature"], state["provenance"], bases, signatures, legacy_directories)
+                            _expand(graph, job, options, root, state["signature"], state["provenance"], bases, signatures, legacy_directories, state.get("profile_directory"))
                             terminal = job.get("assemble", job["inspect"])
                             if job.get("selection_error"):
                                 output = {"status": "failed", "error": job["selection_error"]}

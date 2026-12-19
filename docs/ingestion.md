@@ -271,3 +271,17 @@ che restano casi da verificare. I risultati sono distinti dagli elaborati pubbli
 in `Consegna`.
 
 Failed re-extractions with `preserve_existing_on_failure` retain a content-addressed copy under `.backups/documents`, outside active manifests. The old document is excluded from subsequent event extraction.
+## Opt-in OCR profiling
+
+Set `extract_documents.profile_ocr: true` in the pipeline configuration
+(under the same extraction settings as `task_engine` and `ocr`; the
+persistent task engine is required). Profiling is off by default. It records
+only newly executed OCR calls and does not change document or page cache
+identities. A resume with all documents already complete produces a summary
+with zero new OCR calls without touching their extraction JSON.
+
+Diagnostics are written separately, under `ocr_profiles/<run-id>/` inside
+the extraction output directory, with per-range JSON and `summary.json`.
+The extraction report links the summary. Each invocation has a fresh profiling
+directory; it does not overwrite previous measurements. The same timing
+definitions are used in isolated benchmark experiments (see [benchmark.md](benchmark.md)).

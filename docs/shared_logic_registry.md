@@ -326,3 +326,10 @@ explicit generation identities via the existing `pipeline/task_store.py` journal
 Page-level provenance stays with the original checkpoint, while the assembly
 records its own options. The existing backup directory retains replaced JSONs.
 Regression tests: `tests/test_extraction_resume_compatibility.py`.
+
+M1 OCR profiling: `documents/ocr_profile.py` captures per-page/per-call timings
+independent of artifact contracts; `documents/ocr_metrics.py` shares resource
+sampling and aggregation between the benchmark and operational extraction.
+`documents/ocr_profile_io.py` publishes optional diagnostic sidecars only for
+executed ranges, never as checkpoint inputs. Existing benchmark storage is
+unchanged. Regression tests: `tests/test_document_ocr.py`, `tests/test_benchmark.py`.

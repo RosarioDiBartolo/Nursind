@@ -54,6 +54,7 @@ def build_extract_documents_options(
         log_every=int(settings.get("log_every", 50)),
         ocr=OcrOptions(**settings.get("ocr", {})),
         task_engine=settings.get("task_engine", True),
+        profile_ocr=settings.get("profile_ocr", False),
         page_batch_size=settings.get("page_batch_size", 16),
         page_parallel_threshold=settings.get("page_parallel_threshold", 32),
         reprocess_included=bool(settings.get("reprocess_included", False)),

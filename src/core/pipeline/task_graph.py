@@ -122,6 +122,8 @@ class TaskGraph:
         self.store.finish(key, state, result)
         self.states[key], self.results[key] = state, result
         self.metrics["tasks_executed"] += 1
+        if self.tasks[key].kind == "extract_pages" and state in {"completed", "partial", "failed"}:
+            self.metrics["extract_page_ranges_executed"] = self.metrics.get("extract_page_ranges_executed", 0) + 1
         self.metrics["tasks_failed"] += int(state == "failed")
         for metric in ("pages_executed", "pages_reused", "ocr_pages_executed", "ocr_pages_reused"):
             self.metrics[metric] = self.metrics.get(metric, 0) + result.get(metric, 0)

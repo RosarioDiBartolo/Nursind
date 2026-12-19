@@ -86,8 +86,12 @@ def test_real_benchmark_pipeline_isolated_and_reproducible(tmp_path):
     assert parallel['status']=='success'
     result=load_json(parallel['report'])
     assert result['execution']['workers']==2 and result['execution']['pages_extracted']==4
+    assert result['execution']['pages_selected']==2 and result['execution']['pages_planned']==4
+    assert result['execution']['extraction_scope']=='whole_frozen_documents'
     assert result['execution']['extract_wall_seconds']>0 and result['execution']['resources']['samples']>=2
     assert result['execution']['worker_pids'] and result['ocr_profile']['ocr_calls']==0
+    assert result['ocr_profile']['schema']=='ocr-profile.v2'
+    assert result['ocr_profile']['page_latency_ms']['count']==0
     assert compare(root,'first','e2e','e2e')['status']=='success'
     # No production publications or Workspace databases were modified.
     assert manifests=={r:file_digest(r/'parsed/run_manifest.json') for r in (first,second)}

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
+from uuid import uuid4
 import time
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -14,6 +16,7 @@ from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
 
 from core.documents.ocr import check_ocr
+from core.documents.ocr_profile_io import publish_profile_summary
 from core.documents.progress import completed_with_progress
 from core.documents.scheduling import document_results
 from core.documents.task_runtime import task_document_results
@@ -190,6 +193,12 @@ def _run_extraction(
     t0 = time.time()
     processed = 0
     stop_event = threading.Event()
+    resources = None
+    if options.profile_ocr:
+        from core.documents.ocr_metrics import ResourceSampler
+        state["profile_directory"] = Path(options.out) / "ocr_profiles" / uuid4().hex
+        state["profile_directory"].mkdir(parents=True, exist_ok=False)
+        logger.info("OCR profiling enabled for newly executed pages | output=%s", state["profile_directory"])
 
     if docs:
         if options.ocr.enabled:
@@ -210,13 +219,16 @@ def _run_extraction(
             creds = None
 
         if options.task_engine:
-            for result in task_document_results(
-                docs, options=options, state=state, creds=creds, stop_event=stop_event,
-            ):
-                processed = _record_result(
-                    result=result, processed=processed, stats=stats, items=items,
-                    state=state, start_ts=t0, logger=logger,
-                )
+            with ResourceSampler() if options.profile_ocr else nullcontext() as sampler:
+                for result in task_document_results(
+                    docs, options=options, state=state, creds=creds, stop_event=stop_event,
+                ):
+                    processed = _record_result(
+                        result=result, processed=processed, stats=stats, items=items,
+                        state=state, start_ts=t0, logger=logger,
+                    )
+            if sampler is not None:
+                resources = sampler.summary()
             if stats["interrupted"]:
                 stats["not_processed_due_to_interrupt"] = stats["queued"] - processed
         else:
@@ -283,6 +295,14 @@ def _run_extraction(
                     logger.warning(
                         "Interrupted by user, drained in-flight extraction tasks and flushing indexes..."
                     )
+    if options.profile_ocr:
+        try:
+            state["profile_report"] = publish_profile_summary(
+                state["profile_directory"], stats=stats, wall_seconds=time.time()-t0, resources=resources,
+                expected_ranges=stats.get("extract_page_ranges_executed", 0), provenance=state["provenance"],
+            )
+        except OSError:
+            logger.warning("OCR profile summary could not be published | output=%s", state["profile_directory"])
     logger.info("Saving extraction indexes, manifests and report...")
     report = finalize_extraction_run(
         options=options,

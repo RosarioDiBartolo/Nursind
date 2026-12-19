@@ -28,6 +28,7 @@ class ExtractDocumentsFromIndexOptions:
     verbose: bool = False
     ocr: OcrOptions = field(default_factory=OcrOptions)
     task_engine: bool = True
+    profile_ocr: bool = False
     page_batch_size: int = 16
     page_parallel_threshold: int = 32
     file_ids: tuple[str, ...] = ()
@@ -37,6 +38,8 @@ class ExtractDocumentsFromIndexOptions:
     def __post_init__(self):
         if type(self.task_engine) is not bool:
             raise ValueError("task_engine must be a boolean")
+        if type(self.profile_ocr) is not bool or self.profile_ocr and not self.task_engine:
+            raise ValueError("profile_ocr requires the persistent task engine and a boolean value")
         if self.reprocess_pages:
             if not self.task_engine or self.reprocess_included or self.reprocess_excluded or not self.skip_included:
                 raise ValueError("reprocess_pages requires task_engine and no whole-document force flags")

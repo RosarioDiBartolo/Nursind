@@ -6,6 +6,7 @@ from statistics import linear_regression, median
 
 from PIL import Image
 from core.pdf import group_words_into_lines
+from core.documents.ocr_profile import profile_region
 
 
 def _valid_value(pattern, text):
@@ -41,7 +42,9 @@ def recover_movement_columns(image, layout, recognize_strip):
         with image.transform((round(width * 1.3 * sx), image.height), Image.Transform.AFFINE,
                              (1, slope*sx/sy, left*sx, 0, 1, 0),
                              resample=Image.Resampling.BILINEAR, fillcolor="white") as strip:
-            recovered = recognize_strip(strip, sx, sy, alphabet)
+            with profile_region({"space": "oriented_raster_pixels", "affine": [1, slope*sx/sy, left*sx, 0, 1, 0],
+                                 "height_px": image.height}):
+                recovered = recognize_strip(strip, sx, sy, alphabet)
         for new in recovered:
             if not _valid_value(pattern, new["text"]):
                 continue

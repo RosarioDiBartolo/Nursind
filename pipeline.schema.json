@@ -236,6 +236,11 @@
               "type": "boolean",
               "default": true
             },
+            "profile_ocr": {
+              "type": "boolean",
+              "default": false,
+              "description": "Capture timings for newly executed OCR only; never invalidates cached documents."
+            },
             "page_batch_size": {
               "type": "integer",
               "minimum": 1,

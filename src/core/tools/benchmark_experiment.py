@@ -19,7 +19,7 @@ from core.semantic.parsing import publish_from_directory
 from core.semantic.publication import read_documents
 from core.tools.benchmark_dataset import SCHEMA as DATASET, ERRORS
 from core.tools.benchmark_extraction import extract_frozen_documents
-from core.tools.benchmark_metrics import ResourceSampler, summarize_profiles
+from core.documents.ocr_metrics import ResourceSampler, summarize_profiles
 from core.tools.benchmark_storage import checked, location, receipt, reserve, seal
 from core.tools.ocr_benchmark_engines import _candidates
 
@@ -147,7 +147,7 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
                     progress.advance()
         wall = monotonic()-start
         profiles = {ident: {str(n): page for n,page in result.get('profiles',{}).items()} for ident,result in extracted.items()}
-        profile_summary = summarize_profiles(p for pages in profiles.values() for p in pages.values())
+        profile_summary = summarize_profiles((p for pages in profiles.values() for p in pages.values()), wall_seconds=extract_wall if component != "parser" else None)
         success = sum(c['status']=='success' for c in cases.values())
         context_errors = sum(r.get('page_errors',0) for r in extracted.values())
         failed_ranges = sum(r.get('failed_ranges',0) for r in extracted.values())
@@ -155,6 +155,9 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
         execution = dict(workers=workers,page_batch_size=batch_size,page_parallel_threshold=threshold,
                          wall_seconds=wall,extract_wall_seconds=extract_wall,resources=resources.summary(),
                          pages_extracted=sum(r.get('pages_executed',0) for r in extracted.values()),
+                         pages_selected=sum(len(d['pages']) for d in data['documents']),
+                         pages_planned=sum(r.get('pages',0) for r in extracted.values()),
+                         extraction_scope='whole_frozen_documents' if component != 'parser' else 'frozen_layouts',
                          page_errors=context_errors, failed_ranges=failed_ranges,
                          worker_pids=sorted({pid for r in extracted.values() for pid in r.get('worker_pids',[])}))
         seal(folder/'result.json',dict(schema=SCHEMA,dataset=data['identity'],component=component,name=name,

@@ -3,6 +3,8 @@ import atexit
 from io import BytesIO
 import multiprocessing as mp
 import re
+import os
+import math
 from threading import Thread
 from time import monotonic
 import logging
@@ -84,7 +86,7 @@ def _serve(connection, gpu, threads):
                 break
             timings = {}
             cold = engine is None
-            details = {'cold_model': cold, 'worker_phases': timings}
+            details = {'cold_model': cold, 'ocr_worker_pid': os.getpid(), 'worker_phases': timings}
             if cold:
                 with timed('model_init'):
                     engine = make_engine(gpu, threads)
@@ -93,6 +95,13 @@ def _serve(connection, gpu, threads):
                     pixels = np.asarray(img.convert('RGB'))[:, :, ::-1].copy()
             with timed('inference'):
                 prediction = engine(pixels)
+            # RapidOCR exposes detection/classification/recognition stage timings
+            # (not exclusive ONNX kernel times). Empty outputs may omit all three.
+            elapsed = getattr(prediction, 'elapse_list', None)
+            details['engine_stages_seconds'] = {name: float(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+                for name, value in zip(('detection', 'classification', 'recognition'), elapsed if isinstance(elapsed, (list, tuple)) and len(elapsed) == 3 else (None, None, None))}
+            # Classification is disabled in this production engine.
+            details['engine_stages_seconds']['classification'] = None
             with timed('reading_conversion'):
                 result = readings(prediction)
             connection.send(('ok', result, details))
@@ -156,7 +165,8 @@ def recognize(raster, options, *, page_no, width, height, origin):
             process.start()
             child.close()
             _worker = key, process, parent
-    _, _, conn = _worker
+    _, process, conn = _worker
+    call_details(ocr_worker_pid=process.pid)
     with measure('png_encode'):
         buffer = BytesIO()
         raster.save(buffer, format='PNG')

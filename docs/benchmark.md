@@ -65,6 +65,23 @@ and Tesseract fallback disabled by default for meaningful comparisons. Explicit
 options override that default. The score thresholds are fixed to the standard
 0.72/0.08 preset. A PDF experiment extracts all pages of each frozen document;
 its duration includes context pages. A parser-only experiment does no PDF I/O.
+The execution report explicitly separates `pages_selected`, `pages_planned`
+and `pages_extracted`. Until extraction is restricted to sampled pages, the
+OCR throughput and latency describe the whole frozen documents, not just the
+evaluation cases.
+
+Every PDF experiment captures `ocr_profiles` (document ID, physical page,
+worker, sequential call, purpose, submitted raster size/DPI, orientation,
+region and outcome) and `ocr_profile` (aggregate latency and work counts).
+The latter reports mean/P50/P95/P99/min/max/total in milliseconds, counts by
+purpose and engine, timeouts, cold/warm model loads, phase distributions,
+OCR pages per wall second and the twenty slowest pages. It also retains the
+earlier seconds-based fields. RapidOCR detection/recognition timings come
+from the engine when provided; classification is disabled and unavailable
+measurements are not represented as zero. Response wait includes inference,
+and nested phases overlap: do not sum them to estimate wall time. CPU/RSS
+figures are sampled for the process tree, not exact peaks. No recognized text
+is duplicated into the timing records.
 
 The tool records Git commit/dirty status, parser code fingerprint, extraction
 signature, configuration, per-document stage timings and per-case results.

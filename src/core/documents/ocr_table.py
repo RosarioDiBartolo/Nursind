@@ -3,6 +3,7 @@
 from collections import defaultdict
 from statistics import median
 import re
+from core.documents.ocr_profile import measure
 
 from core.documents.ocr_structure import (center, clock_value, day_band, header_line,
                                           label_direction, line_words)
@@ -166,7 +167,8 @@ def _slot_at(slots, x):
 
 
 def _recover_punches(layout, band, read, stats):
-    slots = _slots(layout, band)
+    with measure('region_identification'):
+        slots = _slots(layout, band)
     if not slots:
         return
     words = list(layout['words'])
@@ -222,7 +224,8 @@ def _recover_punches(layout, band, read, stats):
 
 def recover_table_regions(layout, read):
     """Bounded selective retries, no fabricated dates or conflicting clock replacement."""
-    band = day_band(layout)
+    with measure('region_identification'):
+        band = day_band(layout)
     if band is None:
         return layout
     stats = {'header_words':0,'period_words':0,'days':0,'punch_words':0,'conflicts':0}
