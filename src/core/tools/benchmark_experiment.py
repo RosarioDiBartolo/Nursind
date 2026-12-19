@@ -88,6 +88,7 @@ def _execute_doc(dataset, folder, doc, component, extracted=None):
         start = monotonic()
         semantics = _parse(folder,payload,doc['row'])
         elapsed['parse_documents'] = round(monotonic()-start,6)
+        elapsed['parser_pages'] = len(payload['layout']['pages'])
     layouts = {int(p['page_no']):p for p in payload['layout']['pages']}
     metadata = {int(p['page_no']):p for p in payload['extraction'].get('pages',[])}
     cases = {}
@@ -113,6 +114,12 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
     if component != 'parser' and not options.enabled:
         raise ValueError('OCR experiment requires enabled OCR')
     folder = reserve(location(root,'experiments',dataset_name,name))
+    unit = data.get('selection',{}).get('unit','pages')
+    if unit not in ('pages','documents'):
+        raise ValueError('Invalid benchmark selection unit')
+    pages_selected = sum(len(d['pages']) for d in data['documents'])
+    logger.info('Benchmark scope | component=%s unit=%s documents=%s evaluation_pages=%s | parser uses frozen full-document context if requested',
+                component,unit,len(data['documents']),pages_selected)
     with progress_operation(f'Benchmark run | {dataset_name}/{name} | {component}',total=len(data['documents'])) as progress:
         versions = dict(git=_git(), parser=current_parser() if component!='ocr' else None)
         if component != 'parser':
@@ -124,7 +131,7 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
             if component != 'parser':
                 phase = monotonic()
                 extracted = extract_frozen_documents(dataset,folder,data['documents'],options,workers=workers,
-                                                     batch_size=batch_size,threshold=threshold)
+                                                     batch_size=batch_size,threshold=threshold,unit=unit)
                 extract_wall = monotonic()-phase
             for doc in data['documents']:
                 ident=doc['id']
@@ -149,16 +156,24 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
         profiles = {ident: {str(n): page for n,page in result.get('profiles',{}).items()} for ident,result in extracted.items()}
         profile_summary = summarize_profiles((p for pages in profiles.values() for p in pages.values()), wall_seconds=extract_wall if component != "parser" else None)
         success = sum(c['status']=='success' for c in cases.values())
-        context_errors = sum(r.get('page_errors',0) for r in extracted.values())
+        page_errors = sum(r.get('page_errors',0) for r in extracted.values())
+        context_errors = sum(r.get('context_errors',0) for r in extracted.values())
         failed_ranges = sum(r.get('failed_ranges',0) for r in extracted.values())
-        status = 'success' if success==len(cases) and data['status']=='success' and not context_errors and not failed_ranges else 'partial' if success else 'failed'
+        status = 'success' if success==len(cases) and data['status']=='success' and not page_errors and not failed_ranges else 'partial' if success else 'failed'
         execution = dict(workers=workers,page_batch_size=batch_size,page_parallel_threshold=threshold,
                          wall_seconds=wall,extract_wall_seconds=extract_wall,resources=resources.summary(),
                          pages_extracted=sum(r.get('pages_executed',0) for r in extracted.values()),
-                         pages_selected=sum(len(d['pages']) for d in data['documents']),
+                         documents_selected=len(data['documents']),pages_selected=pages_selected,
+                         pages_completed=success,pages_failed=len(cases)-success,
                          pages_planned=sum(r.get('pages',0) for r in extracted.values()),
-                         extraction_scope='whole_frozen_documents' if component != 'parser' else 'frozen_layouts',
-                         page_errors=context_errors, failed_ranges=failed_ranges,
+                         pages_frozen_context=sum(r.get('context_pages',0) for r in extracted.values()),
+                         parser_pages=sum(t.get('parser_pages',0) for t in timings.values()),
+                         tasks_planned=sum(r.get('tasks_planned',0) for r in extracted.values()),
+                         tasks_completed=sum(r.get('tasks_completed',0) for r in extracted.values()),
+                         extraction_scope=('whole_frozen_documents' if unit=='documents' else 'selected_pages') if component != 'parser' else 'frozen_layouts',
+                         parser_scope='full_document_context' if component != 'ocr' else 'none',
+                         page_errors=page_errors, frozen_context_errors=context_errors, failed_ranges=failed_ranges,
+                         ocr_calls=profile_summary['ocr_calls'],
                          worker_pids=sorted({pid for r in extracted.values() for pid in r.get('worker_pids',[])}))
         seal(folder/'result.json',dict(schema=SCHEMA,dataset=data['identity'],component=component,name=name,
             status=status,versions=versions,ocr=asdict(options) if component!='parser' else None,cases=cases,

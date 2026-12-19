@@ -7,13 +7,13 @@ from time import monotonic
 import logging
 
 from core.documents.ocr_profile import capture_profiles
-from core.documents.page_results import combine_page_records, failed_page
-from core.documents.task_workers import extract_range, inspect_pdf, read_page_checkpoint
+from core.documents.task_workers import extract_range, inspect_pdf
 from core.drive.io_json import load_json, write_json
 from core.drive.logging_utils import setup_logging
 from core.pipeline.completion import completed_with_progress
 from core.pipeline.progress import compact_progress, progress_operation
 from core.tools.benchmark_dataset import ERRORS
+from core.tools.benchmark_scope import scoped_payload, selected_ranges
 from core.tools.benchmark_storage import checked
 
 logger = logging.getLogger(__name__)
@@ -29,23 +29,15 @@ def _profiled_range(pdf, first, last, directory, options, document_id=None):
 
 
 def _publish_extracted(doc, state, folder):
-    records = []
-    for number in range(1, state['count'] + 1):
-        record = read_page_checkpoint(state['directory'] / f'page-{number}.json')
-        records.append(record if record else failed_page(number, 'missing_page_checkpoint'))
-    result = combine_page_records(records, min_normal_score=.72, min_score_delta=.08)
     payload = load_json(str(state['layout']))
-    meta = dict(source_sha256=doc['source_sha256'], completeness='partial' if result['page_errors'] else 'complete',
-                selected_mode=result['mode'], **{k: result[k] for k in ('has_text_layer', 'tried_vertical', 'normal_quality',
-                    'vertical_quality', 'pages', 'ocr_pages', 'page_errors')})
-    payload = dict(payload, extraction=meta, document=dict(page_count=result['layout']['page_count'], full_text=result['text']),
-                   layout=dict(pages=result['layout']['pages']))
+    payload, errors, context_errors = scoped_payload(payload,count=state['count'],selected=state['selected'],
+        directory=state['directory'],source_sha256=doc['source_sha256'])
     path = folder / 'documents' / doc['id'] / 'extracted.json'
     write_json(str(path), payload)
-    return str(path), len(result['page_errors'])
+    return str(path), errors, context_errors
 
 
-def extract_frozen_documents(dataset, folder, documents, options, *, workers, batch_size, threshold):
+def extract_frozen_documents(dataset, folder, documents, options, *, workers, batch_size, threshold, unit='pages'):
     """Return per-document paths, profiles and worker times; no operational writes."""
     completed, states = {}, {}
     with TemporaryDirectory(prefix='page-ranges-', dir=folder) as temp:
@@ -57,10 +49,11 @@ def extract_frozen_documents(dataset, folder, documents, options, *, workers, ba
                     layout = checked(dataset, doc['layout'], doc['layout_sha256'])
                     pdf = checked(dataset, doc['pdf'], doc['source_sha256'])
                     count = inspect_pdf(str(pdf), str(root / ident / 'inspect.json'))['page_count']
-                    size = batch_size if count >= threshold else count
-                    ranges = deque((first, min(count, first + size - 1)) for first in range(1, count + 1, size))
+                    selected, planned = selected_ranges(doc,count,unit=unit,batch_size=batch_size,threshold=threshold)
+                    ranges = deque(planned)
                     states[ident] = dict(doc=doc, pdf=pdf, layout=layout, count=count, directory=root / ident / 'pages',
-                                         ranges=ranges, pending=len(ranges), profiles={}, elapsed_seconds=0., worker_pids=set(),
+                                         selected=selected, ranges=ranges, pending=len(ranges), tasks_planned=len(ranges),
+                                         profiles={}, elapsed_seconds=0., worker_pids=set(),
                                          pages_executed=0, failed_ranges=0)
                 except ERRORS as exc:
                     completed[ident] = {'error': type(exc).__name__}
@@ -72,6 +65,9 @@ def extract_frozen_documents(dataset, folder, documents, options, *, workers, ba
         queue = deque(states)
         pending = {}
         total = sum(st['pending'] for st in states.values())
+        planned_pages = sum(len(st['selected']) for st in states.values())
+        logger.info('Benchmark extraction scope | documents=%s pages_planned=%s frozen_context=%s ranges=%s workers=%s',
+                    len(states),planned_pages,sum(st['count']-len(st['selected']) for st in states.values()),total,workers)
         failures = 0
         if total:
             with progress_operation(f'Benchmark | extract pages | workers={workers}', total=total) as progress, \
@@ -102,10 +98,12 @@ def extract_frozen_documents(dataset, folder, documents, options, *, workers, ba
                     progress.advance()
                     if not state['pending']:
                         details = dict(profiles=state['profiles'], worker_seconds=state['elapsed_seconds'],
-                                       worker_pids=sorted(state['worker_pids']), pages=state['count'],
+                                       worker_pids=sorted(state['worker_pids']), pages=len(state['selected']),
+                                       context_pages=state['count']-len(state['selected']), document_pages=state['count'],
+                                       tasks_planned=state['tasks_planned'], tasks_completed=state['tasks_planned']-state['failed_ranges'],
                                        pages_executed=state['pages_executed'], failed_ranges=state['failed_ranges'])
                         try:
-                            details['path'], details['page_errors'] = _publish_extracted(state['doc'], state, folder)
+                            details['path'], details['page_errors'], details['context_errors'] = _publish_extracted(state['doc'], state, folder)
                         except ERRORS as exc:
                             details['error'] = type(exc).__name__
                             logger.warning('Benchmark assemble document=%s | %s', ident[:12], type(exc).__name__)

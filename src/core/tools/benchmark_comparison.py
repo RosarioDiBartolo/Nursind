@@ -95,7 +95,15 @@ def compare(root,dataset_name,baseline,candidate):
                  for stage in ('extract_documents','extract_worker_seconds','parse_documents')} for side,experiment in [('baseline',before),('candidate',after)]}
         performance = {side: {'execution': exp.get('execution'), 'ocr_profile': exp.get('ocr_profile')}
                        for side, exp in [('baseline',before),('candidate',after)]}
-        if labelled:
+        execution_a,execution_b = before.get('execution') or {},after.get('execution') or {}
+        # A speed ratio must never conflate old whole-PDF scope with selected pages.
+        scope_keys = ('extraction_scope','pages_planned','pages_extracted','parser_pages')
+        same_scope = bool(execution_a.get('extraction_scope') and execution_b.get('extraction_scope') and
+                          all(execution_a.get(k)==execution_b.get(k) for k in scope_keys))
+        performance['comparable_scope'] = same_scope
+        if not same_scope:
+            performance['scope_warning'] = 'Different or unrecorded execution scopes; do not compare throughput or timing as an OCR speedup.'
+        if labelled and same_scope:
             for side, score in [('baseline',left),('candidate',right)]:
                 seconds = (performance[side]['execution'] or {}).get('wall_seconds')
                 performance[side]['correct_per_minute'] = score['correct']*60/seconds if seconds else None

@@ -333,3 +333,9 @@ sampling and aggregation between the benchmark and operational extraction.
 `documents/ocr_profile_io.py` publishes optional diagnostic sidecars only for
 executed ranges, never as checkpoint inputs. Existing benchmark storage is
 unchanged. Regression tests: `tests/test_document_ocr.py`, `tests/test_benchmark.py`.
+
+M0 benchmark scope: `tools/benchmark_scope.py` plans disjoint selected ranges
+and overlays fresh production page checkpoints on frozen document context.
+`tools/benchmark_extraction.py` uses the ordinary range worker and keeps all
+experiments outside operational runs. Context and execution counts are separate;
+comparison reports flag unequal work scopes. Tests: `tests/test_benchmark_scope.py`.

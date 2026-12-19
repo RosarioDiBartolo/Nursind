@@ -63,12 +63,24 @@ deskew, cleaning and regional recovery. To change individual settings, pass
 `--ocr-config settings.json` containing an `OcrOptions` object. OCR is enabled
 and Tesseract fallback disabled by default for meaningful comparisons. Explicit
 options override that default. The score thresholds are fixed to the standard
-0.72/0.08 preset. A PDF experiment extracts all pages of each frozen document;
-its duration includes context pages. A parser-only experiment does no PDF I/O.
-The execution report explicitly separates `pages_selected`, `pages_planned`
-and `pages_extracted`. Until extraction is restricted to sampled pages, the
-OCR throughput and latency describe the whole frozen documents, not just the
-evaluation cases.
+0.72/0.08 preset. A page-sampled PDF experiment extracts **only** the selected
+physical pages, grouping consecutive pages without bridging gaps. Document
+samples extract the entire source PDF. The original source identity and page
+numbers are preserved. In a page experiment, unselected pages retain their
+frozen layouts and page metadata; selected failures never fall back to the old
+reading. For document-level context, the production parser reads the complete
+mixed layout in both parser and end-to-end experiments; only selected cases are
+evaluated. OCR-only experiments do not invoke the parser, and parser-only
+experiments do no PDF I/O. Mixed document text is reconstructed from layout
+lines for frozen pages, since their original per-page native text is not stored;
+document-level native/vertical quality scores are unavailable, not fabricated.
+
+Reports distinguish documents and pages selected, pages planned/extracted,
+frozen context pages, parser pages, completed/failed cases, planned/completed
+ranges, OCR calls and pre-existing context errors. The progress bar for the
+extraction pool measures completed ranges. Do not compare the wall times of
+legacy whole-PDF page-sample experiments with new selective experiments as an
+OCR speedup: comparison reports mark incompatible execution scopes.
 
 Every PDF experiment captures `ocr_profiles` (document ID, physical page,
 worker, sequential call, purpose, submitted raster size/DPI, orientation,

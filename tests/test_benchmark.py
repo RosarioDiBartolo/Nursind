@@ -85,13 +85,21 @@ def test_real_benchmark_pipeline_isolated_and_reproducible(tmp_path):
     parallel = experiment(root,'first','e2e','end-to-end',workers=2,batch_size=1,threshold=1)
     assert parallel['status']=='success'
     result=load_json(parallel['report'])
-    assert result['execution']['workers']==2 and result['execution']['pages_extracted']==4
-    assert result['execution']['pages_selected']==2 and result['execution']['pages_planned']==4
-    assert result['execution']['extraction_scope']=='whole_frozen_documents'
+    assert result['execution']['workers']==2 and result['execution']['pages_extracted']==2
+    assert result['execution']['pages_selected']==2 and result['execution']['pages_planned']==2
+    assert result['execution']['extraction_scope']=='selected_pages'
+    assert result['execution']['pages_frozen_context']==2 and result['execution']['parser_pages']==4
+    assert result['execution']['tasks_planned']==result['execution']['tasks_completed']==2
     assert result['execution']['extract_wall_seconds']>0 and result['execution']['resources']['samples']>=2
     assert result['execution']['worker_pids'] and result['ocr_profile']['ocr_calls']==0
     assert result['ocr_profile']['schema']=='ocr-profile.v2'
     assert result['ocr_profile']['page_latency_ms']['count']==0
+    for doc in manifest['documents']:
+        frozen = load_json(str(dataset/doc['layout']))
+        actual = load_json(str(root/'experiments/first/e2e/documents'/doc['id']/'extracted.json'))
+        case_no = doc['pages'][0]['page_no']
+        assert actual['extraction']['benchmark_scope']['extracted_pages']==[case_no]
+        assert actual['layout']['pages'][2-case_no]==frozen['layout']['pages'][2-case_no]
     assert compare(root,'first','e2e','e2e')['status']=='success'
     # No production publications or Workspace databases were modified.
     assert manifests=={r:file_digest(r/'parsed/run_manifest.json') for r in (first,second)}
