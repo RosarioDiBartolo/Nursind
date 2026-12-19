@@ -3,10 +3,16 @@
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+import shutil
 
 from core.drive.io_json import load_json
+from core.drive.fs_utils import atomic_output
+from core.drive.text_extraction_csv import TEXT_EXTRACTION_DOC_SCHEMA_VERSION, resolve_doc_json_path
 from core.pipeline.fingerprints import code_digest, file_digest, fingerprint
 from core.pipeline.task_store import published_artifact_valid
+
+
+PAGE_CHECKPOINT_CONTRACT = "page_record_v1"
 
 
 def extraction_signature(options):
@@ -37,8 +43,7 @@ def extraction_signature(options):
         try:
             executable = Path(check_tesseract(options.ocr))
         except RuntimeError:
-            if options.ocr.engine == 'tesseract':
-                raise
+            # Provenance discovery is not an OCR preflight.
             executable = Path('missing-tesseract')
         if executable.is_file():
             ocr_runtime["executable"] = file_digest(executable)
@@ -55,51 +60,77 @@ def extraction_signature(options):
 
 def document_signature(doc):
     return fingerprint({key: value for key, value in doc.items()
-                        if key not in {"existing_doc_json"}})
+                        if key not in {"existing_doc_json", "_force", "_indexed", "_reprocess_pages", "_resume_refresh"}})
 
 
-def reusable_local_rows(rows, source_files, out, signature):
+def compatible_document(out, relative, doc, *, source_sha256=None, source_revision=None, indexed=False):
+    """Reuse the artifact contract, not the OCR implementation fingerprint.
+
+    Pre-journal indexed documents have no verifiable source digest; retain their
+    historical source binding without claiming a verified revision.
+    """
+    artifact = resolve_doc_json_path(out, relative)
+    if artifact is None:
+        return None
+    try:
+        payload = load_json(str(artifact))
+        metadata = payload["extraction"]
+        source = payload["source"]
+        pages = payload["layout"]["pages"]
+        if (payload["schema_version"] != TEXT_EXTRACTION_DOC_SCHEMA_VERSION
+                or metadata.get("page_errors") or metadata.get("completeness") == "partial"
+                or any(p.get("error") or (p.get("method") == "blank" and p.get("blank_verified") is False)
+                       for p in metadata.get("pages", []))
+                or payload["document"]["page_count"] != len(pages) or not pages
+                or [p["page_no"] for p in pages] != list(range(1, len(pages) + 1))
+                or not isinstance(payload["document"]["full_text"], str)
+                or any(not isinstance(p["words"], list) or not isinstance(p["lines"], list) for p in pages)
+                or any(source.get(k) != doc.get(k) for k in
+                       ("file_id", "employee", "employee_id", "file_name", "drive_path"))):
+            return None
+        if metadata.get("signature"):
+            if not published_artifact_valid(Path(out) / ".tasks/tasks.sqlite", Path(out) / relative):
+                return None
+        elif not indexed:
+            return None
+        if source_sha256 is not None and metadata.get("source_sha256"):
+            if metadata["source_sha256"] != source_sha256:
+                return None
+        elif source_revision is not None and metadata.get("source_revision"):
+            if metadata["source_revision"] != source_revision:
+                return None
+        elif metadata.get("source_sha256") or metadata.get("source_revision") or not indexed:
+            return None
+        return payload
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def reusable_local_rows(rows, source_files, out, signature=None):
+    """Preserve complete indexed documents regardless of implementation version."""
     valid = {}
-    database = Path(out) / ".tasks" / "tasks.sqlite"
-    if not database.is_file():
-        return valid
-    for file_id, row in rows.items():
+    from core.pipeline.completion import track_progress
+    for file_id, row in track_progress(rows.items(), stage="Validate existing local documents", total=len(rows)):
         source = source_files.get(file_id)
         if source is None or not source.local:
-            continue  # Remote revisions must be checked against Drive before reuse.
+            continue
         try:
-            artifact = str(Path(out) / row["doc_json"])
-            if not published_artifact_valid(database, artifact):
-                continue
-            payload = load_json(artifact)
-            metadata = payload["extraction"]
-            if (metadata.get("signature") == signature
-                    and not metadata.get("page_errors")
-                    and payload["source"].get("employee") == source.employee
-                    and payload["source"].get("employee_id") == source.employee_id
-                    and payload["source"].get("file_name") == source.file_name
-                    and payload["source"].get("drive_path") == source.drive_path
-                    and metadata.get("source_sha256") == file_digest(source.drive_path)):
+            doc = {k: getattr(source, k) for k in
+                   ("file_id", "employee", "employee_id", "file_name", "drive_path")}
+            if compatible_document(out, row["doc_json"], doc,
+                                   source_sha256=file_digest(source.drive_path), indexed=True):
                 valid[file_id] = row
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return valid
 
 
-def previous_page_directory(doc, out, source_hash):
-    """Find the old task namespace only when its document receipt is verified."""
-    prior = doc.get('existing_doc_json')
-    if not prior:
+def preserve_document(out, relative):
+    source = resolve_doc_json_path(out, relative)
+    if source is None or not source.is_file():
         return None
-    artifact = Path(out) / prior
-    root = Path(out) / '.tasks'
-    try:
-        if not published_artifact_valid(root / 'tasks.sqlite', artifact):
-            return None
-        metadata = load_json(str(artifact))['extraction']
-        if metadata.get('source_sha256') != source_hash or not metadata.get('signature'):
-            return None
-        folder = root / 'pages' / fingerprint([doc['file_id'], source_hash, metadata['signature'], None])
-        return str(folder) if folder.is_dir() else None
-    except (OSError, KeyError, ValueError, TypeError):
-        return None
+    backup = Path(out) / ".backups" / "documents" / file_digest(source) / source.name
+    if not backup.is_file() or file_digest(backup) != backup.parent.name:
+        with source.open("rb") as stream, atomic_output(backup, "wb") as target:
+            shutil.copyfileobj(stream, target)
+    return str(backup.relative_to(out))

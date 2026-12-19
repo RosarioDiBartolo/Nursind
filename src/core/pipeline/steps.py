@@ -61,14 +61,15 @@ def build_extract_documents_options(
         min_normal_score=float(settings.get("min_normal_score", 0.72)),
         min_score_delta=float(settings.get("min_score_delta", 0.08)),
         file_ids=tuple(settings.get("file_ids", ())),
+        reprocess_pages={key: tuple(value) for key, value in settings.get("reprocess_pages", {}).items()},
         preserve_existing_on_failure=bool(settings.get("preserve_existing_on_failure", False)),
         verbose=verbose,
     )
 
 
-def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> None:
+def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> dict:
     options = build_extract_documents_options(config, verbose)
-    run_extraction(options, configure_logging=False)
+    return run_extraction(options, configure_logging=False, return_report=True)
 
 
 def run_extract_events_step(config: PipelineConfig, verbose: bool, *, output_dir=None) -> dict:

@@ -100,21 +100,85 @@ downstream task reuse. Local sources use SHA-256; remote sources use Drive revis
 metadata and content hashes. ZIP members share the archive acquisition on disk.
 A changed source with the same file ID invalidates its dependent extraction work.
 
-Extraction fingerprints include semantic extraction code, relevant options,
-Python extraction library versions, engine/model configuration and cached mobile
-model hashes, and the Tesseract binary/language data when enabled. Nonstandard OCR data paths must be exposed through `TESSDATA_PREFIX` for
-language-data changes to be detected. Event-parser-only changes do not invalidate
-extraction; parser task versioning is not yet part of this executor.
+## Compatibility policy (M0.5)
 
-Old included documents without task fingerprints are re-extracted once. For a
-changed extraction signature the executor can reuse verifiable native/blank
-checkpoints from the previous completed generation with the same PDF SHA-256;
-obsolete OCR and failed checkpoints are retried. Unverifiable legacy checkpoints
-are not trusted. Complete
-unchanged local documents can be skipped before worker startup. Remote included
-documents are checked against Drive before reuse. Partial and excluded documents
-are reconsidered on a normal task-engine run. Explicit reprocessing flags force
-a fresh extraction generation, bypassing page reuse for the selected documents.
+Extraction implementation signatures are **provenance**, not cache keys.
+Canonical documents keep the existing `text_layout_v1` schema. Independent
+page checkpoints use the explicit `page_record_v1` contract. A compatible task
+namespace is keyed by source file ID, PDF SHA-256, checkpoint contract and
+an optional explicit refresh generation. Code changes, model/engine choices,
+OCR options (including DPI, GPU, threads), logging, profiling, worker counts,
+and scheduling never by themselves invalidate successful extraction.
+
+Completed task artifacts require their existing journal digest and a matching
+source revision/hash. Historical indexed pre-journal `text_layout_v1` documents
+with readable layouts and no reported errors are retained on their recorded
+source association: their historical revision/configuration cannot be certified.
+A source change with a verifiable different SHA-256/revision, an incompatible
+contract, corruption or extraction errors requires recovery. A successful
+fallback reading is not itself a failure.
+
+Each newly processed page stores `ocr_provenance` (implementation signature, OCR
+configuration and native selection thresholds). Reused pages keep the provenance
+of their original reading. For legacy checkpoint imports the old signature is
+recorded when known; unavailable configuration is explicitly null.
+`assembly_provenance` describes the assembly's current settings, **not** the
+implementation that processed all pages in a mixed document.
+
+Existing legacy page directories are discovered from previous canonical
+signatures and from old journal dependencies where the acquisition, inspection
+and range result demonstrably refer to the same source. The directory hash
+is verified when its old signature is known; journal-derived locations require the
+source binding above. Individual checkpoint checksums are always verified. If an old
+opaque directory has no provable source binding (for example an interrupted
+first-ever range without any result or known signature), its contents are
+left untouched rather than guessed. Recovery may need to extract that page.
+New journal entries persist explicit task identities, even before execution,
+so a future interrupted first range remains recoverable.
+
+Normal task-engine runs retry missing, failed or partial work and keep
+compatible native, blank and OCR pages across OCR updates. A canonical document
+published before its index/CSV checkpoint can be adopted using its journal
+receipt. Superseded canonical files are retained in the existing
+`.backups/documents/<sha256>/` location; task-engine finalization does not
+prune orphaned document JSON files. Integration/AI history is not modified.
+
+### Explicit retroactive refresh
+
+Use the existing per-lot `steps.extract_documents` configuration. To refresh
+only selected documents, combine their exact Scan file IDs with the explicit
+force flag:
+
+```json
+{
+  "file_ids": ["SOURCE_FILE_ID"],
+  "reprocess_included": true
+}
+```
+
+`file_ids` alone limits scope without forcing healthy documents. The flag
+`reprocess_excluded` forces selected excluded documents, not healthy included
+ones. For a page-specific refresh using the persistent executor:
+
+```json
+{
+  "reprocess_pages": {"SOURCE_FILE_ID": [2, 5]}
+}
+```
+
+Page numbers are 1-based original PDF page numbers. This scope starts a new
+checkpoint generation, reuses unselected valid checkpoints and processes
+selected pages plus missing/failed checkpoints. For a complete historical document without usable unselected checkpoints,
+page refresh is refused rather than silently expanding the requested scope.
+Select the entire document explicitly if you want to rebuild those checkpoints. Do not combine
+`reprocess_pages` with whole-document force flags. Remove explicit refresh
+settings after the intended invocation; leaving them enabled asks for a new
+refresh on each invocation. A normal run resumes an interrupted explicit
+generation using the same journal identity. Existing source and integration
+identities remain unchanged. The V2 CLI prints aggregate extraction counts and
+the report path; `--json` returns the structured outcomes. Exit code 2
+indicates partial/interrupted extraction (usable pages may still be published);
+an interrupted extraction stops subsequent stages and lots.
 
 Local complete document snapshots are removed after publication (the original
 local PDF remains available); verified remote document snapshots are retained
@@ -158,4 +222,4 @@ Focused tests exercise graph dependency invalidation, cycle detection, independe
 failures, exclusive output locking, atomic publication, partial page recovery,
 remote revision checks, and real spawned process extraction of one PDF across
 multiple workers. They compare native text/layout with the legacy path and verify
-source/configuration changes and missing-output reconstruction.
+source changes, OCR configuration compatibility, selective refresh and missing-output reconstruction.

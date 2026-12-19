@@ -94,8 +94,16 @@ def run(config, steps=None, verbose=False, *, resume=False):
                     if isinstance(report, dict) and isinstance(report.get('stats'), dict):
                         stats = report['stats']
                         counts = {k:v for k,v in stats.items() if isinstance(v, int)}
-                        stage.finish(status='partial' if stats.get('files_error') else None,
+                        outcomes[-1]["status"] = report.get("status", "ok")
+                        if name == "extract_documents":
+                            outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused") if k in counts}
+                            outcomes[-1]["report"] = report["outputs"]["report_json"]
+                        stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
                                      details=f"contatori={counts}")
                 pipeline.advance()
-        pipeline.finish(details=f"step eseguiti={pipeline.done}/{len(selected)} | output={config.paths.pipeline_root}")
+                if outcomes[-1].get("status") == "interrupted":
+                    break
+        partial = any(item.get("status") in {"warning", "interrupted"} for item in outcomes)
+        pipeline.finish(status="partial" if partial else None,
+                        details=f"step eseguiti={pipeline.done}/{len(selected)} | output={config.paths.pipeline_root}")
         return {'steps': [name for name in STEPS if name in selected], 'outcomes': outcomes, 'output': str(config.paths.pipeline_root)}

@@ -97,6 +97,8 @@ class TaskGraph:
                 if "pages_executed" in cached:
                     self.metrics["pages_reused"] = self.metrics.get("pages_reused", 0) + len(
                         cached.get("artifacts", []))
+                    self.metrics["ocr_pages_reused"] = self.metrics.get("ocr_pages_reused", 0) + (
+                        cached.get("ocr_pages_executed", 0) + cached.get("ocr_pages_reused", 0))
                 changed = True
                 continue
             self.store.start(task, inputs)
@@ -121,7 +123,7 @@ class TaskGraph:
         self.states[key], self.results[key] = state, result
         self.metrics["tasks_executed"] += 1
         self.metrics["tasks_failed"] += int(state == "failed")
-        for metric in ("pages_executed", "pages_reused"):
+        for metric in ("pages_executed", "pages_reused", "ocr_pages_executed", "ocr_pages_reused"):
             self.metrics[metric] = self.metrics.get(metric, 0) + result.get(metric, 0)
 
     def collect(self, future):

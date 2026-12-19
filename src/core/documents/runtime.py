@@ -80,11 +80,11 @@ def _record_result(
     doc = result.get("doc") or result
     log = logger.info if result.get("status") == "success" else logger.warning
     log(
-        "Documents %s/%s: %s | %s | succeeded=%s failed=%s OCR pages=%s%s",
+        "Documents %s/%s: %s | %s | succeeded=%s failed=%s OCR pages in published docs=%s%s",
         processed,
         stats["queued"],
         result.get("status"),
-        doc.get("file_name") or doc.get("file_id") or "unknown",
+        doc.get("file_id") or "unknown",
         stats["succeeded"],
         stats["failed"],
         stats.get("ocr_pages", 0),
@@ -170,15 +170,13 @@ def _run_extraction(
     logger = get_logger()
     logger.info("Starting document extraction pipeline at out=%s", options.out)
 
-    if options.ocr.enabled:
-        check_ocr(options.ocr)
     state = prepare_extraction_run(options)
     stats = state["stats"]
     docs = state["docs"]
 
     logger.info("Queued %s files for extraction", stats["queued"])
     if not state["skip_excluded"]:
-        logger.info("Reprocess-excluded enabled")
+        logger.info("Excluded documents are eligible for retry; force=%s", options.reprocess_excluded)
     if state["skip_included"]:
         logger.info("Skip-included enabled")
     logger.info(
@@ -194,6 +192,8 @@ def _run_extraction(
     stop_event = threading.Event()
 
     if docs:
+        if options.ocr.enabled:
+            check_ocr(options.ocr)
         needs_drive = any(not bool(doc.get("local")) for doc in docs)
         if needs_drive:
             if creds is None:
@@ -291,10 +291,14 @@ def _run_extraction(
         start_ts=t0,
     )
     logger.info("Report saved to %s", state["report_path"])
-    logger.info("Done in %.1fs", time.time() - t0)
+    logger.info("Extraction %s | queued=%s succeeded=%s failed=%s skipped=%s reused documents=%s pages=%s new pages=%s new OCR=%s | %.1fs | report=%s",
+                report["status"], stats["queued"], stats["succeeded"], stats["failed"],
+                stats["skipped_included"], stats.get("documents_reused", 0),
+                stats.get("pages_reused", 0), stats.get("pages_executed", 0),
+                stats.get("ocr_pages_executed", 0), time.time() - t0, state["report_path"])
     if return_report:
         return report
-    return 0
+    return 2 if report["status"] in {"warning", "interrupted"} else 0
 
 
 def run_extraction(

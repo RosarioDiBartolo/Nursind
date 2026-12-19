@@ -12,8 +12,7 @@ from core.drive.fs_utils import atomic_output
 from core.drive.index_downloads import resolve_index_pdf_source
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
-from core.documents.versioning import document_signature
-from core.pipeline.task_store import published_artifact_valid
+from core.documents.versioning import compatible_document
 
 
 class DiskAcquisition:
@@ -77,27 +76,27 @@ class DiskAcquisition:
         kind, archive, member = resolve_index_pdf_source(file_id)
         local = doc.get("local") or file_id.startswith("local::")
         revision = None if local else fingerprint([self._revision(archive or file_id), member])
-        if not local and not self.force and doc.get("existing_doc_json"):
+        snapshot_revision = file_digest(doc["drive_path"]) if local else revision
+        if not self.force and not doc.get("_force") and not doc.get("_resume_refresh") and doc.get("existing_doc_json"):
             artifact = Path(self.out) / doc["existing_doc_json"]
             try:
-                payload = load_json(str(artifact))
-                metadata = payload["extraction"]
-                if (metadata.get("signature") == self.signature
-                        and metadata.get("source_revision") == revision
-                        and metadata.get("context_signature") == document_signature(doc)
-                        and published_artifact_valid(Path(self.out) / ".tasks/tasks.sqlite", artifact)
-                        and not metadata.get("page_errors")):
+                payload = compatible_document(self.out, doc["existing_doc_json"], doc,
+                                              source_sha256=snapshot_revision if local else None,
+                                              source_revision=revision, indexed=doc.get("_indexed", False))
+                if payload is not None:
+                    metadata = payload["extraction"]
                     result = {"status": "success", **payload["source"],
                               **{key: metadata.get(key) for key in (
                                   "selected_mode", "has_text_layer", "normal_quality",
                                   "vertical_quality", "tried_vertical", "ocr_pages", "page_errors")},
                               "doc_json": doc["existing_doc_json"], "completeness": "complete",
                               "reused_document": True}
+                    result["ocr_pages"] = metadata.get("ocr_pages") or 0
+                    result["page_errors"] = metadata.get("page_errors") or []
                     return {"artifact": str(artifact), "canonical_result": result}
             except (OSError, ValueError, KeyError, TypeError):
                 pass
         stamp = destination.with_suffix(".json")
-        snapshot_revision = file_digest(doc["drive_path"]) if local else revision
         if destination.is_file() and stamp.is_file():
             try:
                 saved = load_json(str(stamp))

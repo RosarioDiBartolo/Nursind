@@ -63,7 +63,9 @@ class TaskStore:
             task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, dependencies TEXT NOT NULL,
             inputs TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
             artifact TEXT, digest TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-            error TEXT, updated REAL NOT NULL)""")
+            error TEXT, updated REAL NOT NULL, identity_json TEXT)""")
+        if "identity_json" not in {row[1] for row in self.db.execute("PRAGMA table_info(tasks)")}:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN identity_json TEXT")
         # The output-directory lease guarantees these belong to a dead coordinator.
         self.db.execute("UPDATE tasks SET state='interrupted' WHERE state='running'")
         self.db.commit()
@@ -86,11 +88,11 @@ class TaskStore:
 
     def start(self, task, inputs):
         self.db.execute("""INSERT INTO tasks
-            (task_id,kind,dependencies,inputs,state,attempts,updated)
-            VALUES (?,?,?,?,'running',1,?) ON CONFLICT(task_id) DO UPDATE SET
+            (task_id,kind,dependencies,inputs,state,attempts,updated,identity_json)
+            VALUES (?,?,?,?,'running',1,?,?) ON CONFLICT(task_id) DO UPDATE SET
             inputs=excluded.inputs,state='running',result=NULL,artifact=NULL,digest=NULL,
-            error=NULL,attempts=tasks.attempts+1,updated=excluded.updated""",
-            (task.key, task.kind, json.dumps(task.dependencies), inputs, time.time()))
+            error=NULL,attempts=tasks.attempts+1,updated=excluded.updated,identity_json=excluded.identity_json""",
+            (task.key, task.kind, json.dumps(task.dependencies), inputs, time.time(), json.dumps(task.identity)))
         self.db.commit()
 
     def finish(self, key, state, result):

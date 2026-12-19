@@ -56,10 +56,11 @@ active. A pending attempt with phase `running` can be retried by a full Parse
 Documents; a pending `ready` attempt requires explicit publication recovery.
 Check that every selected lot has a usable Scan input and that the pipeline
 completed successfully before preparing its review package.
-Use the normal task executor and do not force reprocessing. Old OCR signatures
-are invalidated, new OCR uses RapidOCR by default, verified local/remote source
-identity is checked, and native/blank checkpoints are reused when verifiable.
-Unverifiable historical extraction artifacts may require re-extraction.
+Use the normal task executor to resume extraction. Compatible previously
+completed native/OCR/blank artifacts are retained; new work uses the configured
+OCR. To apply RapidOCR retroactively, explicitly select documents/pages using
+the refresh settings in [task execution](task_execution.md#compatibility-policy-m05).
+Unverifiable historical checkpoints may require re-extraction.
 Do not delete `integration/`, accepted observations or generation directories.
 Review the Effective merge report for historical conflicts before submitting the
 new AI package. `review.py generate --run $run --lot $lots` is the alternative distributed

@@ -31,11 +31,20 @@ class ExtractDocumentsFromIndexOptions:
     page_batch_size: int = 16
     page_parallel_threshold: int = 32
     file_ids: tuple[str, ...] = ()
+    reprocess_pages: dict[str, tuple[int, ...]] = field(default_factory=dict)
     preserve_existing_on_failure: bool = False
 
     def __post_init__(self):
         if type(self.task_engine) is not bool:
             raise ValueError("task_engine must be a boolean")
+        if self.reprocess_pages:
+            if not self.task_engine or self.reprocess_included or self.reprocess_excluded or not self.skip_included:
+                raise ValueError("reprocess_pages requires task_engine and no whole-document force flags")
+            if any(not isinstance(key, str) or not key or not pages
+                   or any(type(n) is not int or n < 1 for n in pages)
+                   or len(set(pages)) != len(pages)
+                   for key, pages in self.reprocess_pages.items()):
+                raise ValueError("reprocess_pages requires unique positive page numbers per source ID")
         for name in ("page_batch_size", "page_parallel_threshold"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")

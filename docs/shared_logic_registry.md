@@ -17,8 +17,8 @@ Adaptive OCR M1–M3: `documents/ocr_image.py` owns reversible deskew and raster
 cleanup; `ocr_structure.py` owns observed day/column evidence and orientation
 selection; `ocr_table.py` owns bounded header/day/punch region retries and
 conservative merging. `ocr.py` coordinates RapidOCR (adapter `rapid_ocr.py`) and optional Tesseract fallback and leaves the canonical
-layout/coordinate contract unchanged. `documents/versioning.py` fingerprints
-the new modules and imaging dependencies. Regression coverage: `test_ocr_adaptive.py`,
+layout/coordinate contract unchanged. `documents/versioning.py` records fingerprints of
+the new modules and imaging dependencies as provenance, not reuse keys. Regression coverage: `test_ocr_adaptive.py`,
 `test_document_ocr.py`, and `test_structural_engines.py`.
 
 The [Effective gap contract](riconciliazione_gap.md) is authoritative for
@@ -318,3 +318,11 @@ append history only; explicit `/api/merge` reuses `merge_integrations` and its
 progress heartbeat, publication lease and integrity checks.
 
 OpenAI Batch: discovery reused request_settings, request_identity, request_body and observation_payload from openai_benchmark. openai_batch_plan owns durable plans and bounded JSONL; openai_batch_remote owns Files/Batch transport and uncertain-send recovery; openai_batch_results validates custom_id and publishes v2 readings; openai_batch coordinates progress and bounded waves. Existing page identity, run leases and atomic output remain shared. No approved revisions are written.
+
+M0.5 extraction resume: `documents/versioning.py` separates schema/checkpoint
+contracts from OCR implementation provenance and validates existing publications.
+`documents/checkpoint_history.py` discovers source-bound legacy directories and
+explicit generation identities via the existing `pipeline/task_store.py` journal.
+Page-level provenance stays with the original checkpoint, while the assembly
+records its own options. The existing backup directory retains replaced JSONs.
+Regression tests: `tests/test_extraction_resume_compatibility.py`.

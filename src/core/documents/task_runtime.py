@@ -6,8 +6,9 @@ import logging
 from uuid import uuid4
 
 from core.documents.acquisition import DiskAcquisition
-from core.documents.task_workers import inspect_pdf, extract_range, assemble_document
-from core.documents.versioning import document_signature, previous_page_directory
+from core.documents.task_workers import inspect_pdf, extract_range, assemble_document, read_page_checkpoint, reusable_page
+from core.documents.versioning import document_signature, compatible_document
+from core.documents.checkpoint_history import checkpoint_bases, known_legacy_signatures, legacy_journal_directories, page_namespace
 from core.drive.logging_utils import setup_logging
 from core.pipeline.completion import completed_with_progress
 from core.pipeline.fingerprints import fingerprint
@@ -17,12 +18,12 @@ from core.pipeline.task_store import TaskStore
 logger = logging.getLogger(__name__)
 
 
-def _expand(graph, job, options, root, signature, force):
+def _expand(graph, job, options, root, signature, provenance, bases, signatures, legacy_directories):
     """Add only work whose document structure is now known; never create nested pools."""
     doc, keys = job["doc"], job["keys"]
     acquired = graph.results[job["acquire"]]
     source_hash = acquired["sha256"]
-    base = [doc["file_id"], source_hash, signature, force]
+    base, previous_pages, selected = page_namespace(root, doc, source_hash, doc.get("_force"), bases, signatures, legacy_directories)
     if "inspect" not in job:
         key = fingerprint([base, "inspect"])
         graph.add([Task(key, "inspect", inspect_pdf,
@@ -34,9 +35,28 @@ def _expand(graph, job, options, root, signature, force):
     if graph.states.get(job["inspect"]) != "completed" or "assemble" in job:
         return
     count = graph.results[job["inspect"]]["page_count"]
+    if selected and max(selected) > count:
+        job["selection_error"] = f"Selected page exceeds source page count ({count})"
+        return
+    if doc.get("_force") and selected and compatible_document(
+        options.out, doc.get("existing_doc_json"), doc, source_sha256=source_hash,
+        indexed=doc.get("_indexed", False),
+    ):
+        # A complete historical document is not a license to OCR healthy,
+        # unselected pages. Without their checkpoints a selective refresh is
+        # not reconstructible without changing its scope.
+        missing = 0
+        for number in range(1, count + 1):
+            if number not in selected and not any(
+                reusable_page(read_page_checkpoint(Path(folder) / f"page-{number}.json"), number)
+                for folder, _ in previous_pages
+            ):
+                missing += 1
+        if missing:
+            job["selection_error"] = f"Page refresh requires {missing} missing unselected checkpoints; select the whole document explicitly"
+            return
     batch = options.page_batch_size if count >= options.page_parallel_threshold else count
     ranges, tasks = [], []
-    previous_pages = previous_page_directory(doc, options.out, source_hash) if not force else None
     for first in range(1, count + 1, batch):
         last = min(count, first + batch - 1)
         key = fingerprint([base, "pages", first, last])
@@ -44,7 +64,7 @@ def _expand(graph, job, options, root, signature, force):
         tasks.append(Task(
             key, "extract_pages", extract_range,
             (acquired["path"], first, last, str(root / "pages" / fingerprint(base)), options.ocr,
-             options.min_normal_score, options.min_score_delta, previous_pages),
+             options.min_normal_score, options.min_score_delta, previous_pages, provenance, selected),
             dependencies=(job["inspect"],), identity=[base, first, last],
             group=doc["file_id"],
         ))
@@ -52,7 +72,7 @@ def _expand(graph, job, options, root, signature, force):
     tasks.append(Task(
         key, "assemble", assemble_document,
         (doc, options, ranges, source_hash, signature, acquired.get("source_revision"),
-         document_signature(doc), str(root / "pages" / fingerprint(base))),
+         document_signature(doc), str(root / "pages" / fingerprint(base)), provenance),
         dependencies=tuple(item[0] for item in ranges),
         identity=[base, document_signature(doc), acquired.get("source_revision")],
         allow_failed_dependencies=True, with_dependencies=True,
@@ -65,7 +85,6 @@ def _expand(graph, job, options, root, signature, force):
 
 def task_document_results(docs, *, options, state, creds, stop_event):
     root = Path(options.out) / ".tasks"
-    force = uuid4().hex if options.reprocess_included or options.reprocess_excluded else None
     active = {}
     remaining = iter(docs)
     exhausted = False
@@ -77,6 +96,10 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                 active_limit, state["download_workers"], cpu_limit)
     store = TaskStore(root / "tasks.sqlite")
     try:
+        bases = checkpoint_bases(store)
+        signatures = known_legacy_signatures(options.out)
+        legacy_directories = legacy_journal_directories(store, root, docs)
+        logger.info("Checkpoint history: %d source scopes, %d legacy signatures", len(bases), len(signatures))
         with (ThreadPoolExecutor(max_workers=state["download_workers"]) as io_pool,
               ProcessPoolExecutor(max_workers=state["extract_workers"],
                                   initializer=setup_logging,
@@ -85,8 +108,7 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                               {"io": state["download_workers"],
                                "cpu": cpu_limit})
             acquisition = DiskAcquisition(root / "sources", creds, stop_event,
-                                          out=options.out, signature=state["signature"],
-                                          force=bool(force))
+                                          out=options.out, signature=state["signature"])
             try:
                 while True:
                     while not exhausted and len(active) < active_limit:
@@ -94,6 +116,8 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                         if doc is None:
                             exhausted = True
                             break
+                        if doc.get("_force"):
+                            doc["_force"] = uuid4().hex
                         key = fingerprint(["acquire", doc["file_id"]])
                         graph.add([Task(key, "acquire", acquisition.acquire, (doc,),
                                         resource="io", cacheable=False,
@@ -111,18 +135,21 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                             graph.metrics["documents_reused"] = graph.metrics.get(
                                 "documents_reused", 0) + 1
                         elif graph.states[acquire_key] == "completed":
-                            _expand(graph, job, options, root, state["signature"], force)
+                            _expand(graph, job, options, root, state["signature"], state["provenance"], bases, signatures, legacy_directories)
                             terminal = job.get("assemble", job["inspect"])
-                            if graph.states.get(terminal) not in TERMINAL:
+                            if job.get("selection_error"):
+                                output = {"status": "failed", "error": job["selection_error"]}
+                            elif graph.states.get(terminal) not in TERMINAL:
                                 continue
-                            if "assemble" not in job and graph.states[terminal] == "completed":
+                            elif "assemble" not in job and graph.states[terminal] == "completed":
                                 continue
-                            output = graph.results[terminal]
+                            else:
+                                output = graph.results[terminal]
                         else:
                             output = result
                         if output.get("status") != "success":
                             output = {"status": "failed", "doc": job["doc"],
-                                      "stage": "download" if terminal == acquire_key else "extract",
+                                      "stage": "selection" if job.get("selection_error") else ("download" if terminal == acquire_key else "extract"),
                                       "reason": output.get("error") or "task_failed"}
                         elif not output.get('page_errors') and job['doc'].get('local'):
                             acquisition.release(job['doc'])

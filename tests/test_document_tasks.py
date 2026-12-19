@@ -77,7 +77,7 @@ def test_one_pdf_is_processed_by_multiple_processes_and_matches_legacy_artifacts
     updated = json.loads((Path(options.out) / changed["items"][0]["doc_json"]).read_bytes())
     assert "APRILE 2024" in updated["document"]["full_text"]
 
-    # Scheduling changes reuse page checkpoints; extraction settings invalidate them.
+    # Scheduling and OCR implementation/settings changes preserve compatible artifacts.
     (Path(options.out) / changed["items"][0]["doc_json"]).unlink()
     rebatched = run_extraction(replace(options, page_batch_size=2),
                               auto_load_creds=False, return_report=True)
@@ -85,7 +85,8 @@ def test_one_pdf_is_processed_by_multiple_processes_and_matches_legacy_artifacts
     assert rebatched["stats"]["pages_executed"] == 0
     modified = run_extraction(replace(options, min_normal_score=.95),
                              auto_load_creds=False, return_report=True)
-    assert modified["stats"]["pages_executed"] == 3
+    assert modified["stats"].get("pages_executed", 0) == 0
+    assert modified["stats"]["skipped_included"] == 1
 
 
 def test_range_retries_only_failed_or_corrupt_pages_and_survives_lost_range_manifest(tmp_path, monkeypatch):

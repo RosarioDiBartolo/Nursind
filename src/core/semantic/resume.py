@@ -22,6 +22,12 @@ def decision(config, step):
                     and p.scan_filtered_index.is_file() and report.get('employee_failed') == 0):
                 return 'reuse', 'existing complete local inventory'
         elif step == 'extract_documents':
+            settings = config.step('extract_documents')
+            if settings.get('reprocess_included') or settings.get('reprocess_excluded') or settings.get('reprocess_pages'):
+                return 'run', 'explicit extraction retry'
+            from core.documents.checkpoint_history import pending_refreshes
+            if pending_refreshes(p.documents_dir):
+                return 'run', 'unfinished explicit extraction refresh'
             audit = document_audit(config)
             if (not audit['file_ids'] and p.documents_report.is_file()
                     and p.documents_excluded_index.is_file()):

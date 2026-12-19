@@ -117,10 +117,10 @@ pipeline notebooks also read `ocr` from the same configuration. The single- and
 multi-document core services accept an optional `OcrOptions` instance.
 
 With the default persistent task executor a normal Extract Documents run retries
-failed tasks and selectively invalidates old OCR pages. Verified native and blank
-checkpoints are reused when compatible. Do not set `reprocess_included` or
-`reprocess_excluded` for the engine migration: these flags bypass reuse. See
-[task execution](task_execution.md).
+failed/missing tasks and reuses compatible native, OCR and blank checkpoints
+regardless of the current OCR implementation or settings. Use an explicit
+file-ID or page refresh to apply the new OCR retroactively; see
+[task execution](task_execution.md#compatibility-policy-m05).
 
 ### Page selection and outputs
 
@@ -167,7 +167,7 @@ timestamps. This is a fallback for the default PSM 6 table segmentation.
 
 Atomic publication retries access-denied errors six times with bounded backoff.
 If an entire range still fails, assembly validates and retains independently
-saved pages from the directory bound to the source hash and extraction signature.
+saved pages from the directory bound to the source hash and checkpoint contract.
 Missing or corrupt checkpoints remain explicit page errors.
 
 Artifacts retain schema `text_layout_v1`, with additive extraction metadata:
@@ -201,7 +201,7 @@ preflight: 44.6 s and 22.7 s respectively, including regional retries. A
 separate four-thread engine benchmark on manually bounded crops found
 Tesseract 50/130 (median 1.51 s) and RapidOCR 119/130 (median 3.29 s,
 six false/wrong clocks). Crop accuracy is not end-to-end parser accuracy;
-the incremental migration reprocesses obsolete OCR rather than forcing every page.
+the incremental workflow preserves compatible OCR; retroactive refresh is explicit.
 
 ### Extraction progress logs
 

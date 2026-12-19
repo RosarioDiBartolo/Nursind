@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import os
+import logging
+from dataclasses import asdict
 from pathlib import Path
-import shutil
-from core.drive.fs_utils import atomic_output
-from core.drive.text_extraction_csv import resolve_doc_json_path
-from core.pipeline.fingerprints import file_digest
 import threading
 import time
 from typing import Any, Iterable
@@ -17,6 +15,7 @@ from core.drive.io_json import write_json
 from core.drive.schema import IndexFile, Outputs
 from core.drive.text_extraction_csv import (
     build_employee_csv_rel_path,
+    build_doc_json_rel_path,
     build_text_extraction_row,
     load_text_extraction_rows,
     prune_stale_text_extraction_docs,
@@ -29,7 +28,10 @@ from core.documents.ocr_options import OcrOptions
 from .options import ExtractDocumentsFromIndexOptions
 from .planning import build_initial_stats, collect_docs
 from .workers import download_pdf_bytes, extract_and_write
-from core.documents.versioning import extraction_signature, reusable_local_rows
+from core.documents.versioning import extraction_signature, reusable_local_rows, preserve_document
+from core.documents.checkpoint_history import pending_refreshes
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_failure(doc_info: dict[str, Any], exc: Exception, *, stage: str) -> dict[str, Any]:
@@ -200,14 +202,22 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
 
     stats = build_initial_stats(len(source.files))
     signature = extraction_signature(options) if options.task_engine else None
+    provenance = {"implementation_signature": signature, "configuration": asdict(options.ocr),
+                  "min_normal_score": options.min_normal_score, "min_score_delta": options.min_score_delta}
     reusable_rows = text_rows_by_file_id
+    pending = pending_refreshes(options.out) if options.task_engine else {}
+    if pending:
+        logger.info("Found %s unfinished explicit document refreshes", len(pending))
     if options.task_engine:
         reusable_rows = reusable_local_rows(
             text_rows_by_file_id, source.files, options.out, signature,
         )
+        reusable_rows = {k: v for k, v in reusable_rows.items() if k not in options.reprocess_pages and k not in pending}
     selected_files = source.files
-    if options.file_ids:
-        requested = set(options.file_ids)
+    if options.file_ids or options.reprocess_pages:
+        requested = set(options.file_ids or options.reprocess_pages)
+        if set(options.reprocess_pages) - requested:
+            raise ValueError("reprocess_pages must be within file_ids")
         unknown = requested - source.files.keys()
         if unknown:
             raise ValueError(f"Unknown source file IDs: {', '.join(sorted(unknown))}")
@@ -226,15 +236,23 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     included_index = MapIndex.generate_index(source.root_id, source.employee_count, included_map)
     for doc in docs:
         previous = text_rows_by_file_id.get(doc["file_id"])
-        if previous:
-            doc["existing_doc_json"] = previous.get("doc_json")
+        doc["existing_doc_json"] = (previous or {}).get("doc_json") or build_doc_json_rel_path(doc["file_id"])
+        doc["_indexed"] = bool(previous)
+        doc["_resume_refresh"] = pending.get(doc["file_id"])
+        if previous and previous.get("source_text_ref"):
+            doc["out_stem"] = Path(previous["source_text_ref"]).stem
+        doc["_reprocess_pages"] = options.reprocess_pages.get(doc["file_id"], ())
+        doc["_force"] = (bool(doc["_reprocess_pages"])
+                         or doc["file_id"] in included_map and not skip_included
+                         or doc["file_id"] in excluded_map and options.reprocess_excluded)
     excluded_index = MapIndex.generate_index(source.root_id, source.employee_count, excluded_map)
 
     return {
         "index_path": index_path,
         "output_dir": options.out,
         "signature": signature,
-        "preserve_existing_on_failure": options.preserve_existing_on_failure,
+        "provenance": provenance,
+        "preserve_existing_on_failure": options.preserve_existing_on_failure or options.task_engine,
         "included_path": included_path,
         "excluded_path": excluded_path,
         "report_path": report_path,
@@ -319,6 +337,8 @@ def apply_extraction_result(
         if result.get("reason") == "missing_text_layer":
             stats["excluded_missing_text_layer"] += 1
 
+    if stage == "selection":
+        return  # Invalid scope must not unpublish a valid previous document.
     doc_info = result.get("doc") or {}
     file_id = doc_info.get("file_id")
     if file_id:
@@ -326,12 +346,9 @@ def apply_extraction_result(
                 and file_id in text_rows_by_file_id):
             if output_dir is None:
                 raise ValueError("output_dir is required to preserve a failed extraction as backup")
-            source = resolve_doc_json_path(output_dir, str(text_rows_by_file_id[file_id].get("doc_json") or ""))
-            if source is not None and source.is_file():
-                backup = Path(output_dir) / ".backups" / "documents" / file_digest(source) / source.name
-                with source.open("rb") as stream, atomic_output(backup, "wb") as target:
-                    shutil.copyfileobj(stream, target)
-                items[-1]["backup_doc_json"] = str(backup.relative_to(output_dir))
+            backup = preserve_document(output_dir, text_rows_by_file_id[file_id].get("doc_json"))
+            if backup:
+                items[-1]["backup_doc_json"] = backup
                 items[-1]["retained_existing"] = True
         text_rows_by_file_id.pop(file_id, None)
         included_map.pop(file_id, None)
@@ -375,7 +392,8 @@ def finalize_extraction_run(
             f"senza indice={len(text_rows_by_file_id.keys() - included_map.keys())}. "
             "Pulizia JSON annullata."
         )
-    prune_stale_text_extraction_docs(options.out, text_rows_by_file_id)
+    if not options.task_engine:
+        prune_stale_text_extraction_docs(options.out, text_rows_by_file_id)
 
     issues = [
         {
@@ -406,8 +424,10 @@ def finalize_extraction_run(
             inputs={
                 "source_index": state["index_path"],
                 "source_file_ids": list(options.file_ids),
+                "reprocess_pages": options.reprocess_pages,
                 "output_dir": options.out,
                 "ocr_enabled": options.ocr.enabled,
+                "ocr_provenance": state["provenance"],
                 "ocr_language": options.ocr.language,
                 "skip_included": state["skip_included"],
                 "skip_excluded": state["skip_excluded"],

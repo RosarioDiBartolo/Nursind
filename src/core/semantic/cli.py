@@ -58,6 +58,8 @@ def stage_command(description, stage, argv=None):
 
 def run_lots(args, action, *, configured=False, description='Pipeline'):
     results, errors, cleanup_errors = {}, {}, {}
+    extraction_outcomes = []
+    partial_lots = []
     cleanup_requested = getattr(args, 'cleanup_generations', False)
     if cleanup_requested:
         logger.warning('Cleanup a fine lotto: tutti gli altri lettori devono essere fermi')
@@ -82,6 +84,14 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                 else:
                     result = action(root)
                 results[lot] = result
+                if isinstance(result, dict):
+                    extracted = [outcome for outcome in result.get("outcomes", [])
+                                 if outcome.get("step") == "extract_documents" and "stats" in outcome]
+                    extraction_outcomes.extend(extracted)
+                    if any(outcome.get("status") in {"warning", "interrupted"} for outcome in extracted):
+                        partial_lots.append(lot)
+                    if any(outcome.get("status") == "interrupted" for outcome in extracted):
+                        break
                 if isinstance(result, dict) and 'stage' in result:
                     path = root / result['stage'] / 'run_manifest.json'
                     logger.info('%s | %s | generazione=%s | manifest=%s',
@@ -104,7 +114,7 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                 logger.error('%s | %s', lot, exc)
             finally:
                 progress.advance()
-        progress.finish(status='failed' if errors and not results else 'partial' if errors or cleanup_errors else None,
+        progress.finish(status='failed' if errors and not results else 'partial' if errors or cleanup_errors or partial_lots else None,
                         details=f"completati={len(results)} | errori={len(errors)} | run={args.run}")
     summary = f"lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | run={args.run}"
     if len(results) == 1 and isinstance(next(iter(results.values())), dict):
@@ -114,8 +124,18 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
     if getattr(args, 'dry_run', False) and results:
         summary += " | piano: " + (", ".join(next(iter(results.values()))['steps']) or "nessuno step")
     output = dict(lots=results, errors=errors)
+    if extraction_outcomes:
+        totals = {key: sum(item["stats"].get(key, 0) for item in extraction_outcomes)
+                  for key in ("succeeded", "failed", "skipped_included", "documents_reused",
+                              "pages_executed", "pages_reused")}
+        summary += " | estrazione: " + ", ".join(f"{key}={value}" for key, value in totals.items())
+        if len(extraction_outcomes) == 1:
+            summary += f" | report={extraction_outcomes[0]['report']}"
+        if partial_lots:
+            summary += f" | lotti parziali={len(partial_lots)}"
+            output["partial_lots"] = partial_lots
     if cleanup_requested:
         output['cleanup_errors'] = cleanup_errors
         summary += f" | errori cleanup={len(cleanup_errors)}"
     print_result(output, summary, full_json=args.json)
-    return int(bool(errors or cleanup_errors))
+    return 1 if errors or cleanup_errors else 2 if partial_lots else 0
