@@ -133,6 +133,17 @@ The per-page profile records the hint, candidate order, direct acceptance and
 fallback. PDF rotation is already reflected in the raster; neighbouring
 readings are deliberately not hard constraints or scheduling-dependent inputs.
 
+Regional recovery can be compared separately with `--region-strategy
+legacy|adaptive` (or `ocr.region_strategy`). Adaptive recovery uses confidence
+of observed header labels, incomplete/low-confidence clock slots and actual
+cell ink. Only confidently white unfilled cells are skipped; incomplete row
+anchors retain the original bounded fallback. A movement strip is skipped only
+if its observed anchors are high confidence and no unaccounted ink remains.
+Exact, equivalent successful regional calls are reused within the same page
+(PSM and whitelist are part of Tesseract's identity, not RapidOCR's). Conflicting
+or low-confidence observations retain the existing reconciliation and evidence.
+The legacy strategy remains the default until independent real-page validation.
+
 ## 3. Reference and comparison
 
 `datasets/<name>/reference.json` starts with **null** labels. Fill them using

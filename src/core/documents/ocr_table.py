@@ -3,7 +3,7 @@
 from collections import defaultdict
 from statistics import median
 import re
-from core.documents.ocr_profile import measure
+from core.documents.ocr_profile import measure, count_page
 
 from core.documents.ocr_structure import (center, clock_value, day_band, header_line,
                                           label_direction, line_words)
@@ -166,13 +166,15 @@ def _slot_at(slots, x):
     return next((i for i,(left,right,_) in enumerate(slots) if left <= x < right), None)
 
 
-def _recover_punches(layout, band, read, stats):
+def _recover_punches(layout, band, read, stats, *, has_ink=None):
     with measure('region_identification'):
         slots = _slots(layout, band)
     if not slots:
         return
     words = list(layout['words'])
     original = defaultdict(list)
+    reliable = set()
+    suspect_slots = set()
     suspect = False
     for w in words:
         row, slot = _row_index(band, center(w,'y')), _slot_at(slots, center(w,'x'))
@@ -181,9 +183,27 @@ def _recover_punches(layout, band, read, stats):
         value = clock_value(w['text'])
         if value:
             original[(row,slot)].append(value)
+            if w.get('confidence',0)>=75:
+                reliable.add((row,slot))
+            else:
+                suspect_slots.add(slot)
         elif w.get('confidence',100) < 75 or re.search(r'\d[:.,]|\d{3,}', w['text']):
             suspect = True
-    if not suspect and original and band.anchors == band.last_day-band.first_day+1:
+            suspect_slots.add(slot)
+    complete_band = band.anchors == band.last_day-band.first_day+1
+    selective = has_ink is not None and complete_band
+    if selective:
+        # A missing recognition is not itself a missing punch. Check the real
+        # cell raster; ambiguous or noisy ink conservatively retains recovery.
+        with measure('region_identification'):
+            for slot,(left,right,_) in enumerate(slots):
+                for row in range(band.first_day,band.last_day+1):
+                    if slot in suspect_slots or (row,slot) in reliable:
+                        continue
+                    y=band.first_y+(row-band.first_day)*band.step
+                    if has_ink((left,max(band.top,y-band.step*.43),right,min(band.bottom,y+band.step*.43))):
+                        suspect_slots.add(slot)
+    elif not suspect and original and complete_band:
         return
     # Only observed slot bands. A missing header leaves a real gap, not an inferred column.
     groups = []
@@ -194,6 +214,10 @@ def _recover_punches(layout, band, read, stats):
             groups.append([(i,left,right)])
     # Narrow pairs of columns avoid Tesseract merging neighbouring clocks with table noise.
     groups = [g[i:i+2] for g in groups for i in range(0,len(g),2)]
+    if selective:
+        before=len(groups)
+        groups=[g for g in groups if any(slot in suspect_slots for slot,_,_ in g)]
+        count_page('table_groups_skipped',before-len(groups))
     groups.sort(key=lambda g:(-sum(1 for row,slot in original if slot in {x[0] for x in g}),g[0][0]))
     for group in groups[:3]:
         left,right = group[0][1],group[-1][2]
@@ -222,7 +246,7 @@ def _recover_punches(layout, band, read, stats):
         _rebuild(layout,words)
 
 
-def recover_table_regions(layout, read):
+def recover_table_regions(layout, read, *, has_ink=None):
     """Bounded selective retries, no fabricated dates or conflicting clock replacement."""
     with measure('region_identification'):
         band = day_band(layout)
@@ -231,11 +255,14 @@ def recover_table_regions(layout, read):
     stats = {'header_words':0,'period_words':0,'days':0,'punch_words':0,'conflicts':0}
     _, labels = header_line(layout, before=band.top + band.step*.2)
     confidence = median(w['confidence'] for w in layout['words'])
-    if len(labels)<4 or confidence<70 or labels[0][1]!='E' or any(a[1]==b[1] for a,b in zip(labels,labels[1:])):
+    # In selective mode judge the observed header itself, not unrelated low
+    # confidence elsewhere on the page.
+    header_confidence = min((w.get('confidence',0) for _,_,w in labels),default=0) if has_ink is not None else confidence
+    if len(labels)<4 or header_confidence<70 or labels[0][1]!='E' or any(a[1]==b[1] for a,b in zip(labels,labels[1:])):
         _recover_header(layout, band, read, stats)
     _recover_period(layout, band, read, stats)
     if band.anchors < band.last_day-band.first_day+1:
         _recover_days(layout, band, read, stats)
-    _recover_punches(layout, band, read, stats)
+    _recover_punches(layout, band, read, stats, has_ink=has_ink)
     layout['ocr_table_recovery'] = stats
     return layout

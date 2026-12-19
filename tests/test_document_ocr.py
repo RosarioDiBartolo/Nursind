@@ -467,3 +467,24 @@ def test_missing_profile_sidecar_is_a_partial_diagnostic(tmp_path):
     summary = json.loads(open(output, encoding='utf-8').read())
     assert summary['status'] == 'partial'
     assert summary['expected_ranges'] == 1 and summary['range_reports'] == 0
+
+
+def test_adaptive_regional_cache_reuses_only_equivalent_rapidocr_crop(monkeypatch):
+    from core.documents import rapid_ocr
+    from core.documents.ocr_profile import capture_profiles
+    calls=[]
+    def recognize(raster,options,**kwargs):
+        calls.append(raster.size)
+        return engine.layout_from_tsv(TSV,page_no=kwargs['page_no'],width=kwargs['width'],height=kwargs['height'],image_size=raster.size,origin=kwargs['origin'])
+    def recover(layout,read,**kwargs):
+        a=read((10,20,110,100),6,'',False)
+        b=read((10,20,110,100),7,'012345',False)
+        assert a==b and a is not b
+        return layout
+    monkeypatch.setattr(rapid_ocr,'recognize',recognize)
+    monkeypatch.setattr(engine,'recover_table_regions',recover)
+    options=OcrOptions(enabled=True,engine='rapidocr',fallback=False,auto_orient=False,deskew=False,preprocess=False,region_strategy='adaptive')
+    with capture_profiles() as profiles:
+        result=extract_document_pages(make_pdf('scan'),min_normal_score=.72,min_score_delta=.08,ocr=options)
+    assert result['ocr_pages']==1 and len(calls)==2
+    assert profiles[1]['regional_cache_hits']==1 and profiles[1]['regional_attempts']==1

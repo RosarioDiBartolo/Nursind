@@ -90,3 +90,42 @@ def test_sideways_ranking_is_only_a_hint_and_ambiguous_raster_falls_back():
             assert sideways_candidates(sideways)==((90,270),'left_anchored_ink',True)
         with plain.rotate(90,expand=True) as opposite:
             assert sideways_candidates(opposite)==((270,90),'left_anchored_ink',True)
+
+
+def test_selective_punch_recovery_skips_clear_whitespace_not_suspicious_slot():
+    from copy import deepcopy
+    from core.documents.ocr_profile import capture_profiles,profile_page
+    base=layout_for([('Marzo 2024',130,12,95),('Ent1',90,40,95),('Usc1',120,40,95),
+                     ('Ent2',150,40,95),('Usc2',180,40,95),
+                     ('1 ven',15,60,95),('2 sab',15,70,95),('3 dom',15,80,95),
+                     ('4 lun',15,90,95),('5 mar',15,100,95),('6 mer',15,110,95),
+                     ('07:20',90,60,95),('14:3O',120,80,40)])
+    calls=[]
+    def read(box,psm,alphabet,rules):
+        calls.append(box)
+        return layout_for([('14:30',120,80,93)]) if box[0]<120<box[2] else layout_for([])
+    legacy=recover_table_regions(deepcopy(base),read)
+    assert len(calls)==2
+    calls.clear()
+    with capture_profiles() as profiles, profile_page(1):
+        candidate=recover_table_regions(deepcopy(base),read,has_ink=lambda _:False)
+    assert len(calls)==1 and profiles[1]['table_groups_skipped']==1
+    assert candidate['words']==legacy['words']
+    assert '14:30' in {w['text'] for w in candidate['words']}
+    calls.clear()
+    recover_table_regions(deepcopy(base),read,has_ink=lambda box:box[0]>=130)
+    assert len(calls)==2  # unrecognized ink is a reason for an extra pass
+
+
+def test_movement_skip_requires_reliable_anchors_and_no_unaccounted_ink():
+    from core.documents.ocr_region_policy import reliable_movement_strip,has_ink
+    with Image.new('RGB',(90,80),'white') as strip:
+        draw=ImageDraw.Draw(strip)
+        box={'x0':10,'x1':25,'y0':15,'y1':30,'confidence':95}
+        draw.rectangle((10,15,25,30),fill='black')
+        assert reliable_movement_strip(strip,[box],left=0,slope=0,sx=1,sy=1)
+        assert not reliable_movement_strip(strip,[{**box,'confidence':60}],left=0,slope=0,sx=1,sy=1)
+        assert not has_ink(strip,(30,30,60,60))
+        draw.rectangle((40,40,45,46),fill='black')
+        assert has_ink(strip,(30,30,60,60))
+        assert not reliable_movement_strip(strip,[box],left=0,slope=0,sx=1,sy=1)

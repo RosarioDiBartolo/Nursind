@@ -119,3 +119,9 @@ def page_details(**details):
     record = _page.get()
     if record is not None:
         record.update(details)
+
+
+def count_page(name, amount=1):
+    record = _page.get()
+    if record is not None:
+        record[name] = record.get(name,0)+amount

@@ -350,3 +350,8 @@ M2 orientation: `documents/ocr_orientation.py` ranks sideways candidates with
 cheap raster evidence; `documents/ocr.py` reuses production recognition and
 the legacy preview fallback. The full-pass evidence remains in `ocr_structure`;
 no alternate OCR engine or parser is introduced.
+
+M3 regional recovery: `documents/ocr_region_policy.py` supplies conservative ink
+checks to the existing `ocr_table` and `movement_cells` retry paths. Exact
+same-page crop reuse stays in `ocr.py`, and skip counters in `ocr_profile` /
+`ocr_metrics` distinguish avoided work from actual inference calls.

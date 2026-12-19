@@ -33,6 +33,7 @@ class OcrOptions:
     deskew: bool = True
     preprocess: bool = True
     region_ocr: bool = True
+    region_strategy: str = 'legacy'
 
     def __post_init__(self) -> None:
         for name in ('enabled','fallback','gpu','auto_orient','deskew','preprocess','region_ocr'):
@@ -42,6 +43,8 @@ class OcrOptions:
             raise ValueError("ocr.engine must be rapidocr or tesseract")
         if self.orientation_strategy not in {'legacy','adaptive'}:
             raise ValueError('ocr.orientation_strategy must be legacy or adaptive')
+        if self.region_strategy not in {'legacy','adaptive'}:
+            raise ValueError('ocr.region_strategy must be legacy or adaptive')
         for name in ('threads','inter_op_threads'):
             if type(getattr(self,name)) is not int or not 1 <= getattr(self,name) <= 32:
                 raise ValueError(f'ocr.{name} must be an integer in [1, 32]')

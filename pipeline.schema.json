@@ -212,6 +212,11 @@
                   "type": "boolean",
                   "default": true
                 },
+                "region_strategy": {
+                  "type": "string",
+                  "enum": ["legacy", "adaptive"],
+                  "default": "legacy"
+                },
                 "engine": {
                   "type": "string",
                   "enum": [

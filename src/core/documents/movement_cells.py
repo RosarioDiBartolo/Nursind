@@ -6,7 +6,8 @@ from statistics import linear_regression, median
 
 from PIL import Image
 from core.pdf import group_words_into_lines
-from core.documents.ocr_profile import profile_region
+from core.documents.ocr_profile import profile_region, count_page
+from core.documents.ocr_region_policy import reliable_movement_strip
 
 
 def _valid_value(pattern, text):
@@ -20,7 +21,7 @@ def _valid_value(pattern, text):
     return True
 
 
-def recover_movement_columns(image, layout, recognize_strip):
+def recover_movement_columns(image, layout, recognize_strip, *, selective=False):
     """Straighten the three text columns using positions from the full-page OCR."""
     words = layout["words"]
     if sum(w["text"].lower().startswith("verso") for w in words) < 2:
@@ -42,6 +43,9 @@ def recover_movement_columns(image, layout, recognize_strip):
         with image.transform((round(width * 1.3 * sx), image.height), Image.Transform.AFFINE,
                              (1, slope*sx/sy, left*sx, 0, 1, 0),
                              resample=Image.Resampling.BILINEAR, fillcolor="white") as strip:
+            if selective and reliable_movement_strip(strip,anchors,left=left,slope=slope,sx=sx,sy=sy):
+                count_page('movement_columns_skipped')
+                continue
             with profile_region({"space": "oriented_raster_pixels", "affine": [1, slope*sx/sy, left*sx, 0, 1, 0],
                                  "height_px": image.height}):
                 recovered = recognize_strip(strip, sx, sy, alphabet)

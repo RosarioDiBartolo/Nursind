@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 from contextlib import ExitStack
+from copy import deepcopy
 from functools import lru_cache
 from io import BytesIO, StringIO
 import math
@@ -13,11 +14,12 @@ import shutil
 import subprocess
 
 from core.documents.ocr_options import OcrOptions
-from core.documents.ocr_profile import measure, profile_call, profile_page, page_details
+from core.documents.ocr_profile import measure, profile_call, profile_page, page_details, count_page
 from core.documents.ocr_image import clean_raster, deskew, restore_boxes, likely_sideways, require_opencv
 from core.documents.ocr_regions import raster_is_blank, recover_period_cell, header_period
 from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves
 from core.documents.ocr_orientation import sideways_candidates, confident_rotation
+from core.documents.ocr_region_policy import has_ink
 from core.documents.ocr_table import recover_table_regions
 from core.documents.movement_cells import mark_blank_date_cells, recover_movement_columns
 from core.pipeline.progress import progress_operation
@@ -292,6 +294,9 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                 errors.append(type(exc).__name__)
 
         sx, sy = layout['width']/image.width, layout['height']/image.height
+        selective = getattr(options,'region_strategy','legacy')=='adaptive'
+        page_details(region_strategy='adaptive' if selective else 'legacy')
+        region_cache={}
 
         def recognize_strip(strip, scale_x, scale_y, alphabet):
             progress.set_activity('movement column retry')
@@ -304,12 +309,22 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                              start=(origin[0]+(box[0]-border)*sx,origin[1]+(box[1]-border)*sy), purpose="period_region", orientation_ccw=angle,
                              region={"space": "oriented_raster_pixels", "bbox": list(box)})
 
-        def read_region(box, psm, alphabet, rules):
+        def pixel_region(box):
             x0,y0,x1,y1 = box
-            pixel_box = (max(0,round((x0-origin[0])/sx)),max(0,round((y0-origin[1])/sy)),
-                         min(image.width,round((x1-origin[0])/sx)),min(image.height,round((y1-origin[1])/sy)))
+            return (max(0,round((x0-origin[0])/sx)),max(0,round((y0-origin[1])/sy)),
+                    min(image.width,round((x1-origin[0])/sx)),min(image.height,round((y1-origin[1])/sy)))
+
+        def read_region(box, psm, alphabet, rules):
+            pixel_box = pixel_region(box)
             if pixel_box[2]-pixel_box[0]<8 or pixel_box[3]-pixel_box[1]<8:
                 return {'words':[], 'lines':[]}
+            # RapidOCR does not use Tesseract PSM/whitelists. Only identical
+            # crop geometry and preprocessing are equivalent in that engine.
+            key=(pixel_box, bool(options.preprocess and rules),
+                 (psm,alphabet) if options.engine=='tesseract' else None)
+            if selective and key in region_cache:
+                count_page('regional_cache_hits')
+                return deepcopy(region_cache[key])
             progress.set_activity('attendance region retry')
             try:
                 with image.crop(pixel_box) as cropped:
@@ -320,25 +335,35 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                             with measure("preprocessing"):
                                 cleaned = cleanup.enter_context(clean_raster(cropped,remove_rules=rules))
                                 padded = cleanup.enter_context(ImageOps.expand(cleaned,border=border,fill='white'))
-                            return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region", orientation_ccw=angle,
-                                             region={"space": "oriented_raster_pixels", "bbox": list(pixel_box)})
-                    with ImageOps.expand(cropped,border=border,fill='white') as padded:
-                        return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region", orientation_ccw=angle,
-                                             region={"space": "oriented_raster_pixels", "bbox": list(pixel_box)})
+                            result = recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region", orientation_ccw=angle,
+                                               region={"space": "oriented_raster_pixels", "bbox": list(pixel_box)})
+                    else:
+                        with ImageOps.expand(cropped,border=border,fill='white') as padded:
+                            result = recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region", orientation_ccw=angle,
+                                               region={"space": "oriented_raster_pixels", "bbox": list(pixel_box)})
+                if selective:
+                    region_cache[key]=deepcopy(result)
+                return result
             except OcrError as exc:
                 errors.append(type(exc).__name__)
                 return {'words':[], 'lines':[]}
 
         try:
             with measure("movement_recovery"):
-                recover_movement_columns(image, layout, recognize_strip)
+                if selective:
+                    recover_movement_columns(image, layout, recognize_strip,selective=True)
+                else:
+                    recover_movement_columns(image, layout, recognize_strip)
                 mark_blank_date_cells(image, layout)
         except OcrError as exc:
             errors.append(type(exc).__name__)
         explicit = re.findall(r'\b[EU]\d{2}[:.]\d{2}\b', ' '.join(w['text'] for w in layout['words']),re.I)
         if options.region_ocr:
             with measure("table_recovery"):
-                layout = recover_table_regions(layout, read_region)
+                if selective:
+                    layout = recover_table_regions(layout,read_region,has_ink=lambda box:has_ink(image,pixel_region(box)))
+                else:
+                    layout = recover_table_regions(layout, read_region)
         upper = [line for line in layout['lines'] if line['y0'] < layout['height']*.15]
         if (_attendance_rows(layout) >= 3 or len(explicit) >= 6) and not header_period(upper):
             try:
