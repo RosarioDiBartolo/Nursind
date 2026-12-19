@@ -4,7 +4,7 @@ import re
 
 from core.parsing import normalize_text
 from .page_relevance import native_layout
-from .parsers.column_punches import _header
+from .parsers.column_geometry import inspect_header
 from .parsers.explicit_punches import explicit_signals
 from .parsers.punch_regions import labelled_region, column_regions
 from .parsers.structural_rows import _bbox, probable_daily_prefix, summary_line
@@ -56,7 +56,10 @@ def empty_punch_region(layout, views, structural, meta):
         if box[3] > top and probable_daily_prefix(view.text):
             # A visibly date-like row was not recognized; do not close it.
             return None
-        columns = _header(view)
+        header = inspect_header(view)
+        if header and header.geometry == "ambiguous" and box[1] < bottom:
+            return None
+        columns = header.columns if header else ()
         region = labelled_region(view)
         spans = column_regions(columns) if columns else ((region,) if region else ())
         if spans and box[3] <= top:

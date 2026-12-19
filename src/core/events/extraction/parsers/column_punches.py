@@ -4,54 +4,9 @@ import re
 from collections import defaultdict
 from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
+from .column_geometry import inspect_header
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows, daily_header, summary_regions
-
-_LABEL = re.compile(r"(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])([0-9]+|i|l)?[abcd]?$")
-_ACCOUNT = re.compile(r"(tot(?:ale|ali)?|saldo|ore|durata|straord(?:inario)?|mensa|debito|credito|assenza|giustificativi|orario|turno|anomalie)$")
-_ALIASES = {"eont1":"ent1","entwl":"ent1","entel":"ent1","entt":"ent1",
-            "user":"usc1","userl":"usc1","use2":"usc2","usce2":"usc2","use72":"usc2"}
-
-def _token(word):
-    return re.sub(r"[^a-z0-9]", "", str(word.get("text", "")).lower())
-
-def _x(word):
-    return (float(word["x0"]) + float(word["x1"])) / 2
-
-def _header(line):
-    if daily_header(line.text):
-        return ()
-    result = []
-    words = sorted(line.words, key=lambda w: float(w["x0"]))
-    i = 0
-    while i < len(words):
-        word = words[i]
-        # Inspect the source before removing punctuation: E19:53[04]-03
-        # would otherwise become a numbered E column label.
-        if re.match(r"^[EU]\d{1,2}[:.,]\d{2}|^[EU]\d{3,4}(?:\[|-)",
-                    str(word.get("text", "")).strip(), re.I):
-            i += 1
-            continue
-        token = _ALIASES.get(_token(word), _token(word))
-        m = _LABEL.fullmatch(token)
-        center = _x(word)
-        if m and (len(m[1]) > 1 or m[2]):
-            number = m[2]
-            # Split labels, such as Ent 1. Use the label as the anchor.
-            if not number and i + 1 < len(words) and re.fullmatch(r"\d+|[il]", _token(words[i+1])):
-                number = _token(words[i+1])
-                i += 1
-            direction = "U" if m[1].startswith("u") else "E"
-            result.append((center, direction, number))
-        elif _ACCOUNT.fullmatch(token):
-            result.append((center, None, None))
-        i += 1
-    punches = [x for x in result if x[1]]
-    if not punches or len({p[1] for p in punches}) < 2:
-        return ()
-    if len({x[0] for x in result}) != len(result):
-        return ()
-    return tuple(sorted(result))
+from .structural_rows import pages, daily_rows, summary_regions
 
 def accounting_event(event, columns):
     if len(columns) < 2 or event.source_bbox_x0 is None or event.source_bbox_x1 is None:
@@ -102,7 +57,7 @@ class ColumnPunchesEngine(BaseFormatParser):
     priority = 20
 
     def score_document(self, document):
-        return 100 if any(_header(line) for lines in pages(document) for line in lines) else 0
+        return 100 if any(inspect_header(line) for lines in pages(document) for line in lines) else 0
 
     def parse_document(self, document):
         rows = []
@@ -114,9 +69,9 @@ class ColumnPunchesEngine(BaseFormatParser):
                 if id(line) in summaries:
                     columns = ()
                     continue
-                found = _header(line)
+                found = inspect_header(line)
                 if found:
-                    columns = found
+                    columns = found.columns
                     continue
                 if id(line) not in daily or not columns:
                     continue

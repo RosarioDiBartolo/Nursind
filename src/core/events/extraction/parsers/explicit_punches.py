@@ -6,7 +6,8 @@ from .common import explicit_events_for_line, _event_word_position, _line_word_s
 from ..models import ParsedEvent, ParsedRow
 from .punch_columns import parse_time
 from .structural_rows import pages, daily_rows, summary_regions
-from .column_punches import _header, accounting_event
+from .column_geometry import inspect_header
+from .column_punches import accounting_event
 
 _CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
 _MARKER = r"entrata|uscita|ingresso|[EU]"
@@ -193,9 +194,9 @@ class ExplicitPunchesEngine(BaseFormatParser):
                 if id(line) in summaries:
                     columns = ()
                     continue
-                found = _header(line)
+                found = inspect_header(line)
                 if found:
-                    columns = found
+                    columns = found.columns
                     continue
                 if id(line) not in daily:
                     continue
