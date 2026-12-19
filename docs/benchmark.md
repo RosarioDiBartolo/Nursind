@@ -103,6 +103,25 @@ The parser uses its normal calendar and configuration; its version fingerprint
 includes the calendar year. Nothing syncs Workspace or invokes Merge, AI or
 delivery. Artifacts of each experiment are isolated under its own directory.
 
+For hardware tuning, keep the dataset and recognition strategy fixed. The
+production and benchmark options share `dpi`, `threads` (ONNX intra-op),
+`inter_op_threads` (ONNX inter-op, requested setting), `timeout_seconds` and
+`png_compression` (lossless transport; default 6). RapidOCR uses one persistent
+OCR subprocess per extraction worker; its model is initialized once per
+worker/configuration, except after a timeout or transport failure. Use a small
+OCR sample and `--page-batch-size 1 --page-parallel-threshold 1` for the worker
+matrix, keeping those settings fixed across runs. For example:
+
+```powershell
+python src/scripts/benchmark.py run --dataset pilot --component ocr --name A --workers 1 --threads 1 --dpi 300 --page-batch-size 1 --page-parallel-threshold 1
+python src/scripts/benchmark.py run --dataset pilot --component ocr --name B --workers 2 --threads 1 --dpi 300 --page-batch-size 1 --page-parallel-threshold 1
+```
+
+Repeat for `(workers, threads) = (4,1), (2,2), (4,2)`, then vary DPI to 250
+and 200 using the best measured configuration. Use the same frozen sample for
+all comparisons; do not infer performance from worker count alone. With
+concurrent operational runs, resource and timing measurements are not controlled.
+
 ## 3. Reference and comparison
 
 `datasets/<name>/reference.json` starts with **null** labels. Fill them using

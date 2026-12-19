@@ -40,6 +40,11 @@ def main(argv=None):
     execution.add_argument('--ocr-config',type=Path,help='JSON object with OCR options')
     execution.add_argument('--engine',choices=('rapidocr','tesseract'))
     execution.add_argument('--no-preprocessing',action='store_true')
+    execution.add_argument('--threads',type=int,help='ONNX intra-op threads per OCR process')
+    execution.add_argument('--inter-op-threads',type=int,help='ONNX inter-op threads per OCR process')
+    execution.add_argument('--dpi',type=int)
+    execution.add_argument('--timeout-seconds',type=float)
+    execution.add_argument('--png-compression',type=int,help='Lossless PNG transport compression (0-9)')
     execution.add_argument('--workers',type=int,default=1,help='Shared extraction CPU processes')
     execution.add_argument('--page-batch-size',type=int,default=16)
     execution.add_argument('--page-parallel-threshold',type=int,default=32)
@@ -62,13 +67,15 @@ def main(argv=None):
                           methods=args.method,with_pdf=args.pdf,
                           offline=not args.allow_download)
         elif args.action=='run':
-            if args.component=='parser' and (args.ocr_config or args.engine or args.no_preprocessing or args.workers != 1 or args.page_batch_size != 16 or args.page_parallel_threshold != 32):
+            overrides = {name:getattr(args,name) for name in ('threads','inter_op_threads','dpi','timeout_seconds','png_compression') if getattr(args,name) is not None}
+            if args.component=='parser' and (args.ocr_config or args.engine or args.no_preprocessing or overrides or args.workers != 1 or args.page_batch_size != 16 or args.page_parallel_threshold != 32):
                 parser.error('OCR options cannot affect a parser-only experiment')
             config=dict(enabled=True,fallback=False)
             if args.ocr_config:
                 config.update(load_json(str(args.ocr_config)))
             if args.engine:
                 config['engine']=args.engine
+            config.update(overrides)
             if args.no_preprocessing:
                 config.update(auto_orient=False,deskew=False,preprocess=False,region_ocr=False)
             result=experiment(args.root,args.dataset,args.name,args.component,options=OcrOptions(**config),workers=args.workers,

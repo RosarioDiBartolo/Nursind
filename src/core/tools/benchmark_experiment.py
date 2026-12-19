@@ -7,7 +7,7 @@ from time import monotonic
 from types import SimpleNamespace
 import logging
 
-from core.documents.ocr_options import OcrOptions
+from core.documents.ocr_options import OcrOptions, log_runtime_budget
 from core.documents.versioning import extraction_signature
 from core.drive.io_json import load_json, write_json
 from core.events.extraction.service import process_many_text_rows
@@ -120,6 +120,7 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
     pages_selected = sum(len(d['pages']) for d in data['documents'])
     logger.info('Benchmark scope | component=%s unit=%s documents=%s evaluation_pages=%s | parser uses frozen full-document context if requested',
                 component,unit,len(data['documents']),pages_selected)
+    runtime = log_runtime_budget(options,workers) if component != 'parser' else None
     with progress_operation(f'Benchmark run | {dataset_name}/{name} | {component}',total=len(data['documents'])) as progress:
         versions = dict(git=_git(), parser=current_parser() if component!='ocr' else None)
         if component != 'parser':
@@ -161,6 +162,7 @@ def experiment(root, dataset_name, name, component, *, options=None, workers=1, 
         failed_ranges = sum(r.get('failed_ranges',0) for r in extracted.values())
         status = 'success' if success==len(cases) and data['status']=='success' and not page_errors and not failed_ranges else 'partial' if success else 'failed'
         execution = dict(workers=workers,page_batch_size=batch_size,page_parallel_threshold=threshold,
+                         ocr_runtime=runtime,
                          wall_seconds=wall,extract_wall_seconds=extract_wall,resources=resources.summary(),
                          pages_extracted=sum(r.get('pages_executed',0) for r in extracted.values()),
                          documents_selected=len(data['documents']),pages_selected=pages_selected,

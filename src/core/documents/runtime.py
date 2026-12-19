@@ -16,6 +16,7 @@ from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
 
 from core.documents.ocr import check_ocr
+from core.documents.ocr_options import log_runtime_budget
 from core.documents.ocr_profile_io import publish_profile_summary
 from core.documents.progress import completed_with_progress
 from core.documents.scheduling import document_results
@@ -202,6 +203,7 @@ def _run_extraction(
 
     if docs:
         if options.ocr.enabled:
+            log_runtime_budget(options.ocr,state['extract_workers'])
             check_ocr(options.ocr)
         needs_drive = any(not bool(doc.get("local")) for doc in docs)
         if needs_drive:

@@ -347,19 +347,40 @@ def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
     requests = deque([data.getvalue(), data.getvalue(), b''])
     responses = []
     initialized = []
-    def make(*_):
-        initialized.append(True)
+    def make(*settings):
+        initialized.append(settings)
         return lambda _: SimpleNamespace(boxes=None, txts=None, elapse_list=[.1, .2, .3])
     monkeypatch.setattr(rapid_ocr,'make_engine',make)
     conn = SimpleNamespace(recv_bytes=requests.popleft,send=responses.append,close=lambda:None)
-    rapid_ocr._serve(conn, False, 1)
-    assert initialized == [True] and len(responses) == 2
+    rapid_ocr._serve(conn, False, 2, 1)
+    assert initialized == [(False,2,1)] and len(responses) == 2
     cold, warm = [response[2] for response in responses]
     assert cold['cold_model'] and not warm['cold_model']
     assert 'model_init' in cold['worker_phases'] and 'model_init' not in warm['worker_phases']
     assert all({'png_decode','inference','reading_conversion'} <= result['worker_phases'].keys() for result in (cold,warm))
     assert cold['engine_stages_seconds'] == {'detection': .1, 'classification': None, 'recognition': .3}
     assert warm['ocr_worker_pid'] == cold['ocr_worker_pid']
+
+
+def test_ocr_runtime_budget_and_lossless_transport_config(caplog, monkeypatch):
+    from core.documents.ocr_options import log_runtime_budget
+    import logging
+    monkeypatch.setattr('core.documents.ocr_options.os.cpu_count',lambda:4)
+    options=OcrOptions(enabled=True,threads=2,inter_op_threads=1,png_compression=1,dpi=250)
+    with caplog.at_level(logging.INFO):
+        settings=log_runtime_budget(options,4)
+    assert settings['intra_op_threads']==2 and settings['dpi']==250 and settings['png_compression']==1
+    assert 'oversubscription' in caplog.text
+    for opts in ({'inter_op_threads':0},{'png_compression':10},{'threads':33}):
+        with pytest.raises(ValueError):
+            OcrOptions(**opts)
+    with Image.new('RGB',(16,16),'white') as raster:
+        raster.putpixel((8,8),(3,2,1))
+        buffers=[BytesIO(),BytesIO()]
+        for buffer,level in zip(buffers,(1,6)):
+            raster.save(buffer,format='PNG',compress_level=level)
+        with Image.open(buffers[0]) as low,Image.open(buffers[1]) as standard:
+            assert low.tobytes()==standard.tobytes()==raster.tobytes()
 
 
 def test_operational_profiling_only_records_new_ocr_and_preserves_artifacts(tmp_path, monkeypatch, fake_tesseract):

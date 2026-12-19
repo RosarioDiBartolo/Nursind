@@ -17,7 +17,7 @@ MODEL = 'PP-OCRv5-mobile-latin'
 _worker = None
 
 
-def make_engine(gpu, threads):
+def make_engine(gpu, threads, inter_op_threads=1):
     from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR
     return RapidOCR(params={
         'Global.use_cls': False, 'Global.max_side_len': 3000, 'Global.text_score': .3,
@@ -28,7 +28,7 @@ def make_engine(gpu, threads):
         'Rec.model_type': ModelType.MOBILE, 'Rec.ocr_version': OCRVersion.PPOCRV5,
         'EngineConfig.onnxruntime.use_cuda': gpu,
         'EngineConfig.onnxruntime.intra_op_num_threads': threads,
-        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
+        'EngineConfig.onnxruntime.inter_op_num_threads': inter_op_threads,
     })
 
 
@@ -64,7 +64,7 @@ def readings(result):
     return output
 
 
-def _serve(connection, gpu, threads):
+def _serve(connection, gpu, threads, inter_op_threads=1):
     import numpy as np
     from PIL import Image
     from contextlib import contextmanager
@@ -89,7 +89,7 @@ def _serve(connection, gpu, threads):
             details = {'cold_model': cold, 'ocr_worker_pid': os.getpid(), 'worker_phases': timings}
             if cold:
                 with timed('model_init'):
-                    engine = make_engine(gpu, threads)
+                    engine = make_engine(gpu, threads, inter_op_threads)
             with timed('png_decode'):
                 with Image.open(BytesIO(request)) as img:
                     pixels = np.asarray(img.convert('RGB'))[:, :, ::-1].copy()
@@ -155,7 +155,7 @@ def send_request(conn, data, *, started, timeout, page_no):
 def recognize(raster, options, *, page_no, width, height, origin):
     global _worker
     from core.documents.ocr import OcrError
-    key = (options.gpu, options.threads)
+    key = (options.gpu, options.threads, getattr(options,'inter_op_threads',1))
     if _worker is None or _worker[0] != key or not _worker[1].is_alive():
         with measure('worker_start'):
             close_worker()
@@ -166,10 +166,13 @@ def recognize(raster, options, *, page_no, width, height, origin):
             child.close()
             _worker = key, process, parent
     _, process, conn = _worker
-    call_details(ocr_worker_pid=process.pid)
+    compression = getattr(options,'png_compression',6)
+    call_details(ocr_worker_pid=process.pid,requested_provider='cuda' if options.gpu else 'cpu',
+                 intra_op_threads=options.threads,inter_op_threads=key[2],png_compression=compression)
     with measure('png_encode'):
         buffer = BytesIO()
-        raster.save(buffer, format='PNG')
+        # Lossless compression is a transport trade-off; no raster pixels change.
+        raster.save(buffer, format='PNG', compress_level=compression)
         data = buffer.getvalue()
     call_details(request_bytes=len(data))
     started = monotonic()

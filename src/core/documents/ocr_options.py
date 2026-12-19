@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import logging
+import os
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +17,8 @@ class OcrOptions:
     fallback: bool = True
     gpu: bool = False
     threads: int = 1
+    inter_op_threads: int = 1
+    png_compression: int = 6
     executable: str = "tesseract"
     language: str = "ita+eng"
     dpi: int = 300
@@ -33,8 +39,11 @@ class OcrOptions:
                 raise ValueError(f'ocr.{name} must be a boolean')
         if self.engine not in {"rapidocr", "tesseract"}:
             raise ValueError("ocr.engine must be rapidocr or tesseract")
-        if type(self.threads) is not int or not 1 <= self.threads <= 32:
-            raise ValueError("ocr.threads must be an integer in [1, 32]")
+        for name in ('threads','inter_op_threads'):
+            if type(getattr(self,name)) is not int or not 1 <= getattr(self,name) <= 32:
+                raise ValueError(f'ocr.{name} must be an integer in [1, 32]')
+        if type(self.png_compression) is not int or not 0 <= self.png_compression <= 9:
+            raise ValueError('ocr.png_compression must be an integer in [0, 9]')
         for name in ("executable", "language"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
@@ -62,3 +71,20 @@ class OcrOptions:
                 or not lower_bound <= value <= upper_bound
             ):
                 raise ValueError(f"ocr.{name} must be a number in [{lower_bound}, {upper_bound}]")
+
+
+def log_runtime_budget(options, workers):
+    """Record requested execution settings, not a claim about actual CPU utilization."""
+    logical = os.cpu_count() or 1
+    settings = {'workers':workers,'logical_cpus':logical,'engine':options.engine,
+                'requested_provider':'cuda' if options.gpu else 'cpu',
+                'intra_op_threads':options.threads,'inter_op_threads':getattr(options,'inter_op_threads',1),
+                'png_compression':getattr(options,'png_compression',6),'dpi':options.dpi,
+                'timeout_seconds':options.timeout_seconds}
+    logger.info('OCR runtime | engine=%s provider=%s workers=%s intra=%s inter=%s dpi=%s timeout=%ss | logical CPUs=%s',
+                options.engine,settings['requested_provider'],workers,options.threads,settings['inter_op_threads'],
+                options.dpi,options.timeout_seconds,logical)
+    if options.engine == 'rapidocr' and not options.gpu and workers*options.threads > logical:
+        logger.warning('OCR CPU oversubscription risk | workers x intra-op threads=%s > logical CPUs=%s; measure throughput before increasing concurrency',
+                       workers*options.threads,logical)
+    return settings

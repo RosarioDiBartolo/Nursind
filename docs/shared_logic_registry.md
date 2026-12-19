@@ -339,3 +339,9 @@ and overlays fresh production page checkpoints on frozen document context.
 `tools/benchmark_extraction.py` uses the ordinary range worker and keeps all
 experiments outside operational runs. Context and execution counts are separate;
 comparison reports flag unequal work scopes. Tests: `tests/test_benchmark_scope.py`.
+
+M4 runtime tuning: `documents/ocr_options.py` owns shared runtime settings and
+CPU-budget logging; `documents/rapid_ocr.py` retains a single timeout-bounded
+session per extraction worker and configuration, with configurable ONNX
+inter-op threads and lossless PNG compression. Benchmark reports persist the
+requested runtime budget; operational cache keys are unaffected.
