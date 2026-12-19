@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
 import logging
 import os
@@ -17,8 +17,6 @@ class OcrOptions:
     fallback: bool = True
     gpu: bool = False
     threads: int = 1
-    inter_op_threads: int = 1
-    png_compression: int = 6
     executable: str = "tesseract"
     language: str = "ita+eng"
     dpi: int = 300
@@ -29,11 +27,37 @@ class OcrOptions:
     min_image_area_ratio: float = 0.25
     max_pixels: int = 25_000_000
     auto_orient: bool = True
-    orientation_strategy: str = 'legacy'
     deskew: bool = True
     preprocess: bool = True
     region_ocr: bool = True
+    # Append fields so older Windows spawn payloads retain their positional
+    # slot meaning. This also protects an already-running pre-update run.
+    inter_op_threads: int = 1
+    png_compression: int = 6
+    orientation_strategy: str = 'legacy'
     region_strategy: str = 'legacy'
+
+    def __setstate__(self,state):
+        names=[field.name for field in fields(self)]
+        if isinstance(state,dict):
+            values=state
+        else:
+            # M4-M3 briefly declared runtime fields next to `threads`, and M2
+            # declared orientation_strategy next to auto_orient. Accept those
+            # positional payloads as well as the original 18-field contract.
+            if len(state)>=20 and type(state[5]) is int and type(state[6]) is int:
+                original=names[:18]
+                old=original[:5]+['inter_op_threads','png_compression']+original[5:]
+                if len(state)>=21:
+                    old.insert(old.index('auto_orient')+1,'orientation_strategy')
+                if len(state)>=22:
+                    old.append('region_strategy')
+                values=dict(zip(old,state))
+            else:
+                values=dict(zip(names,state))
+        for field in fields(self):
+            object.__setattr__(self,field.name,values.get(field.name,field.default))
+        self.__post_init__()
 
     def __post_init__(self) -> None:
         for name in ('enabled','fallback','gpu','auto_orient','deskew','preprocess','region_ocr'):

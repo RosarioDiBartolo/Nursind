@@ -8,6 +8,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.tools.benchmark_dataset import SCHEMA as DATASET, REFERENCE
 from core.tools.benchmark_experiment import SCHEMA as EXPERIMENT
+from core.tools.benchmark_quality import attribute_event_errors
 from core.tools.benchmark_storage import location, receipt, reserve, seal
 
 
@@ -50,6 +51,7 @@ def compare(root,dataset_name,baseline,candidate):
     if labels['schema']!=REFERENCE or labels['dataset']!=data['identity'] or not isinstance(labels.get('labels'),dict):
         raise ValueError('Reference belongs to a different dataset')
     ids = {p['case_id'] for d in data['documents'] for p in d['pages']}
+    metadata = {p['case_id']:p for d in data['documents'] for p in d['pages']}
     if not set(labels['labels'])<=ids or set(before['cases'])!=ids or set(after['cases'])!=ids:
         raise ValueError('Case identities do not match dataset')
     field='clocks' if before['component']=='ocr' else 'events'
@@ -57,7 +59,9 @@ def compare(root,dataset_name,baseline,candidate):
     if any(not isinstance(v,dict) for v in labels['labels'].values()):
         raise ValueError('Each case label must be an object')
     truth={k:_values(v[field],field) for k,v in labels['labels'].items() if v.get(field) is not None}
-    identity=fingerprint([before['identity'],after['identity'],labels])
+    # Keep historical comparison receipts; the revised metric contract gets
+    # its own content-addressed report without invalidating either experiment.
+    identity=fingerprint(['quality-metrics-v2',before['identity'],after['identity'],labels])
     folder=location(root,'comparisons',dataset_name,identity)
     if folder.exists():
         with progress_operation(f'Benchmark compare | {baseline} -> {candidate} | cache') as progress:
@@ -67,27 +71,40 @@ def compare(root,dataset_name,baseline,candidate):
     reserve(folder)
     with progress_operation(f'Benchmark compare | {baseline} -> {candidate}',total=len(ids)) as progress:
         details, left, right, changed = {}, Counter(), Counter(), Counter()
+        attributed = {'baseline':Counter(),'candidate':Counter()}
+        gaps = {'baseline':Counter(),'candidate':Counter()}
+        empty = Counter()
+        by_kind,by_parser={},{}
         labelled=0
         for case in sorted(ids):
             a,b=before['cases'][case],after['cases'][case]
             if a['status']!='success' or b['status']!='success':
                 details[case]=dict(status='unavailable',baseline=a['status'],candidate=b['status'])
                 changed['unavailable']+=1
+                verdict='unavailable'
             else:
                 x,y=_values(a[field],field),_values(b[field],field)
                 item=dict(status='compared',added=sum((y-x).values()),removed=sum((x-y).values()),unchanged=sum((x&y).values()),
                           added_values=sorted((y-x).elements()),removed_values=sorted((x-y).elements()))
                 if field=='events':
                     item.update(baseline_state=a['state'],candidate_state=b['state'],baseline_gaps=a['gaps'],candidate_gaps=b['gaps'])
+                    gaps['baseline'].update(a['gaps']); gaps['candidate'].update(b['gaps'])
+                    empty['baseline']+=int(not x); empty['candidate']+=int(not y)
                 if case in truth:
                     sa,sb=_score(x,truth[case]),_score(y,truth[case]); left.update(sa);right.update(sb);labelled+=1
                     item.update(baseline_score=dict(sa),candidate_score=dict(sb))
+                    if field=='events':
+                        ea,eb=attribute_event_errors(x,truth[case]),attribute_event_errors(y,truth[case])
+                        attributed['baseline'].update(ea); attributed['candidate'].update(eb)
+                        item.update(baseline_event_errors=dict(ea),candidate_event_errors=dict(eb))
                     improved=sb['missing']<=sa['missing'] and sb['false_positive']<=sa['false_positive']
                     worse=sb['missing']>=sa['missing'] and sb['false_positive']>=sa['false_positive']
                     verdict='unchanged' if sa==sb else 'improved' if improved else 'regressed' if worse else 'mixed'
                 else:
                     verdict='unlabelled_changed' if x!=y else 'unlabelled_unchanged'
                 item['verdict']=verdict;changed[verdict]+=1;details[case]=item
+            for field_name,buckets in [('kind',by_kind),('parser',by_parser)]:
+                buckets.setdefault(metadata[case].get(field_name) or 'unknown',Counter())[verdict]+=1
             progress.advance()
         compared=len(ids)-changed['unavailable']
         status='failed' if not compared else 'partial' if changed['unavailable'] or data['status']!='success' else 'success'
@@ -107,10 +124,23 @@ def compare(root,dataset_name,baseline,candidate):
             for side, score in [('baseline',left),('candidate',right)]:
                 seconds = (performance[side]['execution'] or {}).get('wall_seconds')
                 performance[side]['correct_per_minute'] = score['correct']*60/seconds if seconds else None
+        quality = None
+        if field=='events':
+            documents_empty=Counter()
+            for doc in data['documents']:
+                cases=[p['case_id'] for p in doc['pages']]
+                if cases and all(details[c]['status']=='compared' for c in cases):
+                    documents_empty['baseline']+=int(not any(before['cases'][c]['events'] for c in cases))
+                    documents_empty['candidate']+=int(not any(after['cases'][c]['events'] for c in cases))
+            quality=dict(event_errors={k:dict(v) for k,v in attributed.items()} if labelled else None,
+                         residual_gaps={k:dict(v) for k,v in gaps.items()},pages_without_events=dict(empty),
+                         documents_without_events_in_selected_pages=dict(documents_empty))
         seal(folder/'report.json',dict(schema='nursind.benchmark.comparison.v1',status=status,dataset=data['identity'],
             component=before['component'],baseline=before['identity'],candidate=after['identity'],reference=fingerprint(labels),
             compared=compared,labelled=labelled,expected_labels=len(truth),verdicts=dict(changed),
             metrics=dict(baseline=_metrics(left,labelled),candidate=_metrics(right,labelled)) if labelled else None,
+            quality=quality,verdicts_by_layout_kind={k:dict(v) for k,v in by_kind.items()},
+            verdicts_by_parser={k:dict(v) for k,v in by_parser.items()},
             timings=timings,performance=performance,cases=details))
         progress.finish(status=status,details=f'compared={compared}/{len(ids)} labelled={labelled} report={folder / "report.json"}')
     return dict(status=status,compared=compared,labelled=labelled,report=str(folder/'report.json'))

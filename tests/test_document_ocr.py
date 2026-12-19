@@ -424,6 +424,27 @@ def test_ocr_runtime_budget_and_lossless_transport_config(caplog, monkeypatch):
             assert low.tobytes()==standard.tobytes()==raster.tobytes()
 
 
+def test_ocr_options_legacy_windows_spawn_payload_retains_field_identity():
+    from dataclasses import fields
+    import pickle
+    options=OcrOptions(enabled=True,engine='tesseract',threads=2,language='ita',dpi=250,
+                       orientation_strategy='adaptive',region_strategy='adaptive',inter_op_threads=2,png_compression=1)
+    names=[field.name for field in fields(options)]
+    old=names[:18]
+    # Simulate the frozen dataclass positional states from original and
+    # intermediate code versions used by a still-running Windows coordinator.
+    m4=old[:5]+['inter_op_threads','png_compression']+old[5:]
+    transitional=list(m4)
+    transitional.insert(transitional.index('auto_orient')+1,'orientation_strategy')
+    for fields_ in (old,m4,transitional,transitional+['region_strategy'],names):
+        restored=object.__new__(OcrOptions)
+        restored.__setstate__([getattr(options,k) for k in fields_])
+        assert restored.engine=='tesseract' and restored.dpi==250 and restored.language=='ita' and restored.threads==2
+        assert restored.orientation_strategy==('adaptive' if 'orientation_strategy' in fields_ else 'legacy')
+        assert restored.region_strategy==('adaptive' if 'region_strategy' in fields_ else 'legacy')
+    assert pickle.loads(pickle.dumps(options))==options
+
+
 def test_operational_profiling_only_records_new_ocr_and_preserves_artifacts(tmp_path, monkeypatch, fake_tesseract):
     from dataclasses import replace
     from concurrent.futures import ThreadPoolExecutor

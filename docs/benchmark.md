@@ -180,6 +180,13 @@ recall, correct, missing and false positive counts use only the common successfu
 labelled cases. Regressions and improvements require independent labels;
 unlabelled changes remain differences. The reference hash pins the exact labels
 used by the report. Raw OCR clock accuracy is not semantic punch accuracy.
+The comparison also attributes date/time/direction errors only when unmatched
+events have a unique two-way, one-field match; ambiguous events remain
+unclassified missing/false positives. Reports aggregate residual gaps, pages
+without events, documents without events **in the selected pages**, and verdicts
+by layout kind and parser. No labels means no correctness verdict or attributed
+event error. Changed metric contracts publish distinct comparison receipts,
+leaving historical results intact.
 
 All three commands emit compact stdout by default (`--json` for full command
 result), INFO progress with heartbeat on stderr and a path to the detailed
@@ -187,6 +194,9 @@ receipt. Exit codes: 0 success, 2 partial, 1 failure. Use the same `--root`
 before the subcommand to choose isolated storage elsewhere. The previous
 `benchmark_ocr.py` supports imported hash-bound crop datasets; the new CLI is
 the canonical workflow for sampling Nursind runs and running whole components.
+
+See [the M5 validation report](ocr_optimization_validation.md) for measured
+results, quality limitations, and the current release recommendation.
 
 Deferred: Merge and other component adapters, Explorer comparison views,
 production block migration and new independently validated real-page labels.

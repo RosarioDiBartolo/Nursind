@@ -226,4 +226,45 @@ def test_comparison_counts_duplicates_regressions_and_unavailable_cases(tmp_path
     assert result['status']=='partial' and report['compared']==3 and report['labelled']==2
     assert report['metrics']['baseline']['missing']==1 and report['metrics']['candidate']['false_positive']==1
     assert report['verdicts']==dict(unavailable=1,improved=1,regressed=1,unlabelled_changed=1)
+    assert report['verdicts_by_layout_kind']['unknown']==report['verdicts']
     assert report['cases']['improved']['added_values']==['07:00']
+
+
+def test_attribute_event_errors_only_with_unique_matches():
+    from collections import Counter
+    from core.tools.benchmark_quality import attribute_event_errors
+    truth=Counter({('2024-03-01 07:30','E'):2,('2024-03-02 14:00','U'):1,('2024-03-03 09:00','E'):1})
+    actual=Counter({('2024-03-01 07:31','E'):2,('2024-03-02 14:00','E'):1,('2024-03-04 09:00','E'):1})
+    errors=attribute_event_errors(actual,truth)
+    assert errors==dict(date=1,time=2,direction=1,unclassified_missing=0,unclassified_false_positive=0)
+    truth=Counter({('2024-03-01 07:30','E'):1,('2024-03-01 07:40','E'):1})
+    actual=Counter({('2024-03-01 07:35','E'):1})
+    assert attribute_event_errors(actual,truth)==dict(date=0,time=0,direction=0,unclassified_missing=2,unclassified_false_positive=1)
+
+
+def test_comparison_aggregates_parser_quality_and_flags_unequal_scope(tmp_path):
+    from core.tools.benchmark_dataset import SCHEMA, REFERENCE
+    from core.tools.benchmark_experiment import SCHEMA as EXPERIMENT
+    root=tmp_path/'bench'; dataset=root/'datasets/synthetic'
+    data=seal(dataset/'manifest.json',dict(schema=SCHEMA,status='success',documents=[dict(pages=[
+        dict(case_id='p1',kind='table',parser='columns'),dict(case_id='p2',kind='empty',parser='none')])]))
+    expected=dict(timestamp='2024-03-01 07:30',direction='E')
+    write_json(str(dataset/'reference.json'),dict(schema=REFERENCE,dataset=data['identity'],labels={
+        'p1':dict(events=[expected]),'p2':dict(events=[])}))
+    def page(events,gaps):return dict(status='success',events=events,state='COMPLETE',gaps=gaps)
+    a={'p1':page([dict(expected,direction='U')],{'MISSING_EVENT':1}),'p2':page([],{})}
+    b={'p1':page([expected],{}),'p2':page([],{})}
+    for name,cases,scope,planned in [('a',a,'whole_document',8),('b',b,'selected_pages',2)]:
+        seal(root/'experiments/synthetic'/name/'result.json',dict(schema=EXPERIMENT,dataset=data['identity'],
+            component='end-to-end',cases=cases,timings={},execution=dict(extraction_scope=scope,pages_planned=planned,
+                pages_extracted=planned,parser_pages=8,wall_seconds=1)))
+    report=load_json(compare(root,'synthetic','a','b')['report'])
+    assert report['quality']['event_errors']['baseline']['direction']==1
+    assert report['quality']['event_errors']['candidate']['direction']==0
+    assert report['quality']['residual_gaps']=={'baseline':{'MISSING_EVENT':1},'candidate':{}}
+    assert report['quality']['pages_without_events']=={'baseline':1,'candidate':1}
+    assert report['quality']['documents_without_events_in_selected_pages']=={'baseline':0,'candidate':0}
+    assert report['verdicts_by_layout_kind']=={'table':{'improved':1},'empty':{'unchanged':1}}
+    assert report['verdicts_by_parser']=={'columns':{'improved':1},'none':{'unchanged':1}}
+    assert not report['performance']['comparable_scope'] and 'scope_warning' in report['performance']
+    assert 'correct_per_minute' not in report['performance']['candidate']

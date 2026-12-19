@@ -135,6 +135,7 @@ def summarize_profiles(profiles, *, wall_seconds=None):
             'worker_phases_ms': _phase_distributions(calls, 'worker_phases'),
             'engine_stages_ms': _phase_distributions(calls, 'engine_stages_seconds'),
             'wall_seconds': wall_seconds, 'ocr_pages_per_second': successful/wall_seconds if wall_seconds and wall_seconds > 0 else None,
+            'ocr_pages_per_minute': successful*60/wall_seconds if wall_seconds and wall_seconds > 0 else None,
             'slowest_pages': [{k: p.get(k) for k in ('document_id', 'page_no', 'elapsed_seconds', 'inferences', 'status')}
                               for p in sorted(pages, key=lambda p:p['elapsed_seconds'], reverse=True)[:20]],
             'measurement_notes': ['Phases may be nested or overlap and cannot be summed as wall time.',

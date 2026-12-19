@@ -355,3 +355,8 @@ M3 regional recovery: `documents/ocr_region_policy.py` supplies conservative ink
 checks to the existing `ocr_table` and `movement_cells` retry paths. Exact
 same-page crop reuse stays in `ocr.py`, and skip counters in `ocr_profile` /
 `ocr_metrics` distinguish avoided work from actual inference calls.
+
+M5 comparison: `tools/benchmark_quality.py` attributes only unambiguous labelled
+event errors, while `benchmark_comparison.py` aggregates layout/parser verdicts,
+residual gaps, and explicitly scoped timing results. Existing immutable
+experiment receipts are not modified; comparison identity includes the metric version.
