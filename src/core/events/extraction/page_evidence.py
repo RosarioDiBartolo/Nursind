@@ -9,7 +9,8 @@ import re
 from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
-from .parsers.column_punches import _header, _clock_groups, accounting_event
+from .parsers.column_geometry import inspect_header, punch_bands
+from .parsers.column_punches import _clock_groups, accounting_event
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
@@ -122,7 +123,10 @@ def _coded_absences(views, structural):
 def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     lines = layout.get("lines") or []
     rows, punches, uncertain, labels = [], [], [], []
+    geometry_issues = []
     columns = ()
+    column_bands = ()
+    header_geometry = None
     punch_region = None
     accounting_region = None
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
@@ -161,6 +165,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         prose_lines += int(len(raw.split()) >= 8 and len(raw) >= 50)
         if id(view) in summaries or summary_line(raw):
             columns, punch_region = (), None
+            column_bands, header_geometry = (), None
             accounting_region = None
             labels.append(dict(kind="summary", text=raw, line_id=lid, bbox=bbox(line)))
             continue
@@ -175,20 +180,32 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 if re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
-        detected = _header(view)
+        detected = inspect_header(view)
         if detected:
-            columns = detected
+            columns = detected.columns
+            column_bands = punch_bands(detected)
+            header_geometry = detected.geometry
             punch_region = None
             accounting_region = None
-            punch_columns = [(center, direction) for center,direction,_ in detected if direction]
-            labels.append(dict(kind="punch_header", text=raw, line_id=lid, line_no=view.line_no, bbox=bbox(line)))
-            headers.append(dict(line_id=lid, line_no=view.line_no, centers=[x for x,_ in punch_columns],
-                                directions=[d for _,d in punch_columns], bbox=bbox(line)))
-            for center, direction in punch_columns:
-                nearest = min(lw, key=lambda w: abs((float(w["x0"])+float(w["x1"]))/2-center))
-                column_labels.append(dict(kind="punch_column_header", text=nearest["text"],
-                                          direction=direction, center=center,
-                                          line_id=lid, line_no=view.line_no, bbox=bbox(nearest)))
+            punch_columns = [label for label in detected.labels if label.direction]
+            labels.append(dict(kind="punch_header", text=raw, line_id=lid, line_no=view.line_no,
+                               bbox=bbox(line), geometry=header_geometry))
+            if columns:
+                headers.append(dict(line_id=lid, line_no=view.line_no,
+                                    centers=[label.center for label in punch_columns],
+                                    directions=[label.direction for label in punch_columns], bbox=bbox(line),
+                                    geometry=header_geometry))
+            elif structural:
+                # This is a page-level semantic limitation, not an observed
+                # event. Do not turn a header into a punch/date review target.
+                geometry_issues.append(dict(kind="punch_column_geometry", line_id=lid, line_no=view.line_no,
+                                            text=raw, bbox=bbox(line) or line_bbox(view), status="unresolved",
+                                            reason="ambiguous_punch_column_geometry"))
+            for label in punch_columns:
+                column_labels.append(dict(kind="punch_column_header", text=label.word["text"],
+                                          direction=label.direction, center=label.center,
+                                          line_id=lid, line_no=view.line_no, bbox=bbox(label.word),
+                                          geometry=header_geometry, inferred_center=label.inferred))
         elif daily_table_header(raw) and not labelled_region(view):
             accounting_region = None
         movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
@@ -301,6 +318,13 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                   and CLOCK.fullmatch(token)):
                 evidence.update(source_origin="labelled_punch_region")
                 punches.append(evidence)
+            elif (daily and not accounting and box and CLOCK.fullmatch(token)
+                  and any(left <= box[0] < box[2] <= right for left, right in column_bands)):
+                # The physical punch region is broader than the strict slot
+                # assignment. A clock in that region cannot silently disappear
+                # simply because neither engine can establish its direction.
+                evidence.update(source_origin="labelled_punch_region", geometry=header_geometry)
+                punches.append(evidence)
             elif daily:
                 # A clock-shaped value is not a punch without positive
                 # evidence of direction or membership in a punch column.
@@ -369,7 +393,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
-                uncertain=uncertain, labels=labels, columns=column_labels, headers=headers,
+                uncertain=uncertain, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,
                 inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
                 signals={"administrative_terms": admin, "attendance_terms": attendance,
                          "prose_lines": prose_lines, "clock_signals": clock_signals,
@@ -383,6 +407,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 has_absence=bool(rows) and absence_rows == len(rows))
 
 def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_error=False, conflicts=()):
+    geometry_issues = evidence.get("geometry_issues", ())
     parsed_ids = {row.line.line_id or row.line.line_no for row in parsed_rows}
     parsed_by_line = {}
     for row in parsed_rows:
@@ -479,7 +504,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     elif (evidence["relevance"] == "non_attendance" and not events and not candidates
           and not evidence["uncertain"] and not evidence["rows"] and not parsed_rows):
         state = "NON_ATTENDANCE"
-    elif missing or evidence["uncertain"] or matched_rows < len(evidence["rows"]):
+    elif missing or evidence["uncertain"] or geometry_issues or matched_rows < len(evidence["rows"]):
         state = "PARTIAL" if events else "UNRECOGNIZED"
     elif events and candidates and len(used) == len(events) and dated == len(events):
         state = "COMPLETE"
@@ -500,6 +525,8 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         reasons.append("unmatched_punch_candidates")
     if evidence["uncertain"]:
         reasons.append("uncertain_clock_signals")
+    if geometry_issues:
+        reasons.append("ambiguous_punch_column_geometry")
     if matched_rows < len(evidence["rows"]):
         reasons.append("unmatched_daily_rows")
     # Keep validation deficits separate from punch candidates: a missing
@@ -509,6 +536,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
          "category": "row_recognition"}
         for row in evidence["rows"] if row["status"] != "matched"
     ]
+    diagnostics.extend({**issue, "category": "column_geometry"} for issue in geometry_issues)
     for i, event in enumerate(events):
         if i not in used or not event.get("event_ts"):
             reason = "unsupported_output_event" if i not in used else "missing_event_timestamp"

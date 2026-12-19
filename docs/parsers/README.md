@@ -13,6 +13,18 @@ spiegano le regole, mentre gli eventi e le decisioni vengono dall'esecuzione del
 pipeline sui campioni. La logica condivisa per il nominativo è quella usata dal
 mapping e viene eseguita separatamente dall'estrazione degli eventi.
 
+Le intestazioni OCR delle colonne E/U sono validate prima dell'assegnazione
+delle timbrature. Una singola bounding box sovradimensionata e sovrapposta
+può essere ricostruita solo con una sequenza numerata completa e almeno tre
+ancoraggi coerenti; le coordinate OCR originali restano immutate. Una geometria
+non ricostruibile resta esplicitamente ambigua. Il validatore conserva inoltre
+gli orari stampati nella fascia delle timbrature anche quando il parser non
+riesce ad assegnarli a uno slot, senza ampliare la fascia verso i totali.
+Per applicare la modifica a dati già estratti, rieseguire Parse Documents
+(anche sulle pagine precedentemente READY) e poi Merge Integrations; non serve
+rieseguire Extract Documents. Il test sintetico è in
+`tests/test_punch_column_geometry.py`.
+
 | Parser | Casi documentali |
 | --- | --- |
 | Cartellino classico | Rilevazione compatta, riepilogo, uscita isolata, riposo, nome strutturato |
