@@ -122,6 +122,17 @@ and 200 using the best measured configuration. Use the same frozen sample for
 all comparisons; do not infer performance from worker count alone. With
 concurrent operational runs, resource and timing measurements are not controlled.
 
+Orientation strategy is separately configurable with `--orientation-strategy
+legacy|adaptive` (or `ocr.orientation_strategy` in pipeline/experiment JSON).
+The legacy preview-then-full path remains the default. Adaptive mode detects
+sideways rasters, ranks 90/270 from asymmetric printed ink, and tries a single
+full pass only when that hint is strong. The full reading must still satisfy
+the existing attendance-structure test and confidence threshold; ambiguous
+results return to the legacy previews, reusing an already read full raster.
+The per-page profile records the hint, candidate order, direct acceptance and
+fallback. PDF rotation is already reflected in the raster; neighbouring
+readings are deliberately not hard constraints or scheduling-dependent inputs.
+
 ## 3. Reference and comparison
 
 `datasets/<name>/reference.json` starts with **null** labels. Fill them using

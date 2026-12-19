@@ -29,6 +29,7 @@ class OcrOptions:
     min_image_area_ratio: float = 0.25
     max_pixels: int = 25_000_000
     auto_orient: bool = True
+    orientation_strategy: str = 'legacy'
     deskew: bool = True
     preprocess: bool = True
     region_ocr: bool = True
@@ -39,6 +40,8 @@ class OcrOptions:
                 raise ValueError(f'ocr.{name} must be a boolean')
         if self.engine not in {"rapidocr", "tesseract"}:
             raise ValueError("ocr.engine must be rapidocr or tesseract")
+        if self.orientation_strategy not in {'legacy','adaptive'}:
+            raise ValueError('ocr.orientation_strategy must be legacy or adaptive')
         for name in ('threads','inter_op_threads'):
             if type(getattr(self,name)) is not int or not 1 <= getattr(self,name) <= 32:
                 raise ValueError(f'ocr.{name} must be an integer in [1, 32]')

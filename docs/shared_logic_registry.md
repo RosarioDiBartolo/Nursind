@@ -345,3 +345,8 @@ CPU-budget logging; `documents/rapid_ocr.py` retains a single timeout-bounded
 session per extraction worker and configuration, with configurable ONNX
 inter-op threads and lossless PNG compression. Benchmark reports persist the
 requested runtime budget; operational cache keys are unaffected.
+
+M2 orientation: `documents/ocr_orientation.py` ranks sideways candidates with
+cheap raster evidence; `documents/ocr.py` reuses production recognition and
+the legacy preview fallback. The full-pass evidence remains in `ocr_structure`;
+no alternate OCR engine or parser is introduced.

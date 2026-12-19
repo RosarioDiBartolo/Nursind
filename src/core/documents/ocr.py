@@ -17,6 +17,7 @@ from core.documents.ocr_profile import measure, profile_call, profile_page, page
 from core.documents.ocr_image import clean_raster, deskew, restore_boxes, likely_sideways, require_opencv
 from core.documents.ocr_regions import raster_is_blank, recover_period_cell, header_period
 from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves
+from core.documents.ocr_orientation import sideways_candidates, confident_rotation
 from core.documents.ocr_table import recover_table_regions
 from core.documents.movement_cells import mark_blank_date_cells, recover_movement_columns
 from core.pipeline.progress import progress_operation
@@ -197,6 +198,7 @@ def _recognize_page(page, options: OcrOptions) -> dict:
             return prepared, inverse, skew, result
 
         attempted=set()
+        full_trials={}
 
         def try_rotations(base, angles):
             for candidate_angle in angles:
@@ -215,7 +217,8 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                         trial=recognize(preview,width,height,render_dpi=preview_dpi,purpose="orientation_preview", orientation_ccw=candidate_angle)
                     if not rotation_improves(base,evidence(trial)):
                         continue
-                    candidate_image, candidate_inverse, candidate_skew, candidate = oriented(candidate_angle)
+                    trial_full = full_trials.pop(candidate_angle,None)
+                    candidate_image, candidate_inverse, candidate_skew, candidate = trial_full if trial_full is not None else oriented(candidate_angle)
                 except OcrError as exc:
                     errors.append(type(exc).__name__)
                     continue
@@ -227,11 +230,35 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         # Strong raster-sideways evidence makes an upright full-page attempt wasteful.
         # A preview must demonstrate the printed attendance geometry before the full pass.
         selected=None
+        strategy=getattr(options,'orientation_strategy','legacy')
+        page_details(orientation_strategy=strategy,pdf_rotation=getattr(page,'rotation',None),
+                     orientation_direct_attempted=False,orientation_direct_accepted=False,orientation_fallback=False)
         with measure("orientation_analysis"):
             sideways = options.auto_orient and likely_sideways(raw)
+            candidates,reason,strong = sideways_candidates(raw) if sideways and strategy=='adaptive' else ((90,270),'legacy_preview' if sideways else 'upright_first',False)
+        page_details(orientation_candidates=list(candidates) if sideways else [0,90,270,180],
+                     orientation_reason=reason)
         if sideways:
             with measure("orientation_retries"):
-                selected=try_rotations(evidence({'words':[],'lines':[]}), (90,270))
+                empty=evidence({'words':[],'lines':[]})
+                if strong:
+                    candidate_angle=candidates[0]
+                    page_details(orientation_direct_attempted=True)
+                    try:
+                        trial=oriented(candidate_angle)
+                        if confident_rotation(empty,evidence(trial[-1])):
+                            selected=(*trial,candidate_angle)
+                            page_details(orientation_direct_accepted=True)
+                        else:
+                            # Reuse the full result if the legacy preview later
+                            # confirms it; never run the identical full pass twice.
+                            full_trials[candidate_angle]=trial
+                    except OcrError as exc:
+                        errors.append(type(exc).__name__)
+                if not selected:
+                    if strategy=='adaptive':
+                        page_details(orientation_fallback=True)
+                    selected=try_rotations(empty, (90,270))
         if selected:
             image,inverse,skew,layout,angle=selected
         else:
@@ -243,6 +270,8 @@ def _recognize_page(page, options: OcrOptions) -> dict:
             base=evidence(layout)
             if options.auto_orient and base['days'] < 6 and (len(layout['words']) >= 25 or not layout['words']) and base['median'] < 75:
                 with measure("orientation_retries"):
+                    if strategy=='adaptive':
+                        page_details(orientation_fallback=True)
                     selected=try_rotations(base,(90,270,180))
                 if selected:
                     if image is not raw:

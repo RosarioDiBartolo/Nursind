@@ -137,6 +137,47 @@ def test_rotated_month_without_title_is_accepted_from_observed_day_sequence(monk
     assert calls == [True, True]  # preview and confirmed full pass, no sideways full OCR
 
 
+@pytest.mark.parametrize('confidence,expected_calls,accepted',[(95,1,True),(40,2,False)])
+def test_adaptive_orientation_direct_pass_and_legacy_fallback(monkeypatch, confidence, expected_calls, accepted):
+    from core.documents.ocr_profile import capture_profiles
+    monkeypatch.setattr(engine,'check_tesseract',lambda _: 'tesseract')
+    monkeypatch.setattr(engine,'likely_sideways',lambda _:True)
+    monkeypatch.setattr(engine,'sideways_candidates',lambda _:((90,270),'test_left_anchor',True))
+    monkeypatch.setattr(engine,'recover_period_cell',lambda _image,layout,_read:layout)
+    calls=[]
+    def recognize(arguments,_options,png=None):
+        with Image.open(BytesIO(png)) as image:
+            calls.append(image.size)
+        tokens=['1 lun','2 mar','3 mer','4 gio','5 ven','6 sab','7 dom','8 lun']
+        return '\n'.join([TSV.splitlines()[0],*[f'5\t1\t1\t1\t{i}\t1\t50\t{i*80}\t50\t20\t{confidence}\t{word}' for i,word in enumerate(tokens,1)]])
+    monkeypatch.setattr(engine,'_run_tesseract',recognize)
+    opt=OcrOptions(enabled=True,engine='tesseract',orientation_strategy='adaptive',region_ocr=False,deskew=False,preprocess=False)
+    with capture_profiles('synthetic') as profiles:
+        result=extract_document_pages(make_pdf('scan'),min_normal_score=.72,min_score_delta=.08,ocr=opt)
+    assert result['layout']['pages'][0]['rotation_ccw']==90
+    assert len(calls)==expected_calls
+    assert profiles[1]['orientation_direct_accepted'] is accepted
+    assert profiles[1]['orientation_fallback'] is not accepted
+    assert '8 lun' in result['text']
+
+
+def test_adaptive_orientation_mixed_pages_do_not_share_a_rotation(monkeypatch):
+    from core.documents.ocr_profile import capture_profiles
+    checks=iter((True,False))
+    monkeypatch.setattr(engine,'check_tesseract',lambda _: 'tesseract')
+    monkeypatch.setattr(engine,'likely_sideways',lambda _:next(checks))
+    monkeypatch.setattr(engine,'sideways_candidates',lambda _:((90,270),'test_left_anchor',True))
+    monkeypatch.setattr(engine,'recover_period_cell',lambda _image,layout,_read:layout)
+    tokens=['1 lun','2 mar','3 mer','4 gio','5 ven','6 sab','7 dom','8 lun']
+    tsv='\n'.join([TSV.splitlines()[0],*[f'5\t1\t1\t1\t{i}\t1\t50\t{i*80}\t50\t20\t95\t{word}' for i,word in enumerate(tokens,1)]])
+    monkeypatch.setattr(engine,'_run_tesseract',lambda *_:tsv)
+    opt=OcrOptions(enabled=True,engine='tesseract',orientation_strategy='adaptive',region_ocr=False,deskew=False,preprocess=False)
+    with capture_profiles() as profiles:
+        result=extract_document_pages(make_pdf('scan','scan'),min_normal_score=.72,min_score_delta=.08,ocr=opt)
+    assert [p.get('rotation_ccw',0) for p in result['layout']['pages']]==[90,0]
+    assert [profiles[n]['inferences'] for n in (1,2)]==[1,1]
+
+
 @pytest.mark.parametrize("kind", ["native", "numeric"])
 def test_short_native_pdf_needs_no_tesseract(monkeypatch, kind):
     monkeypatch.setattr(engine, "check_tesseract", lambda _: pytest.fail("unexpected OCR"))

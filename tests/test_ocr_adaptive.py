@@ -76,3 +76,17 @@ def test_rotation_does_not_accept_random_words_without_attendance_evidence():
     base=evidence(layout_for([('nonsense',20,30,20)]))
     rotated=evidence(layout_for([('recognized',20,30,99),('arbitrary',60,50,99)]))
     assert not rotation_improves(base,rotated)
+
+
+def test_sideways_ranking_is_only_a_hint_and_ambiguous_raster_falls_back():
+    from core.documents.ocr_orientation import sideways_candidates
+    with Image.new('L',(240,180),'white') as plain:
+        assert sideways_candidates(plain)==((90,270),'ambiguous_left_anchor',False)
+        draw=ImageDraw.Draw(plain)
+        for y in range(10,160,20):
+            for x in range(10,60,8):
+                draw.rectangle((x,y,x+3,y+8),fill='black')
+        with plain.rotate(270,expand=True) as sideways:
+            assert sideways_candidates(sideways)==((90,270),'left_anchored_ink',True)
+        with plain.rotate(90,expand=True) as opposite:
+            assert sideways_candidates(opposite)==((270,90),'left_anchored_ink',True)

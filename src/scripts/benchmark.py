@@ -45,6 +45,7 @@ def main(argv=None):
     execution.add_argument('--dpi',type=int)
     execution.add_argument('--timeout-seconds',type=float)
     execution.add_argument('--png-compression',type=int,help='Lossless PNG transport compression (0-9)')
+    execution.add_argument('--orientation-strategy',choices=('legacy','adaptive'))
     execution.add_argument('--workers',type=int,default=1,help='Shared extraction CPU processes')
     execution.add_argument('--page-batch-size',type=int,default=16)
     execution.add_argument('--page-parallel-threshold',type=int,default=32)
@@ -67,7 +68,7 @@ def main(argv=None):
                           methods=args.method,with_pdf=args.pdf,
                           offline=not args.allow_download)
         elif args.action=='run':
-            overrides = {name:getattr(args,name) for name in ('threads','inter_op_threads','dpi','timeout_seconds','png_compression') if getattr(args,name) is not None}
+            overrides = {name:getattr(args,name) for name in ('threads','inter_op_threads','dpi','timeout_seconds','png_compression','orientation_strategy') if getattr(args,name) is not None}
             if args.component=='parser' and (args.ocr_config or args.engine or args.no_preprocessing or overrides or args.workers != 1 or args.page_batch_size != 16 or args.page_parallel_threshold != 32):
                 parser.error('OCR options cannot affect a parser-only experiment')
             config=dict(enabled=True,fallback=False)
