@@ -1,0 +1,122 @@
+# Component benchmarks (local, isolated)
+
+Use `src/scripts/benchmark.py` to test production extraction and parsing on a
+repeatable sample, rather than reprocess an operational run. All output lives
+under the ignored `benchmarks/` directory. Do not copy datasets or reports to
+Git or external systems: they may contain personnel data.
+
+## 1. Freeze a sample
+
+```powershell
+python src/scripts/benchmark.py sample --run "runs/Blocco 1" "runs/Blocco 2-input" --pages 150 --strategy stratified --seed 42 --name general-v1
+python src/scripts/benchmark.py sample --run "runs/Blocco 1" --lot Grosseto --pages 10 --strategy targeted --state UNRECOGNIZED REVIEW_REQUIRED --pdf --name grosseto-ocr
+```
+
+Sampling reads published Parsed pages and matches them to current Documents
+manifests, without touching either. Their published labels are selection
+metadata, not a claim that the current extraction or parser produces the same
+result. `random` draws a seeded sample; `stratified` round-robins strata by
+run/lot, published state, parser and page kind; `targeted` requires an explicit
+`--state`, `--parser`, `--kind`, `--gap-type` (open/conflicting) or `--method`
+(native `normal`/`vertical`, `ocr`, `blank`) filter. The method filter reads
+extraction page metadata once per eligible document and can be slower. Other
+filters are applied before reading that metadata; the progress log distinguishes
+the catalog and document-metadata phases. Census/mapping-only folders are skipped,
+while operational lots missing a Parsed publication remain errors. Use `--documents N` to sample complete
+documents rather than individual evaluation pages. `--lot` scopes exact
+relative lot names across the specified runs. Missing or invalid publications
+are explicitly reported; the requested size must fit the eligible population.
+
+Even page samples freeze the **whole** extraction JSON so the actual parser
+retains document context. Only the chosen physical pages are evaluated.
+`--pdf` additionally freezes exact original PDF bytes, verified by the recorded
+source SHA-256; by default it uses local files/caches only. Add
+`--allow-download` to permit acquiring missing originals from Drive. For example:
+
+```powershell
+python src/scripts/benchmark.py sample --run "runs/Blocco 1" --pages 50 --method ocr --pdf --allow-download --name test-ocr-v2
+```
+
+Missing local PDFs, mismatched hashes, Drive authentication/download errors and
+archive errors have distinct diagnostic codes. Repeated failures are aggregated
+in the progress log, with per-document reasons in `manifest.json`. A failed
+freeze discards its unreferenced layout copy and is not silently replaced with a different case. An incomplete
+sample is marked partial; use a different dataset name to create another sample.
+
+## 2. Run experiments
+
+```powershell
+python src/scripts/benchmark.py run --dataset general-v1 --component parser --name baseline
+# Change the parser implementation, then run against the exact same inputs.
+python src/scripts/benchmark.py run --dataset general-v1 --component parser --name candidate
+
+python src/scripts/benchmark.py run --dataset grosseto-ocr --component end-to-end --engine tesseract --no-preprocessing --name tesseract
+python src/scripts/benchmark.py run --dataset grosseto-ocr --component end-to-end --engine rapidocr --name rapid-adaptive
+```
+
+The three components are `parser` (frozen Extract Documents JSON, ordinary
+parser service plus canonical semantic publication), `ocr` (production native
+and OCR extraction service, no parser), and `end-to-end` (PDF through semantic
+Parsed). Native extraction remains preferred; the OCR component is not a
+forced OCR of every native page. `--no-preprocessing` switches off orientation,
+deskew, cleaning and regional recovery. To change individual settings, pass
+`--ocr-config settings.json` containing an `OcrOptions` object. OCR is enabled
+and Tesseract fallback disabled by default for meaningful comparisons. Explicit
+options override that default. The score thresholds are fixed to the standard
+0.72/0.08 preset. A PDF experiment extracts all pages of each frozen document;
+its duration includes context pages. A parser-only experiment does no PDF I/O.
+
+The tool records Git commit/dirty status, parser code fingerprint, extraction
+signature, configuration, per-document stage timings and per-case results.
+Experiment names are write-once. Run the baseline before changing code, or run
+it from the appropriate version of the repository against the frozen dataset.
+The parser uses its normal calendar and configuration; its version fingerprint
+includes the calendar year. Nothing syncs Workspace or invokes Merge, AI or
+delivery. Artifacts of each experiment are isolated under its own directory.
+
+## 3. Reference and comparison
+
+`datasets/<name>/reference.json` starts with **null** labels. Fill them using
+independent, verified inspection of the original pages, not the parser baseline.
+For example:
+
+```json
+{
+  "events": [
+    {"timestamp": "2020-11-12 07:30", "direction": "E"},
+    {"timestamp": "2020-11-12 14:00", "direction": "U"}
+  ],
+  "clocks": ["07:30", "14:00"]
+}
+```
+
+This is the value of one case under `labels`, keyed by its stable case ID.
+`events` describes the complete correct date/time/direction multiset; `clocks`
+describes **all raw printed clock candidates** that the OCR metric should
+recognize, including non-punch clocks. `null` means unlabelled, whereas `[]`
+means independently verified empty. Partial labels must remain null until
+complete. Duplicate occurrences count independently. No accuracy is inferred
+from an unlabelled case or from a failed OCR/parser run.
+
+```powershell
+python src/scripts/benchmark.py compare --dataset general-v1 --baseline baseline --candidate candidate
+python src/scripts/benchmark.py compare --dataset grosseto-ocr --baseline tesseract --candidate rapid-adaptive --json
+```
+
+Compare only experiments of the same component and frozen dataset. The report
+shows matched pages, unavailable cases, event/clock additions and removals,
+functional states and gap counts (for parser results), and timings. Precision,
+recall, correct, missing and false positive counts use only the common successful
+labelled cases. Regressions and improvements require independent labels;
+unlabelled changes remain differences. The reference hash pins the exact labels
+used by the report. Raw OCR clock accuracy is not semantic punch accuracy.
+
+All three commands emit compact stdout by default (`--json` for full command
+result), INFO progress with heartbeat on stderr and a path to the detailed
+receipt. Exit codes: 0 success, 2 partial, 1 failure. Use the same `--root`
+before the subcommand to choose isolated storage elsewhere. The previous
+`benchmark_ocr.py` supports imported hash-bound crop datasets; the new CLI is
+the canonical workflow for sampling Nursind runs and running whole components.
+
+Deferred: Merge and other component adapters, Explorer comparison views,
+production block migration and new independently validated real-page labels.

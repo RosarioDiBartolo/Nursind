@@ -62,6 +62,19 @@ By default the command saves a timestamped aggregate JSON in the run's
 `--verbose`). Use `--json` for the whole report on stdout. `--out` must be a
 new JSON file outside artifacts. See [run diagnostics](docs/run_diagnostics.md).
 
+## Component benchmarks (isolated)
+
+```powershell
+python src/scripts/benchmark.py sample --run "runs/Blocco 1" "runs/Blocco 2-input" --pages 150 --name general-v1
+python src/scripts/benchmark.py run --dataset general-v1 --component parser --name baseline
+python src/scripts/benchmark.py run --dataset general-v1 --component parser --name candidate
+python src/scripts/benchmark.py compare --dataset general-v1 --baseline baseline --candidate candidate
+```
+
+Use `--pdf` when sampling for OCR or end-to-end experiments. Inputs and results
+stay under ignored `benchmarks/`, without modifying the source runs. See the
+[benchmark workflow](docs/benchmark.md) for filters, engine settings and reference labels.
+
 Optional legacy tools:
 
 ```powershell

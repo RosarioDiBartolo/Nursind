@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 from core.documents.ocr_options import OcrOptions
+from core.documents.ocr_profile import measure, profile_call, profile_page
 from core.documents.ocr_image import clean_raster, deskew, restore_boxes, likely_sideways, require_opencv
 from core.documents.ocr_regions import raster_is_blank, recover_period_cell, header_period
 from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves
@@ -131,6 +132,11 @@ def check_ocr(options):
 
 
 def recognize_page(page, options: OcrOptions) -> dict:
+    with profile_page(page.page_number):
+        return _recognize_with_fallback(page, options)
+
+
+def _recognize_with_fallback(page, options):
     from dataclasses import replace
     try:
         return _recognize_page(page, options)
@@ -151,33 +157,40 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         if dpi < 1:
             raise OcrError(f"ocr_page_too_large: page {page.page_number}")
     with ExitStack() as stack, progress_operation(f'OCR | page {page.page_number}', quiet=True) as progress:
-        raw = stack.enter_context(page.to_image(resolution=dpi, force_mediabox=True, antialias=True).original)
+        with measure("rasterization"):
+            raw = stack.enter_context(page.to_image(resolution=dpi, force_mediabox=True, antialias=True).original)
         origin = (float(page.bbox[0]), float(page.bbox[1]))
         errors = []
 
-        def recognize(raster, width, height, *, start=origin, psm=options.psm, alphabet='', render_dpi=dpi):
-            if options.engine == 'rapidocr':
-                from core.documents.rapid_ocr import recognize
-                result = recognize(raster, options, page_no=page.page_number, width=width, height=height, origin=start)
-                return result
-            buffer = BytesIO()
-            raster.save(buffer, format='PNG')
-            args = [executable, 'stdin', 'stdout', '-l', options.language,
-                    '--dpi', str(render_dpi), '--psm', str(psm)]
-            if alphabet:
-                args.extend(['-c', f'tessedit_char_whitelist={alphabet}'])
-            return layout_from_tsv(_run_tesseract(args+['tsv'], options, buffer.getvalue()),
-                                   page_no=page.page_number, width=width, height=height,
-                                   image_size=raster.size, origin=start)
+        def recognize(raster, width, height, *, start=origin, psm=options.psm, alphabet='',
+                      render_dpi=dpi, purpose='primary'):
+            with profile_call(options.engine, purpose, raster.size):
+                if options.engine == 'rapidocr':
+                    from core.documents.rapid_ocr import recognize
+                    return recognize(raster, options, page_no=page.page_number, width=width,
+                                     height=height, origin=start)
+                with measure('png_encode'):
+                    buffer = BytesIO()
+                    raster.save(buffer, format='PNG')
+                args = [executable, 'stdin', 'stdout', '-l', options.language,
+                        '--dpi', str(render_dpi), '--psm', str(psm)]
+                if alphabet:
+                    args.extend(['-c', f'tessedit_char_whitelist={alphabet}'])
+                with measure('tesseract_subprocess'):
+                    tsv = _run_tesseract(args+['tsv'], options, buffer.getvalue())
+                with measure('layout_conversion'):
+                    return layout_from_tsv(tsv, page_no=page.page_number, width=width, height=height,
+                                           image_size=raster.size, origin=start)
 
         def oriented(angle):
-            raster = raw if not angle else stack.enter_context(raw.rotate(angle, expand=True))
-            prepared, inverse, skew = deskew(raster) if options.deskew else (raster, None, 0)
+            with measure("preprocessing"):
+                raster = raw if not angle else stack.enter_context(raw.rotate(angle, expand=True))
+                prepared, inverse, skew = deskew(raster) if options.deskew else (raster, None, 0)
             if prepared is not raster:
                 stack.enter_context(prepared)
             width, height = (page.height, page.width) if angle in (90,270) else (page.width,page.height)
             progress.set_activity(f'full-page OCR, orientation {angle}')
-            result = recognize(prepared, width, height)
+            result = recognize(prepared, width, height, purpose="orientation_full" if angle else "primary")
             return prepared, inverse, skew, result
 
         attempted=set()
@@ -194,7 +207,7 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                         with rotated.resize(tuple(max(1,round(v*factor)) for v in rotated.size)) as preview:
                             width,height=(page.height,page.width) if candidate_angle in (90,270) else (page.width,page.height)
                             preview_dpi=max(72,round(dpi*factor))
-                            trial=recognize(preview,width,height,render_dpi=preview_dpi)
+                            trial=recognize(preview,width,height,render_dpi=preview_dpi,purpose="orientation_preview")
                     if not rotation_improves(base,evidence(trial)):
                         continue
                     candidate_image, candidate_inverse, candidate_skew, candidate = oriented(candidate_angle)
@@ -209,8 +222,11 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         # Strong raster-sideways evidence makes an upright full-page attempt wasteful.
         # A preview must demonstrate the printed attendance geometry before the full pass.
         selected=None
-        if options.auto_orient and likely_sideways(raw):
-            selected=try_rotations(evidence({'words':[],'lines':[]}), (90,270))
+        with measure("orientation_analysis"):
+            sideways = options.auto_orient and likely_sideways(raw)
+        if sideways:
+            with measure("orientation_retries"):
+                selected=try_rotations(evidence({'words':[],'lines':[]}), (90,270))
         if selected:
             image,inverse,skew,layout,angle=selected
         else:
@@ -220,7 +236,8 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                 return {**layout,'raster_blank':True,'ocr_engine':layout.get('ocr_engine',options.engine)}
             base=evidence(layout)
             if options.auto_orient and base['days'] < 6 and (len(layout['words']) >= 25 or not layout['words']) and base['median'] < 75:
-                selected=try_rotations(base,(90,270,180))
+                with measure("orientation_retries"):
+                    selected=try_rotations(base,(90,270,180))
                 if selected:
                     if image is not raw:
                         image.close()
@@ -229,8 +246,10 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         if options.preprocess and base['median'] < 65 and (base['days'] < 12 or not base['labels']) and len(layout['words']) >= 25:
             progress.set_activity('adaptive denoise / full-page retry')
             try:
-                with clean_raster(image) as cleaned:
-                    candidate = recognize(cleaned, layout['width'], layout['height'])
+                with ExitStack() as cleanup:
+                    with measure("preprocessing"):
+                        cleaned = cleanup.enter_context(clean_raster(image))
+                    candidate = recognize(cleaned, layout['width'], layout['height'], purpose="preprocess_retry")
                 if cleaning_improves(base, evidence(candidate)):
                     layout = candidate
                     layout['ocr_preprocessed'] = True
@@ -242,12 +261,12 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         def recognize_strip(strip, scale_x, scale_y, alphabet):
             progress.set_activity('movement column retry')
             return recognize(strip, strip.width/scale_x, strip.height/scale_y, start=(0,0),
-                             alphabet=alphabet)['words']
+                             alphabet=alphabet, purpose="movement_region")['words']
 
         def recognize_cell(crop, box, border):
             progress.set_activity('isolated period cell retry')
             return recognize(crop,crop.width*sx,crop.height*sy,psm=7,
-                             start=(origin[0]+(box[0]-border)*sx,origin[1]+(box[1]-border)*sy))
+                             start=(origin[0]+(box[0]-border)*sx,origin[1]+(box[1]-border)*sy), purpose="period_region")
 
         def read_region(box, psm, alphabet, rules):
             x0,y0,x1,y1 = box
@@ -261,27 +280,32 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                     border=10
                     start=(origin[0]+(pixel_box[0]-border)*sx, origin[1]+(pixel_box[1]-border)*sy)
                     if options.preprocess:
-                        with clean_raster(cropped,remove_rules=rules) as cleaned:
-                            with ImageOps.expand(cleaned,border=border,fill='white') as padded:
-                                return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet)
+                        with ExitStack() as cleanup:
+                            with measure("preprocessing"):
+                                cleaned = cleanup.enter_context(clean_raster(cropped,remove_rules=rules))
+                                padded = cleanup.enter_context(ImageOps.expand(cleaned,border=border,fill='white'))
+                            return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region")
                     with ImageOps.expand(cropped,border=border,fill='white') as padded:
-                        return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet)
+                        return recognize(padded,padded.width*sx,padded.height*sy,start=start,psm=psm,alphabet=alphabet,purpose="table_region")
             except OcrError as exc:
                 errors.append(type(exc).__name__)
                 return {'words':[], 'lines':[]}
 
         try:
-            recover_movement_columns(image, layout, recognize_strip)
-            mark_blank_date_cells(image, layout)
+            with measure("movement_recovery"):
+                recover_movement_columns(image, layout, recognize_strip)
+                mark_blank_date_cells(image, layout)
         except OcrError as exc:
             errors.append(type(exc).__name__)
         explicit = re.findall(r'\b[EU]\d{2}[:.]\d{2}\b', ' '.join(w['text'] for w in layout['words']),re.I)
         if options.region_ocr:
-            layout = recover_table_regions(layout, read_region)
+            with measure("table_recovery"):
+                layout = recover_table_regions(layout, read_region)
         upper = [line for line in layout['lines'] if line['y0'] < layout['height']*.15]
         if (_attendance_rows(layout) >= 3 or len(explicit) >= 6) and not header_period(upper):
             try:
-                layout = recover_period_cell(image, layout, recognize_cell)
+                with measure("period_recovery"):
+                    layout = recover_period_cell(image, layout, recognize_cell)
             except OcrError as exc:
                 errors.append(type(exc).__name__)
         if angle:

@@ -8,6 +8,7 @@ from time import monotonic
 import logging
 
 from core.pdf import group_words_into_lines
+from core.documents.ocr_profile import measure, call_details
 
 logger = logging.getLogger(__name__)
 MODEL = 'PP-OCRv5-mobile-latin'
@@ -64,22 +65,42 @@ def readings(result):
 def _serve(connection, gpu, threads):
     import numpy as np
     from PIL import Image
+    from contextlib import contextmanager
+
+    @contextmanager
+    def timed(name):
+        start = monotonic()
+        try:
+            yield
+        finally:
+            timings[name] = monotonic() - start
+
+    details = {}
     try:
         engine = None
         while True:
             request = connection.recv_bytes()
             if not request:
                 break
-            if engine is None:
-                engine = make_engine(gpu, threads)
-            with Image.open(BytesIO(request)) as img:
-                pixels = np.asarray(img.convert('RGB'))[:, :, ::-1].copy()
-            connection.send(('ok', readings(engine(pixels))))
+            timings = {}
+            cold = engine is None
+            details = {'cold_model': cold, 'worker_phases': timings}
+            if cold:
+                with timed('model_init'):
+                    engine = make_engine(gpu, threads)
+            with timed('png_decode'):
+                with Image.open(BytesIO(request)) as img:
+                    pixels = np.asarray(img.convert('RGB'))[:, :, ::-1].copy()
+            with timed('inference'):
+                prediction = engine(pixels)
+            with timed('reading_conversion'):
+                result = readings(prediction)
+            connection.send(('ok', result, details))
     except EOFError:
         pass
     except Exception as exc:
         try:
-            connection.send(('error', type(exc).__name__))
+            connection.send(('error', type(exc).__name__, details))
         except (OSError, EOFError):
             pass
     finally:
@@ -127,33 +148,42 @@ def recognize(raster, options, *, page_no, width, height, origin):
     from core.documents.ocr import OcrError
     key = (options.gpu, options.threads)
     if _worker is None or _worker[0] != key or not _worker[1].is_alive():
-        close_worker()
-        ctx = mp.get_context('spawn')
-        parent, child = ctx.Pipe()
-        process = ctx.Process(target=_serve, args=(child, *key), daemon=True)
-        process.start()
-        child.close()
-        _worker = key, process, parent
+        with measure('worker_start'):
+            close_worker()
+            ctx = mp.get_context('spawn')
+            parent, child = ctx.Pipe()
+            process = ctx.Process(target=_serve, args=(child, *key), daemon=True)
+            process.start()
+            child.close()
+            _worker = key, process, parent
     _, _, conn = _worker
-    buffer = BytesIO()
-    raster.save(buffer, format='PNG')
+    with measure('png_encode'):
+        buffer = BytesIO()
+        raster.save(buffer, format='PNG')
+        data = buffer.getvalue()
+    call_details(request_bytes=len(data))
     started = monotonic()
     try:
-        send_request(conn, buffer.getvalue(), started=started, timeout=options.timeout_seconds, page_no=page_no)
-        remaining = max(0, options.timeout_seconds - (monotonic() - started))
-        while not conn.poll(min(remaining, 15)):
-            remaining = options.timeout_seconds - (monotonic() - started)
-            if remaining <= 0:
-                raise OcrError('rapidocr_timeout')
-            logger.info('RapidOCR | page=%s | waiting for inference | elapsed=%.1fs', page_no, monotonic()-started)
-        status, result = conn.recv()
+        with measure('request_send'):
+            send_request(conn, data, started=started, timeout=options.timeout_seconds, page_no=page_no)
+        with measure('response_wait'):
+            remaining = max(0, options.timeout_seconds - (monotonic() - started))
+            while not conn.poll(min(remaining, 15)):
+                remaining = options.timeout_seconds - (monotonic() - started)
+                if remaining <= 0:
+                    raise OcrError('rapidocr_timeout')
+                logger.info('RapidOCR | page=%s | waiting for inference | elapsed=%.1fs', page_no, monotonic()-started)
+        with measure('response_receive'):
+            status, result, details = conn.recv()
+        call_details(**details)
         if status != 'ok':
             raise OcrError('rapidocr_failed: ' + result)
     except (OSError, EOFError, OcrError) as exc:
         close_worker()
         raise OcrError(str(exc) if isinstance(exc, OcrError) else 'rapidocr_transport_failed') from exc
-    return layout_from_readings(result, page_no=page_no, width=width, height=height,
-                                image_size=raster.size, origin=origin)
+    with measure('layout_conversion'):
+        return layout_from_readings(result, page_no=page_no, width=width, height=height,
+                                    image_size=raster.size, origin=origin)
 
 
 def layout_from_readings(items, *, page_no, width, height, image_size, origin=(0, 0)):

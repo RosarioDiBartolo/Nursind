@@ -16,3 +16,5 @@ PyJWT[crypto]>=2.9,<3
 
 rapidocr>=3.10,<4
 onnxruntime>=1.20,<2
+
+psutil>=5.9,<8

@@ -1,0 +1,117 @@
+"""Run frozen PDFs with the production page-range worker in one shared CPU pool."""
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+import logging
+
+from core.documents.ocr_profile import capture_profiles
+from core.documents.page_results import combine_page_records, failed_page
+from core.documents.task_workers import extract_range, inspect_pdf, read_page_checkpoint
+from core.drive.io_json import load_json, write_json
+from core.drive.logging_utils import setup_logging
+from core.pipeline.completion import completed_with_progress
+from core.pipeline.progress import compact_progress, progress_operation
+from core.tools.benchmark_dataset import ERRORS
+from core.tools.benchmark_storage import checked
+
+logger = logging.getLogger(__name__)
+
+
+def _profiled_range(pdf, first, last, directory, options):
+    start = monotonic()
+    with capture_profiles() as profiles, compact_progress():
+        result = extract_range(str(pdf), first, last, str(directory), options, .72, .08)
+    return {'profiles': profiles, 'elapsed_seconds': monotonic() - start,
+            'worker_pid': result['worker_pid'], 'page_errors': len(result['page_errors']),
+            'pages_executed': result['pages_executed']}
+
+
+def _publish_extracted(doc, state, folder):
+    records = []
+    for number in range(1, state['count'] + 1):
+        record = read_page_checkpoint(state['directory'] / f'page-{number}.json')
+        records.append(record if record else failed_page(number, 'missing_page_checkpoint'))
+    result = combine_page_records(records, min_normal_score=.72, min_score_delta=.08)
+    payload = load_json(str(state['layout']))
+    meta = dict(source_sha256=doc['source_sha256'], completeness='partial' if result['page_errors'] else 'complete',
+                selected_mode=result['mode'], **{k: result[k] for k in ('has_text_layer', 'tried_vertical', 'normal_quality',
+                    'vertical_quality', 'pages', 'ocr_pages', 'page_errors')})
+    payload = dict(payload, extraction=meta, document=dict(page_count=result['layout']['page_count'], full_text=result['text']),
+                   layout=dict(pages=result['layout']['pages']))
+    path = folder / 'documents' / doc['id'] / 'extracted.json'
+    write_json(str(path), payload)
+    return str(path), len(result['page_errors'])
+
+
+def extract_frozen_documents(dataset, folder, documents, options, *, workers, batch_size, threshold):
+    """Return per-document paths, profiles and worker times; no operational writes."""
+    completed, states = {}, {}
+    with TemporaryDirectory(prefix='page-ranges-', dir=folder) as temp:
+        root = Path(temp)
+        with progress_operation('Benchmark | inspect frozen PDFs', total=len(documents)) as progress:
+            for doc in documents:
+                ident = doc['id']
+                try:
+                    layout = checked(dataset, doc['layout'], doc['layout_sha256'])
+                    pdf = checked(dataset, doc['pdf'], doc['source_sha256'])
+                    count = inspect_pdf(str(pdf), str(root / ident / 'inspect.json'))['page_count']
+                    size = batch_size if count >= threshold else count
+                    ranges = deque((first, min(count, first + size - 1)) for first in range(1, count + 1, size))
+                    states[ident] = dict(doc=doc, pdf=pdf, layout=layout, count=count, directory=root / ident / 'pages',
+                                         ranges=ranges, pending=len(ranges), profiles={}, elapsed_seconds=0., worker_pids=set(),
+                                         pages_executed=0, failed_ranges=0)
+                except ERRORS as exc:
+                    completed[ident] = {'error': type(exc).__name__}
+                    logger.warning('Benchmark inspect document=%s | %s', ident[:12], type(exc).__name__)
+                progress.advance()
+            progress.finish(status='partial' if completed else 'success', details=f'inspected={len(states)} failed={len(completed)}')
+        # Round-robin ranges from different documents, bounded queue; the exact
+        # same range worker and checkpoint validation as the operational task graph.
+        queue = deque(states)
+        pending = {}
+        total = sum(st['pending'] for st in states.values())
+        failures = 0
+        if total:
+            with progress_operation(f'Benchmark | extract pages | workers={workers}', total=total) as progress, \
+                    ProcessPoolExecutor(max_workers=workers, initializer=setup_logging, initargs=(False,)) as pool:
+                while queue or pending:
+                    while queue and len(pending) < workers * 2:
+                        ident = queue.popleft()
+                        state = states[ident]
+                        first, last = state['ranges'].popleft()
+                        if state['ranges']:
+                            queue.append(ident)
+                        future = pool.submit(_profiled_range, state['pdf'], first, last, state['directory'], options)
+                        pending[future] = ident
+                    future = next(completed_with_progress(pending, stage='benchmark page ranges'))
+                    ident = pending.pop(future)
+                    state = states[ident]
+                    try:
+                        result = future.result()
+                        state['profiles'].update(result['profiles'])
+                        state['elapsed_seconds'] += result['elapsed_seconds']
+                        state['worker_pids'].add(result['worker_pid'])
+                        state['pages_executed'] += result['pages_executed']
+                    except ERRORS as exc:
+                        failures += 1
+                        state['failed_ranges'] += 1
+                        logger.warning('Benchmark range document=%s | %s', ident[:12], type(exc).__name__)
+                    state['pending'] -= 1
+                    progress.advance()
+                    if not state['pending']:
+                        details = dict(profiles=state['profiles'], worker_seconds=state['elapsed_seconds'],
+                                       worker_pids=sorted(state['worker_pids']), pages=state['count'],
+                                       pages_executed=state['pages_executed'], failed_ranges=state['failed_ranges'])
+                        try:
+                            details['path'], details['page_errors'] = _publish_extracted(state['doc'], state, folder)
+                        except ERRORS as exc:
+                            details['error'] = type(exc).__name__
+                            logger.warning('Benchmark assemble document=%s | %s', ident[:12], type(exc).__name__)
+                        completed[ident] = details
+                bad = sum('error' in d for d in completed.values())
+                page_errors = sum(d.get('page_errors', 0) for d in completed.values())
+                progress.finish(status='partial' if failures or bad or page_errors else 'success',
+                                details=f'ranges={total} failed_ranges={failures} failed_documents={bad} page_errors={page_errors}')
+    return completed

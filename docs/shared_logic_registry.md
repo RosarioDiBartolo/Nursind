@@ -1,5 +1,14 @@
 # Shared Logic Registry
 
+Component benchmark: `tools/benchmark_dataset.py` selects from verified
+Parsed page CSVs and freezes complete source documents; `benchmark_storage.py`
+owns receipts and input checksums. `benchmark_experiment.py` reuses production
+`extract_document_pages`, `process_many_text_rows`, and `publish_from_directory`
+without operational paths or Workspace sync. `benchmark_comparison.py` compares
+multisets on common successful cases with independent optional labels. PDF
+acquisition reuses `ocr_benchmark_sources.BenchmarkSources`. See
+`docs/benchmark.md` and `tests/test_benchmark.py`.
+
 `semantic/page_state.py` owns functional page states and the canonical review
 predicate. `semantic/ocr_gaps.py` owns concrete OCR evidence gaps. See
 [the functional contract](functional_page_state.md).

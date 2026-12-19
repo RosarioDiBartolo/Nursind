@@ -292,3 +292,57 @@ def test_oversized_page_is_rejected_before_render(monkeypatch):
 def test_invalid_ocr_settings_fail_early(values):
     with pytest.raises(ValueError):
         OcrOptions(**values)
+
+
+def test_ocr_profile_counts_attempts_without_changing_canonical_layout(fake_tesseract):
+    from core.documents.ocr_profile import capture_profiles
+    from core.tools.benchmark_metrics import summarize_profiles
+    data = make_pdf('native', 'scan', 'blank')
+    baseline = extract(data)
+    with capture_profiles() as pages:
+        result = extract(data)
+    assert result == baseline  # profiling is strictly out-of-band
+    assert set(pages) == {2}
+    page = pages[2]
+    assert page['status'] == 'success' and page['elapsed_seconds'] > 0
+    assert page['phases']['rasterization'] > 0
+    assert page['calls'][0]['purpose'] == 'primary'
+    assert page['calls'][0]['phases']['png_encode'] > 0
+    assert 'tesseract_subprocess' in page['calls'][0]['phases']
+    summary = summarize_profiles(pages.values())
+    assert summary['ocr_calls'] == 1 and summary['ocr_pages_attempted'] == 1
+    assert summary['page_p95_seconds'] == page['elapsed_seconds']
+
+
+def test_ocr_profile_keeps_failed_inference(monkeypatch, fake_tesseract):
+    from core.documents.ocr_profile import capture_profiles
+    def fail(*_):
+        raise OcrError('ocr_timeout')
+    monkeypatch.setattr(engine, '_run_tesseract', fail)
+    with capture_profiles() as pages:
+        result = extract(make_pdf('native', 'scan'))
+    assert result['page_errors'] and pages[2]['status'] == 'failed'
+    assert pages[2]['calls'][0]['status'] == 'failed'
+    assert 'tesseract_subprocess' in pages[2]['calls'][0]['phases']
+
+
+def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
+    from core.documents import rapid_ocr
+    from collections import deque
+    with Image.new('RGB', (40, 40)) as image:
+        data = BytesIO()
+        image.save(data, format='PNG')
+    requests = deque([data.getvalue(), data.getvalue(), b''])
+    responses = []
+    initialized = []
+    def make(*_):
+        initialized.append(True)
+        return lambda _: SimpleNamespace(boxes=None, txts=None)
+    monkeypatch.setattr(rapid_ocr,'make_engine',make)
+    conn = SimpleNamespace(recv_bytes=requests.popleft,send=responses.append,close=lambda:None)
+    rapid_ocr._serve(conn, False, 1)
+    assert initialized == [True] and len(responses) == 2
+    cold, warm = [response[2] for response in responses]
+    assert cold['cold_model'] and not warm['cold_model']
+    assert 'model_init' in cold['worker_phases'] and 'model_init' not in warm['worker_phases']
+    assert all({'png_decode','inference','reading_conversion'} <= result['worker_phases'].keys() for result in (cold,warm))

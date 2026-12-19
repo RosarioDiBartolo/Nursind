@@ -12,7 +12,7 @@ from core.pipeline.task_store import published_artifact_valid
 def extraction_signature(options):
     root = Path(__file__).resolve().parents[1]
     modules = [root / "documents" / name for name in (
-        "ocr.py", "rapid_ocr.py", "native_recovery.py", "ocr_options.py", "page_extraction.py", "page_results.py",
+        "ocr.py", "rapid_ocr.py", "ocr_profile.py", "native_recovery.py", "ocr_options.py", "page_extraction.py", "page_results.py",
         "quality.py", "task_workers.py", "workers.py", "ocr_regions.py", "movement_cells.py",
         "ocr_image.py", "ocr_structure.py", "ocr_table.py",
     )] + [root / "pdf.py", root / "parsing.py"]

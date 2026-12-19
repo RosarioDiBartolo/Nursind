@@ -129,6 +129,10 @@ theoretical schedules, see [shift deviation export](docs/deviation_export.md).
 See the [offline parser catalogue](docs/parsers/README.md) for annotated test
 documents, extracted events and links to the rules used by each parser.
 
+For reproducible isolated OCR/parser experiments across existing runs, see
+[`benchmark.py`](docs/benchmark.md). Frozen datasets and experiment outputs
+are local and excluded from Git.
+
 ## Tests
 
 ```powershell
