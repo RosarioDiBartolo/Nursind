@@ -153,7 +153,10 @@ def _recognize_with_fallback(page, options):
         return result
 
 
-def _recognize_page(page, options: OcrOptions) -> dict:
+def _recognize_page(page, options: OcrOptions, *, benchmark_angle=None) -> dict:
+    """Only isolated benchmarks may bypass automatic orientation."""
+    if benchmark_angle is not None and benchmark_angle not in (0, 90, 180, 270):
+        raise ValueError("Invalid benchmark angle")
     executable = check_tesseract(options) if options.engine == 'tesseract' else None
     dpi = options.dpi
     while math.ceil(page.width * dpi / 72) * math.ceil(page.height * dpi / 72) > options.max_pixels:
@@ -199,6 +202,17 @@ def _recognize_page(page, options: OcrOptions) -> dict:
             result = recognize(prepared, width, height, purpose="orientation_full" if angle else "primary", orientation_ccw=angle)
             return prepared, inverse, skew, result
 
+        decisions = []
+        page_details(orientation_revision="attendance-columns-v2", orientation_decisions=decisions)
+
+        def evaluate(base, candidate, angle, stage, predicate=rotation_improves):
+            metrics = evidence(candidate)
+            accepted = predicate(base, metrics)
+            decisions.append(dict(angle=angle, stage=stage, base=base, candidate=metrics,
+                                  reason="accepted" if accepted else "insufficient_structure_or_gain"
+                                  if not rotation_improves(base, metrics) else "low_confidence"))
+            return accepted
+
         attempted=set()
         full_trials={}
 
@@ -217,14 +231,14 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                         width,height=(page.height,page.width) if candidate_angle in (90,270) else (page.width,page.height)
                         preview_dpi=max(72,round(dpi*factor))
                         trial=recognize(preview,width,height,render_dpi=preview_dpi,purpose="orientation_preview", orientation_ccw=candidate_angle)
-                    if not rotation_improves(base,evidence(trial)):
+                    if not evaluate(base, trial, candidate_angle, "preview"):
                         continue
                     trial_full = full_trials.pop(candidate_angle,None)
                     candidate_image, candidate_inverse, candidate_skew, candidate = trial_full if trial_full is not None else oriented(candidate_angle)
                 except OcrError as exc:
                     errors.append(type(exc).__name__)
                     continue
-                if rotation_improves(base, evidence(candidate)):
+                if evaluate(base, candidate, candidate_angle, "full"):
                     return candidate_image,candidate_inverse,candidate_skew,candidate,candidate_angle
                 candidate_image.close()
             return None
@@ -236,11 +250,14 @@ def _recognize_page(page, options: OcrOptions) -> dict:
         page_details(orientation_strategy=strategy,pdf_rotation=getattr(page,'rotation',None),
                      orientation_direct_attempted=False,orientation_direct_accepted=False,orientation_fallback=False)
         with measure("orientation_analysis"):
-            sideways = options.auto_orient and likely_sideways(raw)
+            sideways = benchmark_angle is None and options.auto_orient and likely_sideways(raw)
             candidates,reason,strong = sideways_candidates(raw) if sideways and strategy=='adaptive' else ((90,270),'legacy_preview' if sideways else 'upright_first',False)
         page_details(orientation_candidates=list(candidates) if sideways else [0,90,270,180],
                      orientation_reason=reason)
-        if sideways:
+        if benchmark_angle is not None:
+            page_details(orientation_reason="forced", orientation_candidates=[benchmark_angle])
+            selected = (*oriented(benchmark_angle), benchmark_angle)
+        elif sideways:
             with measure("orientation_retries"):
                 empty=evidence({'words':[],'lines':[]})
                 if strong:
@@ -248,7 +265,7 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                     page_details(orientation_direct_attempted=True)
                     try:
                         trial=oriented(candidate_angle)
-                        if confident_rotation(empty,evidence(trial[-1])):
+                        if evaluate(empty, trial[-1], candidate_angle, "direct", confident_rotation):
                             selected=(*trial,candidate_angle)
                             page_details(orientation_direct_accepted=True)
                         else:
@@ -270,7 +287,17 @@ def _recognize_page(page, options: OcrOptions) -> dict:
                 page_details(selected_orientation_ccw=0, raster_blank=True)
                 return {**layout,'raster_blank':True,'ocr_engine':layout.get('ocr_engine',options.engine)}
             base=evidence(layout)
-            if options.auto_orient and base['days'] < 6 and (len(layout['words']) >= 25 or not layout['words']) and base['median'] < 75:
+            blockers = []
+            if not options.auto_orient:
+                blockers.append("disabled")
+            if base["days"] >= 6:
+                blockers.append("sufficient_days")
+            if 0 < len(layout["words"]) < 25:
+                blockers.append("sparse_words")
+            if base["median"] >= 75:
+                blockers.append("high_median")
+            page_details(upright_evidence=base, retry_blockers=blockers)
+            if not blockers:
                 with measure("orientation_retries"):
                     if strategy=='adaptive':
                         page_details(orientation_fallback=True)
