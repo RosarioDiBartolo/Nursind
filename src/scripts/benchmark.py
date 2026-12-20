@@ -58,6 +58,8 @@ def main(argv=None):
     diagnostic = ops.add_parser("orientation")
     diagnostic.add_argument("--manifest", type=Path, required=True)
     diagnostic.add_argument("--name", required=True)
+    diagnostic.add_argument("--automatic-only", action="store_true",
+                            help="Repeat only legacy and adaptive on the same frozen page")
     for cmd in (creation,execution,comparison,diagnostic):
         add_json_option(cmd)
         cmd.add_argument('--verbose',action='store_true')
@@ -65,7 +67,7 @@ def main(argv=None):
     setup_logging(args.verbose)
     try:
         if args.action == "orientation":
-            result = orientation(args.root, args.name, args.manifest)
+            result = orientation(args.root, args.name, args.manifest, automatic_only=args.automatic_only)
         elif args.action=='sample':
             if args.allow_download and not args.pdf:
                 parser.error('--allow-download requires --pdf')

@@ -152,7 +152,7 @@ def test_wait_heartbeat_partial_scope_and_reference_absence(tmp_path,monkeypatch
 def test_population_resolves_once_per_document_and_skips_census(tmp_path,monkeypatch,caplog):
     run=tmp_path/'run';build_lot(run,'good')
     (run/'census'/'mapping').mkdir(parents=True)
-    (run/'census'/'pipeline.json').write_text('{}')
+    declare_lot(run, 'census')
     calls=[]
     resolve=benchmark_dataset.resolve_doc_json_path
     def counted(*args,**kwargs):

@@ -13,6 +13,7 @@ from core.documents.ocr import _recognize_page, recognize_page
 from core.documents.ocr_options import OcrOptions
 from core.documents.ocr_profile import capture_profiles, profile_page
 from core.documents.ocr_structure import evidence
+from core.tools.orientation_reference import score_cells, validate_grid
 from core.documents.page_extraction import extract_page_record, ocr_reason
 from core.drive.io_json import load_json, write_json
 from core.parsing import parse_day_header
@@ -76,7 +77,7 @@ def metrics(layout, page, truth):
     )
 
 
-def measure_mode(mode, page, native, options, truth):
+def measure_mode(mode, page, native, options, truth, grid=None):
     start = monotonic()
     with capture_profiles() as profiles:
         try:
@@ -105,6 +106,7 @@ def measure_mode(mode, page, native, options, truth):
                 details = dict(method="ocr", engine=layout["ocr_engine"])
             result = dict(
                 status="partial" if layout.get("ocr_optional_failures") else "success",
+                cell_scores=score_cells(layout, grid),
                 **details,
                 **metrics(layout, page, truth),
             )
@@ -121,13 +123,15 @@ def measure_mode(mode, page, native, options, truth):
     )
 
 
-def orientation(root, name, manifest):
-    with progress_operation("Benchmark | orientation | one page", total=len(MODES)) as progress:
+def orientation(root, name, manifest, *, automatic_only=False):
+    modes = ("legacy", "adaptive") if automatic_only else MODES
+    with progress_operation("Benchmark | orientation | one page", total=len(modes)) as progress:
         progress.set_activity("verify local input")
         case = load_json(str(manifest))
         pdf = checked(manifest.resolve().parent, case["pdf"], case["sha256"])
         number = case["page"]
         truth = case.get("explicit_events")
+        grid = validate_grid(case.get("grid"))
         if truth is not None and (
             not isinstance(truth, list)
             or any(
@@ -145,10 +149,10 @@ def orientation(root, name, manifest):
                 raise ValueError("Invalid page")
             page = doc.pages[0]
             report = reserve(location(root, "orientation", name)) / "summary.json"
-            for mode in MODES:
+            for mode in modes:
                 progress.set_activity(f"page {number} mode {mode}")
                 logger.info("Orientation | page=%d mode=%s dpi=%d", number, mode, options.dpi)
-                results.append(measure_mode(mode, page, native[number - 1], options, truth))
+                results.append(measure_mode(mode, page, native[number - 1], options, truth, grid))
                 progress.advance()
             failed = sum(r["status"] == "failed" for r in results)
             partial = sum(r["status"] == "partial" for r in results)
@@ -164,6 +168,7 @@ def orientation(root, name, manifest):
                 page=number,
                 pdf_rotation=page.rotation,
                 manifest_sha256=file_digest(manifest),
+                reference_revision=fingerprint(grid) if grid else None,
                 pdf_sha256=case["sha256"],
                 engine=options.engine,
                 dpi=options.dpi,

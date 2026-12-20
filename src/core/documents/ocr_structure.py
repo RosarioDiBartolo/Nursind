@@ -120,8 +120,10 @@ def evidence(layout):
     words = layout['words']
     days = len({d[0] for line in layout['lines'] if (d:=parse_day_header(line['text']))})
     band = day_band(layout)
+    _, labels = header_line(layout)
+    directions = ''.join(direction for _, direction, _ in labels)
     return {'days': days, 'ordered_days': band.anchors if band else 0,
-            'labels': len(header_line(layout)[1]),
+            'labels': len(labels), 'punch_pairs': directions.count('EU'),
             'title': any(_TITLE.search(l['text']) for l in layout['lines']),
             'median': median(w['confidence'] for w in words) if words else 0,
             'clocks': sum(clock_value(w['text']) is not None for w in words)}
@@ -130,8 +132,16 @@ def evidence(layout):
 def rotation_improves(base, candidate):
     structural = (candidate['ordered_days'] >= 6 or
                   candidate['days'] >= 3 and candidate['title'])
-    return (structural and candidate['days'] >= base['days'] + 3 and
-            (candidate['ordered_days'] > base['ordered_days'] or candidate['title']))
+    if (structural and candidate['days'] >= base['days'] + 3 and
+            (candidate['ordered_days'] > base['ordered_days'] or candidate['title'])):
+        return True
+    # A cropped day column cannot supply a calendar. Require an attendance
+    # title and repeated entry/exit headers on one line, never clocks alone.
+    return (base['days'] < 3 and not base.get('labels', 0)
+            and candidate['days'] < 3 and candidate['title']
+            and candidate.get('punch_pairs', 0) >= 3
+            and candidate['clocks'] >= max(12, base['clocks'] + 6)
+            and candidate['median'] >= 85)
 
 
 def cleaning_improves(base, candidate):

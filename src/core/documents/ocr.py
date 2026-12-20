@@ -203,7 +203,7 @@ def _recognize_page(page, options: OcrOptions, *, benchmark_angle=None) -> dict:
             return prepared, inverse, skew, result
 
         decisions = []
-        page_details(orientation_decisions=decisions)
+        page_details(orientation_revision="attendance-columns-v2", orientation_decisions=decisions)
 
         def evaluate(base, candidate, angle, stage, predicate=rotation_improves):
             metrics = evidence(candidate)

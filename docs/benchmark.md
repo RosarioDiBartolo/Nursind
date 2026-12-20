@@ -200,3 +200,50 @@ results, quality limitations, and the current release recommendation.
 
 Deferred: Merge and other component adapters, Explorer comparison views,
 production block migration and new independently validated real-page labels.
+
+## One-page orientation diagnostic (D1)
+
+Use a local manifest next to a frozen PDF under ignored benchmark storage.
+Example with synthetic values (replace the digest with the exact PDF SHA-256):
+
+```json
+{
+  "pdf": "sample.pdf",
+  "sha256": "<64 hex characters>",
+  "page": 1,
+  "ocr": {"dpi": 300, "threads": 2, "preprocess": true},
+  "grid": {
+    "rotation_ccw": 270,
+    "first_y": 80, "row_step": 12, "entry_x": 100, "exit_x": 145,
+    "rows": [["08:00", "14:00"], [null, null], ["20:00", "24:00"]]
+  }
+}
+```
+
+```powershell
+.\.venv\Scripts\python.exe src/scripts/benchmark.py orientation --manifest benchmarks/sample.json --name before
+```
+
+Only the one-based target page is rendered. The seven readings are native
+(normal/vertical selection), legacy, adaptive and forced 0/90/180/270 degrees
+counterclockwise relative to the already rendered PDF. All OCR runs use the
+same settings with fallback disabled to avoid mixing engines. The automatic
+readings exercise OCR even if native text would be retained. Inspect the
+native method, quality and OCR reason to distinguish that case. No Drive,
+checkpoint, parser, AI or delivery writes. Use a fresh name per run.
+Repeat with `--automatic-only` for the two automatic strategies after a change.
+
+`benchmarks/orientation/<name>/summary.json` includes the input digest,
+page, timings, inference profiles and decision evidence, ordered days, rows,
+clock counts, confidence, layout fingerprint, dimensions and out-of-bounds
+boxes. Success means all requested readings ran without optional errors.
+Check the measurements separately. Exit codes 0/2/1 mean success/partial/failure.
+Default and verbose stdout contain only the summary. Use `--json` for full output.
+
+Both references are optional. For a manually labelled entry/exit pair of
+columns, use upright PDF points for the centres of cells in `grid`. Include
+empty rows to preserve spacing. Only unique readings within 48% of each
+pitch are credited. Wrong orientation misses every expected cell. These are
+printed slots, not validated dated events. For explicit E/U marks on dated
+rows use `"explicit_events": ["01 E08:00", "01 U14:00"]` instead. Absent
+references produce null scores. Do not commit PDFs, local manifests or reports.
