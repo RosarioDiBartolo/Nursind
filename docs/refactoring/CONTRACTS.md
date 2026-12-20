@@ -20,6 +20,14 @@ S2 espone al parser documenti inclusi con lotto, file_id, revisione, identità d
 
 Le tabelle esistenti documents, pages, parsed_entities e parsed_gaps rappresentano il risultato originale. Conserva ordini, riferimenti, evidenze, ancore, qualità, provenienza e versione. La revisione del lotto identifica gli input attivi. Una correzione resta applicabile soltanto se pagina, revisione e sorgente sono compatibili. Conserva quelle scollegate in detached_sources. Una migrazione ripetuta non duplica fonti o timbrature.
 
+### C3.1 · Rilevanza prima dei gap semantici
+
+Classifica la pagina prima di verificare periodo e altri requisiti delle presenze. Righe giornaliere riconosciute (anche senza eventi o candidati, con assenze o celle vuote) e movimenti datati sono evidenze primarie di ATTENDANCE; candidati credibili impediscono l'esclusione anche se la data non è risolta. Intestazioni, parole chiave e periodo da soli non provano rilevanza. Con estrazione affidabile e assenza accertata di righe giornaliere, movimenti e segnali credibili, classifica NON_ATTENDANCE. Con estrazione insufficiente o struttura giornaliera sospetta non interpretata, classifica UNKNOWN e conserva la review. Non confondere assenza di righe riconosciute con assenza effettiva.
+
+NON_ATTENDANCE non genera MISSING_PERIOD né altri gap semantici non applicabili; non chiuderli artificialmente tramite strategie. ATTENDANCE senza periodo genera il gap se necessario alla risoluzione delle date. UNKNOWN conserva i gap diagnostici pertinenti. Registra evidenze, motivazione e versione della classificazione. Regola indipendente dal lotto. NON_ATTENDANCE senza altri gap applicabili deriva EXCLUDED; UNKNOWN non viene esclusa automaticamente.
+
+Verifica su La Spezia le pagine senza periodo/eventi, includendo controlli positivi con righe senza timbrature, movimenti datati, righe malformate e OCR insufficiente. Confronta eventi, esclusioni e review prima/dopo; nessuna perdita di eventi validi. Mantieni la parità della migrazione S3 separata dal cambio semantico; applica il nuovo criterio mediante riparsing selettivo/versionato, riusando Extract/OCR compatibili e conservando le correzioni compatibili. Non alterare retroattivamente Parsed importato senza una nuova revisione.
+
 ## C4 · Composizione e proiezioni
 
 Il profilo identifica strategie ordinate, versioni, parametri e sorgenti abilitate. Componi su Parsed senza mutarlo. Mantieni distinte classificazione documentale, tipologia pagina, stato funzionale e decisione manuale. Le strategie riconciliano i gap. Il filtro UI non chiude gap. Le anteprime non modificano il profilo di produzione. La selezione di consegna continua a usare le regole di delivery condivise.
