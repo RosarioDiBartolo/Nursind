@@ -13,3 +13,7 @@ S0 ha prodotto il piano. S1 e S2 sono integrate in `main` (fast-forward a `4e9fa
 | [S7](S7.md) | S4 per Delivery, S5 e S6 per chiusura | In attesa | — | — | — |
 
 Aggiorna solo la tua riga. Registra lo SHA del commit di codice prima del commit di stato oppure usa un riferimento a PR. Riporta l’esito dei test, gli adattatori da ritirare e le verifiche mancanti. Indica “Verificata” solo dopo i test e la verifica del push. Una sessione in attesa può iniziare appena i prerequisiti risultano integrati. Non incollare log, identificativi dei dipendenti o dati delle run.
+
+## Follow-up diagnostici e review
+
+Follow-up funzionali pianificati, non implementati né verificati: [D1–D4](REVIEW_DIAGNOSTICS.md). Conservare gli esiti delle migrazioni e registrare separatamente SHA, benchmark e blocchi dei follow-up; nessuna modifica alle righe di sessioni in corso.
