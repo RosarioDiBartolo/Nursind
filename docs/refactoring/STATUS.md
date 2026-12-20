@@ -4,7 +4,7 @@ S0 ha prodotto il piano. Nessuna migrazione eseguita. La base verificata è Nurs
 
 | Scheda | Prerequisiti integrati | Stato | Branch e commit codice | Simbolo e test di riferimento | Residui o blocchi |
 |---|---|---|---|---|---|
-| [S1](S1.md) | S0 | Pronta | — | — | — |
+| [S1](S1.md) | S0 | Verificata | `refactor/s1` — `fab7681db4b161542075d3816e3fc048767fefa2` | `Workspace.checkpoints(lot)`, `CheckpointStore.confirm(..., db=db)`, `CHECKPOINT_ACTIONS`, [contratto operativo](CHECKPOINTS.md); `test_indexed_resume_does_not_open_12000_completed_outputs` (58 test mirati/regressioni passati, Ruff OK) | S2: migrare Scan/Extract e ritirare audit OCR storico; S3: migrare Parse; S4–S7: step restanti e dismissione delivery legacy. Test HTTP Explorer esterno a S1 interrotto per attesa; da rieseguire in S6. Branch da integrare. |
 | [S2](S2.md) | S1 | In attesa | — | — | — |
 | [S3](S3.md) | S2 | In attesa | — | — | — |
 | [S4](S4.md) | S3 | In attesa | — | — | — |
