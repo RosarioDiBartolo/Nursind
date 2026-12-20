@@ -1,0 +1,40 @@
+# Follow-up · Diagnostica e riduzione delle review
+
+Stato: analisi statica su main, osservazioni Explorer del Blocco 1; nessun benchmark locale eseguito. Non riportare nomi, identificativi o URL di documenti reali nei commit. Conservare i riferimenti ai campioni in un manifest locale non versionato. Le schede S2/S3 mantengono la parità delle migrazioni già avviate: i cambi funzionali sono follow-up versionati, non una riscrittura implicita degli artifact.
+
+## D1 · Extract: orientamento (follow-up S2)
+
+Osservato in Pisa AOUP/2026: pagina con tabella ruotata e ricostruzione illeggibile. Non è ancora dimostrato che sia stato usato OCR invece del text layer nativo.
+
+Codebase verificata:
+- `src/core/documents/ocr_options.py`: auto_orient=True, orientation_strategy=legacy di default; adaptive disponibile. Verificare configurazione effettiva del lotto e versione artifact.
+- `documents/ocr.py::_recognize_page`: raster, oriented(), try_rotations(), preview ridimensionata a massimo 1800 pixel, scelta full-pass; fallback dopo 0° condizionato a days < 6, (words >= 25 oppure zero) e median < 75. Quindi 1–24 parole o confidenza mediana alta possono impedire il retry: ipotesi da testare, non causa accertata.
+- `documents/ocr_orientation.py::sideways_candidates` ordina 90/270 tramite distribuzione dell'inchiostro, non prova l'orientamento; confident_rotation richiede rotation_improves e median >=65.
+- `documents/ocr_structure.py::rotation_improves` richiede almeno 6 giorni ordinati oppure almeno 3 giorni e titolo, incremento di almeno 3 giorni e miglioramento struttura/titolo. Può non accettare tabelle brevi o movimenti non mensili.
+- Il profiling registra pdf_rotation, orientation_candidates, orientation_reason, orientation_direct_attempted/accepted, orientation_fallback, selected_orientation_ccw, deskew_degrees. Verificare anche coordinate e revisione layout.
+
+Diagnostica: confrontare native, automatico legacy/adaptive e OCR forzato 0/90/180/270 a parità di DPI/preprocessing; se manca opzione forzata aggiungerla al benchmark, non alla produzione per default. Registrare metodo scelto, motivo di scarto, giorni/righe, orari, eventi corretti rispetto a ground truth, mediana, tempi e numero inferenze. Verificare rotazione PDF già applicata dal raster, testo nativo corrotto, coordinate e overlay. Test sintetici per tutte le rotazioni, tabelle brevi, pagine orizzontali corrette e non attendance. Correggere solo il ramo dimostrato difettoso; evitare OCR integrale del blocco. Riutilizzare checkpoint compatibili e rielaborare esplicitamente le pagine target.
+
+## D2 · Parse: rilevanza e confidenza (follow-up S3)
+
+Applicare C3.1 prima dei gap periodo. Pagine senza periodo, righe e timbrature di La Spezia: verificare estrazione affidabile e assenza di segnali incerti. Una singola timbratura riconosciuta basta per ATTENDANCE.
+
+Codebase verificata: `events/extraction/page_evidence.py::analyze_page/validate_page`, `page_relevance.py::accounting_document`; attuale classificazione basata anche su titoli, colonne, parole chiave e famiglie contabili. `semantic/ocr_gaps.py::ocr_issues` genera low_confidence_date_or_clock per confidenza numerica 0 <= c < 65 e token data/orario rilevante. Rilevanza = indice collegato OR intera candidate_line OR regex E/U: quindi durate contabili nella stessa riga possono generare gap. Non controlla che evento sia già validato. `documents/rapid_ocr.py::layout_from_readings` scala confidenza a 0–100; frammenti di orario uniti usano il minimo. Verificare granularità effettiva delle letture e ancore nel campione, non assumere confidenza per carattere. `tests/test_functional_page_state.py` attesta E07:58 al 48% come gap, orario nudo non ancorato escluso, giorno a bassa confidenza segnalato.
+
+Limitare i gap alle ancore pertinenti (data, periodo, punch, segnale incerto credibile), escludere durate contabili provate geometricamente; preservare segnali non risolti. Rendere soglia configurabile/versionata con default 65 fino a benchmark; non abbassarla alla cieca. Conservare confidenza grezza, motivo, ancore e versione. Test: orari contabili a bassa confidenza sulla stessa riga, punch valido ma incerto, data incerta, clock impossibile, frammenti e conflitti. Confrontare conteggi per motivo, falsi positivi e falsi negativi.
+
+## D3 · Composition: periodo e gap OCR (S4)
+
+Osservato: periodo marzo 2021 incompatibile con giorni della settimana, giugno 2021 indicato come corretto; pagina successiva di altro periodo, quindi ordine pagine non è prova. Altre pagine con eventi validi e low_confidence_date_or_clock sovrapposti.
+
+Codebase verificata: `semantic/gap_calendar_override.py::calendar_override_proofs` usa testimoni AI accettati, review ok, ancore e date concordi; non è un recupero deterministico autonomo del periodo. `semantic/gap_impact.py::date_cause` e `gap_diagnostics.py` distinguono weekday mismatch. `semantic/ocr_gaps.py::reconcile_ocr_gaps` richiede decisione added/updated/confirmed, evento READY unico e intersezione indici; chiude COVERED con ai_confirmed_ocr_token. La validazione parser da sola non basta.
+
+Riutilizzare le API esistenti: strategia deterministica di periodo con candidati limitati da intestazione/anno osservato, calendario, giorni del mese e altre prove indipendenti. Il calendario da solo non identifica mese/anno; in caso di alternative plausibili mantenere gap. Recuperare eventi scartati solo da evidenze ancorate; non inventare eventi. Registrare periodo originale, alternative, prove, decisione, eventi e gap dipendenti. Strategia OCR: distinguere incertezza data, ora, direzione e conflitto; conferma indipendente o corroborazione forte, non semplice sintassi valida o media pagina. Non chiudere gap solo perché sovrapposto a evento READY. Verificare anche che la riconciliazione esistente non copra un motivo diverso dalla prova disponibile. Conservare Parsed immutato, profilo versionato, audit e riapertura se prova scompare. Test su periodo univoco/ambiguo, anni diversi, conflitti, eventi già validi, gap residui, idempotenza e rollback profilo.
+
+## D4 · Query e raggruppamento (S4–S6)
+
+C5: group_by = none, employee, document, lot, employee_document. Filtri prima del raggruppamento, aggregazioni prima della paginazione, ordine stabile con spareggi; identità stabili, gruppo esplicito per dipendente ignoto, nessuna fusione per solo nome. Conteggi filtrati e totali chiaramente distinti, eventi, stati, gap e review. Lista/griglia/navigazione condividono la stessa query e revisione. S4 possiede SQL/API e fixture; S5 selezione e policy AI; S6 UI espandibile/virtualizzata, URL, persistenza e selezione massiva. Selezione gruppo = sole pagine filtrate anche oltre prima pagina, deduplica logica e controllo revisione; nessun cambiamento dello stato via filtro. Test gruppi multi-lotto, omonimi, sconosciuti, filtri combinati, paginazione, cambio vista, selezione obsoleta, parità con review.
+
+## Ordine e verifica
+
+D1 e D2 possono procedere separatamente dopo migrazioni rispettive; S4 consuma il contratto Parse e integra D3/D4 prima di S5/S6. Non riaprire sessioni già verificate: registrare follow-up e SHA separati. Benchmark locale prima/dopo su campioni reali anonimizzati e fixture sintetiche; conteggi per pagina e motivo, eventi corretti/persi/recuperati, review legittime/inutili, tempo e inferenze. Nessuna consegna o invio AI durante la diagnostica. Aggiornare STATUS con esiti effettivi, non dichiarare implementato sulla base della sola documentazione.
