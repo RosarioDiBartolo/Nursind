@@ -49,3 +49,6 @@ l'estrazione documentale. Le prove su PDF e Tesseract vivono nella suite
 .\.venv\Scripts\python.exe src/scripts/tools/build_parser_catalog.py --check
 ```
 
+## Rilevanza documentale (contratto di refactoring)
+
+Comportamento target, non ancora attestato come implementato: [C3.1](../refactoring/CONTRACTS.md#c31--rilevanza-prima-dei-gap-semantici). La presenza di righe giornaliere o movimenti datati determina la rilevanza anche senza timbrature; l'assenza accertata di tali evidenze con estrazione affidabile consente NON_ATTENDANCE. Segnali incerti impediscono l'esclusione automatica. Il periodo mancante non genera gap sulle pagine NON_ATTENDANCE. Benchmark di regressione su La Spezia prima dell'attivazione.
