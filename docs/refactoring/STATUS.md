@@ -1,12 +1,12 @@
 # Stato delle sessioni
 
-S0 ha prodotto il piano. Nessuna migrazione eseguita. La base verificata è Nursind `abf472f94b5a` e NursindExplorer `84d150408d3c` su main. Verifica gli aggiornamenti prima di partire.
+S0 ha prodotto il piano. S1 e S2 sono integrate in `main` (fast-forward a `4e9fab9f9ffd`). La base verificata è Nursind `abf472f94b5a` e NursindExplorer `84d150408d3c` su main. Verifica gli aggiornamenti prima di partire.
 
 | Scheda | Prerequisiti integrati | Stato | Branch e commit codice | Simbolo e test di riferimento | Residui o blocchi |
 |---|---|---|---|---|---|
-| [S1](S1.md) | S0 | Verificata | `refactor/s1` — `fab7681db4b161542075d3816e3fc048767fefa2` | `Workspace.checkpoints(lot)`, `CheckpointStore.confirm(..., db=db)`, `CHECKPOINT_ACTIONS`, [contratto operativo](CHECKPOINTS.md); `test_indexed_resume_does_not_open_12000_completed_outputs` (58 test mirati/regressioni passati, Ruff OK) | S2: migrare Scan/Extract e ritirare audit OCR storico; S3: migrare Parse; S4–S7: step restanti e dismissione delivery legacy. Test HTTP Explorer esterno a S1 interrotto per attesa; da rieseguire in S6. Branch da integrare. |
-| [S2](S2.md) | S1 (base `refactor/s1`) | Verificata | `refactor/s2` — `a582622187164a4fc768c596244414fce72b422f` | `read_inventory(artifacts)`, `resolve_document(artifacts, file_id)`, `source_store(artifacts).resolve(sha256)`; [contratti e handoff](INGESTION.md); 58 test offline passati, Ruff e diff check OK; ripresa, refresh, PDF/ZIP duplicato, cache legacy, verifica hash e recupero senza OCR/parser | Branch da integrare; S3 migrare Parse e collegare le ricevute; S7 ritirare percorsi legacy di mapping/consegna e lettori del report JSON. Indici Extract/CSV e checkpoint OCR su disco conservati. Storici privi di hash richiedono verifica/nuova estrazione; nessuna prova su Drive reale. |
-| [S3](S3.md) | S2 | In attesa | — | — | — |
+| [S1](S1.md) | S0 | Verificata | `refactor/s1` — `fab7681db4b161542075d3816e3fc048767fefa2` | `Workspace.checkpoints(lot)`, `CheckpointStore.confirm(..., db=db)`, `CHECKPOINT_ACTIONS`, [contratto operativo](CHECKPOINTS.md); `test_indexed_resume_does_not_open_12000_completed_outputs` (58 test mirati/regressioni passati, Ruff OK) | S2: migrare Scan/Extract e ritirare audit OCR storico; S3: migrare Parse; S4–S7: step restanti e dismissione delivery legacy. Test HTTP Explorer esterno a S1 interrotto per attesa; da rieseguire in S6. Integrata in `main`. |
+| [S2](S2.md) | S1 (base `refactor/s1`) | Verificata | `refactor/s2` — `a582622187164a4fc768c596244414fce72b422f` | `read_inventory(artifacts)`, `resolve_document(artifacts, file_id)`, `source_store(artifacts).resolve(sha256)`; [contratti e handoff](INGESTION.md); 58 test offline passati, Ruff e diff check OK; ripresa, refresh, PDF/ZIP duplicato, cache legacy, verifica hash e recupero senza OCR/parser | Integrata in `main`; S3 migrare Parse e collegare le ricevute; S7 ritirare percorsi legacy di mapping/consegna e lettori del report JSON. Indici Extract/CSV e checkpoint OCR su disco conservati. Storici privi di hash richiedono verifica/nuova estrazione; nessuna prova su Drive reale. |
+| [S3](S3.md) | S2 | Pronta | — | — | — |
 | [S4](S4.md) | S3 | In attesa | — | — | — |
 | [S5](S5.md) | S4 | In attesa | — | — | — |
 | [S6](S6.md) | S4 | In attesa | — | — | Indicare entrambi i repository |
