@@ -41,3 +41,7 @@ La fixture condivisa di S4–S6 comprende quattro pagine REVIEW_REQUIRED di tipo
 ## C6 · Delivery
 
 Blocca la revisione del gruppo e il profilo operativo per tutta l’elaborazione. Registra impronte di inventario, PDF, output OCR e Parsed, versioni effettive anche miste, correzioni attive, strategie ordinate, filtro, regola di conteggio e configurazione rilevante. Le identità devono essere stabili rispetto a data di esecuzione e modifiche di altri gruppi. Un’impronta permette il confronto. Per una riproduzione esatta servono anche input e versioni recuperabili.
+
+## Follow-up diagnostici e review
+
+Estensione C5: [D4](REVIEW_DIAGNOSTICS.md#d4--query-e-raggruppamento-s4s6) definisce group_by, aggregazioni filtrate, identità stabili e selezione massiva. C3/C4: [D1–D3](REVIEW_DIAGNOSTICS.md) definiscono follow-up diagnostici e vincoli di prova, versionamento e riconciliazione.
