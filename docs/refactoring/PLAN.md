@@ -33,3 +33,9 @@ Dopo S4, S5 e S6 possono lavorare in parallelo su branch distinti. S5 implementa
 - I contratti [C0–C6](CONTRACTS.md) descrivono il comportamento. Chi produce un’interfaccia registra il simbolo reale e un test di esempio nella propria riga di stato. Evita doppie implementazioni.
 - Mantieni funzionanti i comandi ancora necessari. Se serve un adattatore transitorio, indicane chiamante e data di rimozione logica in S7. Nessuna cancellazione automatica dei dati operativi.
 - Ogni sessione modifica solo la propria riga di stato. S7 consolida i riferimenti e verifica l’insieme. Nessun invio AI o pubblicazione Drive durante i test.
+
+## Esecuzione asincrona
+
+Applica [AGENTS.md](../../AGENTS.md#execution-and-context-budget). All'avvio individua le prove lunghe e prepara i comandi appena la revisione da provare è stabile. Le schede indicano attività delegabili, senza imporre esecuzioni aggiuntive. Continua il lavoro indipendente su dati separati. Se cambia il codice interessato, rivaluta la validità della prova.
+
+Quando resta solo una verifica esterna, registra in [STATUS](STATUS.md) la revisione, la prova pendente e il criterio per riprendere. Alla ripresa leggi il riepilogo locale e aggiorna la stessa riga. Un push da solo non sblocca le dipendenze.

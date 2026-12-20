@@ -34,6 +34,14 @@
 ## Operational Shift Counts
 - Save operational count runs, such as Ragusa and Pisa, under `runs/<run-name>/`. Set `pipeline.base_output_dir` to that folder for the run's configurations.
 - Keep the count spreadsheets, coverage reports, and artifacts needed to verify the results together. Use temporary storage for pilots and tests, and remove them when the run is complete.
+## Execution and context budget
+- Read required guidance once. Narrow subsequent reads to relevant symbols, diffs and failing cases. Run focused tests during development and required broader checks on a stable revision.
+- Run routine commands yourself. Prefer background execution with completion notifications for unattended work. Delegate long, monitoring-heavy operations to the user early (real OCR benchmarks, bulk runs, large migrations or downloads) when this saves supervision. Consider output volume and dependencies as well as runtime.
+- For each handoff give one verified, copyable command, working directory, revision, scope, expected report path and success criteria. Ask for a completion signal only. Check for an existing run first. Isolate inputs, code and outputs from concurrent edits and writes. Keep authorization and operational safeguards in force.
+- Continue all independent work immediately, including fixtures, tests, documentation and diff review. Defer only decisions that require the result. Avoid repeated polling and log reads. Check on completion or when the result becomes necessary. Program INFO heartbeats remain mandatory.
+- Read the persisted summary first, then only relevant errors or samples. Verify revision, scope, exit status and completeness before accepting results. If inaccessible, request only the missing summary or diagnostic excerpt. Record the next action and exact blocker if no independent work remains.
+- Pending acceptance checks must stay explicit. Push tested, scoped work to the working branch as required below, keep validation pending and do not claim completion or integrate dependent changes until required checks pass.
+
 ## Mandatory Git Commit and Push
 
 Every agent that modifies the repository MUST commit and push its changes to GitHub before concluding its task.

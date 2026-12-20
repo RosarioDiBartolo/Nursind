@@ -17,3 +17,9 @@ Aggiorna solo la tua riga. Registra lo SHA del commit di codice prima del commit
 ## Follow-up diagnostici e review
 
 Follow-up funzionali pianificati, non implementati né verificati: [D1–D4](REVIEW_DIAGNOSTICS.md). Conservare gli esiti delle migrazioni e registrare separatamente SHA, benchmark e blocchi dei follow-up; nessuna modifica alle righe di sessioni in corso.
+
+## Stato delle verifiche
+
+Mantieni «In attesa» per prerequisiti mancanti. Per le sessioni avviabili usa READY (Pronta), IN_PROGRESS (In corso), AWAITING_VALIDATION (implementazione pubblicata sul branch, prove obbligatorie pendenti) e VERIFIED (Verificata, test superati e push verificato). Per una prova fallita torna a IN_PROGRESS e annota il blocco. L'integrazione nella base di lavoro va verificata separatamente.
+
+In «Residui o blocchi» indica prova, revisione, riferimento generico al report e criterio di ripresa. Per D1–D4 aggiungi una riga per follow-up all'avvio senza alterare lo stato delle migrazioni.

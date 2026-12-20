@@ -38,3 +38,14 @@ C5: group_by = none, employee, document, lot, employee_document. Filtri prima de
 ## Ordine e verifica
 
 D1 e D2 possono procedere separatamente dopo migrazioni rispettive; S4 consuma il contratto Parse e integra D3/D4 prima di S5/S6. Non riaprire sessioni già verificate: registrare follow-up e SHA separati. Benchmark locale prima/dopo su campioni reali anonimizzati e fixture sintetiche; conteggi per pagina e motivo, eventi corretti/persi/recuperati, review legittime/inutili, tempo e inferenze. Nessuna consegna o invio AI durante la diagnostica. Aggiornare STATUS con esiti effettivi, non dichiarare implementato sulla base della sola documentazione.
+
+## Esecuzione asincrona
+
+Segui [il piano](PLAN.md#esecuzione-asincrona). Le prove estese sono delegabili su copie isolate. Conserva localmente campione e revisione per confrontare gli stessi input.
+
+| Attività | Prerequisito | Prova delegabile | Lavoro indipendente | Risultato indispensabile |
+|---|---|---|---|---|
+| D1 | S2 | Confronto delle rotazioni reali | Fixture e verifica coordinate | Isolare la causa prima di cambiare l'algoritmo |
+| D2 | Parità S3 | Riparsing selettivo prima/dopo | Test di ancore e durate contabili | Verificare esclusioni e timbrature perse prima di S4 |
+| D3 | Contratto Parse D2 | Confronto dei profili offline | Test di ambiguità, riapertura e rollback | Dimostrare le prove di ogni recupero e conservare i casi ambigui |
+| D4 | Query S4 per le prove estese | Selezioni multi-lotto su copia | Fixture per omonimi, filtri e paginazione | Validare il contratto SQL prima di S5/S6 e la parità UI e review prima della chiusura integrata |
