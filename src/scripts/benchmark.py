@@ -11,6 +11,7 @@ from core.drive.io_json import load_json
 from core.drive.logging_utils import setup_logging
 from core.semantic.cli import add_json_option, print_result
 from core.tools.benchmark_dataset import sample, ERRORS
+from core.tools.benchmark_orientation import orientation, outcome
 from core.tools.benchmark_experiment import COMPONENTS, experiment
 from core.tools.benchmark_comparison import compare
 
@@ -54,13 +55,18 @@ def main(argv=None):
     comparison.add_argument('--dataset',required=True)
     comparison.add_argument('--baseline',required=True)
     comparison.add_argument('--candidate',required=True)
-    for cmd in (creation,execution,comparison):
+    diagnostic = ops.add_parser("orientation")
+    diagnostic.add_argument("--manifest", type=Path, required=True)
+    diagnostic.add_argument("--name", required=True)
+    for cmd in (creation,execution,comparison,diagnostic):
         add_json_option(cmd)
         cmd.add_argument('--verbose',action='store_true')
     args=parser.parse_args(argv)
     setup_logging(args.verbose)
     try:
-        if args.action=='sample':
+        if args.action == "orientation":
+            result = orientation(args.root, args.name, args.manifest)
+        elif args.action=='sample':
             if args.allow_download and not args.pdf:
                 parser.error('--allow-download requires --pdf')
             result=sample(args.root,args.name,args.run,count=args.pages if args.pages is not None else args.documents,
@@ -88,7 +94,7 @@ def main(argv=None):
         logger.error('Benchmark failed: %s (%s)',type(exc).__name__,str(exc) if isinstance(exc,ValueError) else 'see previous progress')
         print_result(dict(status='failed',error=type(exc).__name__),'Benchmark failed',full_json=args.json)
         return 1
-    summary=' | '.join(f'{k}={v}' for k,v in result.items())
+    summary=outcome(result) if args.action=="orientation" else ' | '.join(f'{k}={v}' for k,v in result.items())
     print_result(result,summary,full_json=args.json)
     return 0 if result['status']=='success' else 2 if result['status']=='partial' else 1
 
