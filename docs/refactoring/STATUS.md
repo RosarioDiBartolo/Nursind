@@ -20,14 +20,15 @@ Stato dei follow-up funzionali (quelli senza riga sono pianificati): [D1–D4](R
 
 | Follow-up | Dipendenza | Stato | Branch | Prove | Residui o blocchi |
 |---|---|---|---|---|---|
-| D1 | S2 | AWAITING_VALIDATION | `refactor/d1` - `a02db67a6607c976e1d8ea728fc044480b2cb661` | [Benchmark orientamento](../benchmark.md#one-page-orientation-diagnostic-d1), 76 test offline superati, Ruff e diff OK. Base diagnostica `c384fad` (stesso albero di `74dc94b`). | Confrontare i summary prima/dopo sui due campioni locali. Nessun refresh operativo. |
+| D1 | S2 | VERIFIED | `refactor/d1` - `a02db67a6607c976e1d8ea728fc044480b2cb661` | [Benchmark orientamento](../benchmark.md#one-page-orientation-diagnostic-d1), 76 test offline superati, Ruff e diff OK. Base diagnostica `c384fad` (stesso albero di `74dc94b`). | Chiusura accettata con deroga al confronto finale sul campione A. Nessun refresh operativo. |
 
 ### D1 — passaggio di consegne
 
 - S2 integrata. Campione A con colonna giorni tagliata, PDF a 0°, testo nativo inutilizzabile. Legacy e adaptive scartano l'anteprima a 270° con 12 intestazioni, titolo e 107 orari per assenza di giorni. A 180° la mediana è alta ma mancano le intestazioni. Il solo conteggio degli orari include anche durate.
 - Campione B con giorni visibili ma solo due riconosciuti in anteprima, 12 intestazioni e 155 orari a 270°. Baseline su entrambe le pagine a 300 DPI con preprocessing, 14/14 letture riuscite. Le due strategie scelgono 0° (A: 12 orari, B: 2), 5 inferenze per pagina e strategia. Forzando 270° si ottengono rispettivamente 107 e 169 orari.
 - `attendance-columns-v2` accetta anche una tabella con meno di tre giorni, titolo, almeno tre coppie E/U sulla stessa riga, mediana ≥85, almeno 12 orari e guadagno ≥6 su una base senza intestazioni e con meno di tre giorni. Anteprima e lettura completa devono superare la verifica nel percorso legacy. Nessuna modifica alle chiavi di checkpoint, ai giorni o alle timbrature.
-- Confrontare `benchmarks/orientation/<nome>/summary.json` per hash PDF, pagina, configurazione, stato, rotazione, coordinate, tempi e inferenze. Le griglie manuali verificano solo gli orari stampati nelle due colonne campionate. Non dedurre date dai numeri di riga. Verifica delle review a valle fuori dal perimetro Extract.
+- Campione B dopo la correzione, a parità di PDF e configurazione. Legacy e adaptive scelgono 270° e riproducono il layout forzato, con 38/38 orari nelle celle di riferimento, zero extra e nessun riquadro fuori pagina. Inferenze da 5 a 8 per strategia. Tempi da 127,9 a 112,4 s e da 109,9 a 92,1 s rispettivamente. Il confronto riguarda le celle stampate, senza validazione di eventi datati o review a valle.
+- Campione A senza report automatico finale. Il committente ha accettato la chiusura senza ripetere la prova e richiesto la pulizia delle copie temporanee.
 
 ## Stato delle verifiche
 
