@@ -78,6 +78,16 @@ def current_parsed(root):
     if pending_path(root).exists():
         raise StaleParsed('Parsed Documents publication pending: recover or rerun Parse Documents')
     info = manifest(root, 'parsed')
+    if info.get('storage') == 'sqlite':
+        from core.drive.scan.inventory import location
+        from core.workspace.parsed import checked_manifest
+        from core.workspace.store import Workspace
+        path, lot = location(root)
+        with Workspace(path).transaction() as db:
+            stored = checked_manifest(root, db, lot, info)
+            if info != stored:
+                raise ValueError('Invalid Parsed pointer')
+            return stored
     if _source_record(root, info) is None:
         # One-time adoption path for already migrated lots. Until adoption,
         # missing or changed legacy inputs must still be rejected.
@@ -87,6 +97,8 @@ def current_parsed(root):
 
 
 def parser_manifest(root, info):
+    if info.get('storage') == 'sqlite':
+        return info['parser']
     record = _source_record(root, info)
     if record is not None:
         raw = record['manifest_text']
@@ -96,6 +108,11 @@ def parser_manifest(root, info):
 
 
 def verify_parsed(root, info):
+    if info.get('storage') == 'sqlite':
+        from core.workspace.parsed import read_sqlite
+        for _ in read_sqlite(root, info):
+            pass
+        return
     if info.get('publication_protocol') != PROTOCOL:
         raise ValueError('Parsed generation has no current completion receipt; recover publication before adoption')
     metadata = {k: v for k, v in info.items() if k not in
@@ -113,6 +130,9 @@ def adopt_existing(root):
             info = current_parsed(root)
             progress.phase('Adopt Parsed Documents | verifica integrità generazione')
             verify_parsed(root, info)
+            if info.get('storage') == 'sqlite':
+                progress.finish(details=f"SQLite | documenti={len(info['document_hashes'])}")
+                return info
             if _source_record(root, info) is None:
                 progress.phase('Adopt Parsed Documents | verifica e registrazione sorgente')
                 with run_lease(root / 'events/.event-writer.lock'):

@@ -63,6 +63,9 @@ def _prepare(root, old, new, checks, summary=None):
 def _upgrade(root, old, parsed=None):
     stage = old['stage']
     current_operation().phase(f'{stage} | verifica generazione attiva')
+    if stage == 'parsed' and old.get('storage') == 'sqlite':
+        info = dict(old, delivery_revision=revision(root, stage=stage))
+        return old, payload(info, published_summary(root, old))
     folder = generation(root, stage, old)
     checks, repair = _verify_summary_source(folder, old)
     report = load_json(str(folder/'merge_report.json')) if parsed else None

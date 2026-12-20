@@ -83,6 +83,10 @@ def _active(root, stage):
         raise ValueError(f'Manifest {stage} non sicuro')
     info = manifest(root, stage)
     ident = info['generation']
+    if stage == 'parsed' and info.get('storage') == 'sqlite':
+        if current_parsed(root) != info:
+            raise ValueError('Invalid SQLite revision')
+        return info
     if (info.get('stage') != stage or not isinstance(ident, str)
             or not IDENT.fullmatch(ident) or info.get('publication_protocol') != PROTOCOL):
         raise ValueError(f'Manifest {stage} non valido o non supportato')
@@ -92,12 +96,12 @@ def _active(root, stage):
 
 
 def _verify(root, stage, info):
-    target = generation(root, stage, info)
     if stage == 'parsed':
         if current_parsed(root) != info:
             raise ValueError('Parsed cambiato durante il cleanup')
         verify_parsed(root, info)
         return
+    target = generation(root, stage, info)
     verify_generation(target, info, FILTERED_FILES if stage == 'filtered' else expected_files(info))
     if stage == 'effective':
         metadata = {k: v for k, v in info.items() if k not in
@@ -123,6 +127,8 @@ def plan_cleanup(root):
                 raise ValueError(f'Manifest {stage} mancante: nessuna rimozione senza uno stato attivo')
             continue
         info = infos[stage] = _active(root, stage)
+        if stage == 'parsed' and info.get('storage') == 'sqlite':
+            continue  # Keep the pre-migration generation and source receipt for rollback.
         candidates[stage] = _entries(folder, info['generation'])
         if stage == 'parsed':
             candidates['sources'] = _entries(base / 'sources', info['generation'], sources=True)

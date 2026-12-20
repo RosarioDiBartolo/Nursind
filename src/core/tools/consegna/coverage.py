@@ -42,12 +42,22 @@ def inventory(group, roots, folder, additions=None, *, semantic_sources=None, al
         paths = semantic_sources[root] if semantic_sources else None
         events_dir = paths["parsed"] if paths else root / "events"
         pages, errors = Counter(), defaultdict(list)
-        for row in read_rows(events_dir / "pages.csv"):
+        if isinstance(events_dir, dict):
+            from core.semantic.publication import read_documents
+            records = (p['page_record'] for doc in read_documents(root, 'parsed', events_dir)
+                       for p in doc['pages'])
+        else:
+            records = read_rows(events_dir / "pages.csv")
+        raw = Counter()
+        for row in records:
             fid = row["source_file_id"]
             pages[fid] += 1
+            if isinstance(events_dir, dict):
+                raw[fid] += int(row["events_extracted"])
             if row["parse_error"] or row["decision"].startswith("error"):
                 errors[fid].append(row["page_no"])
-        raw = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.csv"))
+        if not isinstance(events_dir, dict):
+            raw = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.csv"))
         if paths:
             total_raw = Counter(r["source_file_id"] for r in read_rows(paths["effective"]/"events.csv"))
             clean = Counter(r["source_file_id"] for r in read_rows(paths["filtered"]/"events.cleaned.csv"))

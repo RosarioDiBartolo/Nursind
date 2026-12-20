@@ -27,25 +27,7 @@ def publish_from_directory(root, directory):
                 if row['event_id'] in order:
                     raise ValueError('Duplicate parser event identity')
                 order[row['event_id']] = i
-        grouped = defaultdict(list)
-        for ordinal, view in enumerate(track_progress(views.values(), total=len(views), stage='Parse Documents | conversione pagine')):
-            evidence = view.pop('semantic_evidence')
-            view.pop('semantic_layout')
-            layout = view.get('spatial_context', {})
-            origin = view.pop('semantic_origin')
-            page = view['page']
-            parsed = build_page(page, evidence, view['protected_events'], layout, origin, view)
-            parsed['page_record'] = {**page, '_semantic_order':ordinal}
-            for e in parsed['entities']:
-                if e['type']=='event':
-                    e['value'] = {**e['value'], '_semantic_order':order[e['value']['event_id']]}
-            parsed['integration_context'] = view
-            refresh_state(parsed)
-            parsed['quality']['parsed_state'] = parsed['quality']['functional_state']
-            grouped[page['source_doc_json']].append(parsed)
-        current_operation().phase("Parse Documents | assemblaggio documenti")
-        docs = [asdict(ParsedDocument(key, pages[0]['page_record'].get('source_digest'), pages))
-                for key,pages in grouped.items()]
+        docs = convert_views(views, order)
         current_operation().phase('Parse Documents | verifica revisione finale')
         if input_revision(root, directory=directory) != revision:
             raise RuntimeError('Parser publication changed during migration')
@@ -59,3 +41,25 @@ def publish_parsed(root):
             result = publish_from_directory(root, root / 'events')
         progress.finish(details=f"documenti={len(result['document_hashes'])} | output={root / 'parsed/run_manifest.json'}")
         return result
+
+
+def convert_views(views, order, offset=0):
+    grouped = defaultdict(list)
+    for ordinal, view in enumerate(track_progress(views.values(), total=len(views), stage='Parse Documents | conversione pagine')):
+        evidence = view.pop('semantic_evidence')
+        view.pop('semantic_layout')
+        layout = view.get('spatial_context', {})
+        origin = view.pop('semantic_origin')
+        page = view['page']
+        parsed = build_page(page, evidence, view['protected_events'], layout, origin, view)
+        parsed['page_record'] = {**page, '_semantic_order':offset + ordinal}
+        for e in parsed['entities']:
+            if e['type']=='event':
+                e['value'] = {**e['value'], '_semantic_order':order[e['value']['event_id']]}
+        parsed['integration_context'] = view
+        refresh_state(parsed)
+        parsed['quality']['parsed_state'] = parsed['quality']['functional_state']
+        grouped[page['source_doc_json']].append(parsed)
+    docs = [asdict(ParsedDocument(key, pages[0]['page_record'].get('source_digest'), pages))
+            for key,pages in grouped.items()]
+    return docs

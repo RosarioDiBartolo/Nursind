@@ -21,4 +21,10 @@ def _extract(*args, **kwargs):
     return run_checkpoint_extract(*args, **kwargs)
 
 
-CHECKPOINT_ACTIONS = {"scan": _scan, "extract_documents": _extract}
+def _parse(config, verbose, *, mode):
+    from core.semantic.parse_runtime import parse_config
+    parse_config(config, verbose, mode=mode)
+    return {'status': 'ok'}
+
+
+CHECKPOINT_ACTIONS = {"parse_documents": _parse, "scan": _scan, "extract_documents": _extract}

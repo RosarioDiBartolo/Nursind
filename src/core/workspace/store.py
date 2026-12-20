@@ -162,6 +162,14 @@ class Workspace:
             parsed = dict(parsed,document_hashes={doc:parsed['document_hashes'][doc]})
         return list(documents.values()), parsed
 
+    def read_parsed(self, lot, document_id=None):
+        """Read an immutable snapshot of the active original, including imported lots."""
+        with self.transaction() as db:
+            docs, info = self._baseline(db, lot, document_id)
+            if {doc['document_id']:fingerprint(validate_document(doc)) for doc in docs} != info['document_hashes']:
+                raise ValueError('Corrupt Parsed baseline')
+            return docs, info
+
     def _doc(self, db, lot, ref):
         row = db.execute('SELECT doc FROM pages WHERE lot=? AND ref=?',(lot,ref)).fetchone()
         if not row:
@@ -399,6 +407,13 @@ class Workspace:
             raise ValueError('Lot ID required')
         with run_lease(review_lock(root)), run_lease(parser_lock(root)):
             parsed = current_parsed(root)
+            if parsed.get('storage') != 'sqlite':
+                from core.semantic.source import verify_parsed
+                verify_parsed(root, parsed)
+            with self.transaction() as db:
+                prior = db.execute('SELECT manifest,artifacts FROM lots WHERE id=?', (lot,)).fetchone()
+                if prior and prior['artifacts'] == str(root) and json.loads(prior['manifest']) == parsed:
+                    return dict(revision=self._revision(db), changed=False, detached=0)
             with progress_operation('Workspace | lettura Parsed',total=len(parsed['document_hashes'])) as progress:
                 docs=[]
                 for doc in read_documents(root,'parsed',parsed):
@@ -911,49 +926,59 @@ class Workspace:
             root=Path(row['artifacts'])
         with run_lease(parser_lock(root)):
             parsed=current_parsed(root)
+            if parsed.get('storage') != 'sqlite':
+                from core.semantic.source import verify_parsed
+                verify_parsed(root, parsed)
             with self.transaction(write=True) as db:
                 old=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
                 if old['generation']==parsed['generation']:
                     return dict(revision=self._revision(db),changed=False,detached=0)
                 old_hashes,new_hashes=old['document_hashes'],parsed['document_hashes']
                 changed={key for key,digest in new_hashes.items() if old_hashes.get(key)!=digest}
-                removed=set(old_hashes)-set(new_hashes)
-                affected=(changed|removed)&set(old_hashes)
                 with progress_operation('Workspace | lettura Parsed modificati',total=len(changed)) as progress:
                     docs=[]
                     for doc in read_documents(root,'parsed',dict(parsed,document_hashes={k:new_hashes[k] for k in changed})):
                         docs.append(doc)
                         progress.advance()
-                def identity(context):
-                    return context['revision'],context['page'].get('source_digest')
-                after={p['page_ref']:identity(p['integration_context']) for d in docs for p in d['pages']}
-                preserved=[]
-                detached=0
-                retained=db.execute('SELECT count(*) FROM sources WHERE lot=?',(lot,)).fetchone()[0]
-                for key in sorted(affected):
-                    before={r['ref']:identity(json.loads(r['payload'])['integration_context']) for r in
-                            db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))}
-                    for source in self._sources(db,lot,key):
-                        ref=source['ref']
-                        if ref in after and before[ref]==after[ref] and after[ref][1]:
-                            preserved.append(source)
-                        else:
-                            self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
-                                source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
-                            detached+=1
-                    for table in ('detail_projection','ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps'):
-                        db.execute(f'DELETE FROM {table} WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,key))
-                    db.execute('DELETE FROM document_projection WHERE lot=? AND doc=?',(lot,key))
-                    db.execute('DELETE FROM pages WHERE lot=? AND doc=?',(lot,key))
-                    db.execute('DELETE FROM documents WHERE lot=? AND id=?',(lot,key))
-                db.execute('UPDATE lots SET manifest=?,projection_policy=? WHERE id=?',(dump(parsed),POLICY,lot))
-                self._insert_baseline(db,lot,docs)
-                for source in preserved:
-                    self._add_source(db,lot,source['ref'],source['kind'],source['origin'],source['payload'],active=source['active'])
-                result=self._rebuild(db,lot,workers=workers,force=force,originals=docs,executor=executor)
-                revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':detached})
-                return dict(revision=revision,changed=True,detached=detached,retained=retained-detached,
-                            parsed_changed=len(changed),parsed_removed=len(removed),**result)
+                return self._replace_parsed(db, lot, old, parsed, docs, workers=workers, force=force, executor=executor)
+
+    def _replace_parsed(self, db, lot, old, parsed, docs, *, workers=1, force=False, executor=None):
+        old_hashes, new_hashes = old['document_hashes'], parsed['document_hashes']
+        changed = {key for key, digest in new_hashes.items() if old_hashes.get(key) != digest}
+        removed = set(old_hashes) - set(new_hashes)
+        affected = (changed | removed) & set(old_hashes)
+        if changed != {doc['document_id'] for doc in docs}:
+            raise ValueError('Incomplete Parsed delta')
+        def identity(context):
+            return context['revision'],context['page'].get('source_digest')
+        after={p['page_ref']:identity(p['integration_context']) for d in docs for p in d['pages']}
+        preserved=[]
+        detached=0
+        retained=db.execute('SELECT count(*) FROM sources WHERE lot=?',(lot,)).fetchone()[0]
+        for key in sorted(affected):
+            before={r['ref']:identity(json.loads(r['payload'])['integration_context']) for r in
+                    db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))}
+            for source in self._sources(db,lot,key):
+                ref=source['ref']
+                if ref in after and before[ref]==after[ref] and after[ref][1]:
+                    preserved.append(source)
+                else:
+                    self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
+                        source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
+                    detached+=1
+            for table in ('detail_projection','ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps'):
+                db.execute(f'DELETE FROM {table} WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,key))
+            db.execute('DELETE FROM document_projection WHERE lot=? AND doc=?',(lot,key))
+            db.execute('DELETE FROM pages WHERE lot=? AND doc=?',(lot,key))
+            db.execute('DELETE FROM documents WHERE lot=? AND id=?',(lot,key))
+        db.execute('UPDATE lots SET manifest=?,projection_policy=? WHERE id=?',(dump(parsed),POLICY,lot))
+        self._insert_baseline(db,lot,docs)
+        for source in preserved:
+            self._add_source(db,lot,source['ref'],source['kind'],source['origin'],source['payload'],active=source['active'])
+        result=self._rebuild(db,lot,workers=workers,force=force,originals=docs,executor=executor)
+        revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':detached})
+        return dict(revision=revision,changed=True,detached=detached,retained=retained-detached,
+                    parsed_changed=len(changed),parsed_removed=len(removed),**result)
 
 
 def sync_registered(root):

@@ -45,6 +45,10 @@ def _read_document(folder, key, expected):
 
 def read_documents(root, stage, info=None):
     info = info or manifest(root,stage)
+    if stage == 'parsed' and info.get('storage') == 'sqlite':
+        from core.workspace.parsed import read_sqlite
+        yield from read_sqlite(root, info)
+        return
     folder = generation(root, stage, info)
     for key,expected in track_progress(sorted(info['document_hashes'].items()), total=len(info['document_hashes']), stage=f'{stage} | lettura documenti canonici'):
         yield _read_document(folder,key,expected)
@@ -52,7 +56,8 @@ def read_documents(root, stage, info=None):
 
 def read_page(root, stage, document_id, page_ref, info=None):
     info = info or manifest(root,stage)
-    doc = _read_document(generation(root,stage,info),document_id,info['document_hashes'][document_id])
+    subset = dict(info, document_hashes={document_id:info['document_hashes'][document_id]})
+    doc, = read_documents(root, stage, subset)
     page = next((p for p in doc['pages'] if p['page_ref']==page_ref),None)
     if page is None:
         raise ValueError(f'Canonical page missing: {page_ref}')
@@ -196,6 +201,6 @@ def _publish(root, stage, documents, metadata, report=None, *, reuse=None):
 
 
 def publish(root, stage, documents, metadata, report=None, *, reuse=None):
-    with progress_operation(f'{stage} | pubblicazione generazione') as progress:
+    with progress_operation(f'{stage} | pubblicazione generazione'):
         result = _publish(root, stage, documents, metadata, report, reuse=reuse)
         return result

@@ -1,0 +1,90 @@
+"""Adapt structural rows to the same semantic contract as historical publications."""
+
+from collections import defaultdict
+
+from core.events.extraction.selective_pages import is_complete_page, retained_page
+from core.events.extraction.service import _process_one_document
+from core.events.extraction.writers import EVENT_COLUMNS, PAGE_COLUMNS
+from core.integration.catalog import catalogue_records
+from core.semantic.parsing import convert_views
+from core.semantic.source import parser_work
+
+
+def columns(row, names):
+    # Preserve the string-valued fields used in existing anchor fingerprints.
+    return {key: "" if row.get(key) is None else str(row[key]) for key in names}
+
+
+def complete(page):
+    row = page["page_record"]
+    return is_complete_page(
+        dict(row, quality_state=page["quality"].get("documentary_state", row["quality_state"]))
+    )
+
+
+class PreviousDocument:
+    def __init__(self, doc, digest):
+        self.doc = doc
+        self.digest = digest
+        self.kept = {}
+
+    def for_document(self, key, digest):
+        retained, origins = {}, {}
+        if digest != self.digest or key != self.doc["document_id"]:
+            return retained, origins
+        for page in self.doc["pages"]:
+            row = columns(page["page_record"], PAGE_COLUMNS)
+            row["quality_state"] = page["quality"].get("documentary_state", row["quality_state"])
+            if not complete(page):
+                continue
+            ref = page["page_ref"]
+            run = page["page_record"].get("parser_run", {})
+            if not run.get("run_id") or not run.get("parser_fingerprint"):
+                raise ValueError("Missing retained parser provenance")
+            events = page["integration_context"]["protected_events"]
+            retained[int(row["page_no"])] = retained_page(row, dict(page["diagnostics"]), events)
+            origins[ref] = run["run_id"]
+            self.kept[ref] = page
+        return retained, origins
+
+
+def parse_one(root, row, run, index, previous=None, namespace=None):
+    checkpoints = parser_work(root) / ".page_checkpoints"
+    if namespace:
+        checkpoints = checkpoints / "selective" / namespace
+    result, events, pages, _, _ = _process_one_document(
+        row,
+        input_dir=str(root / "documents"),
+        max_unmatched_examples_per_file=run["config"]["max_unmatched_examples_per_file"],
+        checkpoint_dir=checkpoints,
+        previous_publication=previous,
+    )
+    if result["status"] != "ok" or result.get("pages_error") or not pages:
+        raise ValueError("Structural parse incomplete")
+    records = {p["page_ref"]: columns(p, PAGE_COLUMNS) for p in pages}
+    if len(records) != len(pages):
+        raise ValueError("Duplicate page identity")
+    evidence = (dict(p.get("_evidence", {}), page_ref=p["page_ref"]) for p in pages)
+    grouped, order = defaultdict(list), {}
+    # Leave space for local ordinals without renumbering subsequent documents.
+    offset = index << 32
+    for ordinal, raw in enumerate(events):
+        event = columns(raw, EVENT_COLUMNS)
+        ref = f"{event['source_doc_json']}#p{event['source_page_no']}"
+        if records[ref]["source_file_id"] != event["source_file_id"] or event["event_id"] in order:
+            raise ValueError("Inconsistent event identity")
+        grouped[ref].append(event)
+        order[event["event_id"]] = offset + ordinal
+    views = catalogue_records(root, run, records, grouped, evidence)
+    (doc,) = convert_views(views, order, offset)
+    if previous:
+        for i, page in enumerate(doc["pages"]):
+            original = previous.kept.get(page["page_ref"])
+            if original:
+                original["page_record"]["_semantic_order"] = offset + i
+                for entity in original["entities"]:
+                    if entity["type"] == "event":
+                        value = entity["value"]
+                        value["_semantic_order"] = order[value["event_id"]]
+                doc["pages"][i] = original
+    return doc, result["_input_fingerprint"]

@@ -12,9 +12,11 @@ _ENGINE_IDS = ("explicit_punches", "column_punches", "movement_list")
 
 def current_parser():
     root = Path(__file__).resolve().parents[2]
-    # Conservative dependency boundary: changes in shared core code invalidate
-    # checkpoints too, including changes outside the engine modules.
-    code = code_digest(root.rglob("*.py"))
+    # Composition and delivery changes do not affect structural parsing.
+    code = code_digest([*Path(__file__).parent.rglob("*.py"),
+                        *(root / 'semantic' / name for name in
+                          ('convert.py', 'direct_parse.py', 'parsing.py', 'models.py', 'page_state.py')),
+                        root / 'integration/catalog.py'])
     engines = {name: {"source_fingerprint": file_digest(
         Path(__file__).parent / "parsers" / (name + ".py"))} for name in _ENGINE_IDS}
     return {"parser_version": PARSER_VERSION, "code_fingerprint": code,

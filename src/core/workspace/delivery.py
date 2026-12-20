@@ -89,8 +89,11 @@ def group_identity(workspace,db,runs,group):
             raise ValueError(f'Pubblicazione Parsed in corso: {lot}')
         if (root/'parsed/run_manifest.json').is_file() and manifest(root,'parsed')['generation']!=parsed['generation']:
             raise ValueError(f'Nuovo Parsed da sincronizzare: {lot}')
-        if checkpoint_revision is not None and db.execute("SELECT 1 FROM checkpoint_units WHERE lot=? AND step='extract_documents' LIMIT 1",(lot,)).fetchone():
-            # Until S3 owns the Parse ledger, compare the sealed parser input
+        if parsed.get('storage') == 'sqlite':
+            from core.workspace.parsed import checked_manifest
+            checked_manifest(root, db, lot, parsed)
+        elif checkpoint_revision is not None and db.execute("SELECT 1 FROM checkpoint_units WHERE lot=? AND step='extract_documents' LIMIT 1",(lot,)).fetchone():
+            # For legacy imports compare the sealed parser input
             # fingerprint with the active Extract artifacts to reject mixed revisions.
             from core.semantic.source import parser_manifest
             from core.events.extraction.selective_pages import input_identities

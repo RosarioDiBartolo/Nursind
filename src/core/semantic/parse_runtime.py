@@ -1,8 +1,4 @@
-"""Run the structural engine in a private workspace, then seal parsed.
-
-The workspace is not an operational publication. Its checkpoints and run
-reports may be retained, but canonical readers never consume its CSVs.
-"""
+"""Use S2 receipts for SQLite Parse. Retain standalone and interrupted V1 recovery."""
 import json
 import logging
 
@@ -68,7 +64,15 @@ def _finish(root, work, progress):
     return result
 
 
-def parse_config(config, verbose):
+def parse_config(config, verbose, *, mode='resume'):
+    root = config.paths.pipeline_root
+    if (root / 'documents/included_documents.index.json').exists():
+        from core.semantic.parse_checkpoints import run_parse
+        return run_parse(config, mode=mode)
+    return _legacy_parse(config, verbose)
+
+
+def _legacy_parse(config, verbose):
     from core.pipeline.steps import run_extract_events_step
     root = config.paths.pipeline_root
     work = parser_work(root)
@@ -114,6 +118,10 @@ def recover_publication(root):
             else:
                 # Explicit recovery for pre-adoption migrations only.
                 info = manifest(root, 'parsed') if (root / 'parsed/run_manifest.json').is_file() else None
+                if info and info.get('storage') == 'sqlite':
+                    verify_parsed(root, info)
+                    progress.finish(details=f"SQLite | documenti={len(info['document_hashes'])}")
+                    return info
                 if info and (root / 'parsed/sources' / (info['generation'] + '.json')).is_file():
                     # A corrupt sealed source must fail, never silently publish an old V1 generation.
                     result = current_parsed(root)

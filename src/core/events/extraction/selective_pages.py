@@ -170,26 +170,31 @@ class PreviousPublication:
                 evidence = json.loads(stream.readline())
                 if evidence.pop("page_ref") != ref:
                     raise ValueError(f"Evidence changed during selective extraction: {ref}")
-                row["_evidence"] = evidence
-                row["review_required"] = False
-                row["relevant_for_coverage"] = str(row["relevant_for_coverage"]).lower() == "true"
-                for key in ("page_no", "rows_considered", "rows_with_events", "rows_without_events",
-                            "events_extracted", "events_dropped_missing_year_month"):
-                    row[key] = int(row[key] or 0)
-                relevant = row["relevant_for_coverage"]
-                coverage = float(row["coverage_ratio_page"]) if row["coverage_ratio_page"] else None
-                retained[number] = {
-                    "page": row,
-                    "events": self.events.get(ref, []),
-                    "missing": [],
-                    "low": [{"page_no": number, "coverage_ratio_page": coverage}]
-                    if relevant and coverage is not None and coverage < LOW_COVERAGE_RATIO else [],
-                    "examples": [],
-                    "counters": [row["rows_considered"] if relevant else 0,
-                                 row["rows_with_events"] if relevant else 0,
-                                 row["rows_without_events"] if relevant else 0,
-                                 row["events_extracted"], row["events_dropped_missing_year_month"],
-                                 int(relevant), int(row["decision"] == "skipped_non_event"), 0],
-                }
+                retained[number] = retained_page(row, evidence, self.events.get(ref, []))
                 origins[ref] = run_id
         return retained, origins
+
+
+def retained_page(row, evidence, events):
+    number = int(row["page_no"])
+    row["_evidence"] = evidence
+    row["review_required"] = False
+    row["relevant_for_coverage"] = str(row["relevant_for_coverage"]).lower() == "true"
+    for key in ("page_no", "rows_considered", "rows_with_events", "rows_without_events",
+                "events_extracted", "events_dropped_missing_year_month"):
+        row[key] = int(row[key] or 0)
+    relevant = row["relevant_for_coverage"]
+    coverage = float(row["coverage_ratio_page"]) if row["coverage_ratio_page"] else None
+    return {
+        "page": row,
+        "events": events,
+        "missing": [],
+        "low": [{"page_no": number, "coverage_ratio_page": coverage}]
+        if relevant and coverage is not None and coverage < LOW_COVERAGE_RATIO else [],
+        "examples": [],
+        "counters": [row["rows_considered"] if relevant else 0,
+                     row["rows_with_events"] if relevant else 0,
+                     row["rows_without_events"] if relevant else 0,
+                     row["events_extracted"], row["events_dropped_missing_year_month"],
+                     int(relevant), int(row["decision"] == "skipped_non_event"), 0],
+    }

@@ -8,7 +8,7 @@ from core.semantic.generation_storage import verify_generation, PROTOCOL
 def check_retirement(root):
     """Never delete or move data. Fail closed if any current generation is unsafe."""
     parsed = current_parsed(root)
-    if not source_receipt(root, parsed).is_file():
+    if parsed.get('storage') != 'sqlite' and not source_receipt(root, parsed).is_file():
         raise ValueError('Run parse_documents.py --adopt-existing before retiring legacy data')
     verify_parsed(root, parsed)
     effective = current_effective(root)

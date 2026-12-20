@@ -13,5 +13,5 @@ def delivery_sources(root):
         effective = manifest(root, 'effective')
         parsed = manifest(root,'parsed')
         progress.finish(details=f'generazioni verificate=3 | output={filtered}')
-        return {'parsed':generation(root,'parsed',parsed),
+        return {'parsed':parsed if parsed.get('storage') == 'sqlite' else generation(root,'parsed',parsed),
                 'effective':generation(root,'effective',effective), 'filtered':filtered}

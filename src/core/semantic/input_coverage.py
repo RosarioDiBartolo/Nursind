@@ -52,3 +52,4 @@ def verify_inputs(root, pages=None):
                              f'inattesi={len(found - wanted)}')
     logger.info('Parse Documents | copertura verificata | scan=%d, CSV=%d, esclusi=%d',
                 len(expected), len(rows), len(rejected))
+    return rows

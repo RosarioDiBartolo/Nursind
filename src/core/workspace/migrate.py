@@ -24,7 +24,7 @@ def plan_lots(workspace,runs,block=None,lot=None,*,action='update',force=False):
     registered={}
     if workspace.path.is_file():
         with workspace.transaction() as db:
-            registered={r['id']:dict(r) for r in db.execute('SELECT * FROM lots')}
+            registered={r['id']:dict(r) for r in db.execute("SELECT * FROM lots WHERE id NOT LIKE ':parse:%'")}
     # Registered lots remain selectable when the old artifact tree is offline.
     selected={**discovered,**{key:Path(row['artifacts']) for key,row in registered.items()}}
     selected={key:root for key,root in selected.items()
