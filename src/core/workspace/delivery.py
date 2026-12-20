@@ -24,6 +24,7 @@ from core.tools.recupero_lacune.inventory import read_rows
 from core.workspace.store import POLICY
 from core.pipeline.fingerprints import fingerprint, file_digest, code_digest
 from core.pipeline.task_store import run_lease
+from core.pipeline.checkpoint_store import require_complete
 from core.drive.io_json import write_json
 
 logger=logging.getLogger(__name__)
@@ -77,6 +78,7 @@ def group_identity(workspace,db,runs,group):
             raise ValueError(f'Lotto non importato: {lot}')
         if Path(row['artifacts']).resolve()!=root.resolve():
             raise ValueError(f'Percorso Workspace diverso dall’inventario: {lot}')
+        checkpoint_revision=require_complete(db,lot)
         workspace._require_projection(db,lot)
         parsed=json.loads(row['manifest'])
         if pending_path(root).exists():
@@ -89,6 +91,8 @@ def group_identity(workspace,db,runs,group):
         sources=[r[0] for r in db.execute('SELECT id FROM sources WHERE lot=? AND active=1 ORDER BY rowid',(lot,))]
         lots.append(dict(lot=lot,parsed_generation=parsed['generation'],active_sources=fingerprint(sources),
                          inventory=inventory_identity(root)))
+        if checkpoint_revision is not None:
+            lots[-1]['checkpoint_revision']=checkpoint_revision
     identity=dict(group=group.name,rule=group.rule,question=group.question,columns=group.columns,
                   lots=lots,policy=POLICY,delivery_version=DELIVERY_VERSION)
     return dict(identity=identity,fingerprint=fingerprint(identity),revision=workspace._revision(db))

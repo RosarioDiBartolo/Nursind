@@ -1,5 +1,6 @@
 """Opt-in semantic pipeline, with review as a separate user-operated stage."""
 from core.pipeline.progress import progress_operation
+from core.pipeline.checkpoint_modes import CHECKPOINT_ACTIONS, ExecutionMode
 from core.semantic.parse_runtime import parse_config
 from core.semantic.source import parser_lock
 from core.semantic.merge import merge_integrations
@@ -73,35 +74,44 @@ def select_steps(*, steps=None, start=None, end=None, skip=None):
                                  })
 
 
-def run(config, steps=None, verbose=False, *, resume=False):
+def run(config, steps=None, verbose=False, *, resume=False, mode=None):
     from core.semantic.resume import decision
     from core.pipeline.steps import run_scan_step,run_extract_documents_step
     actions = dict(zip(STEPS,(run_scan_step,run_extract_documents_step,run_parse,run_merge,
                               run_filter,run_pair,run_enrich,run_summary)))
     selected = select_steps(steps=steps) if steps is None or steps else []
+    legacy_resume = resume or mode in (ExecutionMode.RESUME, ExecutionMode.VERIFY)
+    mode = ExecutionMode(mode or ExecutionMode.RESUME)
     outcomes = []
     with progress_operation(f"Pipeline v2 | {config.paths.pipeline_root}", total=len(selected)) as pipeline:
         for name in STEPS:
             if name in selected:
                 with progress_operation(f"Pipeline v2 | {name}") as stage:
-                    action, reason = decision(config, name) if resume else ('run', 'explicit execution')
+                    migrated = name in CHECKPOINT_ACTIONS
+                    action, reason = (decision(config, name, mode=mode) if migrated or legacy_resume
+                                      or mode == ExecutionMode.REFRESH else ('run', 'explicit execution'))
                     outcomes.append({'step': name, 'action': action, 'reason': reason})
                     if action == 'reuse':
                         stage.finish(details=f"riuso verificato | {reason}")
                         pipeline.advance()
                         continue
-                    report = actions[name](config,verbose)
-                    if isinstance(report, dict) and isinstance(report.get('stats'), dict):
-                        stats = report['stats']
+                    report = (CHECKPOINT_ACTIONS[name](config, verbose, mode=mode) if migrated
+                              else actions[name](config,verbose))
+                    if migrated and (not isinstance(report, dict) or report.get('status') not in
+                                     {'ok', 'warning', 'interrupted'}):
+                        raise ValueError(f'Migrated stage {name} must return explicit status')
+                    if isinstance(report, dict) and (migrated or isinstance(report.get('stats'), dict)):
+                        stats = report.get('stats', {})
                         counts = {k:v for k,v in stats.items() if isinstance(v, int)}
                         outcomes[-1]["status"] = report.get("status", "ok")
-                        if name == "extract_documents":
+                        if name == "extract_documents" and "outputs" in report:
                             outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused") if k in counts}
                             outcomes[-1]["report"] = report["outputs"]["report_json"]
                         stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
                                      details=f"contatori={counts}")
                 pipeline.advance()
-                if outcomes[-1].get("status") == "interrupted":
+                if outcomes[-1].get("status") == "interrupted" or (
+                        migrated and outcomes[-1].get("status") != "ok"):
                     break
         partial = any(item.get("status") in {"warning", "interrupted"} for item in outcomes)
         pipeline.finish(status="partial" if partial else None,

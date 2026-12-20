@@ -28,6 +28,7 @@ from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
 from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail
 from core.pipeline.progress import progress_operation
+from core.pipeline.checkpoint_plan import initialize_checkpoints
 
 
 def dump(value):
@@ -49,9 +50,27 @@ class Workspace:
         with closing(sqlite3.connect(self.path, timeout=30)) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('PRAGMA foreign_keys=ON')
-            db.executescript(Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
-            self._revision(db)
-            db.commit()
+            try:
+                db.executescript('BEGIN IMMEDIATE;\n' + Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
+                initialize_checkpoints(db)
+                self._revision(db)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+
+    @contextmanager
+    def checkpoints(self, lot):
+        """S2/S3 lot coordinator; confirm(..., db=db) joins transaction(write=True)."""
+        from core.pipeline.checkpoint_store import checkpoint_coordinator
+        with progress_operation(f'Workspace | checkpoint schema | {self.path}', quiet=True):
+            self.initialize()
+        with checkpoint_coordinator(self.path, lot) as store:
+            yield store
+
+    def checkpoint_status(self, lot):
+        from core.pipeline.checkpoint_store import checkpoint_status
+        return checkpoint_status(self.path, lot)
 
     @contextmanager
     def transaction(self, *, write=False):

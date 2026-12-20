@@ -2,6 +2,10 @@
 
 Il runner canonico sostituisce gli entry point pubblici del supervisore storico. La ripresa V2 non legge né scrive `Supervisione/` o `artifacts/.supervisor/`.
 
+Le modalità Resume, Verify e Refresh per gli step migrati nel ledger
+Workspace sono documentate in [S1 Checkpoint](refactoring/CHECKPOINTS.md).
+Le fasi non migrate mantengono l'audit V2 e il comportamento storico.
+
 ```powershell
 $run = "runs/Blocco 2-input"
 python src/scripts/run_pipeline.py --run $run --resume --dry-run --json

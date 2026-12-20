@@ -28,6 +28,9 @@ def configure(parser):
     _options(parser,root=True)
     sub=parser.add_subparsers(dest='workspace_command',required=True)
     sub.add_parser('init',help='Inizializza il database')
+    checkpoints=sub.add_parser('checkpoint-status',help='Stato checkpoint del lotto, senza leggere gli output')
+    _options(checkpoints)
+    checkpoints.add_argument('lot',help='Identità lotto relativa alla radice del Workspace')
     imp=sub.add_parser('import-lot',help='Importa un lotto da un percorso esplicito')
     imp.add_argument('lot')
     imp.add_argument('artifacts',type=Path)
@@ -116,6 +119,19 @@ def run(args):
     if args.quiet:
         logging.getLogger().setLevel(logging.WARNING)
     ws=Workspace(args.db or args.runs/'.workspace.sqlite')
+    if args.command=='checkpoint-status':
+        from core.pipeline.progress import progress_operation
+        with progress_operation(f'Checkpoint status | {args.lot} | {ws.path}') as progress:
+            result=ws.checkpoint_status(args.lot)
+            progress.finish(details=f"revision={result['revision']} | steps={len(result['steps'])}")
+        if args.json:
+            print(json.dumps(result,ensure_ascii=False))
+        else:
+            print(f"Lotto={args.lot} | revisione={result['revision']} | completo={result['complete']} | "
+                  f"DB={ws.path}")
+            for step,counts in result['steps'].items():
+                print(step + ': ' + ' '.join(f'{key}={value}' for key,value in sorted(counts.items())))
+        return 0
     if args.command in BULK:
         from core.workspace.migrate import plan_lots,update_scope
         from core.pipeline.progress import compact_progress

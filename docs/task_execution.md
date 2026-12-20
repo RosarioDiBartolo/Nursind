@@ -209,6 +209,10 @@ Those extensions can reuse the journal and DAG executor without changing parsers
 
 ## Verification
 
+Il ledger Workspace di S1 è descritto in
+[Checkpoint e ripresa](refactoring/CHECKPOINTS.md). Il diario OCR storico
+rimane in uso fino alla migrazione S2.
+
 For migrated lots, use the canonical V2 runner:
 
 ```powershell

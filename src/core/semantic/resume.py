@@ -9,10 +9,16 @@ from core.semantic.source import current_parsed, parser_manifest, verify_parsed,
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.publication import generation
 from core.tools.consegna.resume_plan import document_audit
+from core.pipeline.checkpoint_modes import CHECKPOINT_ACTIONS, ExecutionMode
 
 
-def decision(config, step):
+def decision(config, step, *, mode=ExecutionMode.VERIFY):
     """Reuse only positively verified stages; unknown or incomplete work is rerun."""
+    mode = ExecutionMode(mode)
+    if step in CHECKPOINT_ACTIONS:
+        return 'run', f'checkpoint coordinator: {mode.value}'
+    if mode == ExecutionMode.REFRESH:
+        return 'run', 'explicit source refresh'
     p = config.paths
     try:
         if step == 'scan':
@@ -62,12 +68,15 @@ def decision(config, step):
     return 'run', 'no verified reusable output'
 
 
-def plan(config, steps):
+def plan(config, steps, *, mode=ExecutionMode.VERIFY, legacy_resume=True):
     """No writes; decisions after a planned upstream execution are provisional."""
     result = []
     upstream = False
     for step in steps:
-        action, reason = decision(config, step)
+        if step in CHECKPOINT_ACTIONS or legacy_resume or mode == ExecutionMode.REFRESH:
+            action, reason = decision(config, step, mode=mode)
+        else:
+            action, reason = 'run', 'legacy explicit execution'
         if upstream:
             action, reason = 'run', 'recheck after upstream stage'
         result.append(dict(step=step, action=action, reason=reason))

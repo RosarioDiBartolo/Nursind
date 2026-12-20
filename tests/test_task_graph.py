@@ -94,7 +94,10 @@ def test_restart_reclassifies_running_tasks_and_retries_them(tmp_path):
     store.start(task, "inputs")
     store.close()
     store = TaskStore(path)
-    assert store.db.execute("SELECT state FROM tasks").fetchone()[0] == "interrupted"
+    assert store.db.execute("SELECT state FROM tasks").fetchone()[0] == "running"
+    with run_lease(tmp_path / "coordinator.lock"):
+        assert store.recover_interrupted() == 1
+        assert store.db.execute("SELECT state FROM tasks").fetchone()[0] == "interrupted"
     with ThreadPoolExecutor(1) as pool:
         graph = TaskGraph(store, {"cpu": pool}, {"cpu": 1})
         graph.add([task])

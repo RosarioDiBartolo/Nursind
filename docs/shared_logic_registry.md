@@ -174,6 +174,13 @@ is shared by JSON, manifests, event CSVs and streamed source acquisition.
 Completion waits now live in `core.pipeline.completion`, with the document import
 retained for compatibility. See [task execution](task_execution.md) for limits and recovery.
 
+S1 Workspace checkpoint ledger: `core.pipeline.checkpoint_plan` owns stable
+work identities, transactional registration and dependency invalidation;
+`checkpoint_store` owns scoped leases, pending claims, receipts and status.
+`checkpoint_modes.CHECKPOINT_ACTIONS` is the migration boundary for S2/S3
+adapters. The legacy OCR task journal remains unchanged on disk. See
+[checkpoint contract](refactoring/CHECKPOINTS.md) and `tests/test_checkpoint_store.py`.
+
 Blocco 1 M1–M4 classification: `events/extraction/page_relevance.py` owns
 positive accounting-family evidence, `parsers/punch_regions.py` owns labelled
 punch/accounting geometry, and `empty_page_evidence.py` owns native empty-region

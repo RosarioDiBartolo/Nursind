@@ -11,6 +11,7 @@ from core.drive.logging_utils import setup_logging
 from core.errors import PipelineError
 from core.semantic.cli import add_cleanup_option, add_lot_option, add_json_option, run_lots
 from core.semantic.pipeline import STEPS, run, select_steps
+from core.pipeline.checkpoint_modes import ExecutionMode
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,13 @@ def main(argv=None):
     parser.add_argument('--from', dest='start', help='Primo step incluso')
     parser.add_argument('--through', dest='end', help='Ultimo step incluso')
     parser.add_argument('--skip', action='append', default=[])
-    parser.add_argument('--resume', action='store_true', help='Riusa le fasi V2 verificabili; ricalcola le altre')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--resume', dest='mode', action='store_const', const=ExecutionMode.RESUME,
+                       help='Riprende i checkpoint; verifica le fasi V2 non migrate')
+    modes.add_argument('--verify', dest='mode', action='store_const', const=ExecutionMode.VERIFY,
+                       help='Verifica anche i risultati completati')
+    modes.add_argument('--refresh', dest='mode', action='store_const', const=ExecutionMode.REFRESH,
+                       help='Aggiorna le sorgenti; non forza la ricostruzione OCR compatibile')
     parser.add_argument('--verify-retirement', action='store_true', help='Verifica integrità e individua artefatti V1 da archiviare; sola lettura')
     parser.add_argument('--dry-run', action='store_true', help='Mostra piano senza scrivere artefatti')
     parser.add_argument('--only-incomplete-pages', action='store_true')
@@ -42,7 +49,7 @@ def main(argv=None):
         if args.cleanup_generations and (args.dry_run or args.verify_retirement):
             raise ValueError('--cleanup-generations richiede una esecuzione V2 reale con --run')
         if args.verify_retirement:
-            if selected or args.start or args.end or args.skip or args.resume or args.only_incomplete_pages or args.dry_run:
+            if selected or args.start or args.end or args.skip or args.mode or args.only_incomplete_pages or args.dry_run:
                 raise ValueError('--verify-retirement richiede --run senza selezione di step')
             from core.semantic.retirement import check_retirement
             return run_lots(args, check_retirement, description='Verifica dismissione V1')
@@ -61,11 +68,11 @@ def main(argv=None):
             config = prepare(config)
             if args.dry_run:
                 result = dict(steps=steps, planned=True, output=str(config.paths.pipeline_root))
-                if args.resume:
+                if args.mode:
                     from core.semantic.resume import plan
-                    result['plan'] = plan(config, steps)
+                    result['plan'] = plan(config, steps, mode=args.mode)
                 return result
-            return run(config, steps, verbose, resume=args.resume)
+            return run(config, steps, verbose, mode=args.mode)
 
         return run_lots(args, execute, configured=True, description='Pipeline V2')
     except (PipelineError, ValueError, OSError, RuntimeError) as exc:

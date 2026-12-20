@@ -88,9 +88,10 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                     extracted = [outcome for outcome in result.get("outcomes", [])
                                  if outcome.get("step") == "extract_documents" and "stats" in outcome]
                     extraction_outcomes.extend(extracted)
-                    if any(outcome.get("status") in {"warning", "interrupted"} for outcome in extracted):
+                    if any(outcome.get("status") in {"warning", "interrupted"}
+                           for outcome in result.get("outcomes", [])):
                         partial_lots.append(lot)
-                    if any(outcome.get("status") == "interrupted" for outcome in extracted):
+                    if any(outcome.get("status") == "interrupted" for outcome in result.get("outcomes", [])):
                         break
                 if isinstance(result, dict) and 'stage' in result:
                     path = root / result['stage'] / 'run_manifest.json'
@@ -131,9 +132,9 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
         summary += " | estrazione: " + ", ".join(f"{key}={value}" for key, value in totals.items())
         if len(extraction_outcomes) == 1:
             summary += f" | report={extraction_outcomes[0]['report']}"
-        if partial_lots:
-            summary += f" | lotti parziali={len(partial_lots)}"
-            output["partial_lots"] = partial_lots
+    if partial_lots:
+        summary += f" | lotti parziali={len(partial_lots)}"
+        output["partial_lots"] = partial_lots
     if cleanup_requested:
         output['cleanup_errors'] = cleanup_errors
         summary += f" | errori cleanup={len(cleanup_errors)}"

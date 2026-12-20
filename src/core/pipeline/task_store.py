@@ -10,6 +10,10 @@ import time
 from core.pipeline.fingerprints import file_digest
 
 
+def artifacts_valid(receipts):
+    return all(file_digest(item["artifact"]) == item["sha256"] for item in receipts)
+
+
 def published_artifact_valid(database, artifact):
     if not Path(database).is_file():
         return False
@@ -59,6 +63,7 @@ class TaskStore:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("BEGIN IMMEDIATE")
         self.db.execute("""CREATE TABLE IF NOT EXISTS tasks (
             task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, dependencies TEXT NOT NULL,
             inputs TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
@@ -66,9 +71,12 @@ class TaskStore:
             error TEXT, updated REAL NOT NULL, identity_json TEXT)""")
         if "identity_json" not in {row[1] for row in self.db.execute("PRAGMA table_info(tasks)")}:
             self.db.execute("ALTER TABLE tasks ADD COLUMN identity_json TEXT")
-        # The output-directory lease guarantees these belong to a dead coordinator.
-        self.db.execute("UPDATE tasks SET state='interrupted' WHERE state='running'")
         self.db.commit()
+
+    def recover_interrupted(self):
+        """Recover the legacy per-output journal only under its coordinator lease."""
+        with self.db:
+            return self.db.execute("UPDATE tasks SET state='interrupted' WHERE state='running'").rowcount
 
     def cached(self, task_id, inputs):
         row = self.db.execute(
@@ -79,8 +87,7 @@ class TaskStore:
         try:
             if row[2] and file_digest(row[2]) == row[3]:
                 result = json.loads(row[1])
-                if all(file_digest(item["artifact"]) == item["sha256"]
-                       for item in result.get("artifacts", [])):
+                if artifacts_valid(result.get("artifacts", [])):
                     return result
         except (OSError, ValueError):
             pass

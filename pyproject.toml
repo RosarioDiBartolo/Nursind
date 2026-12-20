@@ -39,3 +39,4 @@ files = ["src/core", "src/scripts"]
 
 [tool.setuptools.package-data]
 "core.workspace" = ["schema.sql"]
+"core.pipeline" = ["checkpoint_schema.sql"]

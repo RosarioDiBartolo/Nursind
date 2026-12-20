@@ -1,5 +1,4 @@
 """Delivery group consistency, stale projections, and Drive upload checkpoints."""
-import json
 from pathlib import Path
 from copy import deepcopy
 from types import SimpleNamespace
@@ -14,8 +13,6 @@ from core.workspace.delivery_cli import status_group, select_groups
 from core.workspace.delivery_drive import publish_group, bind, FOLDER
 from core.pipeline.fingerprints import file_digest
 from core.drive.io_json import write_json
-from core.semantic.models import event_pairing_status
-from test_manual_period import setup
 from test_semantic_pipeline import publish, publish_parsed
 from core.semantic.publication import read_documents
 
@@ -84,6 +81,23 @@ def test_delivery_rejects_projection_disagreement(tmp_path):
     with pytest.raises(ValueError,match='Timbrature diverse'):
         build_group(ws,tmp_path,block,group,target=block/'Consegna-v2'/'City')
     assert not (block/'Consegna-v2'/'City').exists()
+
+
+def test_delivery_rejects_incomplete_checkpoint_scope(tmp_path):
+    from core.pipeline.checkpoint_plan import WorkKey, WorkUnit
+    from core.workspace.delivery import group_identity
+    ws, _, roots, group = fixture(tmp_path)
+    lot = roots[0].relative_to(tmp_path).as_posix()
+    unit = WorkUnit(WorkKey("parse_documents", "doc"), "pdf", "v1", "config")
+    with ws.checkpoints(lot) as store:
+        store.register_plan([unit])
+        with ws.transaction() as db:
+            with pytest.raises(ValueError, match="Checkpoint incompleto"):
+                group_identity(ws, db, tmp_path, group)
+        store.confirm(store.claim("parse_documents")[0], {})
+    with ws.transaction() as db:
+        identity = group_identity(ws, db, tmp_path, group)
+    assert identity["identity"]["lots"][0]["checkpoint_revision"] == ws.checkpoint_status(lot)["revision"]
 
 
 class FakeDrive:

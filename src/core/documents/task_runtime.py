@@ -101,6 +101,9 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                 active_limit, state["download_workers"], cpu_limit)
     store = TaskStore(root / "tasks.sqlite")
     try:
+        # run_extraction holds this output's lease across planning/publication.
+        logger.info("Legacy extraction journal: interrupted tasks recovered=%s",
+                    store.recover_interrupted())
         bases = checkpoint_bases(store)
         signatures = known_legacy_signatures(options.out)
         legacy_directories = legacy_journal_directories(store, root, docs)

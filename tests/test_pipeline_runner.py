@@ -49,3 +49,22 @@ def test_run_pipeline_steps_calls_selected_actions_in_order() -> None:
         ("summarize_shifts", True),
     ]
 
+
+def test_migrated_runner_defaults_to_resume_and_stops_incomplete_lot(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core.pipeline.checkpoint_modes import CHECKPOINT_ACTIONS, ExecutionMode
+    from core.semantic.pipeline import run
+    config = SimpleNamespace(paths=SimpleNamespace(pipeline_root=tmp_path))
+    calls = []
+
+    def scan(config, verbose, *, mode):
+        calls.append(mode)
+        return {"status": "warning"}
+
+    monkeypatch.setitem(CHECKPOINT_ACTIONS, "scan", scan)
+    for mode in (None, ExecutionMode.VERIFY, ExecutionMode.REFRESH):
+        result = run(config, ["scan", "extract_documents"], mode=mode)
+        assert [x["step"] for x in result["outcomes"]] == ["scan"]
+        assert result["outcomes"][0]["status"] == "warning"
+    assert calls == [ExecutionMode.RESUME, ExecutionMode.VERIFY, ExecutionMode.REFRESH]
+
