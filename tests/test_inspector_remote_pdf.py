@@ -1,9 +1,10 @@
 from hashlib import sha256
 import pytest
 from core.tools import inspector_pdf
+from tests.test_document_tasks import make_pdf
 
 def test_remote_pdf_cache_verified(tmp_path, monkeypatch):
-    data = b"%PDF-1.4\nexample"
+    data = make_pdf(1,rows=1)
     calls = []
     monkeypatch.setattr(inspector_pdf, "load_creds", lambda: object())
     monkeypatch.setattr(inspector_pdf, "get_drive_service", lambda creds: object())

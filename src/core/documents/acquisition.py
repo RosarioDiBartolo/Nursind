@@ -1,7 +1,5 @@
-"""Acquire immutable PDF snapshots on disk without transferring PDF bytes to workers."""
-
+"""Acquire verified immutable PDF sources; OCR never owns the source bytes."""
 from pathlib import Path
-import shutil
 import threading
 from zipfile import ZipFile
 
@@ -13,11 +11,13 @@ from core.drive.index_downloads import resolve_index_pdf_source
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.documents.versioning import compatible_document
+from core.documents.pdf_sources import PDFSources, source_store
 
 
 class DiskAcquisition:
-    def __init__(self, root, creds, stop_event, *, out=None, signature=None, force=False):
+    def __init__(self, root, creds, stop_event, *, out=None, signature=None, force=False, sources=None):
         self.root = Path(root)
+        self.sources = sources or (source_store(Path(out).parent if Path(out).name == "documents" else Path(out)) if out else PDFSources(root))
         self.creds = creds
         self.stop_event = stop_event
         self.out, self.signature, self.force = out, signature, force
@@ -57,85 +57,112 @@ class DiskAcquisition:
             if not reusable:
                 with atomic_output(destination, "w+b") as handle:
                     download_into(drive, file_id, handle, stop_event=self.stop_event)
-                digest = file_digest(destination)
                 current = drive.files().get(fileId=file_id, supportsAllDrives=True,
                     fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=3)
                 if current != revision:
                     destination.unlink(missing_ok=True)
                     stamp.unlink(missing_ok=True)
                     raise RuntimeError("Remote source changed during acquisition; retry the document")
-                write_json(str(stamp), {"sha256": digest})
+                write_json(str(stamp), {"sha256": file_digest(destination)})
             self._remote[file_id] = destination
             return destination
 
+    def _snapshot(self, doc, *, expected=None):
+        file_id = doc['file_id']
+        kind, archive, member = resolve_index_pdf_source(file_id)
+        local = doc.get('local') or file_id.startswith('local::')
+        if expected and (path := self.sources.resolve(expected)):
+            return expected, path, doc.get('source_revision')
+        if local:
+            digest, path = self.sources.publish_file(doc['drive_path'], expected=expected)
+            return digest, path, None
+        revision = fingerprint([self._revision(archive or file_id), member])
+        if doc.get('source_revision') and doc['source_revision'] != revision:
+            raise ValueError('inventory_source_revision_mismatch')
+        stamp = self.sources.root / '.refs' / (fingerprint([file_id, revision]) + '.json')
+        try:
+            saved = load_json(str(stamp))['sha256']
+            if (not expected or saved == expected) and (path := self.sources.resolve(saved)):
+                return saved, path, revision
+        except (OSError, ValueError, KeyError):
+            pass
+        # Adopt legacy per-document snapshots only if their revision and digest agree.
+        previous = self.root / 'documents' / (fingerprint(file_id) + '.pdf')
+        old_stamp = previous.with_suffix('.json')
+        try:
+            saved = load_json(str(old_stamp))
+            if saved['revision'] == revision and file_digest(previous) == saved['sha256']:
+                if expected and expected != saved['sha256']:
+                    raise ValueError('source_pdf_hash_mismatch')
+                digest, path = self.sources.publish_file(previous, expected=saved['sha256'])
+                previous.unlink(missing_ok=True)
+                old_stamp.unlink(missing_ok=True)
+                write_json(str(stamp), {'sha256': digest})
+                return digest, path, revision
+        except (OSError, KeyError):
+            pass
+        source = self._remote_file(archive or file_id)
+        if kind == 'zip_member':
+            with ZipFile(source) as zipped, zipped.open(normalize_zip_member_path(member)) as stream:
+                digest, path = self.sources.publish(stream, expected=expected)
+        else:
+            digest, path = self.sources.publish_file(source, expected=expected)
+        write_json(str(stamp), {'sha256': digest})
+        return digest, path, revision
+
+    def recover(self, doc, expected):
+        """Restore only source bytes, never invoke OCR or parse. Strict hash binding."""
+        if not expected:
+            raise ValueError('unverified_historical_source')
+        digest, path, _ = self._snapshot(doc, expected=expected)
+        return {'path': str(path), 'sha256': digest}
+
     def acquire(self, doc):
         if self.stop_event.is_set():
-            raise InterruptedError("Acquisition cancelled")
-        file_id = doc["file_id"]
-        destination = self.root / "documents" / (fingerprint(file_id) + ".pdf")
+            raise InterruptedError('Acquisition cancelled')
+        file_id = doc['file_id']
+        local = doc.get('local') or file_id.startswith('local::')
         kind, archive, member = resolve_index_pdf_source(file_id)
-        local = doc.get("local") or file_id.startswith("local::")
         revision = None if local else fingerprint([self._revision(archive or file_id), member])
-        snapshot_revision = file_digest(doc["drive_path"]) if local else revision
-        if not self.force and not doc.get("_force") and not doc.get("_resume_refresh") and doc.get("existing_doc_json"):
-            artifact = Path(self.out) / doc["existing_doc_json"]
+        if doc.get('source_revision') and revision and doc['source_revision'] != revision:
+            raise ValueError('inventory_source_revision_mismatch')
+        if local:
             try:
-                payload = compatible_document(self.out, doc["existing_doc_json"], doc,
-                                              source_sha256=snapshot_revision if local else None,
-                                              source_revision=revision, indexed=doc.get("_indexed", False))
-                if payload is not None:
-                    metadata = payload["extraction"]
-                    result = {"status": "success", **payload["source"],
-                              **{key: metadata.get(key) for key in (
-                                  "selected_mode", "has_text_layer", "normal_quality",
-                                  "vertical_quality", "tried_vertical", "ocr_pages", "page_errors")},
-                              "doc_json": doc["existing_doc_json"], "completeness": "complete",
-                              "reused_document": True}
-                    result["ocr_pages"] = metadata.get("ocr_pages") or 0
-                    result["page_errors"] = metadata.get("page_errors") or []
-                    return {"artifact": str(artifact), "canonical_result": result}
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-        stamp = destination.with_suffix(".json")
-        if destination.is_file() and stamp.is_file():
-            try:
-                saved = load_json(str(stamp))
-                if (saved["revision"] == snapshot_revision
-                        and saved["sha256"] == file_digest(destination)):
-                    return {"path": str(destination), "artifact": str(destination),
-                            "sha256": saved["sha256"], "source_revision": revision}
-            except (OSError, ValueError, KeyError):
-                pass
-        if doc.get("local") or file_id.startswith("local::"):
-            source = Path(doc["drive_path"])
-            with source.open("rb") as stream, atomic_output(destination, "wb") as handle:
-                shutil.copyfileobj(stream, handle, length=1024 * 1024)
-        elif kind == "zip_member":
-            source = self._remote_file(archive)
-            with ZipFile(source) as zipped, zipped.open(normalize_zip_member_path(member)) as stream:
-                with atomic_output(destination, "wb") as handle:
-                    shutil.copyfileobj(stream, handle, length=1024 * 1024)
+                source_hash = file_digest(doc['drive_path'])
+            except OSError:
+                source_hash = None
         else:
-            source = self._remote_file(file_id)
-            with source.open("rb") as stream, atomic_output(destination, "wb") as handle:
-                shutil.copyfileobj(stream, handle, length=1024 * 1024)
-        digest = file_digest(destination)
-        if local and digest != snapshot_revision:
-            raise RuntimeError("Source changed while acquiring the PDF; retry the document")
-        write_json(str(stamp), {"revision": snapshot_revision, "sha256": digest})
-        return {"path": str(destination), "sha256": digest,
-                "source_revision": revision,
-                "artifact": str(destination)}
+            source_hash = None
+        if not self.force and not doc.get('_force') and not doc.get('_resume_refresh') and doc.get('existing_doc_json'):
+            payload = compatible_document(self.out, doc['existing_doc_json'], doc,
+                                          source_sha256=source_hash, source_revision=revision,
+                                          indexed=doc.get('_indexed', False))
+            if payload is not None:
+                metadata = payload['extraction']
+                expected = metadata.get('source_sha256')
+                if expected:
+                    self.recover({**doc, 'source_revision': revision}, expected)
+                    result = {'status': 'success', **payload['source'],
+                              **{key: metadata.get(key) for key in (
+                                  'selected_mode', 'has_text_layer', 'normal_quality',
+                                  'vertical_quality', 'tried_vertical', 'ocr_pages', 'page_errors')},
+                              'doc_json': doc['existing_doc_json'], 'completeness': 'complete',
+                              'reused_document': True}
+                    result['ocr_pages'] = metadata.get('ocr_pages') or 0
+                    result['page_errors'] = metadata.get('page_errors') or []
+                    return {'artifact': str(Path(self.out) / doc['existing_doc_json']), 'canonical_result': result}
+        digest, destination, revision = self._snapshot(doc, expected=source_hash)
+        return {'path': str(destination), 'sha256': digest,
+                'source_revision': revision, 'artifact': str(destination)}
 
     def release(self, doc):
-        path = self.root / "documents" / (fingerprint(doc["file_id"]) + ".pdf")
+        # Only transient legacy copies may be released, not the shared PDF.
+        path = self.root / 'documents' / (fingerprint(doc['file_id']) + '.pdf')
         path.unlink(missing_ok=True)
-        path.with_suffix(".json").unlink(missing_ok=True)
+        path.with_suffix('.json').unlink(missing_ok=True)
 
     def clean_remote(self):
-        # Only this run's downloaded archives/files; page checkpoints stay persistent.
-        directory = self.root / "remote"
-        if directory.is_dir():
-            for path in directory.iterdir():
-                if path.is_file():
-                    path.unlink()
+        # Remove only remote snapshots used by this run after successful import.
+        for path in self._remote.values():
+            path.unlink(missing_ok=True)
+            path.with_suffix('.json').unlink(missing_ok=True)

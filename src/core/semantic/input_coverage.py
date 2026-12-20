@@ -3,6 +3,8 @@ import logging
 from pathlib import Path
 
 from core.drive.io_json import load_json
+from core.drive.scan.inventory import read_inventory, location
+from core.pipeline.checkpoint_store import checkpoint_status
 from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_extraction_rows
 
 logger = logging.getLogger(__name__)
@@ -10,12 +12,19 @@ logger = logging.getLogger(__name__)
 
 def verify_inputs(root, pages=None):
     directory = root / 'documents'
-    scan = root / 'scan/included.index.json'
+    inventory = read_inventory(root, strict=False)
     index = directory / 'included_documents.index.json'
-    if not scan.exists() and not index.exists():
+    if inventory is None and not index.exists():
         return  # Standalone parser fixtures and legacy publications without inventories.
     logger.info('Parse Documents | verifica copertura Scan e Documents | %s', root)
-    scanned = load_json(str(scan))['files']
+    if inventory is None:
+        raise ValueError('Scan inventory missing')
+    path, lot = location(root)
+    status = checkpoint_status(path, lot)
+    if any(sum(counts.values()) != counts.get('completed',0) + counts.get('retired',0)
+           for step,counts in status['steps'].items() if step in ('scan','scan_folder','extract_documents')):
+        raise ValueError('Scan/Extract checkpoints incomplete')
+    scanned = inventory['included']
     included = load_json(str(index))['files']
     excluded = directory / 'excluded_documents.index.json'
     rejected = load_json(str(excluded))['files'] if excluded.exists() else {}

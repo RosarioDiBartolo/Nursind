@@ -28,7 +28,7 @@ def list_children(drive, folder_id: str):
     while True:
         res = drive.files().list(
             q=f"'{folder_id}' in parents and trashed=false",
-            fields="nextPageToken, files(id, name, mimeType)",
+            fields="nextPageToken, files(id, name, mimeType, version, modifiedTime, md5Checksum, size)",
             pageSize=1000,
             pageToken=token,
             supportsAllDrives=True,

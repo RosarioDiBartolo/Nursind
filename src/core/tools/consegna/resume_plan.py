@@ -1,6 +1,7 @@
 """Audit existing source lots and identify necessary ordinary-pipeline work."""
 
 from core.drive.io_json import load_json
+from core.drive.scan.inventory import scan_index, read_inventory, identity
 from core.drive.text_extraction_csv import load_text_extraction_rows
 from core.pipeline.fingerprints import code_digest, fingerprint
 from core.tools.consegna.coverage import extraction_errors
@@ -8,7 +9,7 @@ from core.tools.consegna.coverage import extraction_errors
 
 def document_audit(config):
     paths = config.paths
-    scan = load_json(str(paths.scan_included_index))
+    scan = scan_index(paths.pipeline_root)
     if scan.get("root_id") != config.drive_root_id:
         raise ValueError(f"Scan root differs from config: {paths.scan_included_index}")
     included = load_json(str(paths.documents_included_index)).get("files", {}) \
@@ -99,6 +100,11 @@ def file_stamps(files):
 
 
 def stage_status(config, step, audit, saved):
+    if step=="scan":
+        data=read_inventory(config.paths.pipeline_root,strict=False,require_complete=False)
+        good=bool(data and data['complete'] and data['root_id']==config.drive_root_id)
+        return {'run':not good,'reason':'up_to_date' if good else 'missing_or_incomplete_inventory',
+                'signature':identity(data) if data else None,'outputs':[]}
     inputs, outputs = stage_files(config, step, audit)
     code = implementation_files(config, step)
     signature = fingerprint([code_digest(code), config.step(step), file_stamps(inputs),

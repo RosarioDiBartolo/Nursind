@@ -6,7 +6,6 @@ from core.config import PipelineConfig
 from core.config_values import optional_int
 from core.documents.ocr_options import OcrOptions
 from core.documents.options import ExtractDocumentsFromIndexOptions
-from core.documents.runtime import run_extraction
 from core.events.extraction.options import ExtractEventsFromTextOptions
 from core.events.extraction.service import run_from_options as run_extract_events
 from core.events.filtering.options import FilterMidnightEventsOptions
@@ -15,23 +14,9 @@ from core.events.filtering.service import run_from_options as run_filter_midnigh
 PipelineStepAction = Callable[[PipelineConfig, bool], None]
 
 
-def run_scan_step(config: PipelineConfig, _verbose: bool) -> None:
-    from core.drive.auth_service import load_creds
-    from core.drive.drive_client import get_drive_service
-    from core.drive.scan.runtime import run_scan
-
-    paths = config.paths
-    settings = config.step("scan")
-    creds = load_creds()
-    run_scan(
-        creds=creds,
-        drive=get_drive_service(creds),
-        root_id=config.drive_root_id,
-        workers=int(settings.get("workers", 8)),
-        included_path=str(paths.scan_included_index),
-        filtered_path=str(paths.scan_filtered_index),
-        report_path=str(paths.scan_report),
-    )
+def run_scan_step(config: PipelineConfig, _verbose: bool) -> dict:
+    from core.drive.scan.checkpoint_runtime import run_checkpoint_scan
+    return run_checkpoint_scan(config, _verbose)
 
 
 def build_extract_documents_options(
@@ -69,8 +54,8 @@ def build_extract_documents_options(
 
 
 def run_extract_documents_step(config: PipelineConfig, verbose: bool) -> dict:
-    options = build_extract_documents_options(config, verbose)
-    return run_extraction(options, configure_logging=False, return_report=True)
+    from core.documents.checkpoint_runtime import run_checkpoint_extract
+    return run_checkpoint_extract(config, verbose)
 
 
 def run_extract_events_step(config: PipelineConfig, verbose: bool, *, output_dir=None) -> dict:

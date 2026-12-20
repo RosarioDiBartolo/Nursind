@@ -124,7 +124,7 @@ def test_failure_is_journaled_and_reported_as_warning(tmp_path, monkeypatch):
     assert report["status"] == "warning"
     assert report["stats"]["failed"] == 1
     with sqlite3.connect(Path(options.out) / ".tasks/tasks.sqlite") as db:
-        assert db.execute("SELECT state FROM tasks WHERE kind='inspect'").fetchone()[0] == "failed"
+        assert db.execute("SELECT state FROM tasks WHERE kind='acquire'").fetchone()[0] == "failed"
 
 
 def test_extraction_failure_remains_visible_when_events_are_parsed(tmp_path):

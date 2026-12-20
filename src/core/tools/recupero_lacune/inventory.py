@@ -1,10 +1,10 @@
 """Select zero-event attendance candidates using the delivery inventory."""
 
 import csv
-import json
 import re
 
 from core.drive.text_extraction_csv import build_doc_json_rel_path
+from core.drive.scan.inventory import scan_index
 
 
 def read_rows(path):
@@ -19,7 +19,7 @@ def candidates(roots, delivery):
     }
     seen = set()
     for source in roots:
-        files = json.loads((source / "scan/included.index.json").read_bytes())["files"]
+        files = scan_index(source)["files"]
         for fid, metadata in files.items():
             if fid in seen or metadata.get("type") == "folder":
                 continue

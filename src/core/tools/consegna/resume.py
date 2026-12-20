@@ -47,7 +47,8 @@ def resume_block(block, *, plan_only=False, extract_workers=None, through="summa
                 if scan["run"] and not plan_only:
                     STEP_ACTIONS["scan"](config, False)
                 dirty = scan["run"]
-                if not config.paths.scan_included_index.is_file():
+                from core.drive.scan.inventory import read_inventory
+                if not read_inventory(config.paths.pipeline_root,strict=False,require_complete=False) or not read_inventory(config.paths.pipeline_root,require_complete=False)["complete"]:
                     item["status"] = "needs_scan"
                     continue
                 audit = document_audit(config)

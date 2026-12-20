@@ -11,6 +11,7 @@ from core.drive.archive_utils import (
 from core.drive.downloads import download_file_bytes
 from core.drive.drive_client import get_drive_service, list_children
 from core.drive.logging_utils import get_logger
+from core.pipeline.fingerprints import fingerprint
 from core.drive.names import normalize_term, is_macos_metadata
 
 logger = get_logger()
@@ -54,6 +55,11 @@ def _is_pdf_or_zip(item: dict) -> bool:
         return True
     name = (item.get("name") or "").lower()
     return name.endswith(".zip")
+
+
+def revision(item, member=None):
+    fields = {k: item[k] for k in ("id", "version", "modifiedTime", "md5Checksum", "size") if k in item}
+    return fingerprint([fields, member]) if len(fields) > 1 else None
 
 
 def collect_files_recursive(
@@ -116,6 +122,7 @@ def collect_files_recursive(
                             "file_id": item["id"],
                             "file_name": item["name"],
                             "drive_path": file_path,
+                            "source_revision": revision(item),
                         }
                     )
                     continue
@@ -136,20 +143,8 @@ def collect_files_recursive(
                         }
                     )
                     continue
-                except Exception as exc:
-                    logger.warning("[%s] ZIP read failed for %s: %s", emp["name"], file_path, exc)
-                    filtered_files.append(
-                        {
-                            "employee": emp["name"],
-                            "local": False,
-                            "file_id": item["id"],
-                            "file_name": item["name"],
-                            "drive_path": file_path,
-                            "type": "file",
-                            "reason": f"zip_scan_error:{type(exc).__name__}",
-                        }
-                    )
-                    continue
+                except Exception:
+                    raise RuntimeError("zip_scan_error") from None
 
                 if not members:
                     filtered_files.append(
@@ -175,6 +170,7 @@ def collect_files_recursive(
                             "file_id": build_archive_member_id(item["id"], member_path),
                             "file_name": member_name,
                             "drive_path": f"{file_path}/{member_path}",
+                            "source_revision": revision(item, member_path),
                         }
                     )
 
@@ -201,6 +197,7 @@ def build_folder_report(
             "file_id": item["file_id"],
             "file_name": fname,
             "drive_path": item.get("drive_path"),
+            "source_revision": item.get("source_revision"),
             "type": "file",
         }
         if term:

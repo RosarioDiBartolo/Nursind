@@ -4,6 +4,7 @@ import json
 from collections import Counter, defaultdict
 
 from core.pipeline.completion import track_progress
+from core.drive.scan.inventory import read_inventory
 from core.events.extraction.writers import write_rows_csv
 from core.tools.recupero_lacune.inventory import read_rows
 from .scopes import employee
@@ -31,7 +32,8 @@ def inventory(group, roots, folder, additions=None, *, semantic_sources=None, al
     files, folders, links = [], {}, []
     additions = additions or Counter()
     for index, root in enumerate(roots, 1):
-        scan = json.loads((root / "scan/included.index.json").read_bytes())
+        inventory_data = read_inventory(root)
+        scan = {"root_id": inventory_data["root_id"], "files": inventory_data["included"]}
         root_id = scan["root_id"]
         lot = lot_name(group, root)
         links.append(f"- [{lot}](https://drive.google.com/drive/folders/{root_id})")
@@ -56,12 +58,7 @@ def inventory(group, roots, folder, additions=None, *, semantic_sources=None, al
             clean = Counter(r["source_file_id"] for r in read_rows(events_dir / "events.cleaned.csv"))
         if clean - total_raw or total_raw.keys() - scan["files"].keys():
             raise ValueError(f"ID o eventi incoerenti in {root}")
-        scan_report = root / "scan/scan_directory.report.json"
-        found = (
-            json.loads(scan_report.read_bytes()).get("employees_found", [])
-            if scan_report.exists()
-            else []
-        )
+        found = inventory_data["report"].get("employees_found", [])
 
         def register(meta):
             key = (root_id, meta.get("employee_id") or meta["employee"])

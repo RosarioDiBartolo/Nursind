@@ -25,6 +25,7 @@ from core.workspace.store import POLICY
 from core.pipeline.fingerprints import fingerprint, file_digest, code_digest
 from core.pipeline.task_store import run_lease
 from core.pipeline.checkpoint_store import require_complete
+from core.drive.scan.inventory import read_inventory, identity as scan_identity
 from core.drive.io_json import write_json
 
 logger=logging.getLogger(__name__)
@@ -58,9 +59,12 @@ def _lot(runs,root):
     return root.resolve().relative_to(runs).as_posix()
 
 
-def inventory_identity(root):
-    values={}
+def inventory_identity(root, *, db=None, lot=None):
+    data=read_inventory(root, db=db, lot=lot)
+    values={INVENTORY[0]:scan_identity(data)}
     for i,name in enumerate(INVENTORY):
+        if i==0:
+            continue
         path=root/name
         if not path.is_file() and i<3:
             raise ValueError(f'Inventario mancante: {root}/{name}')
@@ -85,12 +89,23 @@ def group_identity(workspace,db,runs,group):
             raise ValueError(f'Pubblicazione Parsed in corso: {lot}')
         if (root/'parsed/run_manifest.json').is_file() and manifest(root,'parsed')['generation']!=parsed['generation']:
             raise ValueError(f'Nuovo Parsed da sincronizzare: {lot}')
+        if checkpoint_revision is not None and db.execute("SELECT 1 FROM checkpoint_units WHERE lot=? AND step='extract_documents' LIMIT 1",(lot,)).fetchone():
+            # Until S3 owns the Parse ledger, compare the sealed parser input
+            # fingerprint with the active Extract artifacts to reject mixed revisions.
+            from core.semantic.source import parser_manifest
+            from core.events.extraction.selective_pages import input_identities
+            from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_extraction_rows
+            provenance=parser_manifest(root,parsed) or {}
+            docs=root/'documents'
+            digest,_=input_identities(read_text_extraction_rows(find_text_extraction_csvs(docs),hydrate_text=False),str(docs))
+            if provenance.get('input_fingerprint')!=digest:
+                raise ValueError(f'Parsed non aggiornato rispetto a Extract: {lot}')
         status=workspace.projection_status(db,lot,parsed['document_hashes'])
         if status['composition_pending'] or status['projection_pending']:
             raise ValueError(f'Proiezioni da aggiornare: {lot}')
         sources=[r[0] for r in db.execute('SELECT id FROM sources WHERE lot=? AND active=1 ORDER BY rowid',(lot,))]
         lots.append(dict(lot=lot,parsed_generation=parsed['generation'],active_sources=fingerprint(sources),
-                         inventory=inventory_identity(root)))
+                         inventory=inventory_identity(root, db=db, lot=lot)))
         if checkpoint_revision is not None:
             lots[-1]['checkpoint_revision']=checkpoint_revision
     identity=dict(group=group.name,rule=group.rule,question=group.question,columns=group.columns,
@@ -133,7 +148,7 @@ def _snapshot(workspace,runs,scope,scratch,*,expected=None,publish=True):
         for index,root in enumerate(scope.roots,1):
             lot=_lot(runs,root)
             logger.info('%s | snapshot %d/%d | %s',scope.name,index,len(scope.roots),lot)
-            ids=set(json.loads((root/INVENTORY[0]).read_bytes())['files'])
+            ids=set(read_inventory(root, db=db, lot=lot)['included'])
             if scan_ids & ids:
                 raise ValueError(f'ID file duplicati tra lotti del gruppo {scope.name}; risolvere la sovrapposizione prima del conteggio')
             scan_ids.update(ids)

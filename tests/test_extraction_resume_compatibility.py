@@ -236,7 +236,7 @@ def test_remote_complete_document_reuses_old_signature_but_checks_revision(tmp_p
     data = make_pdf(1, rows=2)
     revision = {"version": "1"}
     result = extract_and_write(data, doc, str(out), .72, .08, provenance={
-        "signature": "old-ocr", "source_sha256": fingerprint("source"),
+        "signature": "old-ocr", "source_sha256": __import__("hashlib").sha256(data).hexdigest(),
         "source_revision": fingerprint([revision, None]),
     })
     relative = result["doc_json"]
@@ -247,6 +247,9 @@ def test_remote_complete_document_reuses_old_signature_but_checks_revision(tmp_p
     acq = DiskAcquisition(out / ".tasks/sources", None, Event(), out=str(out), signature="new-ocr")
     monkeypatch.setattr(acq, "_revision", lambda _: revision)
     doc.update(existing_doc_json=relative, _indexed=True)
+    original = tmp_path / "old.pdf"
+    original.write_bytes(data)
+    monkeypatch.setattr(acq, "_remote_file", lambda _: original)
     assert acq.acquire(doc)["canonical_result"]["reused_document"]
     revision = {"version": "2"}
     downloaded = tmp_path / "new.pdf"

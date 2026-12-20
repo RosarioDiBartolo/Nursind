@@ -34,6 +34,8 @@ class ExtractDocumentsFromIndexOptions:
     file_ids: tuple[str, ...] = ()
     reprocess_pages: dict[str, tuple[int, ...]] = field(default_factory=dict)
     preserve_existing_on_failure: bool = False
+    workspace_inventory: bool = False
+    reconcile_only: bool = False
 
     def __post_init__(self):
         if type(self.task_engine) is not bool:

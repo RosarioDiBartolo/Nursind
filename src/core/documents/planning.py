@@ -75,6 +75,8 @@ def collect_docs(
                 drive_path=doc_attr(doc, "drive_path"),
             )
         )
+        if revision := doc_attr(doc, "source_revision"):
+            docs[-1]["source_revision"] = revision
 
     if limit > 0:
         docs = docs[:limit]

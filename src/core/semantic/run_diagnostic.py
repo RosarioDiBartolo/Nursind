@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.drive.io_json import load_json, write_json
+from core.drive.scan.inventory import read_inventory
 from core.integration.review import select_lots
 from core.pipeline.completion import track_progress
 from core.pipeline.progress import progress_operation
@@ -34,11 +35,14 @@ def _inventory(root):
                 return None
             return {k for k, item in load_json(str(path))['files'].items() if item.get('type') != 'folder'}
 
-        scan = ids('scan/included.index.json')
+        inventory = read_inventory(root, require_complete=False, strict=False)
+        scan = {k for k,item in inventory['included'].items() if item.get('type') != 'folder'} if inventory is not None else None
         included = ids('documents/included_documents.index.json')
         excluded = ids('documents/excluded_documents.index.json')
         result = {k:len(v) for k,v in [('scan_files',scan), ('extracted_documents',included),
                                        ('excluded_documents',excluded)] if v is not None}
+        if inventory is not None:
+            result['scan_complete'] = inventory['complete']
         if scan is not None and included is not None and excluded is not None:
             result.update(scan_not_accounted_for=len(scan - included - excluded),
                           document_index_conflicts=len(included & excluded))

@@ -178,7 +178,14 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     excluded_path = resolve_output_path(options.out, options.excluded)
     report_path = resolve_output_path(options.out, options.report)
 
-    source = MapIndex.load_index(index_path, strict=True)
+    from core.drive.scan.inventory import index_for, read_inventory
+    artifact_root=Path(options.out).parent
+    canonical_index=artifact_root/'scan/included.index.json'
+    if options.workspace_inventory or (Path(index_path).resolve()==canonical_index.resolve()
+            and read_inventory(artifact_root,strict=False) is not None):
+        source = index_for(artifact_root)
+    else:
+        source = MapIndex.load_index(index_path, strict=True)
     existing_included = MapIndex.load_index(included_path, strict=False)
     existing_excluded = MapIndex.load_index(excluded_path, strict=False)
     included_map: dict[str, IndexFile] = {key: value for key, value in existing_included.files.items() if key in source.files}
@@ -208,12 +215,14 @@ def prepare_extraction_run(options: ExtractDocumentsFromIndexOptions) -> dict[st
     pending = pending_refreshes(options.out) if options.task_engine else {}
     if pending:
         logger.info("Found %s unfinished explicit document refreshes", len(pending))
-    if options.task_engine:
+    if options.task_engine and not options.workspace_inventory:
         reusable_rows = reusable_local_rows(
             text_rows_by_file_id, source.files, options.out, signature,
         )
         reusable_rows = {k: v for k, v in reusable_rows.items() if k not in options.reprocess_pages and k not in pending}
-    selected_files = source.files
+    elif options.workspace_inventory:
+        reusable_rows = {}  # Adopt or repair only claimed documents through acquisition.
+    selected_files = {} if options.reconcile_only else source.files
     if options.file_ids or options.reprocess_pages:
         requested = set(options.file_ids or options.reprocess_pages)
         if set(options.reprocess_pages) - requested:

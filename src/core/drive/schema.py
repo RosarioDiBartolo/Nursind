@@ -32,6 +32,7 @@ class IndexFile(BaseModel):
     file_id: Optional[str] = None
     file_name: Optional[str] = None
     drive_path: Optional[str] = None
+    source_revision: Optional[str] = None
     outputs: Optional[Outputs] = None
     reason: Optional[str] = None
     type: Optional[Literal["file", "folder"]] = None

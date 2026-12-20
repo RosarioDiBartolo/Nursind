@@ -34,16 +34,15 @@ from core.explorer.review import ReviewIndex, resolve
 from core.integration.ai_review_state import INPUT as AI_INPUT
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
-from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id, SourcePDFError
+from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
 from core.integration.manual_period import period_status, submit_period, history_entries, pending_entries
 from core.semantic.merge import merge_integrations
 from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page, submit_review
-from core.semantic.publication import generation, read_page, manifest
+from core.semantic.publication import generation, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
-from core.pipeline.fingerprints import file_digest
 from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
@@ -305,14 +304,15 @@ class Catalog:
         payload, _ = self.payload(lot, key, version)
         return self.local_pdf(payload)
 
-    @staticmethod
-    def local_pdf(payload):
-        source = payload.get("source", {})
-        path = Path(source.get("drive_path") or "")
-        if source.get("local") and path.is_absolute() and path.is_file() and path.suffix.lower() == ".pdf":
-            return path
-        # Filename-only matches are never used.
-        return None
+    def local_pdf(self, payload):
+        from core.documents.pdf_sources import PDFSources
+        expected=payload.get('extraction',{}).get('source_sha256')
+        if not expected:
+            return None
+        try:
+            return PDFSources(self.root/'sources').resolve(expected)
+        except (OSError,ValueError):
+            return None
 
     @lru_cache(maxsize=4)
     def evidence(self, lot, version):
@@ -662,7 +662,7 @@ class InspectorService:
         state_dir = Path(state_dir)
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
-        self.pdf_cache = RemotePDFCache(state_dir / ".pdf-cache")
+        self.pdf_cache = RemotePDFCache(catalog.root / "sources", legacy_root=state_dir / ".pdf-cache")
 
     def get(self, route, q):
         catalog = self.catalog
@@ -756,13 +756,7 @@ class InspectorService:
                     payload, _ = catalog.consistent(lot, lambda version:
                         catalog.payload(lot, q['doc'], version))
                 progress.set_activity('lettura e verifica PDF originale')
-                path = catalog.local_pdf(payload)
-                if not path:
-                    path = self.pdf_cache.get(payload)
-                else:
-                    expected = payload.get("extraction", {}).get("source_sha256")
-                    if expected and file_digest(path) != expected:
-                        raise SourcePDFError("source_pdf_hash_mismatch", 409)
+                path = self.pdf_cache.get(payload)
                 progress.advance()
                 progress.finish(details='PDF disponibile | impronta=' +
                                 ('verificata' if payload.get('extraction', {}).get('source_sha256') else 'non disponibile'))

@@ -85,7 +85,13 @@ def prerequisites(groups, *, semantic=False):
     for group in groups:
         for root in group.roots:
             required_files = required[:3] if semantic else required
-            missing = [name for name in required_files if not (root / name).is_file()]
+            from core.drive.scan.inventory import read_inventory
+            missing = [name for name in required_files[1:] if not (root / name).is_file()]
+            try:
+                if read_inventory(root, strict=False) is None:
+                    missing.append("Scan inventory")
+            except ValueError:
+                missing.append("Complete Scan inventory")
             if missing:
                 issues.append(f"{root}: mancano {', '.join(missing)}")
             elif semantic:

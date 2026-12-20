@@ -119,7 +119,10 @@ def reusable_local_rows(rows, source_files, out, signature=None):
                    ("file_id", "employee", "employee_id", "file_name", "drive_path")}
             if compatible_document(out, row["doc_json"], doc,
                                    source_sha256=file_digest(source.drive_path), indexed=True):
-                valid[file_id] = row
+                from core.documents.pdf_sources import source_store
+                root = Path(out).parent if Path(out).name == "documents" else Path(out)
+                if source_store(root).resolve(file_digest(source.drive_path)):
+                    valid[file_id] = row
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return valid
