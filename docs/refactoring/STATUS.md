@@ -21,6 +21,7 @@ Stato dei follow-up funzionali (quelli senza riga sono pianificati): [D1–D4](R
 | Follow-up | Dipendenza | Stato | Branch | Prove | Residui o blocchi |
 |---|---|---|---|---|---|
 | D1 | S2 | VERIFIED | `refactor/d1` - `a02db67a6607c976e1d8ea728fc044480b2cb661` | [Benchmark orientamento](../benchmark.md#one-page-orientation-diagnostic-d1), 76 test offline superati, Ruff e diff OK. Base diagnostica `c384fad` (stesso albero di `74dc94b`). | Chiusura accettata con deroga al confronto finale sul campione A. Nessun refresh operativo. |
+| D2 | S3 | AWAITING_VALIDATION | `codex/refactor-d2` - `7e1ea3e` | 41 test mirati superati. Benchmark parser locale `d2-la-spezia`, 16/16 pagine su 11 documenti confrontate con `50b6883`. Identici 124 eventi, 7 pagine EXCLUDED, 9 READY e zero gap residui nel campione. | Campione stratificato senza etichette e senza gap residui nella base. Serve confronto mirato con riscontro sui PDF per i falsi positivi e le timbrature perse prima di S4. Un test sul riuso OCR fallisce identicamente sulla base e sul candidato. |
 
 ### D1 — passaggio di consegne
 
