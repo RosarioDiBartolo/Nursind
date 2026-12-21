@@ -38,9 +38,13 @@ Una query comprende blocco, lotti, vista, profilo, filtri, ordinamento e revisio
 
 La fixture condivisa di S4–S6 comprende quattro pagine REVIEW_REQUIRED di tipo events_table, unknown, cover e summary, più una PARTIAL già READY. La lista completa ne mostra cinque, il filtro funzionale quattro, la policy AI predefinita due, il filtro cover una. Aggiungi un duplicato fisico in un altro lotto e verifica che il pacchetto preservi entrambe le assegnazioni. Mantieni separati candidati logici, assegnazioni valide, pagine fisiche uniche ed errori.
 
+I simboli Workspace sono `pages` per l'anteprima indicizzata e `prepare_page_selection` per l'espansione vincolata alla revisione. Il risultato contiene i riferimenti di assegnazione e le identità fisiche disponibili per il passaggio a S5. L'esempio e i limiti correnti sono descritti in [S4](S4.md#api-workspace). La [fixture C5](../../tests/test_s4_selection.py) verifica i cinque casi e il duplicato fra lotti.
+
 ## C6 · Delivery
 
 Blocca la revisione del gruppo e il profilo operativo per tutta l’elaborazione. Registra impronte di inventario, PDF, output OCR e Parsed, versioni effettive anche miste, correzioni attive, strategie ordinate, filtro, regola di conteggio e configurazione rilevante. Le identità devono essere stabili rispetto a data di esecuzione e modifiche di altri gruppi. Un’impronta permette il confronto. Per una riproduzione esatta servono anche input e versioni recuperabili.
+
+`Workspace.compose(lot)` espone `composition.identity` insieme alla sequenza delle strategie e ai parametri del profilo di produzione. `group_identity` di Delivery mantiene le verifiche di completezza e le impronte aggiuntive per il gruppo.
 
 ## Follow-up diagnostici e review
 

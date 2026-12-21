@@ -12,7 +12,6 @@ from core.parsing import (
     infer_year_month_from_header_date,
     infer_year_month_from_text,
     normalize_text,
-    parse_day_header,
 )
 
 from core.events.extraction.monthly_header import monthly_title_year_month
@@ -666,6 +665,7 @@ def parse_document_pages(
                 "source_file_id": source_context.get("source_file_id"),
                 "source_file_name": source_context.get("source_file_name"),
                 "source_employee": source_context.get("source_employee"),
+                "source_employee_id": source_context.get("source_employee_id"),
                 "source_drive_path": source_context.get("source_drive_path"),
                 "source_file_link": source_context.get("source_file_link"),
                 "page_no": page_no,

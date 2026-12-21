@@ -33,6 +33,28 @@ def test_wrong_parser_month_is_overridden_and_revocable():
     assert states(page) == ['OPEN', 'OPEN']
 
 
+def test_ocr_clock_requires_independent_matching_witness_and_reopens():
+    page, decisions = row_page(spatial=True)
+    clock = page['entities'][0]
+    clock['anchor']['word_indices'] = [3]
+    clock['ai_evidence']['observation_id'] = 'observed-clock'
+    decisions[0]['observation_id'] = 'observed-clock'
+    anchor = dict(layout_revision=page['geometry']['layout_revision'], word_indices=[3],
+                  boxes=[[.14, .10, .26, .112]])
+    page['gaps'] = [
+        dict(gap_id=reason, type='ocr_quality', status='OPEN', reviewable=True,
+             reason=reason, anchor=anchor, ocr_evidence={'text': 'E08:15'})
+        for reason in ('low_confidence_date_or_clock', 'ocr_layout_conflict')
+    ]
+    reassess(page, decisions)
+    assert states(page) == ['COVERED', 'OPEN']
+    saved = deepcopy(page)
+    reassess(page, decisions)
+    assert page == saved
+    reassess(page, [])
+    assert states(page) == ['OPEN', 'OPEN']
+
+
 @pytest.mark.parametrize('case', ['wrong_position', 'wrong_day', 'wrong_direction', 'no_date', 'revoked'])
 def test_bad_calendar_witness_stays_open(case):
     page, decisions = conflict_page()

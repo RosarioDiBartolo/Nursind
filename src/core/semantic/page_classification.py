@@ -85,7 +85,7 @@ def apply_classification(page, payload):
     result['page_record'].update(quality_state=state,review_required=state not in CLOSED)
     if state in CLOSED | SETTLED:
         meta['dismissed_ai']=page_coverage(page)['unrecovered']
-        result=apply_page(result,reviewed_gaps(page))
+        result=apply_page(result,reviewed_gaps(page),acknowledge_ai=True)
     elif state == 'REVIEW_REQUIRED':
         result['gaps'] = [*result['gaps'], issue_gap(result, 'manual_review', 'manual_review_requested')]
     return refresh_state(result)

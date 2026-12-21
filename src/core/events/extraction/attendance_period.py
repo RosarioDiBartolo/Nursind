@@ -23,6 +23,18 @@ def _title(text: str) -> str:
     return "\n".join(lines)
 
 
+def calendar_agrees(year, month, days):
+    """Validate all day numbers and any supplied weekdays for a candidate month."""
+    try:
+        for number, dow in days:
+            day = date(year, month, int(number))
+            if dow is not None and calendar_dow(day) != dow:
+                return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def recover_attendance_period(
     texts: Mapping[int, str], page_no: int, rows: Sequence[ParsedRow]
 ) -> tuple[int, int, str] | None:
@@ -51,9 +63,6 @@ def recover_attendance_period(
         source = "neighbor_titles_calendar"
     if month is None or len({row.day for row in rows}) < 3:
         return None
-    try:
-        if any(calendar_dow(date(year, month, row.day)) != row.dow for row in rows):
-            return None
-    except ValueError:
+    if not calendar_agrees(year, month, ((row.day, row.dow or '') for row in rows)):
         return None
     return year, month, source

@@ -97,6 +97,7 @@ def resolve_source_context(
         "source_file_id": source_file_id,
         "source_file_name": source_file_name,
         "source_employee": source_employee,
+        "source_employee_id": first_non_empty_string(row.get("employee_id"), source_map.get("employee_id")),
         "source_drive_path": source_drive_path,
         "source_file_link": source_file_link,
         "source_file_ref": build_source_file_ref(

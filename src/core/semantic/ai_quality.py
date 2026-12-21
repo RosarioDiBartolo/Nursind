@@ -13,7 +13,7 @@ from core.semantic.effective_calendar import calendar_proofs
 from core.semantic.gap_rows import row_proofs
 from core.semantic.gap_calendar_override import calendar_override_proofs
 
-POLICY = 'ai-gap-v8'
+POLICY = 'ai-gap-v9'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 

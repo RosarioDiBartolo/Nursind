@@ -48,18 +48,43 @@ def reconcile_ocr_gaps(page, decisions):
     Never close due to page-average confidence or merely an empty AI response.
     """
     from core.semantic.models import event_pairing_status
-    confirmed = {d.get('entity_id') for d in decisions if d.get('action') in ('added','updated','confirmed')}
+    from core.integration.revision_values import event_attributes
+    from core.semantic.gap_association import observed
+    from core.semantic.gap_calendar_override import Positions
+
+    if (page.get('ai_review') or {}).get('status') != 'ok':
+        return
+    confirmed = {d.get('observation_id') for d in decisions
+                 if d.get('observation_id') and d.get('action') in ('added','updated','confirmed')}
     if not confirmed:
         return
+    events = [(e,event_attributes(e)) for e in page['entities']
+              if e['type'] == 'event' and event_pairing_status(e) == 'READY']
+    # Compare independently reported boxes with the uncertain token. An
+    # inherited parser anchor links the event but cannot corroborate it.
+    positioned = []
+    for entity, attrs in events:
+        witnesses = [w for w in [entity.get('ai_evidence') or {}, *entity.get('ai_confirmations', ())]
+                     if w.get('observation_id') in confirmed and observed({'ai_evidence': w}, attrs)]
+        if witnesses:
+            positioned.append((dict(entity,anchor={},ai_evidence={},ai_confirmations=witnesses), attrs))
+    positions = Positions(page, positioned)
     for gap in page.get('gaps', ()):
         if (gap['type'] != 'ocr_quality' or gap['status'] != 'OPEN'
-                or gap['reason'] == 'ocr_unmatched_daily_row'):
+                or gap['reason'] != 'low_confidence_date_or_clock'):
             continue
         tokens = set(gap['anchor'].get('word_indices', ()))
         if not tokens:
             continue
-        candidates = [e for e in page['entities'] if e['type'] == 'event' and event_pairing_status(e) == 'READY'
-                      and tokens.intersection(e['anchor'].get('word_indices', ()))]
-        if len(candidates) == 1 and candidates[0]['id'] in confirmed:
-            gap.update(status='COVERED', resolved_by=[candidates[0]['id']],
+        candidates = [(e,attrs) for e,attrs in events
+                      if tokens.intersection(e['anchor'].get('word_indices', ()))]
+        if len(candidates) != 1:
+            continue
+        entity, attrs = candidates[0]
+        token = (gap.get('ocr_evidence') or {}).get('text', '').strip()
+        clock = EXPLICIT_CLOCK.fullmatch(token)
+        if (clock and token[0].upper() == attrs['direction']
+                and token[1:].strip().replace('.', ':').zfill(5) == attrs['time']
+                and positions.relation(positions.boxes(gap['anchor']), entity['id'])):
+            gap.update(status='COVERED', resolved_by=[entity['id']],
                        resolution_method='ai_confirmed_ocr_token', resolution_origin='ai_integration')

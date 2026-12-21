@@ -25,16 +25,18 @@ def reviewed_gaps(page):
             if g['status'] in {'OPEN','CONFLICTING'} and g.get('reviewable', True)}
 
 
-def apply_gap(gap, review):
+def apply_gap(gap, review, *, acknowledge_ai=False):
     base = original_gap(gap)
+    if base.get('type') == 'ai_review' and not acknowledge_ai:
+        return base
     if (review is not None and base['status'] in {'OPEN','CONFLICTING'} and base.get('reviewable', True)
             and review.get(base['gap_id']) == fingerprint(base)):
         return dict(base, status=MANUAL, **({'manual_previous_status':base['status']} if base['status'] != 'OPEN' else {}))
     return base
 
 
-def apply_page(page, review):
-    gaps = [apply_gap(gap, review) for gap in page['gaps']]
+def apply_page(page, review, *, acknowledge_ai=False):
+    gaps = [apply_gap(gap, review, acknowledge_ai=acknowledge_ai) for gap in page['gaps']]
     from core.semantic.page_state import refresh_state
     return refresh_state(dict(page, gaps=gaps, quality=dict(page['quality']), page_record=dict(page['page_record'])))
 
@@ -43,7 +45,7 @@ def submit_review(root, *, document_id, page_ref, expected_generation, checked):
     """Save only the exact residual evidence displayed in the active Effective."""
     from core.pipeline.task_store import run_lease
     from core.semantic.source import parser_lock
-    from core.semantic.publication import manifest, read_page
+    from core.semantic.publication import read_page
     from core.semantic.inspection import available_generations
     if type(checked) is not bool:
         raise ValueError('Boolean review required')

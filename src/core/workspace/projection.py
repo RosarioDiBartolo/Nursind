@@ -15,13 +15,16 @@ from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.manual_gap_review import MANUAL
 from core.semantic.models import event_pairing_status
 from core.semantic.page_classification import classification, closed_classification, is_classification
+from core.semantic.page_state import PENDING
 from core.workspace.composition import POLICY as COMPOSITION_POLICY, compose
+from core.workspace.period_diagnostics import period_diagnostic
 from core.workspace.strategy_projection import strategy_counts
 
 CORE = Path(__file__).parent.parent
 PROJECTION_POLICY = fingerprint([DELIVERY_POLICY, code_digest([
     __file__, CORE/'explorer/index_projection.py', CORE/'workspace/strategy_projection.py',
-    CORE/'semantic/page_calendar.py', CORE/'integration/manual_period.py'
+    CORE/'semantic/page_calendar.py', CORE/'integration/manual_period.py',
+    CORE/'workspace/period_diagnostics.py', CORE/'events/extraction/attendance_period.py'
 ])])
 POLICY = fingerprint([COMPOSITION_POLICY, PROJECTION_POLICY])
 
@@ -45,6 +48,9 @@ def page_detail(page, decisions, history, coverage=None):
     coverage = page_coverage(page, decisions) if coverage is None else coverage
     period = (dict(eligible=False, reason='page_classified') if closed_classification(page)
               else period_status(page, history, coverage))
+    audit = period_diagnostic(page['integration_context'])
+    if audit:
+        period['calendar_diagnostic'] = audit
     return dict(page=page, decisions=decisions, coverage=coverage, period=period,
                 ready=coverage['effective_ready'])
 
@@ -62,7 +68,7 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
             reviewed.add(source['ref'])
     for decision in decisions:
         by_page[decision['page_ref']].append(decision)
-    rows, ui, ready_rows, details = [], [], [], []
+    rows, ready_rows, details = [], [], []
     gaps = Counter()
     recovery = 0
     key=effective['document_id']
@@ -71,7 +77,8 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
         detail=page_detail(page,by_page[ref],histories[ref])
         coverage,period=detail['coverage'],detail['period']
         item=project_page(page,key,ordinal,'effective',by_page[ref],coverage=coverage,legacy=False)
-        selected=page_selection(page,classify_gaps(page,reviewed=reviewed),reviewed,coverage)
+        diagnostics=classify_gaps(page,reviewed=reviewed)
+        selected=page_selection(page,diagnostics,reviewed,coverage)
         counts=selected['counts']
         manual=classification(page)
         opened=sum(g['status']=='OPEN' for g in page['gaps'])
@@ -79,6 +86,12 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
         recovery+=bool(counts)
         details.append((lot,ref,zlib.compress(dump(detail).encode('utf-8'),level=1)))
         row=item['row']
+        row.update(review_status=coverage['review_status'],
+                   revision_statuses=sorted({r['status'] for r in page.get('entity_revisions', ())}
+                                            | ({manual['status']} if manual else set())),
+                   residual_gaps=[dict(reason=g['reason'],priority=diagnostics[g['gap_id']][1])
+                                  for g in page['gaps'] if g['status'] in PENDING],
+                   delivery_gap=bool(counts))
         row.update(strategy_counts=strategy_counts(page),delivery_counts=counts,
                    events=coverage['effective_ready'],source_file_id=item['source_file_id'],
                    manual_reviewed=ref in reviewed or bool(manual),manual_classification=manual,
@@ -90,15 +103,16 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
         row['issues']=[i for i in row['issues'] if i['source']!='gap'] + [
             dict(source='gap',kind=k,count=n) for k,n in Counter(
                 g['reason'] for g in page['gaps'] if g['status']=='OPEN' and g.get('reviewable',True)).items()]
-        ui.append((lot,ref,'effective',dump(row)))
+        rows.append((lot,ref,'effective',dump(row),coverage['effective_ready'],opened,
+                     len(selected['unrecovered']),int(period['eligible'])))
         ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities']
                           if e['type']=='event' and event_pairing_status(e)=='READY')
-        rows.append((lot,ref,coverage['effective_ready'],opened,len(selected['unrecovered']),int(period['eligible'])))
     for ordinal,page in enumerate(original['pages'] if include_parsed else (),1):
         row=project_page(page,key,ordinal,'parsed',[],legacy=False)['row']
         row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))
-        ui.append((lot,page['page_ref'],'parsed',dump(row)))
-    return dict(document=key,rows=rows,ui=ui,ready=ready_rows,details=details,
+        rows.append((lot,page['page_ref'],'parsed',dump(row),sum(row['ready_by_origin'].values()),
+                     row['manual_remaining'],0,0))
+    return dict(document=key,rows=rows,ready=ready_rows,details=details,
                 gap_states=dict(gaps),recovery_pages=recovery)
 
 

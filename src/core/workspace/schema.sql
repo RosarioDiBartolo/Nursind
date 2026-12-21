@@ -40,18 +40,11 @@ CREATE TABLE IF NOT EXISTS changes (
     source_id TEXT, detail TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Disposable production-profile read model; never used to compose a delivery.
-CREATE TABLE IF NOT EXISTS page_projection (
-    lot TEXT NOT NULL, ref TEXT NOT NULL, ready INTEGER NOT NULL,
-    open_gaps INTEGER NOT NULL, ai_missing INTEGER NOT NULL, period_eligible INTEGER NOT NULL,
-    PRIMARY KEY(lot,ref), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
-);
-CREATE INDEX IF NOT EXISTS projection_period ON page_projection(lot,period_eligible);
-CREATE INDEX IF NOT EXISTS projection_gaps ON page_projection(lot,open_gaps,ai_missing);
-
 -- Derived UI records, independently rebuildable from source tables.
 CREATE TABLE IF NOT EXISTS explorer_projection (
     lot TEXT NOT NULL, ref TEXT NOT NULL, stage TEXT NOT NULL, payload TEXT NOT NULL,
+    ready INTEGER NOT NULL DEFAULT 0, open_gaps INTEGER NOT NULL DEFAULT 0,
+    ai_missing INTEGER NOT NULL DEFAULT 0, period_eligible INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(lot,ref,stage), FOREIGN KEY(lot,ref) REFERENCES pages(lot,ref)
 );
 CREATE TABLE IF NOT EXISTS profiles (

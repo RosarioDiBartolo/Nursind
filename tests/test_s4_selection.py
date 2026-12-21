@@ -1,0 +1,116 @@
+"""C5 fixtures shared by the selection and Explorer follow-ups."""
+from copy import deepcopy
+from datetime import date
+from shutil import copytree
+
+import pytest
+
+from core.semantic.publication import parser_input_digests, publish as publish_canonical, read_documents
+from core.pipeline.fingerprints import fingerprint
+from core.parsing import calendar_dow
+from core.workspace.composition import Profile
+from core.workspace.period_diagnostics import period_diagnostic
+from core.workspace.store import Workspace
+from test_semantic_pipeline import publish, publish_parsed
+
+
+@pytest.fixture
+def c5_workspace(tmp_path):
+    docs = []
+    kinds = ('events_table', 'unknown', 'cover', 'summary', 'events_table')
+    for i, kind in enumerate(kinds):
+        root = tmp_path / str(i)
+        publish(root, resolved=i == 4, card=f'card{i}', employee='Synthetic namesake',
+                source_digest=fingerprint(['page source', i]))
+        publish_parsed(root)
+        doc, = read_documents(root, 'parsed')
+        page, = doc['pages']
+        page['page_record'].update(page_kind=kind, source_employee_id=('one', 'one', 'two', None, 'two')[i])
+        if i == 4:
+            page['quality']['documentary_state'] = 'PARTIAL'
+        if i == 2:
+            page['quality']['documentary_state'] = 'COMPLETE'
+        docs.append(doc)
+    root = tmp_path / '0'
+    revision = fingerprint(parser_input_digests(root / 'events'))
+    publish_canonical(root, 'parsed', docs, {'parser_revision': revision})
+    other = tmp_path / 'copy'
+    copytree(root / 'events', other / 'events')
+    publish_canonical(other, 'parsed', [docs[0]], {'parser_revision': revision})
+    workspace = Workspace(tmp_path / 'workspace.sqlite')
+    workspace.import_lot('block/a', root)
+    workspace.import_lot('block/b', other)
+    return workspace
+
+
+def test_query_and_selection_share_filtered_logical_pages(c5_workspace):
+    ws = c5_workspace
+    lot = 'block/a'
+    baseline = ws.pages(lot)
+    assert baseline['total'] == 5
+    assert baseline['summary']['functional_review_pages'] == 4
+    assert baseline['summary']['delivery_gap_pages'] == 4
+    assert {(r['state'], r['detail']['documentary_state']) for r in baseline['rows']} >= {
+        ('READY', 'PARTIAL'), ('REVIEW_REQUIRED', 'COMPLETE')
+    }
+    assert ws.pages(lot, filters={'page_kind': ['cover']})['total'] == 1
+    focus = [lot, baseline['rows'][2]['ref']]
+    nav = ws.pages(lot, focus=focus, limit=1, expected=baseline['revision'])['navigation']
+    assert nav == dict(position=2, previous=[lot, baseline['rows'][1]['ref']],
+                       next=[lot, baseline['rows'][3]['ref']])
+    groups = ws.pages(lot, group_by='employee')['rows']
+    assert {r['employee_id']: r['pages'] for r in groups} == {None: 1, 'one': 2, 'two': 2}
+
+    lots = [lot, 'block/b']
+    filters = {'state': ['REVIEW_REQUIRED'], 'page_kind': ['events_table', 'unknown']}
+    preview = ws.pages(lots, filters=filters, group_by='employee', limit=1)
+    assert preview['total'] == 1
+    assert preview['filtered_summary']['pages'] == 3
+    selected = ws.prepare_page_selection(lots, filters=filters, group_by='employee',
+                                         group={'employee_id': 'one'}, expected=preview['revision'])
+    assert selected['logical_pages'] == 3
+    assert selected['physical_pages'] == 2
+    assert {r['lot'] for r in selected['assignments']} == set(lots)
+    alternative = ws.compose(lot, Profile(ai=False, manual=False))
+    production = ws.compose(lot)
+    assert alternative['composition']['identity'] != production['composition']['identity']
+    assert ws.pages(lot) == baseline
+    assert ws.compose(lot)['composition'] == production['composition']
+    ws.save_profile(lot, 'Fixture preview', {'ai': False}, expected=preview['revision'])
+    with pytest.raises(ValueError, match='Workspace changed'):
+        ws.prepare_page_selection(lots, filters=filters, expected=preview['revision'])
+
+
+def test_calendar_diagnostic_preserves_ambiguity_and_original_period():
+    view = dict(period='2021-03', period_evidence={'anchors': [{'word_indices': [0]}]},
+                row_dates={'first': dict(day=1, dow=calendar_dow(date(2021, 6, 1)), weekday_mismatch=True),
+                           'second': dict(day=2, dow=calendar_dow(date(2021, 6, 2)), weekday_mismatch=True)},
+                date_evidence=[dict(raw_date='2021-06-01', line_id='first', word_indices=[1]),
+                               dict(raw_date='2021-06-02', line_id='second', word_indices=[2])])
+    original = deepcopy(view)
+    result = period_diagnostic(view)
+    assert result['original'] == '2021-03'
+    assert result['suggested_period'] == '2021-06'
+    assert view == original
+    view['date_evidence'].append(dict(raw_date='2027-06-01', line_id='another', word_indices=[3]))
+    result = period_diagnostic(view)
+    assert '2027-06' in result['candidates']
+    assert result['suggested_period'] is None
+
+
+def test_old_projection_is_migrated_atomically_and_can_be_reopened(c5_workspace):
+    ws = c5_workspace
+    lot = 'block/a'
+    baseline = ws.pages(lot)
+    with ws.transaction(write=True) as db:
+        db.execute("""CREATE TABLE page_projection AS SELECT lot,ref,ready,open_gaps,ai_missing,period_eligible
+                      FROM explorer_projection WHERE stage='effective'""")
+        for index in ('projection_period', 'projection_gaps'):
+            db.execute(f'DROP INDEX {index}')
+        for field in ('ready', 'open_gaps', 'ai_missing', 'period_eligible'):
+            db.execute(f'ALTER TABLE explorer_projection DROP COLUMN {field}')
+    for _ in range(2):
+        ws.initialize()
+        assert ws.pages(lot) == baseline
+    with ws.transaction() as db:
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='page_projection'").fetchone()

@@ -63,6 +63,10 @@ def project_page(page, document, ordinal, stage, decisions, *, coverage=None, le
         origins[origin] += 1
     row = dict(doc=doc, key=key, ref=ref, page=number, name=record.get('source_file_name') or doc,
                employee=record.get('source_employee') or '', events=int(record.get('events_extracted') or 0),
+               employee_id=record.get('source_employee_id') or record.get('employee_id'),
+               page_kind=record.get('page_kind') or 'unknown',
+               documentary_state=page['quality'].get('documentary_state'),
+               source_sha256=record.get('source_digest') if not record.get('source_mismatch') else None,
                state=functional_state(page), issues=[dict(source=s, kind=k, count=n)
                     for (s,k),n in counts.items()], event_coverage=ai,
                calendar=page_calendar(page), ready_by_origin=dict(origins),

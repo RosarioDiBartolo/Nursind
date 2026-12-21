@@ -1,47 +1,145 @@
-"""Read production page counts and results from a single SQL selection."""
+"""Read and prepare selections from the same transactional page index."""
+import json
 
-GROUPS = {"lot": ("lot",), "document": ("lot", "doc")}
+from core.integration.review_page_identity import physical_page
+
+GROUPS = {
+    "lot": ("lot",),
+    "document": ("lot", "doc"),
+    "employee": ("employee_id",),
+    "employee_document": ("employee_id", "lot", "doc"),
+}
 COUNTS = """count(*) AS pages, coalesce(sum(ready), 0) AS ready_events,
     coalesce(sum(open_gaps), 0) AS open_gaps, coalesce(sum(ai_missing), 0) AS ai_missing,
-    coalesce(sum(period_eligible), 0) AS missing_periods"""
+    coalesce(sum(period_eligible), 0) AS missing_periods,
+    coalesce(sum(state='READY'), 0) AS ready_pages,
+    coalesce(sum(state='REVIEW_REQUIRED'), 0) AS functional_review_pages,
+    coalesce(sum(state='BLOCKED'), 0) AS blocked_pages,
+    coalesce(sum(state='EXCLUDED'), 0) AS excluded_pages,
+    coalesce(sum(state='CLOSED_WITH_LIMITATIONS'), 0) AS limited_pages,
+    coalesce(sum(delivery_gap), 0) AS delivery_gap_pages,
+    coalesce(sum(review_status='ok'), 0) AS reviewed_pages"""
+ORDER = "employee, filename, doc, ordinal, lot, ref"
+ORDERS = {
+    'employee': ORDER,
+    'document': 'doc, ordinal, lot, ref',
+    'events': 'ready DESC, lot, ref',
+}
+FILTERS = {
+    "state": "s.state",
+    "page_kind": "s.page_kind",
+    "employee_id": "s.employee_id",
+    "lot": "s.lot",
+    "doc": "s.doc",
+    "review_status": "s.review_status",
+    "documentary_state": "json_extract(s.payload, '$.documentary_state')",
+}
+MULTIVALUED = {
+    "revision_status": ("value", "$.revision_statuses"),
+    "gap_reason": ("json_extract(value,'$.reason')", "$.residual_gaps"),
+    "gap_priority": ("json_extract(value,'$.priority')", "$.residual_gaps"),
+}
 
 
-def query_pages(db, lots, *, employee, name, missing_period, open_only, offset, limit, group_by):
-    if group_by != "none" and group_by not in GROUPS:
-        raise ValueError("Invalid page grouping")
+def _selection(lots, *, employee, name, missing_period, open_only, filters, stage):
+    if stage not in ("parsed", "effective"):
+        raise ValueError("Invalid page layer")
+    clauses = [
+        "instr(lower(coalesce(s.employee, '')), lower(?)) > 0",
+        "instr(lower(coalesce(s.filename, s.doc)), lower(?)) > 0",
+        "(NOT ? OR s.period_eligible=1)",
+        "(NOT ? OR json_array_length(s.payload, '$.operational_issues')>0)",
+    ]
+    args = [stage, *lots, employee, name, missing_period, open_only]
+    for key, values in (filters or {}).items():
+        if key not in FILTERS | MULTIVALUED or not isinstance(values, (tuple, list)) or not values:
+            raise ValueError("Invalid page filter")
+        for value in values:
+            if not isinstance(value, str):
+                raise ValueError("Invalid page filter value")
+        placeholders = ",".join("?" for _ in values)
+        if key in MULTIVALUED:
+            item, path = MULTIVALUED[key]
+            clauses.append(f"EXISTS (SELECT 1 FROM json_each(s.payload, '{path}') WHERE {item} IN ({placeholders}))")
+        else:
+            clauses.append(f"{FILTERS[key]} IN ({placeholders})")
+        args.extend(values)
     placeholders = ",".join("?" for _ in lots)
-    selection = f"""
+    return f"""
         WITH scoped AS (
             SELECT p.lot, p.ref, p.doc, p.number, p.ordinal, p.employee, p.filename,
-                   q.ready, q.open_gaps, q.ai_missing, q.period_eligible
-            FROM pages p JOIN page_projection q ON p.lot=q.lot AND p.ref=q.ref
-            WHERE p.lot IN ({placeholders})
-        ), filtered AS (
-            SELECT s.* FROM scoped s
-            WHERE instr(lower(coalesce(s.employee, '')), lower(?)) > 0
-              AND instr(lower(coalesce(s.filename, s.doc)), lower(?)) > 0
-              AND (NOT ? OR s.period_eligible=1)
-              AND (NOT ? OR EXISTS (
-                  SELECT 1 FROM explorer_projection x
-                  WHERE x.lot=s.lot AND x.ref=s.ref AND x.stage='effective'
-                    AND json_array_length(x.payload, '$.operational_issues')>0
-              ))
-        )
-    """
-    filters = (*lots, employee, name, missing_period, open_only)
-    summary = dict(db.execute(selection + "SELECT " + COUNTS + " FROM scoped", filters).fetchone())
-    filtered = dict(db.execute(selection + "SELECT " + COUNTS + " FROM filtered", filters).fetchone())
+                   q.ready, q.open_gaps, q.ai_missing, q.period_eligible, q.payload,
+                   json_extract(q.payload,'$.employee_id') AS employee_id,
+                   json_extract(q.payload,'$.state') AS state,
+                   coalesce(json_extract(q.payload,'$.page_kind'),'unknown') AS page_kind,
+                   json_extract(q.payload,'$.review_status') AS review_status,
+                   coalesce(json_extract(q.payload,'$.delivery_gap'),0) AS delivery_gap
+            FROM pages p JOIN explorer_projection q ON p.lot=q.lot AND p.ref=q.ref
+            WHERE q.stage=? AND p.lot IN ({placeholders})
+        ), filtered AS (SELECT s.* FROM scoped s WHERE {" AND ".join(clauses)})
+    """, args
+
+
+def query_pages(db, lots, *, offset, limit, group_by, stage, filters, employee, name,
+                missing_period, open_only, prepare=False, group=None, focus=None, sort='employee'):
+    if group_by != "none" and group_by not in GROUPS:
+        raise ValueError("Invalid page grouping")
+    if sort not in ORDERS or (focus is not None and (
+        group_by != 'none' or not isinstance(focus, (tuple, list)) or len(focus) != 2
+        or not all(isinstance(part, str) for part in focus)
+    )):
+        raise ValueError("Invalid page order or navigation")
+    order = ORDERS[sort]
+    selection, args = _selection(lots, employee=employee, name=name, missing_period=missing_period,
+                                 open_only=open_only, filters=filters, stage=stage)
+    if prepare:
+        where = ""
+        if group is not None:
+            keys = GROUPS.get(group_by, ())
+            if not keys or group.keys() != set(keys):
+                raise ValueError("Invalid selection group")
+            where = " WHERE " + " AND ".join(f"{key} IS ?" for key in keys)
+            args.extend(group[key] for key in keys)
+        assignments = [dict(row) for row in db.execute(selection + """
+            SELECT lot,ref AS page_ref,doc,number AS original_page,
+                   json_extract(payload,'$.source_sha256') AS source_digest
+            FROM filtered""" + where + f" ORDER BY {order}", args)]
+        verified = [r for r in assignments if r['source_digest'] and r['original_page'] > 0]
+        physical = {physical_page(r) for r in verified}
+        return dict(assignments=assignments, logical_pages=len(assignments), physical_pages=len(physical),
+                    unverified_pages=len(assignments)-len(verified))
+
+    summary = dict(db.execute(selection + f"SELECT {COUNTS} FROM scoped", args).fetchone())
+    filtered = dict(db.execute(selection + f"SELECT {COUNTS} FROM filtered", args).fetchone())
+    navigation = None
     if group_by == "none":
-        rows = db.execute(selection + """
-            SELECT lot,ref,doc,number,employee,filename,ready,open_gaps,ai_missing,period_eligible
-            FROM filtered ORDER BY employee,filename,doc,ordinal,lot,ref LIMIT ? OFFSET ?
-        """, (*filters, limit, offset))
+        if focus is not None:
+            navigation = _navigate(db, selection, args, order, focus)
+        rows = [dict(dict(row), detail=json.loads(row["payload"])) for row in db.execute(
+            selection + f"SELECT * FROM filtered ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
+        for row in rows:
+            del row["payload"]
         total = filtered["pages"]
     else:
         keys = ", ".join(GROUPS[group_by])
         groups = f" FROM filtered GROUP BY {keys}"
-        total = db.execute(selection + f"SELECT count(*) FROM (SELECT {keys}{groups})", filters).fetchone()[0]
-        rows = db.execute(selection + f"SELECT {keys}, {COUNTS}{groups} ORDER BY {keys} LIMIT ? OFFSET ?",
-                          (*filters, limit, offset))
-    return dict(total=total, offset=offset, rows=[dict(row) for row in rows], summary=summary,
-                filtered_summary=filtered, group_by=group_by)
+        total = db.execute(selection + f"SELECT count(*) FROM (SELECT {keys}{groups})", args).fetchone()[0]
+        rows = [dict(row) for row in db.execute(
+            selection + f"SELECT {keys}, {COUNTS}{groups} ORDER BY {keys} LIMIT ? OFFSET ?",
+            (*args, limit, offset))]
+    return dict(total=total, offset=offset, rows=rows, summary=summary, filtered_summary=filtered,
+                group_by=group_by, navigation=navigation)
+
+
+def _navigate(db, selection, args, order, focus):
+    row = db.execute(selection + f""", ordered AS (
+        SELECT lot, ref, row_number() OVER page_order - 1 AS position,
+               lag(json_array(lot,ref)) OVER page_order AS prev,
+               lead(json_array(lot,ref)) OVER page_order AS next
+        FROM filtered WINDOW page_order AS (ORDER BY {order})
+    ) SELECT position, prev, next FROM ordered WHERE lot=? AND ref=?
+    """, (*args, *focus)).fetchone()
+    if row is None:
+        return None
+    return dict(position=row['position'], previous=json.loads(row['prev'] or 'null'),
+                next=json.loads(row['next'] or 'null'))

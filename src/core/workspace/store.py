@@ -22,11 +22,12 @@ from core.semantic.manual_gap_review import load_reviews
 from core.semantic.models import validate_document
 from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
-from core.workspace.composition import Profile, compose
+from core.workspace.composition import Profile, compose, describe_profile
 from core.workspace.profile_settings import SETTINGS, public_settings
 from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
 from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail
+from core.workspace.projection_schema import upgrade_page_projection
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
 
@@ -50,14 +51,19 @@ class Workspace:
         with closing(sqlite3.connect(self.path, timeout=30)) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('PRAGMA foreign_keys=ON')
-            try:
-                db.executescript('BEGIN IMMEDIATE;\n' + Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
-                initialize_checkpoints(db)
-                self._revision(db)
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
+            with progress_operation('Workspace | schema SQLite', quiet=True) as progress:
+                try:
+                    db.executescript('BEGIN IMMEDIATE;\n' + Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
+                    progress.set_activity('verifica e aggiornamento indice pagine')
+                    migrated = upgrade_page_projection(db)
+                    initialize_checkpoints(db)
+                    self._revision(db)
+                    db.commit()
+                    if migrated:
+                        progress.finish(details=f'indice pagine consolidato | output={self.path}')
+                except BaseException:
+                    db.rollback()
+                    raise
 
     @contextmanager
     def checkpoints(self, lot, *, recover_steps=()):
@@ -178,9 +184,15 @@ class Workspace:
 
     def _compose(self, db, lot, profile=Profile(), doc=None):
         docs, parsed = self._baseline(db,lot,doc)
-        result = compose(docs,parsed,self._sources(db,lot,doc),profile,build_report=doc is None)
+        sources = self._sources(db,lot,doc)
+        result = compose(docs,parsed,sources,profile,build_report=doc is None)
         result['revision'] = self._revision(db)
         result['profile'] = asdict(profile)
+        definition = describe_profile(profile)
+        result['composition'] = dict(definition, identity=fingerprint([
+            parsed['document_hashes'], definition, [s['id'] for s in sources if s['active']
+                                                   and s['id'] not in profile.disabled_sources]
+        ]))
         return result
 
     def compose(self, lot, profile=Profile()):
@@ -192,10 +204,11 @@ class Workspace:
         db.execute('DELETE FROM ready_projection WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,doc))
         db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',result['details'])
         db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?)',result['ready'])
-        db.executemany('INSERT INTO explorer_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload',result['ui'])
-        db.executemany('INSERT INTO page_projection VALUES(?,?,?,?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET '
-                       'ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,'
-                       'period_eligible=excluded.period_eligible',result['rows'])
+        db.executemany("""INSERT INTO explorer_projection
+            (lot,ref,stage,payload,ready,open_gaps,ai_missing,period_eligible) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload,
+            ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,
+            period_eligible=excluded.period_eligible""", result['rows'])
         db.execute('INSERT INTO document_projection VALUES(?,?,?,?) ON CONFLICT(lot,doc) DO UPDATE SET '
                    'composition_key=excluded.composition_key,projection_key=excluded.projection_key',(lot,doc,*keys))
 
@@ -316,7 +329,8 @@ class Workspace:
                             future.cancel()
                         raise
             progress.finish(details=f'ricomposti={stats["recomposed"]} | riproiettati={stats["reprojected"]} | riusati={stats["reused"]}')
-        totals=db.execute('SELECT count(*),coalesce(sum(ready),0) FROM page_projection WHERE lot=?',(lot,)).fetchone()
+        totals=db.execute("SELECT count(*),coalesce(sum(ready),0) FROM explorer_projection "
+                          "WHERE lot=? AND stage='effective'",(lot,)).fetchone()
         # Use the same identity and extraction-error inventory as Explorer.
         root=Path(db.execute('SELECT artifacts FROM lots WHERE id=?',(lot,)).fetchone()[0])
         # A stale lot policy is published only after this transaction succeeds;
@@ -358,7 +372,23 @@ class Workspace:
             return dict(revision=revision,**result)
 
     def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50,
-              group_by='none', expected=None):
+              group_by='none', expected=None, filters=None, stage='effective', focus=None, sort='employee'):
+        """Preview a read-only selection and its pre-pagination counts."""
+        return self._query_pages(lot, employee=employee, name=name, missing_period=missing_period,
+                                 open_only=open_only, offset=offset, limit=limit, group_by=group_by,
+                                 expected=expected, filters=filters, stage=stage, focus=focus, sort=sort)
+
+    def prepare_page_selection(self, lot, *, expected, group_by='none', group=None, filters=None,
+                               employee='', name='', missing_period=False, open_only=False, stage='effective',
+                               sort='employee'):
+        """Expand the filtered selection at the preview revision, including all pages of a group."""
+        if type(expected) is not int:
+            raise ValueError('Selection requires a Workspace revision')
+        return self._query_pages(lot, employee=employee, name=name, missing_period=missing_period,
+                                 open_only=open_only, group_by=group_by, group=group, expected=expected,
+                                 filters=filters, stage=stage, sort=sort, prepare=True)
+
+    def _query_pages(self, lot, *, expected, offset=0, limit=50, **selection):
         from core.workspace.page_query import query_pages
 
         lots = (lot,) if isinstance(lot, str) else tuple(dict.fromkeys(lot))
@@ -366,13 +396,11 @@ class Workspace:
             raise ValueError('Select at least one lot')
         with self.transaction() as db:
             revision = self._revision(db)
-            if expected is not None and revision != expected:
-                raise ValueError('Workspace changed')
+            self._check(db, expected)
             for name_in_scope in lots:
                 self._require_projection(db, name_in_scope)
-            result = query_pages(db, lots, employee=employee, name=name, missing_period=missing_period,
-                                 open_only=open_only, limit=min(100, max(1, int(limit))),
-                                 offset=max(0, int(offset)), group_by=group_by)
+            result = query_pages(db, lots, limit=min(100, max(1, int(limit))),
+                                 offset=max(0, int(offset)), **selection)
             return dict(revision=revision, **result)
 
     def _insert_baseline(self, db, lot, docs):
@@ -963,7 +991,7 @@ class Workspace:
                     self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],
                         source['payload'],'page_missing' if ref not in after else 'page_revision_changed',source['active'])
                     detached+=1
-            for table in ('detail_projection','ready_projection','explorer_projection','page_projection','sources','parsed_entities','parsed_gaps'):
+            for table in ('detail_projection','ready_projection','explorer_projection','sources','parsed_entities','parsed_gaps'):
                 db.execute(f'DELETE FROM {table} WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,key))
             db.execute('DELETE FROM document_projection WHERE lot=? AND doc=?',(lot,key))
             db.execute('DELETE FROM pages WHERE lot=? AND doc=?',(lot,key))

@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from core.integration.ai_review_materialization import merge_ai_sources
 from core.integration.revision_engine import apply_revisions, revision_sources
@@ -34,6 +34,19 @@ class Profile:
     adjacent_recovery: bool = True
     period_recovery: bool = True
     disabled_sources: tuple = ()
+
+
+def describe_profile(profile):
+    """Ordered replay stages and effective configuration for audit and delivery."""
+    values = asdict(profile)
+    values['disabled_sources'] = sorted(set(profile.disabled_sources))
+    return dict(policy=POLICY, parameters=values, strategies=[
+        dict(name='period_and_row_recovery', enabled=profile.period_recovery, version=POLICY),
+        dict(name='history_merge', enabled=True, version=MERGE_ALGORITHM),
+        dict(name='direct_ai', enabled=profile.ai, version=ALGORITHM),
+        dict(name='manual_replay', enabled=profile.manual, version=POLICY),
+        dict(name='page_review', enabled=True, version=GAP_POLICY),
+    ])
 
 
 def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):

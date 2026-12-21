@@ -1,6 +1,5 @@
 import csv
 import json
-from pathlib import Path
 
 import pytest
 from core.events.extraction.stream_outputs import EventOutputWriter
@@ -15,7 +14,8 @@ REF = 'docs/card.json#p1'
 DAY = '2020-11-12'
 
 
-def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1, has_period=True):
+def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1, has_period=True,
+            source_digest='test-digest'):
     layout = {'page_no':1,'width':100,'height':200,'rotation_ccw':0,
               'words':[{'word_index':10,'text':'12','x0':2,'y0':20,'x1':10,'y1':25},
                        {'word_index':20,'text':'E07:30','x0':20,'y0':20,'x1':40,'y1':25},
@@ -26,7 +26,7 @@ def publish(root, resolved=False, located=True, *, card='card', employee='Test',
     doc = root/'documents/docs'/f'{card}.json'
     doc.parent.mkdir(parents=True,exist_ok=True)
     layouts = [dict(layout, page_no=n) for n in range(1, page_count + 1)]
-    doc.write_text(json.dumps({'layout':{'pages':layouts},'extraction':{'source_sha256':'test-digest'}}))
+    doc.write_text(json.dumps({'layout':{'pages':layouts},'extraction':{'source_sha256':source_digest}}))
     with EventOutputWriter(root/'events','events.csv','pages.csv',versioned=True) as writer:
         for number, current_layout in enumerate(layouts, 1):
             ref = f'docs/{card}.json#p{number}'

@@ -1,5 +1,4 @@
 """Source separation, real canonical merge, reversible period and incremental queries."""
-from pathlib import Path
 import sqlite3
 
 import pytest
@@ -82,7 +81,7 @@ def test_import_matches_existing_merge_and_keeps_source_files_immutable(tmp_path
     with sqlite3.connect(ws.path) as db:
         assert db.execute('SELECT count(*) FROM parsed_entities').fetchone()[0]>0
         assert db.execute('SELECT count(*) FROM sources WHERE kind=\'history\'').fetchone()[0]==1
-        assert db.execute('SELECT count(*) FROM page_projection').fetchone()[0]==2
+        assert db.execute("SELECT count(*) FROM explorer_projection WHERE stage='effective'").fetchone()[0]==2
 
 
 def test_page_groups_count_filtered_rows_before_pagination_and_keep_lot_assignments(tmp_path):
@@ -443,7 +442,8 @@ def test_manual_empty_classification_reconciles_every_operational_view(tmp_path)
         query={'lot':lot,'stage':'effective','view':'to-review','source':'review','min':1}
         assert client.get('/api/explorer',params=query).json()['total']==0
         detail=client.get('/api/explorer',params={'lot':lot,'stage':'effective','doc':'card.json','page':1}).json()
-        assert detail['row']['state']=='EMPTY_VALID'
+        assert detail['row']['state']=='CLOSED_WITH_LIMITATIONS'
+        assert detail['manual_classification']['state']=='EMPTY_VALID'
         assert detail['delivery_selection']['unrecovered']==[]
         assert detail['delivery_selection']['page_issues']=={}
         assert detail['manual_classification']['status']=='active'

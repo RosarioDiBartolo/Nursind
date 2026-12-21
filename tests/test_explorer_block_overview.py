@@ -1,6 +1,7 @@
 """The block dashboard uses operational summary counts, including partial states."""
 from fastapi.testclient import TestClient
 from api.server import create_app
+from api.security import SecuritySettings
 
 from core.explorer.block_overview import workload
 from core.workspace.store import Workspace
@@ -50,7 +51,8 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     assert updated['totals']['recovery_pages'] == 1
     assert updated['lots'][0]['counts']['recovery_pages'] == 1
 
-    with TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost") as client:
+    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings(), catalog=catalog),
+                    base_url="http://localhost") as client:
         response = client.get("/api/block-overview?block=Block")
         assert response.status_code == 200
         assert response.json() == updated

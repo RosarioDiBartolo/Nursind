@@ -37,7 +37,9 @@ def two_documents(tmp_path):
 def snapshot(ws,lot):
     with ws.transaction() as db:
         return {
-            'pages': [tuple(r) for r in db.execute('SELECT * FROM page_projection WHERE lot=? ORDER BY ref',(lot,))],
+            'pages': [tuple(r) for r in db.execute(
+                "SELECT ref,ready,open_gaps,ai_missing,period_eligible FROM explorer_projection "
+                "WHERE lot=? AND stage='effective' ORDER BY ref",(lot,))],
             'list': [(r['ref'],r['stage'],json.loads(r['payload'])) for r in db.execute(
                 'SELECT * FROM explorer_projection WHERE lot=? ORDER BY ref,stage',(lot,))],
             'ready': [(r['entity_id'],json.loads(r['payload'])) for r in db.execute(

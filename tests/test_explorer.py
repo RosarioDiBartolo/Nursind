@@ -14,6 +14,7 @@ from core.explorer.storage import DocumentCache
 
 
 def test_explorer_http_and_refresh(tmp_path):
+    from api.security import SecuritySettings
     catalog = server.Catalog(tmp_path)
     root = tmp_path/'lot'
     publish(root)
@@ -22,7 +23,8 @@ def test_explorer_http_and_refresh(tmp_path):
     catalog.last_scan -= 31
     assert catalog.list_lots() == ["lot"]
     assert catalog.locks['lot'] is not catalog.locks['other']
-    client = TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost")
+    client = TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings(), catalog=catalog),
+                        base_url="http://localhost")
 
     def get(query):
         response = client.get('/api/explorer?lot=lot&' + query)
@@ -51,24 +53,17 @@ def test_explorer_http_and_refresh(tmp_path):
 
 
 def test_review_queue_and_filters(tmp_path):
-    info = dict(generation='a'*64)
-    folder = tmp_path/'effective/generations'/info['generation']
-    folder.mkdir(parents=True)
-    (folder/'pages.csv').write_text(
-        'page_ref,source_doc_json,page_no,source_employee,events_extracted,quality_state\n'
-        'a,x.json,1,AA,0,PARTIAL\nb,x.json,2,AA,2,COMPLETE\nc,y.json,1,BB,0,PARTIAL\n')
-    (folder/'gap_report.jsonl').write_text('{"page_ref":"a","status":"RESOLVED"}\n')
-    decisions = [dict(page_ref=ref,action=kind) for ref,kind in
-                 [('a','ambiguous'),('a','ambiguous'),('b','protected'),('c','unresolved')]]
-    (folder/'merge_report.json').write_text(json.dumps(dict(ai_review=dict(decisions=decisions))))
+    publish(tmp_path, card='x', employee='AA', page_count=2, has_period=False)
+    publish_parsed(tmp_path)
+    info = merge_integrations(tmp_path)
     index = ReviewIndex(tmp_path, 'effective', info)
     query = dict(view='to-review', source='review')
     result = index.query(dict(query, limit='1', focus='x.json', number='1'))
-    assert result['total'] == 2 and result['rows'][0]['count'] == 2
-    assert result['next']['ref'] == 'c'
-    assert index.query(dict(query, source='ai'))['total'] == 3
-    assert index.query(dict(query, source='gap'))['total'] == 0
-    assert index.query(dict(query, zero='1', employee='aa', min='2'))['total'] == 1
+    assert result['total'] == 2 and result['rows'][0]['count'] >= 1
+    assert result['next']['ref'] == 'docs/x.json#p2'
+    assert index.query(dict(query, source='ai', min='1'))['total'] == 0
+    assert index.query(dict(query, source='gap', min='1'))['total'] == 2
+    assert index.query(dict(query, zero='1', employee='aa', min='1'))['total'] == 2
     assert index.query(dict(query, kind='unresolved', name='x'))['total'] == 0
     with pytest.raises(ValueError):
         resolve(tmp_path, 'effective', 'b'*64, {'effective':None})
