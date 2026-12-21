@@ -142,12 +142,12 @@ def write_page(original, number):
         return single.tobytes(garbage=4, deflate=True), geometry
 
 
-def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documentary=False):
+def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documentary=False, selection=None):
     """Yield verified page/context pairs, retaining only the current batch in memory."""
     errors = report["errors"]
     missing = [rel for rel in ("parsed/run_manifest.json",)
                if not (root / rel).is_file()]
-    if missing:
+    if missing and selection is None:
         errors.append(dict(lot=lot, code="incomplete_run", missing=missing))
         logger.warning("Lotto %s saltato: artefatti mancanti (%s)", lot, ", ".join(missing))
         return
@@ -157,7 +157,11 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documen
         progress.phase(f"Generate Review | {lot} | lettura artefatti")
     canonical = {}
     try:
-        exported = snapshot(root, review_pages=canonical, **({"documentary":True} if documentary else {}))
+        if selection is None:
+            exported = snapshot(root, review_pages=canonical, **({"documentary":True} if documentary else {}))
+        else:
+            from core.integration.workspace_review_context import workspace_snapshot
+            exported, canonical = workspace_snapshot(selection)
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
         errors.append(dict(lot=lot, code="snapshot_failed", detail=str(exc)))
         logger.warning("Lotto %s | snapshot fallito: %s", lot, type(exc).__name__)
@@ -205,14 +209,23 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documen
         return
     count = 0
     from core.documents.pdf_sources import source_store
-    remote = RemotePDFCache(source_store(root).root)
+    store = source_store(root)
+    remote = RemotePDFCache(store.root) if selection is None else None
     for _, group in groupby(candidates, key=key):
         views = list(group)
         if progress:
             progress.set_activity("recupero e verifica PDF sorgente")
         source_started = perf_counter()
         try:
-            source_bytes = source_pdf(root, views[0], remote)
+            if selection is None:
+                source_bytes = source_pdf(root, views[0], remote)
+            else:
+                path = store.resolve(views[0]['page'].get('source_digest'))
+                if path is None:
+                    raise SourcePDFError('verified_pdf_missing', 404)
+                source_bytes = path.read_bytes()
+                if sha256(source_bytes).hexdigest() != views[0]['page']['source_digest']:
+                    raise SourcePDFError('source_pdf_hash_mismatch', 409)
             original = open_pdf(source_bytes)
             logger.info("Lotto %s | PDF pronto: %.2f MiB (%.1fs)", lot,
                         len(source_bytes) / (1024 * 1024), perf_counter() - source_started)
@@ -234,7 +247,7 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documen
                     data, geometry = write_page(original, int(page["page_no"]))
                     phase = "context_write"
                     semantic = canonical[ref]
-                    if semantic["integration_context"]["revision"] != view["revision"]:
+                    if selection is None and semantic["integration_context"]["revision"] != view["revision"]:
                         raise ValueError("Revisione canonica diversa dal contesto della review")
                     page_id = "p-" + fingerprint([lot, ref])[:24]
                     context = {**view, "semantic_entities": semantic["entities"],
@@ -247,6 +260,8 @@ def export_pages(lot, root, report, *, limit=None, refs=(), excluded=(), documen
                         source_digest=page["source_digest"], revision=view["revision"],
                         status=view["review_policy"]["effective_state"], generation=semantic.get('generation') or selection_generation, pdf=f"pages/{page_id}.pdf",
                         context=f"context/{page_id}.json", csv="integration.csv")
+                    if selection is not None:
+                        entry['workspace_revision'] = selection.revision
                 except (ValueError, KeyError, RuntimeError, OSError, TypeError, SourcePDFError) as exc:
                     errors.append(dict(lot=lot, page_ref=ref, code=getattr(exc, "code", phase + "_failed"),
                                        phase=phase, exception=type(exc).__name__, detail=str(exc)))

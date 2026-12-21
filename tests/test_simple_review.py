@@ -65,7 +65,7 @@ def test_prepare_colab_receive_and_repeat_are_traceable_and_idempotent(tmp_path,
     result = prepare_package(tmp_path,package)
     assert result['pages'] == 1
     manifest = package_manifest(package)
-    assert manifest['selection'] == 'parser_flagged'
+    assert manifest['selection'] == 'review_required'
     pages = benchmark_pages([package,package])
     assert len(pages) == 1 and 'pdf' not in pages[0]
     assert load_page_pdf(pages[0]).startswith(b'%PDF')

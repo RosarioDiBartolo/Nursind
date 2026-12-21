@@ -5,6 +5,15 @@ discovered by the ordinary `--run` / `--lot` scope. It writes one compact JSON
 report outside operational artifacts; it never runs OCR, parsing, merge,
 filtering or cleanup. See [commands](../PIPELINE_COMMANDS.md#diagnostica-di-un-blocco-o-lotto).
 
+For registered Workspace lots, the command reads the C5 page index at one
+revision. The default stage is Effective, with `--stage parsed` available for
+the Parsed projection. `--baseline` compares reports from the same scope,
+stage and profile and includes numeric deltas and gap reason deltas. Page
+transitions require `--identities` in both reports and verified physical
+identities for every page. These reports can include page references and source
+hashes. The sections below describe the historical generation reports used for
+lots outside Workspace. `--previous` applies to that historical path.
+
 ## What is measured
 
 - Scan and Documents index counts, unaccounted source IDs and conflicting

@@ -1,18 +1,27 @@
 """Report aggregate run/lot quality and optionally compare immutable generations."""
 import argparse
+from datetime import datetime, timezone
 from pathlib import Path
 
 from _bootstrap import bootstrap
 bootstrap()
 
 from core.drive.logging_utils import setup_logging
-from core.semantic.cli import add_scope, add_json_option, print_result
+from core.integration.workspace_review import registered_workspace
+from core.pipeline.progress import progress_operation
+from core.run_manifest import select_lots
+from core.semantic.cli import add_json_option, add_lot_option, print_result
 from core.semantic.run_diagnostic import diagnose
+from core.semantic.workspace_diagnostic import diagnose_workspace
+from core.workspace.store import Workspace
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    add_scope(parser)
+    parser.add_argument('--run', type=Path)
+    parser.add_argument('--db', type=Path, help='Workspace SQLite')
+    add_lot_option(parser)
+    parser.add_argument('--identities', action='store_true', help='Includi identità per le transizioni fra report Workspace')
     add_json_option(parser)
     parser.add_argument('--stage', choices=('all', 'parsed', 'effective', 'filtered'), default='all')
     compare = parser.add_mutually_exclusive_group()
@@ -25,6 +34,33 @@ def main(argv=None):
         parser.error('--previous richiede --stage parsed')
     setup_logging(args.verbose)
     try:
+        if bool(args.db) == bool(args.run):
+            raise ValueError('Specificare --run oppure --db')
+        if args.db and not args.lot:
+            raise ValueError('--db richiede --lot')
+        with progress_operation('Diagnostica | risoluzione sorgenti'):
+            roots = select_lots(args.run, args.lot) if args.run else {}
+            registered = registered_workspace(roots) if args.run else None
+            scope = ((Workspace(args.db), args.lot) if args.db else
+                     (registered[0], list(registered[1].values())) if registered else None)
+        if scope:
+            if args.previous or args.stage == 'filtered':
+                raise ValueError('La diagnostica Workspace usa parsed o effective e confronta report con --baseline')
+            ws, lots = scope
+            if not args.out and args.db:
+                raise ValueError('--db richiede --out')
+            now = datetime.now(timezone.utc)
+            output = (args.out or args.run / 'diagnostics' / f'workspace-{now:%Y%m%dT%H%M%S%fZ}.json').resolve()
+            if (output == ws.path or output == (args.baseline.resolve() if args.baseline else None)
+                    or any(output.is_relative_to(root) for root in roots.values())):
+                raise ValueError('Il report deve restare fuori da DB, baseline e artefatti')
+            result = diagnose_workspace(ws, lots, stage='effective' if args.stage == 'all' else args.stage,
+                                        out=output, baseline=args.baseline, identities=args.identities)
+            print_result(result, f'Diagnostica | revisione={result["revision"]} | pagine={result["metrics"]["pages"]}'
+                         f' | report={output}', full_json=args.json)
+            return 0
+        if args.identities:
+            raise ValueError('--identities richiede un Workspace')
         result = diagnose(args.run, args.lot, stage=args.stage, baseline=args.baseline,
                           previous=args.previous, out=args.out)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:

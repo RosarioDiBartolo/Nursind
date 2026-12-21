@@ -32,6 +32,7 @@ FILTERS = {
     "employee_id": "s.employee_id",
     "lot": "s.lot",
     "doc": "s.doc",
+    "page_ref": "s.ref",
     "review_status": "s.review_status",
     "documentary_state": "json_extract(s.payload, '$.documentary_state')",
 }
@@ -106,7 +107,9 @@ def query_pages(db, lots, *, offset, limit, group_by, stage, filters, employee, 
             args.extend(group[key] for key in keys)
         assignments = [dict(row) for row in db.execute(selection + """
             SELECT lot,ref AS page_ref,doc,number AS original_page,
-                   json_extract(payload,'$.source_sha256') AS source_digest
+                   json_extract(payload,'$.source_sha256') AS source_digest,
+                   (SELECT json_extract(p.payload,'$.integration_context.revision')
+                    FROM pages p WHERE p.lot=filtered.lot AND p.ref=filtered.ref) AS page_revision
             FROM filtered""" + where + f" ORDER BY {order}", args)]
         verified = [r for r in assignments if r['source_digest'] and r['original_page'] > 0]
         physical = {physical_page(r) for r in verified}

@@ -18,6 +18,8 @@ from core.integration.reporting import write_report
 from core.integration.review import SCHEMA, CSV_FIELDS, INSTRUCTIONS, export_pages, select_lots
 from core.integration.service import submission_session
 from core.integration.validation import SPATIAL_FIELDS
+from core.integration.workspace_review import managed_selections
+from core.integration.workspace_review_receive import stage_response
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
@@ -77,7 +79,8 @@ def _publish_batch(folder, run, entry, chunk):
                     pages=[{**p, response_field: csv_name} for p in pages], errors=[])
     metadata = dict(batch_id=_identity(run, lot, name, pages), name=name, lot=lot,
                     number=number, **{response_field:csv_name}, pages=len(pages), created_at=utc_now(),
-                    **({"observations":True} if documentary else {}))
+                    **({"observations":True} if documentary else {}),
+                    **({"workspace":True} if 'workspace_revision' in pages[0] else {}))
     write_json(str(package / "manifest.json"), manifest)
     # A local CSV means a response was received; the template is only in the ZIP.
     with atomic_output(package / (name + ".zip"), mode="w+b") as stream:
@@ -117,6 +120,7 @@ def _batch(run, root, lot, folder):
             or meta["lot"] != lot or meta["name"] != folder.name
             or meta[response_field] != path.name or entry[response_field] != path.name
             or meta["pages"] != len(pages) or not pages
+            or bool(meta.get('workspace')) != all('workspace_revision' in p for p in pages)
             or meta["batch_id"] != _identity(run, lot, folder.name, pages)
             or any(p["lot"] != lot or p[response_field] != path.name for p in pages)):
         raise ValueError("Manifest locale del batch non coerente")
@@ -126,12 +130,12 @@ def _batch(run, root, lot, folder):
     return meta, path, authorized
 
 
-def _records(folder, digest):
-    if digest is None:
+def _records(folder, digest, *, all_attempts=False):
+    if digest is None and not all_attempts:
         return []
     return [record for path in sorted(folder.glob("attempts/*/attempt.json"),
                                      key=lambda p: (p.stat().st_mtime_ns, p.as_posix()))
-            if (record := _local_json(path))["digest"] == digest]
+            if (record := _local_json(path))["digest"] == digest or all_attempts]
 
 
 def _state(records):
@@ -154,13 +158,19 @@ def _completed(records):
 def _assigned(run, root, lot, folder, *, observations=False):
     for package in _packages(folder):
         meta, path, authorized = _batch(run, root, lot, package)
-        if bool(meta.get("observations")) != observations: continue
+        if observations is not None and bool(meta.get("observations")) != observations: continue
+        if meta.get('workspace'):
+            fulfilled = {tuple(pair) for record in _records(package, None, all_attempts=True)
+                         if record['ingest'] for pair in record.get('result', {}).get('fulfilled', [])}
+            yield from ((lot, ref, rev) for ref, rev in sorted(authorized - fulfilled))
+            continue
         digest = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
         if not _completed(_records(package, digest)):
             yield from ((lot, ref, rev) for ref, rev in authorized)
 
 
-def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=(), observations=False):
+def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=(), observations=False,
+             expected=None, criteria=None):
     if max_pages < 1 or budget < 1 or (limit is not None and limit < 1):
         raise ValueError("Dimensione, limite e budget devono essere positivi")
     if refs and lot is None:
@@ -171,6 +181,10 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=(), obs
         raise ValueError("--page richiede un solo lotto")
     batches, errors, skipped = [], [], 0
     with progress_operation(f"Generate Review | {run} | {lot or 'tutti'}") as progress:
+        progress.set_activity('risoluzione Workspace e selezione')
+        selections = managed_selections(roots, expected=expected, refs=refs, criteria=criteria)
+        if selections and not observations:
+            raise ValueError('I batch Workspace richiedono il formato observations.v2')
         for name, root in roots.items():
             remaining = None if limit is None else limit - sum(b["pages"] for b in batches)
             if remaining == 0:
@@ -180,12 +194,18 @@ def generate(run, *, lot=None, limit=None, max_pages=30, budget=30, refs=(), obs
                 progress.phase(f"Generate Review | {name} | assegnazioni")
                 report = dict(lot=name, errors=[], skipped=0, batches=[])
                 entry = dict(lot=name, artifacts=str(root), integration_contract=OBSERVATIONS if observations else CONTRACT)
+                selection = selections.get(name)
+                options = {'selection': selection} if selection else {}
                 with closing(export_pages(name, root, report, limit=remaining,
-                             refs=refs, excluded=set(_assigned(run, root, name, folder, observations=observations)),
+                             refs=refs, excluded=set(_assigned(run, root, name, folder,
+                                                               observations=None if selection else observations)),
+                             **options,
                              **({"documentary":True} if observations else {}))) as pages:
                     weighted = ((item, _weight(item[0], item[2])) for item in pages)
                     for chunk in _chunks(weighted, max_pages, budget):
                         with progress_operation(f"Generate Review | {name} | ZIP ({len(chunk)} pagine)") as batch_progress:
+                            if selection:
+                                selection.check()
                             batch = _publish_batch(folder, run, entry, chunk)
                             batch_progress.finish(details=f"batch={batch['name']} | pagine={batch['pages']}")
                         batches.append(batch)
@@ -233,14 +253,20 @@ def collect(run, *, lot=None, ingest=True, strict=False):
                         record = dict(batch_id=meta["batch_id"], digest=digest, ingest=ingest,
                                       strict=strict, updated_at=utc_now())
                         try:
-                            if submit_batch is None:
-                                submit_batch = stack.enter_context(submission_session(root))
-                            result = submit_batch(archived, ingest=ingest, strict=strict,
-                                            authorized=authorized, anchored_contract=True,
-                                            batch_id=meta["batch_id"])
-                            write_report(attempt, result, observation_batch=path.suffix.lower()==".json")
+                            if meta.get('workspace'):
+                                result = stage_response(root, archived, authorized, ingest=ingest)
+                                write_json(str(attempt / 'report.json'), result)
+                            else:
+                                if submit_batch is None:
+                                    submit_batch = stack.enter_context(submission_session(root))
+                                result = submit_batch(archived, ingest=ingest, strict=strict,
+                                                authorized=authorized, anchored_contract=True,
+                                                batch_id=meta["batch_id"])
+                                write_report(attempt, result, observation_batch=path.suffix.lower()==".json")
                             record["result"] = {k: result[k] for k in
                                                 ("total", "accepted", "rejected", "persisted", "blocked")}
+                            if meta.get('workspace'):
+                                record['result']['fulfilled'] = result['fulfilled']
                         except (ValueError, KeyError, OSError, RuntimeError, csv.Error) as exc:
                             record["error"] = str(exc)
                             write_json(str(attempt / "attempt.json"), record)

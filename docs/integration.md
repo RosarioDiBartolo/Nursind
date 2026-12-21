@@ -3,7 +3,12 @@
 Il flusso AI predefinito usa ora osservazioni documentali `nursind.observations.v2`
 e approvazione separata delle revisioni. Vedere [contratto e comandi](agent_observations.md).
 Le sezioni CSV seguenti descrivono il percorso contestuale precedente, disponibile
-con `generate --legacy-csv`; i batch esistenti restano supportati.
+con `generate --legacy-csv` per lotti storici; i batch esistenti restano supportati.
+
+Per lotti Workspace, [anteprima, preparazione e diagnostica S5](refactoring/S5.md)
+usano la stessa selezione C5. `prepare` e `generate` recuperano i PDF verificati
+dallo store S2. `receive` e `collect` registrano le nuove letture inattive nel
+Workspace. Le correzioni diventano operative con l'attivazione esplicita.
 
 Dalla radice del repository, con l'ambiente Python attivo:
 

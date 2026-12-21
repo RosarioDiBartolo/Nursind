@@ -14,7 +14,8 @@ from core.integration.observation_cli import add_observation_commands, execute_o
 from core.integration.simple_review_cli import add_simple_commands, execute_simple
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
-from core.integration.workspace_review import preview_review
+from core.integration.workspace_review import preview_review, preview_run
+from core.integration.workspace_review_cli import add_selection_options
 from core.workspace.store import Workspace
 
 
@@ -22,9 +23,11 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     ops = cli.add_subparsers(dest="action", required=True)
     preview = ops.add_parser("preview", help="Anteprima dei candidati AI da Workspace")
-    preview.add_argument("--db", required=True, type=Path)
-    preview.add_argument("--lot", required=True, nargs="+", help="ID dei lotti in Workspace")
-    preview.add_argument("--expected", type=int, help="Revisione Workspace attesa")
+    source = preview.add_mutually_exclusive_group(required=True)
+    source.add_argument("--db", type=Path)
+    source.add_argument("--run", type=Path)
+    preview.add_argument("--lot", nargs="+", help="ID dei lotti Workspace o nomi relativi alla run")
+    add_selection_options(preview)
     preview.add_argument("--verbose", action="store_true")
     add_json_option(preview)
     for name in ("generate", "status", "collect"):
@@ -37,7 +40,7 @@ def main(argv=None):
             cmd.add_argument("--max-pages", type=int, default=30)
             cmd.add_argument("--budget", type=int, default=30)
             cmd.add_argument("--limit", type=int)
-            cmd.add_argument("--page", action="append", default=[])
+            add_selection_options(cmd)
         elif name == "collect":
             cmd.add_argument("--strict", action="store_true")
             cmd.add_argument("--validate-only", action="store_true")
@@ -54,14 +57,21 @@ def main(argv=None):
         if args.action in {"export", "validate", "ingest"}:
             return execute_manual(args)
         if args.action == "preview":
-            result = preview_review(Workspace(args.db), args.lot, expected=args.expected)
+            if args.db and not args.lot:
+                raise ValueError("--db richiede --lot")
+            result = (preview_review(Workspace(args.db), args.lot, expected=args.expected, refs=args.page,
+                                     **args.selection)
+                      if args.db else preview_run(args.run, args.lot, expected=args.expected, refs=args.page,
+                                                  criteria=args.selection))
             message = (f"preview | revisione={result['revision']} | lotti={len(result['lots'])} "
                        f"| candidati={result['candidates']} | duplicati certi={result['known_duplicates']} "
-                       f"| identità mancanti={result['unverified']} | DB={args.db}")
+                       f"| identità mancanti={result['unverified']} | assegnate={result['assigned']}"
+                       f" | sorgente={args.db or args.run}")
             failed = False
         elif args.action == "generate":
             options = dict(max_pages=args.max_pages, budget=args.budget, observations=not args.legacy_csv)
-            result = generate(args.run, lot=args.lot, limit=args.limit, refs=args.page, **options)
+            result = generate(args.run, lot=args.lot, limit=args.limit, refs=args.page, expected=args.expected,
+                              criteria=args.selection, **options)
             message = (f"{args.action} | batch={result['added']} | pagine={result['pages']} "
                        f"| errori export={len(result.get('export_errors', []))} | root={result['root']}")
             failed = bool(result.get("export_errors"))

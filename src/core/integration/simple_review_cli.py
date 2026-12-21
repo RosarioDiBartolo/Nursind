@@ -4,6 +4,7 @@ from pathlib import Path
 from core.integration.review_package import prepare_package
 from core.integration.review_receive import receive_review
 from core.integration.ai_review_apply import apply_review
+from core.integration.workspace_review_cli import add_selection_options
 from core.semantic.cli import add_scope, add_json_option, print_result
 
 
@@ -12,6 +13,7 @@ def add_simple_commands(ops):
     add_scope(prepare)
     prepare.add_argument('--out',required=True,type=Path)
     prepare.add_argument('--limit',type=int)
+    add_selection_options(prepare)
     receive = ops.add_parser('receive', help='Acquisisci observations.json da Colab, senza approvare correzioni')
     receive.add_argument('--run',required=True,type=Path,help='Run locale originale del pacchetto')
     receive.add_argument('input',type=Path)
@@ -30,7 +32,7 @@ def add_simple_commands(ops):
 def execute_simple(args):
     if args.action == 'prepare':
         result = prepare_package(args.run,args.out,lot=args.lot,
-                                 limit=args.limit)
+                                 limit=args.limit,expected=args.expected,refs=args.page,criteria=args.selection)
         message = (f'prepare | pagine uniche={result["pages"]} | copie riusate={result["duplicates"]}'
                    f' | ZIP={result["package"]}')
         failed = False

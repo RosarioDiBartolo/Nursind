@@ -67,6 +67,8 @@ def apply_review(run, package, response, *, out_run=None):
     if out_run is not None and (output.is_relative_to(run) or run.is_relative_to(output)):
         raise ValueError('out-run deve essere separata dalla run originale')
     routed = route_review(run, package, response)
+    if any('workspace_revision' in page for page in routed['manifest']['pages']):
+        raise ValueError('Per un pacchetto Workspace usare review receive e attivare esplicitamente le letture')
     roots = select_lots(run, list(routed['groups']))
     results, errors, counts = [], [], Counter()
     folder = output / 'review/apply' / fingerprint([routed['manifest']['package_id'], routed['payload']])

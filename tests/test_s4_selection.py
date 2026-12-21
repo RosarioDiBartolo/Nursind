@@ -132,6 +132,22 @@ def test_review_preview_reports_stalled_index(c5_workspace, monkeypatch, caplog)
                and 'nessun elemento completato' in message for message in caplog.messages)
 
 
+def test_review_group_and_explicit_cover_keep_workspace_state(c5_workspace):
+    ws = c5_workspace
+    lot = 'block/a'
+    baseline = ws.pages(lot)
+    cover = next(row for row in baseline['rows'] if row['page_kind'] == 'cover')
+    preview = workspace_review.preview_review(ws, [lot], refs=[cover['ref']])
+    assert preview['candidates'] == 1
+    group = workspace_review.preview_review(ws, [lot, 'block/b'], group_by='employee',
+                                            group={'employee_id': 'one'}, filters={'page_kind': ['events_table']})
+    assert group['candidates'] == 2 and group['known_duplicates'] == 1
+    ready = next(row for row in baseline['rows'] if row['state'] == 'READY')
+    with pytest.raises(ValueError, match='non ammissibili'):
+        workspace_review.preview_review(ws, [lot], refs=[ready['ref']])
+    assert ws.pages(lot) == baseline
+
+
 def test_calendar_diagnostic_preserves_ambiguity_and_original_period():
     view = dict(period='2021-03', period_evidence={'anchors': [{'word_indices': [0]}]},
                 row_dates={'first': dict(day=1, dow=calendar_dow(date(2021, 6, 1)), weekday_mismatch=True),

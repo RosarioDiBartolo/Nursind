@@ -484,7 +484,7 @@ class Workspace:
             revision = self._record(db,'import',lot,detail={'generation':parsed['generation']})
             return dict(revision=revision,**result)
 
-    def _insert_ai(self, db, lot, payload, docs, *, views=None):
+    def _insert_ai(self, db, lot, payload, docs, *, views=None, activate=True):
         validate_review(payload,canonical_views(docs) if views is None else views)
         refs = [p['page_ref'] for p in payload['pages']]
         if len(set(refs)) != len(refs):
@@ -494,8 +494,23 @@ class Workspace:
             ref = page['page_ref']
             existing = db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? AND kind='ai' AND active=1",(lot,ref)).fetchone()
             ids.append(self._add_source(db,lot,ref,'ai','ai',
-                        dict(schema=payload['schema'],source=payload['source'],pages=[page]),active=not bool(existing)))
+                        dict(schema=payload['schema'],source=payload['source'],pages=[page]),active=activate and not existing))
         return ids
+
+    def stage_ai(self, lot, payload, *, ingest):
+        """Validate an authorized reading and stage it for explicit activation."""
+        with self.transaction(write=ingest) as db:
+            self._require_projection(db, lot)
+            docs, _ = self._baseline(db, lot)
+            if not ingest:
+                validate_review(payload, canonical_views(docs))
+                return 0
+            before = db.total_changes
+            ids = self._insert_ai(db, lot, payload, docs, activate=False)
+            persisted = db.total_changes - before
+            if persisted:
+                self._record(db, 'stage_ai', lot, detail={'sources': ids})
+            return persisted
 
     def import_ai(self, lot, payload, *, expected=None):
         """For already authorized/routed AI payloads; CLI enforces package routing."""
