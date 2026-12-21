@@ -17,7 +17,7 @@ from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
 from .parsers.punch_regions import labelled_region, accounting_box
-from .page_relevance import accounting_document, native_layout, header_print_timestamp
+from .page_relevance import accounting_continuation, accounting_document, native_layout, header_print_timestamp
 from .empty_page_evidence import empty_punch_region
 from .table_geometry import infer_punch_grid
 
@@ -362,6 +362,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     # timestamp; neither establishes attendance. A credible daily/movement
     # signal (including a signal hidden in a summary region) vetoes exclusion.
     family = accounting_document(text) if native_layout(meta) else None
+    if (family is None and native_layout(meta) and not extraction_error and not rows and not punches
+            and not uncertain and not movement and not column_labels and not geometry_issues
+            and accounting_continuation(views)):
+        family = "monthly_accounting_continuation"
     leading_text = "\n".join(view.text for view in views[:8])
     exclusion = (family and not rows and not punches and not uncertain and not movement
                  and not any((probable_daily_prefix(view.text)

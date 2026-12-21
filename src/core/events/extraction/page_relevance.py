@@ -3,6 +3,54 @@
 import re
 
 from core.parsing import normalize_text
+from .parsers.explicit_punches import explicit_signals
+from .parsers.structural_rows import daily_table_header, probable_daily_prefix
+
+
+BALANCE_ROW = re.compile(
+    r"^[A-Z][A-Z0-9]{2,9}\s+\(\s*"
+    r"(?P<label>.+?)\s+(?P<credit>\d{1,5}(?:[.:]\d{2})?)\s+"
+    r"(?P<used>\d{1,5}(?:[.:]\d{2})?)\s+(?P<balance>\d{1,5}(?:[.:]\d{2})?)$", re.I,
+)
+BALANCE_LABEL = re.compile(
+    r"\b(?:ore|permess\w*|recuper\w*|ferie|malatti\w*|festivit\w*|"
+    r"assenze?|riposo|conged\w*|visita\s+medica|saldo|maternit\w*)\b", re.I,
+)
+BALANCE_SEPARATOR = re.compile(r"[\s_\-–|=]+")
+
+
+def _balance_amount(token):
+    hours, *minutes = re.split(r"[.:]", token)
+    if not minutes:
+        return "integer", int(hours)
+    if int(minutes[0]) < 60:
+        return "duration", int(hours) * 60 + int(minutes[0])
+    return None, 0
+
+
+def _balance_row(text):
+    match = BALANCE_ROW.fullmatch(text)
+    if match is None or not BALANCE_LABEL.search(match["label"]):
+        return False
+    credit, used, balance = (_balance_amount(match[key]) for key in ("credit", "used", "balance"))
+    return credit[0] is not None and credit[0] == used[0] == balance[0] and credit[1] - used[1] == balance[1]
+
+
+def accounting_continuation(views):
+    """Recognize a native monthly continuation with positive balance evidence."""
+    lines = [view for view in views if view.text.strip()]
+    texts = [view.text.strip() for view in lines]
+    if not any(re.match(r"stampa\s+del\b", text, re.I) for text in texts[:3]):
+        return False
+    if not any(re.search(r"\brilevazione\s+del\s+mese\s+di\b", text, re.I) for text in texts[:8]):
+        return False
+    balances = [index for index, text in enumerate(texts) if _balance_row(text)]
+    if len(balances) < 2 or balances[0] > 12:
+        return False
+    if any(probable_daily_prefix(text) or daily_table_header(text) or explicit_signals(view, 1, "")
+           for view, text in zip(lines, texts)):
+        return False
+    return all(_balance_row(text) or BALANCE_SEPARATOR.fullmatch(text) for text in texts[balances[0]:])
 
 
 def native_layout(meta):

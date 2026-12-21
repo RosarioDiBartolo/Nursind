@@ -86,6 +86,25 @@ def test_period_target_requires_an_unresolved_date():
     assert {target['kind'] for target in targets.values()} == {'period', 'date', 'event'}
 
 
+def test_native_monthly_balance_continuation_keeps_daily_and_ocr_cases_in_review():
+    from core.events.extraction.page_evidence import analyze_page
+
+    text = "\n".join([
+        "Stampa del 04/01/2025",
+        "Rilevazione del mese di DICEMBRE 2024",
+        "HPRX4 (ORE 4 ANNO PREC. 06.43 00.00 06.43",
+        "PERPE (PERMESSI PERSONALI 18.00 00.00 18.00",
+    ])
+    native = {"method": "normal", "has_text_layer": True}
+    balance = analyze_page({}, text, extraction_meta=native)
+    assert balance["relevance"] == "non_attendance"
+    assert balance["classification_evidence"]["non_attendance_family"] == "monthly_accounting_continuation"
+    daily = analyze_page({}, text + "\nlu 02 E0758 U1400", extraction_meta=native)
+    assert daily["relevance"] != "non_attendance"
+    ocr = analyze_page({}, text, extraction_meta={"method": "ocr", "has_text_layer": True})
+    assert ocr["relevance"] == "unknown"
+
+
 def test_ocr_upgrade_reuses_native_and_verified_blank_but_not_old_ocr(tmp_path, monkeypatch):
     from core.documents import ocr as engine
     from core.documents.task_workers import extract_range, read_page_checkpoint
