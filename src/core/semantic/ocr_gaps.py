@@ -3,21 +3,26 @@ import re
 
 CLOCK = re.compile(r"(?<!\d)(?:[EU]\s*)?\d{1,2}[:.]\d{2}(?!\d)", re.I)
 DATE = re.compile(r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b")
+EXPLICIT_CLOCK = re.compile(r"\b[EU]\s*\d{1,2}[:.]\d{2}(?!\d)", re.I)
+DEFAULT_CONFIDENCE_THRESHOLD = 65
 
 
-def ocr_issues(layout, evidence):
+def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRESHOLD):
     words = [w for w in layout.get('words', ()) if isinstance(w.get('confidence'), (int, float))]
     dates = [*evidence.get('row_date_evidence', ()), *((evidence.get('page_date') or {}).get('anchors', ()))]
     date_indices = {i for d in dates for i in d.get('word_indices', ())}
     candidates = [*evidence.get('punches', ()), *evidence.get('uncertain', ()), *dates]
     linked = {i for c in candidates for i in c.get('word_indices', ())}
     linked.update(c['page_word_index'] for c in candidates if c.get('page_word_index') is not None)
-    candidate_lines = {c.get('line_id') for c in candidates if c.get('line_id')}
+    clock_indices = {i for c in evidence.get('punches', ()) for i in c.get('word_indices', ())}
     for word in words:
         token = word.get('text', '')
         reasons = []
-        relevant = word['word_index'] in linked or word.get('line_id') in candidate_lines or bool(re.search(r'\b[EU]\s*\d{1,2}[:.]\d{2}', token,re.I))
-        if relevant and (CLOCK.search(token) or DATE.search(token) or (word['word_index'] in date_indices and re.search(r'\d',token))) and 0 <= word['confidence'] < 65:
+        relevant = word['word_index'] in linked or bool(EXPLICIT_CLOCK.search(token))
+        is_date_part = word['word_index'] in date_indices and re.search(r'\d', token)
+        if (relevant and (CLOCK.search(token) or DATE.search(token) or is_date_part
+                          or word['word_index'] in clock_indices)
+                and 0 <= word['confidence'] < confidence_threshold):
             reasons.append('low_confidence_date_or_clock')
         if relevant and CLOCK.search(token):
             clock = re.search(r'(\d{1,2})[:.](\d{2})', token)

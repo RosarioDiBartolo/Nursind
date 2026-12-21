@@ -59,6 +59,52 @@ def test_rapidocr_spatial_contract_and_token_quality():
         page_no=2,width=300,height=400,image_size=(1200,1600)),{})) == []
 
 
+def test_ocr_gap_uses_punch_fragments_without_including_an_adjacent_duration():
+    layout = {'words': [
+        {'word_index': 1, 'line_id': 'row', 'text': '07:', 'confidence': 48},
+        {'word_index': 2, 'line_id': 'row', 'text': '58', 'confidence': 90},
+        {'word_index': 3, 'line_id': 'row', 'text': '08:00', 'confidence': 40},
+    ]}
+    evidence = {'punches': [{'line_id': 'row', 'word_indices': [1, 2], 'status': 'matched'}]}
+    issue, = ocr_issues(layout, evidence)
+    assert issue['word_indices'] == [1]
+    assert issue['confidence'] == 48
+    assert list(ocr_issues(layout, evidence, confidence_threshold=45)) == []
+
+
+def test_period_target_requires_an_unresolved_date():
+    from core.integration.catalog import page_catalog
+
+    evidence = {'punches': [], 'uncertain': [], 'row_dates': [], 'rows': []}
+    page = {'page_year': None, 'page_month': None, 'quality_state': 'NON_ATTENDANCE',
+            'source_file_id': '', 'source_doc_json': 'fixture.json'}
+    assert page_catalog(page, evidence, [], [])['targets'] == {}
+
+    page['quality_state'] = 'UNRECOGNIZED'
+    evidence['rows'] = [{'line_id': 'row', 'status': 'unresolved'}]
+    targets = page_catalog(page, evidence, [], [])['targets']
+    assert {target['kind'] for target in targets.values()} == {'period', 'date', 'event'}
+
+
+def test_native_monthly_balance_continuation_keeps_daily_and_ocr_cases_in_review():
+    from core.events.extraction.page_evidence import analyze_page
+
+    text = "\n".join([
+        "Stampa del 04/01/2025",
+        "Rilevazione del mese di DICEMBRE 2024",
+        "HPRX4 (ORE 4 ANNO PREC. 06.43 00.00 06.43",
+        "PERPE (PERMESSI PERSONALI 18.00 00.00 18.00",
+    ])
+    native = {"method": "normal", "has_text_layer": True}
+    balance = analyze_page({}, text, extraction_meta=native)
+    assert balance["relevance"] == "non_attendance"
+    assert balance["classification_evidence"]["non_attendance_family"] == "monthly_accounting_continuation"
+    daily = analyze_page({}, text + "\nlu 02 E0758 U1400", extraction_meta=native)
+    assert daily["relevance"] != "non_attendance"
+    ocr = analyze_page({}, text, extraction_meta={"method": "ocr", "has_text_layer": True})
+    assert ocr["relevance"] == "unknown"
+
+
 def test_ocr_upgrade_reuses_native_and_verified_blank_but_not_old_ocr(tmp_path, monkeypatch):
     from core.documents import ocr as engine
     from core.documents.task_workers import extract_range, read_page_checkpoint

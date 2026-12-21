@@ -33,6 +33,7 @@ Stato dei follow-up funzionali (quelli senza riga sono pianificati): [D1–D4](R
 | Follow-up | Dipendenza | Stato | Branch | Prove | Residui o blocchi |
 |---|---|---|---|---|---|
 | D1 | S2 | VERIFIED | `refactor/d1` - `a02db67a6607c976e1d8ea728fc044480b2cb661` | [Benchmark orientamento](../benchmark.md#one-page-orientation-diagnostic-d1), 76 test offline superati, Ruff e diff OK. Base diagnostica `c384fad` (stesso albero di `74dc94b`). | Chiusura accettata con deroga al confronto finale sul campione A. Nessun refresh operativo. |
+| D2 | S3 | VERIFIED | `codex/refactor-d2` - `79e0716` | 42 test mirati superati. Confronto `d2-pdf-mirato` con `50b6883` su 7 pagine verificate nei PDF originali di 6 documenti di La Spezia. I 5 falsi positivi di review sui saldi passano da REVIEW_REQUIRED a EXCLUDED. I 60 eventi di riferimento sulle 2 pagine di controllo restano identici per data, ora e verso, senza eventi extra o mancanti. | Esito circoscritto al campione mirato. Il test sul riuso OCR fallisce identicamente sulla base e sul candidato. Nessuna rigenerazione operativa. |
 
 ### D1 — passaggio di consegne
 

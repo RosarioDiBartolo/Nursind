@@ -87,8 +87,6 @@ def page_catalog(page, evidence, events, layout):
     period = f"{int(year):04d}-{int(month):02d}" if year and month else None
     established_periods = {r["date"][:7] for r in dates.values()
                            if r.get("date") and not r.get("weekday_mismatch")}
-    if not period and len(established_periods) <= 1:
-        add("period", "page")
     for item in candidates:
         if item.get("status") == "matched" or any(occupies(item, e) for e in events):
             continue
@@ -115,6 +113,9 @@ def page_catalog(page, evidence, events, layout):
                 if not any(line_key(e) == line and e["event_kind"] == direction for e in events):
                     add("event", [line, direction], line=line, evidence=missing_rows[line],
                         direction=direction)
+    if (not period and len(established_periods) <= 1
+            and any(target["kind"] == "date" for target in targets.values())):
+        add("period", "page")
     row_refs = {fingerprint(line)[:24]: line for line in lines}
     return dict(page=page, period=period, daily_rows=list(rows.values()), row_dates=dates,
                 pdf_row_targets=False,
