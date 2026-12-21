@@ -85,6 +85,28 @@ def test_import_matches_existing_merge_and_keeps_source_files_immutable(tmp_path
         assert db.execute('SELECT count(*) FROM page_projection').fetchone()[0]==2
 
 
+def test_page_groups_count_filtered_rows_before_pagination_and_keep_lot_assignments(tmp_path):
+    root = tmp_path / 'fixture'
+    original, _ = setup(root, pages=2)
+    ws = workspace(tmp_path)
+    ws.import_lot('block/a', root)
+    ws.import_lot('block/b', root)
+    ws.set_period('block/a', original['pages'][0]['page_ref'], '2020-11')
+    scope = ['block/b', 'block/a', 'block/b']
+    first = ws.pages(scope, missing_period=True, group_by='document', limit=1)
+    second = ws.pages(scope, missing_period=True, group_by='document', limit=1, offset=1,
+                      expected=first['revision'])
+    assert first['total'] == second['total'] == 2
+    assert first['summary']['pages'] == 4
+    assert first['filtered_summary']['pages'] == 3
+    assert [(result['rows'][0]['lot'], result['rows'][0]['pages'])
+            for result in (first, second)] == [('block/a', 1), ('block/b', 2)]
+    assert ws.pages(scope, group_by='lot')['total'] == 2
+    assert ws.pages(scope, missing_period=True)['total'] == 3
+    with pytest.raises(ValueError, match='Workspace changed'):
+        ws.pages(scope, group_by='document', expected=first['revision'] - 1)
+
+
 def test_parser_candidate_with_known_day_time_direction_recovered_by_manual_period(tmp_path):
     root = tmp_path/'lot'
     publish(root,has_period=False)

@@ -357,26 +357,23 @@ class Workspace:
             revision=self._record(db,'refresh',lot) if changed else self._revision(db)
             return dict(revision=revision,**result)
 
-    def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50):
+    def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50,
+              group_by='none', expected=None):
+        from core.workspace.page_query import query_pages
+
+        lots = (lot,) if isinstance(lot, str) else tuple(dict.fromkeys(lot))
+        if not lots:
+            raise ValueError('Select at least one lot')
         with self.transaction() as db:
-            self._require_projection(db,lot)
-            limit = min(100,max(1,int(limit)))
-            offset = max(0,int(offset))
-            base = ' FROM pages p JOIN page_projection q ON p.lot=q.lot AND p.ref=q.ref WHERE p.lot=?'
-            condition = base+' AND instr(lower(coalesce(p.employee,\'\')),lower(?))>0 AND instr(lower(coalesce(p.filename,p.doc)),lower(?))>0'
-            args = [lot,employee,name]
-            if missing_period:
-                condition += ' AND q.period_eligible=1'
-            if open_only:
-                condition += " AND EXISTS (SELECT 1 FROM explorer_projection x WHERE x.lot=p.lot AND x.ref=p.ref AND x.stage='effective' AND json_array_length(x.payload,'$.operational_issues')>0)"
-            total = db.execute('SELECT count(*)'+condition,args).fetchone()[0]
-            rows = [dict(row) for row in db.execute(
-                'SELECT p.ref,p.doc,p.number,p.employee,p.filename,q.ready,q.open_gaps,q.ai_missing,q.period_eligible'
-                +condition+' ORDER BY p.employee,p.filename,p.doc,p.ordinal LIMIT ? OFFSET ?',args+[limit,offset])]
-            stats = dict(db.execute('SELECT count(*) AS pages,coalesce(sum(q.ready),0) AS ready_events,'
-                'coalesce(sum(q.open_gaps),0) AS open_gaps,coalesce(sum(q.ai_missing),0) AS ai_missing,'
-                'coalesce(sum(q.period_eligible),0) AS missing_periods'+base,(lot,)).fetchone())
-            return dict(revision=self._revision(db),total=total,offset=offset,rows=rows,summary=stats)
+            revision = self._revision(db)
+            if expected is not None and revision != expected:
+                raise ValueError('Workspace changed')
+            for name_in_scope in lots:
+                self._require_projection(db, name_in_scope)
+            result = query_pages(db, lots, employee=employee, name=name, missing_period=missing_period,
+                                 open_only=open_only, limit=min(100, max(1, int(limit))),
+                                 offset=max(0, int(offset)), group_by=group_by)
+            return dict(revision=revision, **result)
 
     def _insert_baseline(self, db, lot, docs):
         from core.pipeline.completion import track_progress
