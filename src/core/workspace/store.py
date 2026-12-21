@@ -60,12 +60,12 @@ class Workspace:
                 raise
 
     @contextmanager
-    def checkpoints(self, lot):
+    def checkpoints(self, lot, *, recover_steps=()):
         """S2/S3 lot coordinator; confirm(..., db=db) joins transaction(write=True)."""
         from core.pipeline.checkpoint_store import checkpoint_coordinator
         with progress_operation(f'Workspace | checkpoint schema | {self.path}', quiet=True):
             self.initialize()
-        with checkpoint_coordinator(self.path, lot) as store:
+        with checkpoint_coordinator(self.path, lot, recover_steps=recover_steps) as store:
             yield store
 
     def checkpoint_status(self, lot):

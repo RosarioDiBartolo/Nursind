@@ -274,7 +274,7 @@ def test_resume_dry_plan_does_not_create_artifacts(tmp_path):
         capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     plan = json.loads(result.stdout)['lots']['LOT']['plan']
-    assert [item['step'] for item in plan] == ['scan', 'extract_documents', 'parse_documents']
+    assert [item['step'] for item in plan] == ['scan', 'collect_pdfs', 'extract_documents', 'parse_documents']
     assert all(item['action'] == 'run' for item in plan)
     assert not (lot / 'artifacts').exists()
 

@@ -2,6 +2,7 @@
 import argparse
 import json
 import logging
+from time import monotonic
 from pathlib import Path
 
 from core.drive.logging_utils import setup_logging
@@ -57,6 +58,8 @@ def stage_command(description, stage, argv=None):
 
 
 def run_lots(args, action, *, configured=False, description='Pipeline'):
+    started = monotonic()
+    collection = None
     results, errors, cleanup_errors = {}, {}, {}
     extraction_outcomes = []
     partial_lots = []
@@ -115,6 +118,10 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                 logger.error('%s | %s', lot, exc)
             finally:
                 progress.advance()
+        if getattr(args, 'collect_pdfs', False):
+            from core.documents.collection.reports import block_report
+            progress.set_activity('Pubblicazione report Collect PDF')
+            collection = block_report(args.run, roots, results, started)
         progress.finish(status='failed' if errors and not results else 'partial' if errors or cleanup_errors or partial_lots else None,
                         details=f"completati={len(results)} | errori={len(errors)} | run={args.run}")
     summary = f"lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | run={args.run}"
@@ -125,6 +132,13 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
     if getattr(args, 'dry_run', False) and results:
         summary += " | piano: " + (", ".join(next(iter(results.values()))['steps']) or "nessuno step")
     output = dict(lots=results, errors=errors)
+    if collection:
+        output['collect_pdfs'] = collection
+        stats = collection['stats']
+        coverage = 'non verificata' if stats['included'] is None else (
+            'vuoto' if collection['empty'] else f"{stats['available']}/{stats['included']}")
+        summary += (f" | PDF {collection['status']} {coverage} | nuovi={stats['new']} "
+                    f"riusi={stats['reused']} unici={stats['unique_pdfs']} | report={collection['report']}")
     if extraction_outcomes:
         totals = {key: sum(item["stats"].get(key, 0) for item in extraction_outcomes)
                   for key in ("succeeded", "failed", "skipped_included", "documents_reused",

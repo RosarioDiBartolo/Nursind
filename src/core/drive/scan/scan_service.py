@@ -79,7 +79,6 @@ def collect_files_recursive(
         fid, name, path = stack.pop()
         term = folder_excluded(name, exclude_terms)
         if term:
-            logger.debug("[%s] skipping folder: %s", emp["name"], name)
             excluded_folders.append(
                 {
                     "local": False,
@@ -130,7 +129,7 @@ def collect_files_recursive(
                     zip_bytes = download_file_bytes(drive, item["id"], logger=logger)
                     members = list_pdf_members(zip_bytes)
                 except BadZipFile:
-                    logger.warning("[%s] invalid ZIP skipped: %s", emp["name"], file_path)
+                    logger.warning("Scan: invalid ZIP skipped")
                     filtered_files.append(
                         {
                             "employee": emp["name"],
@@ -201,12 +200,6 @@ def build_folder_report(
             "type": "file",
         }
         if term:
-            logger.debug(
-                "[%s] excluded file %s by term %s",
-                emp["name"],
-                payload["file_name"],
-                term,
-            )
             payload["reason"] = term
             filtered.append(payload)
         else:

@@ -23,7 +23,7 @@ def main(argv=None):
     parser.add_argument('steps', nargs='*', help='Step espliciti, prima delle opzioni')
     parser.add_argument('--steps', dest='steps_csv', help='Step separati da virgola')
     parser.add_argument('--from', dest='start', help='Primo step incluso')
-    parser.add_argument('--through', dest='end', help='Ultimo step incluso')
+    parser.add_argument('--through', dest='end', help='Ultimo step incluso (collect_pdfs per fermarsi prima di Extract e OCR)')
     parser.add_argument('--skip', action='append', default=[])
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--resume', dest='mode', action='store_const', const=ExecutionMode.RESUME,
@@ -54,6 +54,7 @@ def main(argv=None):
             from core.semantic.retirement import check_retirement
             return run_lots(args, check_retirement, description='Verifica dismissione V1')
         steps = select_steps(steps=selected, start=args.start, end=args.end, skip=args.skip)
+        args.collect_pdfs = 'collect_pdfs' in steps and not args.dry_run
         expected = ['parse_documents']
         if args.only_incomplete_pages and steps != expected:
             raise ValueError('--only-incomplete-pages richiede solo lo step di parsing')

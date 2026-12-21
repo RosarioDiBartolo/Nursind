@@ -6,7 +6,7 @@ from core.semantic.source import parser_lock
 from core.semantic.merge import merge_integrations
 from core.semantic.downstream import filter_effective, current_filtered
 
-STEPS = ('scan','extract_documents','parse_documents','merge_integrations','filter_events',
+STEPS = ('scan','collect_pdfs','extract_documents','parse_documents','merge_integrations','filter_events',
          'pair_events','enrich_shifts','summarize_shifts')
 
 
@@ -76,9 +76,8 @@ def select_steps(*, steps=None, start=None, end=None, skip=None):
 
 def run(config, steps=None, verbose=False, *, resume=False, mode=None):
     from core.semantic.resume import decision
-    from core.pipeline.steps import run_scan_step,run_extract_documents_step
-    actions = dict(zip(STEPS,(run_scan_step,run_extract_documents_step,run_parse,run_merge,
-                              run_filter,run_pair,run_enrich,run_summary)))
+    actions = dict(merge_integrations=run_merge, filter_events=run_filter,
+                   pair_events=run_pair, enrich_shifts=run_enrich, summarize_shifts=run_summary)
     selected = select_steps(steps=steps) if steps is None or steps else []
     legacy_resume = resume or mode in (ExecutionMode.RESUME, ExecutionMode.VERIFY)
     mode = ExecutionMode(mode or ExecutionMode.RESUME)
@@ -104,6 +103,8 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None):
                         stats = report.get('stats', {})
                         counts = {k:v for k,v in stats.items() if isinstance(v, int)}
                         outcomes[-1]["status"] = report.get("status", "ok")
+                        if name == "collect_pdfs":
+                            outcomes[-1]["collection"] = report
                         if name == "extract_documents" and "outputs" in report:
                             outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused") if k in counts}
                             outcomes[-1]["report"] = report["outputs"]["report_json"]
@@ -112,6 +113,10 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None):
                 pipeline.advance()
                 if outcomes[-1].get("status") == "interrupted" or (
                         migrated and outcomes[-1].get("status") != "ok"):
+                    if name == 'scan' and 'collect_pdfs' in selected:
+                        from time import monotonic
+                        from core.documents.collection.reports import blocked
+                        outcomes[-1]['collection'] = blocked(config.paths.pipeline_root, monotonic(), 'scan_incomplete')
                     break
         partial = any(item.get("status") in {"warning", "interrupted"} for item in outcomes)
         pipeline.finish(status="partial" if partial else None,

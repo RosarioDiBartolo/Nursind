@@ -12,6 +12,29 @@ employee manifests plus `documents/docs/*.json`.
 Implementation: `core.drive.scan`, `core.documents`, and shared `core.drive`
 helpers.
 
+## Standalone PDF collection
+
+Use the [Collect commands](../PIPELINE_COMMANDS.md#collect-original-pdfs-without-ocr-or-parsing)
+from a stable checkout with a single writer per lot. Scan owns discovery,
+revision changes and removals. Collect reads included assignments, uses
+`extract_documents.download_workers` (fallback `workers`, default 8), and
+confirms its own S1 receipts under the lot lease. It never confirms Extract.
+Each lot shares one temporary download per archive. Only validated PDFs
+are published in `runs/sources/<sha256>.pdf`. Historical hashes constrain
+repair. A mismatch leaves a gap. Review unversioned legacy sources before
+changing their assignment. A revision conflict requires Scan Refresh.
+
+Read `<lot>/artifacts/collect_pdfs/report.json` and the selected lots in
+`<run>/collect_pdfs/report.json`. Coverage counts logical assignments, while
+unique PDFs and disk bytes are deduplicated by digest. Transfer counters
+cover Collect only. An empty lot has no percentage. An unverified inventory
+has no denominator. Verify records invalid receipts before attempting repair,
+then reports repaired assignments separately. A normal repeat trusts the ledger
+without reopening completed PDFs. Use `--steps collect_pdfs --verify` to
+audit stored bytes. Exit 0 means success, 2 partial or interrupted, 1 execution
+error. Standard and verbose stdout include a short summary and report path.
+Use `--json` for full results. Progress goes to stderr.
+
 ## Bounded extraction scheduling
 
 The default executor now uses persistent document/page tasks, disk snapshots and

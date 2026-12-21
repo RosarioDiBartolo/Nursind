@@ -1,5 +1,25 @@
 # Pipeline Commands
 
+## Collect original PDFs without OCR or parsing
+
+```powershell
+$run = "runs/Blocco 2-input"
+python src/scripts/run_pipeline.py --run $run --through collect_pdfs --dry-run
+python src/scripts/run_pipeline.py --run $run --through collect_pdfs
+python src/scripts/run_pipeline.py --run $run --lot LATINA --steps collect_pdfs
+python src/scripts/run_pipeline.py --run $run --lot LATINA --steps collect_pdfs --verify
+```
+
+The first range ends after Scan and Collect. Repeat it after interruption.
+Collect alone requires a complete inventory for the configured Drive root.
+Resume trusts confirmed receipts. Verify checks them locally, then repairs
+missing or corrupt PDFs and retries failed assignments after operator fixes.
+For a source revision conflict, run the range with `--refresh` to refresh Scan.
+Direct Extract remains available. The [ingestion guide](docs/ingestion.md)
+describes the reports, download settings and exit codes.
+
+## Pipeline and review
+
 Canonical Python scripts, from the repository root:
 
 ```powershell
@@ -83,6 +103,7 @@ $python = ".\.venv\Scripts\python.exe"
 & $python src\scripts\tools\missing_timbrature.py
 & $python src\scripts\tools\afternoon_export.py
 & $python src\scripts\tools\clean_shifts.py
+# Historical MapIndex sampling and named exports only. Use collect_pdfs for coverage.
 & $python src\scripts\tools\download_from_index.py --help
 ```
 

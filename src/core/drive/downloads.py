@@ -3,7 +3,7 @@ import io
 from core.errors import OptionalDependencyError
 
 
-def download_into(drive, file_id: str, stream, logger=None, stop_event=None) -> None:
+def download_into(drive, file_id: str, stream, logger=None, stop_event=None, *, retries=3) -> None:
     try:
         from googleapiclient.http import MediaIoBaseDownload
     except ModuleNotFoundError as exc:
@@ -21,7 +21,7 @@ def download_into(drive, file_id: str, stream, logger=None, stop_event=None) -> 
         while not done:
             if stop_event is not None and stop_event.is_set():
                 raise InterruptedError("Download cancelled")
-            _, done = downloader.next_chunk(num_retries=3)
+            _, done = downloader.next_chunk(num_retries=retries)
     except Exception as exc:
         if logger:
             logger.exception("Download failed for %s: %s", file_id, exc)
