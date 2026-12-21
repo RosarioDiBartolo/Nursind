@@ -12,7 +12,10 @@ from core.semantic.diagnostics import diagnose
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.delivery_gaps import page_selection, failures
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
-from core.workspace.composition import Profile
+from core.workspace.composition import Profile, enabled_sources
+from core.workspace.profile_projection import projection_for
+from core.workspace.projection import project_document
+from core.workspace.page_query import explorer_rows
 from core.workspace.profile_settings import profile_from_query
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
 from core.semantic.page_classification import is_classification, classification, closed_classification
@@ -29,8 +32,6 @@ class WorkspaceIndex(ReviewIndex):
         return dict(row)
 
     def query(self, q, reviews=None):
-        if q.get('missing_period')=='1':
-            self.rows = [r for r in self.rows if r.get('period_eligible')]
         if q.get('strategy'):
             self.rows = [r for r in self.rows if matches_strategy(r,q['strategy'])]
         return super().query(q,reviews)
@@ -57,6 +58,7 @@ def source_document(workspace, catalog, lot, name):
 
 def explore(workspace, catalog, q, box):
     lot, stage = q['lot'], q.get('stage','effective')
+    profile = profile_from_query(q)
     if stage not in ('parsed','effective'):
         raise ValueError('Invalid layer')
     with workspace.transaction() as db:
@@ -66,28 +68,34 @@ def explore(workspace, catalog, q, box):
         if q.get('generation') not in (None, '', ident):
             raise ValueError('Workspace changed')
         root=catalog.lots[lot]
-        args=(lot,stage)
-        sql='SELECT payload FROM explorer_projection WHERE lot=? AND stage=?'
-        if 'page' in q:
-            sql+=" AND json_extract(payload,'$.doc')=? AND json_extract(payload,'$.page')=?"
-            args+=(q['doc'],int(q['page']))
-        rows=[json.loads(r[0]) for r in db.execute(sql,args)]
-        if stage=='effective':
-            failed=failures(root)
-            for row in rows:
-                fid=row.get('source_file_id')
-                if fid in failed and row['page'] in failed[fid]['pages']:
-                    row['operational_issues'].append(dict(source='review',kind='extraction_error',count=1))
+        failed = failures(root) if stage=='effective' else {}
         if 'page' not in q:
+            table = projection_for(workspace, db, (lot,), stage, profile)
+            rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
+                                 employee=q.get('employee', ''), name=q.get('name', ''),
+                                 missing_period=q.get('missing_period')=='1')
+            for row in rows:
+                _annotate_failure(row, failed)
             index=WorkspaceIndex(rows,ident)
-            return dict(index.query(q),workspace=True,workspace_revision=revision,pending_periods=0)
+            rest = {k:v for k,v in q.items() if k not in ('employee', 'name')}
+            return dict(index.query(rest),workspace=True,workspace_revision=revision,pending_periods=0,
+                        preview=stage=='effective' and profile!=Profile())
+        rows = [json.loads(r[0]) for r in db.execute("""SELECT payload FROM explorer_projection
+                WHERE lot=? AND stage=? AND json_extract(payload,'$.doc')=?
+                  AND json_extract(payload,'$.page')=?""", (lot,stage,q['doc'],int(q['page'])))]
         if len(rows)!=1:
             raise KeyError('Unknown or ambiguous page')
         row=rows[0]
         ref=row['ref']
-        profile=profile_from_query(q)
         result=workspace._read_page(db,lot,ref,profile)
         current=result['page']
+        sources = list(enabled_sources(result['sources'], profile))
+        if stage=='effective' and profile!=Profile():
+            document = dict(document_id=row['key'], pages=[current])
+            projected = project_document(lot, document, document, result['decisions'], sources,
+                                         include_parsed=False, rows_only=True)
+            row = json.loads(projected['rows'][0][3])
+        _annotate_failure(row, failed)
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
         layout=next((p for p in payload.get('layout',{}).get('pages',[]) if int(p['page_no'])==row['page']),{})
         info={'generation':ident,'document_hashes':{row['key']:None}}
@@ -107,7 +115,7 @@ def explore(workspace, catalog, q, box):
                     if item['kind']=='semantic_event':
                         item['strategies']=event_strategies(item['detail'])
         coverage=result['coverage']
-        reviews={ref for s in result['sources'] if s['kind']=='review' and s['active'] and profile.manual and not is_classification(s['payload'])}
+        reviews={ref for s in sources if s['kind']=='review' and not is_classification(s['payload'])}
         selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
         residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in selected['unrecovered']}
         issues={k:v for k,v in selected['counts'].items() if k not in ('critical','ai_not_recovered')}
@@ -128,6 +136,12 @@ def explore(workspace, catalog, q, box):
             overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w)) for i,w in enumerate(layout.get('words',[]))],
             width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0),
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
+
+
+def _annotate_failure(row, failed):
+    fid = row.get('source_file_id')
+    if fid in failed and row['page'] in failed[fid]['pages']:
+        row['operational_issues'].append(dict(source='review',kind='extraction_error',count=1))
 
 def overview(workspace, lot, root, *, db=None):
     """Aggregate only SQLite list projections, plus technical extraction errors."""

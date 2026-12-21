@@ -38,7 +38,7 @@ Una query comprende blocco, lotti, vista, profilo, filtri, ordinamento e revisio
 
 La fixture condivisa di S4–S6 comprende quattro pagine REVIEW_REQUIRED di tipo events_table, unknown, cover e summary, più una PARTIAL già READY. La lista completa ne mostra cinque, il filtro funzionale quattro, la policy AI predefinita due, il filtro cover una. Aggiungi un duplicato fisico in un altro lotto e verifica che il pacchetto preservi entrambe le assegnazioni. Mantieni separati candidati logici, assegnazioni valide, pagine fisiche uniche ed errori.
 
-I simboli Workspace sono `pages` per l'anteprima indicizzata e `prepare_page_selection` per l'espansione vincolata alla revisione. Il risultato contiene i riferimenti di assegnazione e le identità fisiche disponibili per il passaggio a S5. L'esempio e i limiti correnti sono descritti in [S4](S4.md#api-workspace). La [fixture C5](../../tests/test_s4_selection.py) verifica i cinque casi e il duplicato fra lotti.
+I simboli Workspace sono `pages` per l'anteprima indicizzata e `prepare_page_selection` per l'espansione vincolata alla revisione. Entrambi accettano lo stesso `Profile`. Il risultato contiene i riferimenti di assegnazione e le identità fisiche disponibili per il passaggio a S5. L'esempio e i filtri condivisi con Explorer sono descritti in [S4](S4.md#api-workspace). La [fixture C5](../../tests/test_s4_selection.py) verifica i cinque casi e il duplicato fra lotti.
 
 ## C6 · Delivery
 

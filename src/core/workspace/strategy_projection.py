@@ -17,7 +17,9 @@ def event_strategies(entity):
     tags = []
     if evidence.get('date_method') in ADJACENT_METHODS:
         tags.append('adjacent')
-    if entity.get('derived_from_period') and date.get('method') == 'manual_period_and_day':
+    if date.get('method') == 'documentary_calendar' or (
+        entity.get('derived_from_period') and date.get('method') == 'manual_period_and_day'
+    ):
         tags.append('period_recovery')
     return tags
 

@@ -22,7 +22,7 @@ from core.semantic.manual_gap_review import load_reviews
 from core.semantic.models import validate_document
 from core.semantic.publication import read_documents
 from core.semantic.source import current_parsed, parser_lock
-from core.workspace.composition import Profile, compose, describe_profile
+from core.workspace.composition import Profile, compose, describe_profile, enabled_sources
 from core.workspace.profile_settings import SETTINGS, public_settings
 from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
@@ -190,8 +190,7 @@ class Workspace:
         result['profile'] = asdict(profile)
         definition = describe_profile(profile)
         result['composition'] = dict(definition, identity=fingerprint([
-            parsed['document_hashes'], definition, [s['id'] for s in sources if s['active']
-                                                   and s['id'] not in profile.disabled_sources]
+            parsed['document_hashes'], definition, [s['id'] for s in enabled_sources(sources, profile)]
         ]))
         return result
 
@@ -372,24 +371,27 @@ class Workspace:
             return dict(revision=revision,**result)
 
     def pages(self, lot, *, employee='', name='', missing_period=False, open_only=False, offset=0, limit=50,
-              group_by='none', expected=None, filters=None, stage='effective', focus=None, sort='employee'):
+              group_by='none', expected=None, filters=None, stage='effective', focus=None, sort='employee',
+              profile=Profile()):
         """Preview a read-only selection and its pre-pagination counts."""
         return self._query_pages(lot, employee=employee, name=name, missing_period=missing_period,
                                  open_only=open_only, offset=offset, limit=limit, group_by=group_by,
-                                 expected=expected, filters=filters, stage=stage, focus=focus, sort=sort)
+                                 expected=expected, filters=filters, stage=stage, focus=focus, sort=sort,
+                                 profile=profile)
 
     def prepare_page_selection(self, lot, *, expected, group_by='none', group=None, filters=None,
                                employee='', name='', missing_period=False, open_only=False, stage='effective',
-                               sort='employee'):
+                               sort='employee', profile=Profile()):
         """Expand the filtered selection at the preview revision, including all pages of a group."""
         if type(expected) is not int:
             raise ValueError('Selection requires a Workspace revision')
         return self._query_pages(lot, employee=employee, name=name, missing_period=missing_period,
                                  open_only=open_only, group_by=group_by, group=group, expected=expected,
-                                 filters=filters, stage=stage, sort=sort, prepare=True)
+                                 filters=filters, stage=stage, sort=sort, prepare=True, profile=profile)
 
-    def _query_pages(self, lot, *, expected, offset=0, limit=50, **selection):
+    def _query_pages(self, lot, *, expected, offset=0, limit=50, profile, **selection):
         from core.workspace.page_query import query_pages
+        from core.workspace.profile_projection import projection_for
 
         lots = (lot,) if isinstance(lot, str) else tuple(dict.fromkeys(lot))
         if not lots:
@@ -399,8 +401,9 @@ class Workspace:
             self._check(db, expected)
             for name_in_scope in lots:
                 self._require_projection(db, name_in_scope)
+            table = projection_for(self, db, lots, selection['stage'], profile)
             result = query_pages(db, lots, limit=min(100, max(1, int(limit))),
-                                 offset=max(0, int(offset)), **selection)
+                                 offset=max(0, int(offset)), preview=table=='preview_projection', **selection)
             return dict(revision=revision, **result)
 
     def _insert_baseline(self, db, lot, docs):
@@ -544,13 +547,13 @@ class Workspace:
     def _read_page(self, db, lot, ref, profile=Profile()):
         if profile==Profile():
             return self._cached_page(db,lot,ref)
-        return self._page_result(db,lot,ref,self._compose(db,lot,profile,doc=self._doc(db,lot,ref)))
+        return self._page_result(db,lot,ref,self._compose(db,lot,profile,doc=self._doc(db,lot,ref)),profile)
 
-    def _page_result(self, db, lot, ref, result):
+    def _page_result(self, db, lot, ref, result, profile=Profile()):
         page = self._page(result,ref)
         parsed = self._parsed_page(db,lot,ref)
         local = self._page_sources(db,lot,ref)
-        history = [s['payload'] for s in local if s['active'] and s['kind']=='history']
+        history = [s['payload'] for s in enabled_sources(local, profile) if s['kind']=='history']
         decisions = [d for d in result['decisions'] if d['page_ref']==ref]
         # Return the same JSON-compatible representation as the compressed cache.
         detail=json.loads(dump(page_detail(page,decisions,history)))

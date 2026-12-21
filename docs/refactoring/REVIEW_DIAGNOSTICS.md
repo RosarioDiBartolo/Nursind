@@ -1,6 +1,6 @@
 # Follow-up · Diagnostica e riduzione delle review
 
-Stato: analisi statica su main, osservazioni Explorer del Blocco 1; nessun benchmark locale eseguito. Non riportare nomi, identificativi o URL di documenti reali nei commit. Conservare i riferimenti ai campioni in un manifest locale non versionato. Le schede S2/S3 mantengono la parità delle migrazioni già avviate: i cambi funzionali sono follow-up versionati, non una riscrittura implicita degli artifact.
+Le osservazioni iniziali provengono da Explorer sul Blocco 1. Gli esiti delle verifiche sono registrati in [STATUS](STATUS.md). Non riportare nomi, identificativi o URL di documenti reali nei commit. Conservare i riferimenti ai campioni in un manifest locale non versionato. Le schede S2/S3 mantengono la parità delle migrazioni già avviate. I cambi funzionali sono follow-up versionati.
 
 ## D1 · Extract: orientamento (follow-up S2)
 
@@ -30,6 +30,21 @@ Osservato: periodo marzo 2021 incompatibile con giorni della settimana, giugno 2
 Codebase verificata: `semantic/gap_calendar_override.py::calendar_override_proofs` usa testimoni AI accettati, review ok, ancore e date concordi; non è un recupero deterministico autonomo del periodo. `semantic/gap_impact.py::date_cause` e `gap_diagnostics.py` distinguono weekday mismatch. `semantic/ocr_gaps.py::reconcile_ocr_gaps` richiede decisione added/updated/confirmed, evento READY unico e intersezione indici; chiude COVERED con ai_confirmed_ocr_token. La validazione parser da sola non basta.
 
 Riutilizzare le API esistenti: strategia deterministica di periodo con candidati limitati da intestazione/anno osservato, calendario, giorni del mese e altre prove indipendenti. Il calendario da solo non identifica mese/anno; in caso di alternative plausibili mantenere gap. Recuperare eventi scartati solo da evidenze ancorate; non inventare eventi. Registrare periodo originale, alternative, prove, decisione, eventi e gap dipendenti. Strategia OCR: distinguere incertezza data, ora, direzione e conflitto; conferma indipendente o corroborazione forte, non semplice sintassi valida o media pagina. Non chiudere gap solo perché sovrapposto a evento READY. Verificare anche che la riconciliazione esistente non copra un motivo diverso dalla prova disponibile. Conservare Parsed immutato, profilo versionato, audit e riapertura se prova scompare. Test su periodo univoco/ambiguo, anni diversi, conflitti, eventi già validi, gap residui, idempotenza e rollback profilo.
+
+### Benchmark D3 su pagine reali
+
+Sei pagine con `low_confidence_date_or_clock` su una timbratura già READY. Il campione è stato estratto in sola lettura dallo Workspace e riscontrato sui PDF originali con hash verificato. Le date, i versi, gli orari e i riquadri sono stati trascritti dalle immagini dei PDF e riprodotti localmente tramite il contratto di osservazione. Ogni caso confronta la riconciliazione OCR di `fbe77d9` con quella di S4 sullo stesso input. Zero inferenze e nessun invio.
+
+| Prova sulle sei pagine | Gap chiusi su `fbe77d9` | Gap chiusi in S4 |
+|---|---:|---:|
+| Geometria storica senza rotazione documentata, riquadro corretto | 6 | 0 |
+| Copia con orientamento verificato sul PDF e riquadro corretto | 6 | 6 |
+| Copia con orientamento verificato, senza riquadro | 6 | 0 |
+| Copia con orientamento verificato, riquadro spostato | 6 | 0 |
+
+Tutte le 176 timbrature READY mantengono identità, data, ora e verso in ogni prova. Le sei pagine restano `REVIEW_REQUIRED` per altre lacune, con zero pagine selezionate per Delivery. Tempo totale delle 48 riproduzioni locali circa 1,4 secondi, oltre al riscontro visivo. I sei casi storici restano aperti finché la geometria della rispettiva estrazione non è verificabile. Il campione riguarda esclusivamente la corroborazione di orari espliciti già rappresentati.
+
+Su altre 89 pagine reali campionate con un gap di incompatibilità giorno–giorno della settimana, 83 hanno prodotto una traccia diagnostica e nessuna soddisfaceva tutte le condizioni di recupero automatico. I casi positivi di correzione del periodo, la riapertura delle lacune e il rollback di profilo sono riprodotti nella [fixture del calendario](../../tests/test_s4_calendar.py).
 
 ## D4 · Query e raggruppamento (S4–S6)
 

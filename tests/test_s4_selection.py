@@ -114,3 +114,42 @@ def test_old_projection_is_migrated_atomically_and_can_be_reopened(c5_workspace)
         assert ws.pages(lot) == baseline
     with ws.transaction() as db:
         assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='page_projection'").fetchone()
+
+
+def test_explorer_alternative_profile_uses_same_list_filters_and_detail(tmp_path):
+    from fastapi.testclient import TestClient
+    from api.security import SecuritySettings
+    from api.server import create_app
+    from test_manual_period import setup
+
+    root = tmp_path / 'Block' / 'lot'
+    doc, _ = setup(root, pages=2)
+    ws = Workspace(tmp_path / '.workspace.sqlite')
+    lot = 'Block/lot'
+    ws.import_lot(lot, root)
+    ref = doc['pages'][0]['page_ref']
+    ws.set_period(lot, ref, '2020-11')
+    baseline = ws.pages(lot)
+    profile = Profile(ai=False, historical_ai=False, manual=False)
+    expected = ws.pages(lot, profile=profile, missing_period=True, name='CARD')
+    assert expected['total'] == 2
+    assert ws.pages(lot, missing_period=True)['total'] == 1
+    scope = ws.prepare_page_selection(lot, expected=expected['revision'], profile=profile,
+                                      missing_period=True, name='CARD')
+    assert {r['page_ref'] for r in scope['assignments']} == {r['ref'] for r in expected['rows']}
+    with TestClient(create_app(tmp_path, tmp_path/'state', SecuritySettings()), base_url='http://localhost') as client:
+        query = dict(lot=lot, stage='effective', ai='0', manual='0')
+        response = client.get('/api/explorer', params=dict(query, missing_period='1', name='CARD',
+                                                           view='to-review', source='review', min='1'))
+        assert response.status_code == 200
+        listing = response.json()
+        assert listing['total'] == expected['total']
+        assert [r['ref'] for r in listing['rows']] == [r['ref'] for r in expected['rows']]
+        detail = client.get('/api/explorer', params=dict(query, doc='card.json', page=1))
+        assert detail.status_code == 200
+        assert detail.json()['row']['period_eligible'] is True
+        assert detail.json()['row']['events'] == listing['rows'][0]['events']
+        strategy = dict(lot=lot, stage='effective', strategy='period_recovery')
+        assert client.get('/api/explorer', params=strategy).json()['total'] == 1
+        assert client.get('/api/explorer', params=dict(strategy, manual='0')).json()['total'] == 0
+    assert ws.pages(lot) == baseline

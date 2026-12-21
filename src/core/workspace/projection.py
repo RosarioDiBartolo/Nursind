@@ -48,14 +48,14 @@ def page_detail(page, decisions, history, coverage=None):
     coverage = page_coverage(page, decisions) if coverage is None else coverage
     period = (dict(eligible=False, reason='page_classified') if closed_classification(page)
               else period_status(page, history, coverage))
-    audit = period_diagnostic(page['integration_context'])
+    audit = page['quality'].get('calendar_recovery') or period_diagnostic(page['integration_context'])
     if audit:
         period['calendar_diagnostic'] = audit
     return dict(page=page, decisions=decisions, coverage=coverage, period=period,
                 ready=coverage['effective_ready'])
 
 
-def project_document(lot, original, effective, decisions, sources, *, include_parsed=True):
+def project_document(lot, original, effective, decisions, sources, *, include_parsed=True, rows_only=False):
     histories = defaultdict(list)
     by_page = defaultdict(list)
     reviewed = set()
@@ -84,7 +84,8 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
         opened=sum(g['status']=='OPEN' for g in page['gaps'])
         gaps.update(g['status'] for g in page['gaps'])
         recovery+=bool(counts)
-        details.append((lot,ref,zlib.compress(dump(detail).encode('utf-8'),level=1)))
+        if not rows_only:
+            details.append((lot,ref,zlib.compress(dump(detail).encode('utf-8'),level=1)))
         row=item['row']
         row.update(review_status=coverage['review_status'],
                    revision_statuses=sorted({r['status'] for r in page.get('entity_revisions', ())}
@@ -105,8 +106,9 @@ def project_document(lot, original, effective, decisions, sources, *, include_pa
                 g['reason'] for g in page['gaps'] if g['status']=='OPEN' and g.get('reviewable',True)).items()]
         rows.append((lot,ref,'effective',dump(row),coverage['effective_ready'],opened,
                      len(selected['unrecovered']),int(period['eligible'])))
-        ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities']
-                          if e['type']=='event' and event_pairing_status(e)=='READY')
+        if not rows_only:
+            ready_rows.extend((lot,ref,e['id'],dump(e['value'])) for e in page['entities']
+                              if e['type']=='event' and event_pairing_status(e)=='READY')
     for ordinal,page in enumerate(original['pages'] if include_parsed else (),1):
         row=project_page(page,key,ordinal,'parsed',[],legacy=False)['row']
         row.update(manual_reviewed=False,manual_closed=0,manual_remaining=sum(g['status']=='OPEN' for g in page['gaps']))

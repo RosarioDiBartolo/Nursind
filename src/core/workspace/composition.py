@@ -16,9 +16,13 @@ from core.semantic.diagnostics import diagnostics_report
 from core.integration.ai_review_state import ALGORITHM
 from core.pipeline.fingerprints import fingerprint, code_digest
 from core.workspace.period_recovery import derive_period_recovery
+from core.workspace.calendar_recovery import recover_calendar, STRATEGY as CALENDAR_STRATEGY
 
 POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
                       code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py'),
+                                   Path(__file__).with_name('calendar_recovery.py'),
+                                   Path(__file__).with_name('period_diagnostics.py'),
+                                   Path(__file__).parent.parent/'events/extraction/attendance_period.py',
                                    Path(__file__).parent.parent/'semantic/page_classification.py'])])
 from core.semantic.manual_gap_review import apply_page
 from core.semantic.page_classification import is_classification, apply_classification
@@ -43,28 +47,37 @@ def describe_profile(profile):
     return dict(policy=POLICY, parameters=values, strategies=[
         dict(name='period_and_row_recovery', enabled=profile.period_recovery, version=POLICY),
         dict(name='history_merge', enabled=True, version=MERGE_ALGORITHM),
+        dict(name='documentary_calendar', enabled=profile.period_recovery, version=CALENDAR_STRATEGY),
         dict(name='direct_ai', enabled=profile.ai, version=ALGORITHM),
         dict(name='manual_replay', enabled=profile.manual, version=POLICY),
         dict(name='page_review', enabled=True, version=GAP_POLICY),
     ])
 
 
-def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):
-    """No database or filesystem access; output is disposable."""
-    history, ai, reviews, corrections = [], {}, {}, []
+def enabled_sources(sources, profile):
     for row in sources:
         if not row['active'] or row['id'] in profile.disabled_sources:
             continue
-        kind, origin, value = row['kind'], row['origin'], row['payload']
+        kind, origin = row['kind'], row['origin']
         if origin == 'manual' and not profile.manual:
             continue
         if kind == 'history' and origin == 'ai' and not profile.historical_ai:
             continue
+        if kind != 'ai' or profile.ai:
+            yield row
+
+
+def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):
+    """No database or filesystem access; output is disposable."""
+    history, ai, reviews, corrections = [], {}, {}, []
+    sources = list(enabled_sources(sources, profile))
+    for row in sources:
+        kind, value = row['kind'], row['payload']
         if kind == 'history' and value.get('workspace_after_ai'):
             corrections.append(value)
         elif kind == 'history':
             history.append(value)
-        elif kind == 'ai' and profile.ai:
+        elif kind == 'ai':
             key = fingerprint(value['source'])
             if key not in ai:
                 ai[key] = dict(schema=value['schema'],source=value['source'],pages=[])
@@ -77,6 +90,10 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     baseline = snapshot(p for doc in documents for p in doc['pages']) if build_report else None
     docs, report, _, _, _ = merge_documents(deepcopy(documents), history, parsed=parsed,
                                           baseline=baseline,defer_diagnostics=True,defer_report=not build_report)
+    if profile.period_recovery:
+        integrated = {row['ref'] for row in sources}
+        docs = [dict(doc, pages=[p if p['page_ref'] in integrated else recover_calendar(p)
+                                for p in doc['pages']]) for doc in docs]
     decisions = []
     if ai:
         docs, ai_report = merge_ai_sources(docs, list(ai.values()), adjacent_recovery=profile.adjacent_recovery)

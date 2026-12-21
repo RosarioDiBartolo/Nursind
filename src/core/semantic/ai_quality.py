@@ -13,7 +13,7 @@ from core.semantic.effective_calendar import calendar_proofs
 from core.semantic.gap_rows import row_proofs
 from core.semantic.gap_calendar_override import calendar_override_proofs
 
-POLICY = 'ai-gap-v9'
+POLICY = 'ai-gap-v10'
 ACCEPTED = {'added', 'updated', 'confirmed'}
 
 
@@ -91,7 +91,7 @@ def reassess(page, decisions):
     if not blocked and any(g['type'] == 'unresolved_event' and
             ready.intersection(g.get('resolved_by', [])) for g in gaps):
         explained = {'error_unresolved_movements'}
-        if 'ai_verified_calendar' in indirect.values() or audit:
+        if 'ai_verified_calendar' in indirect.values() or audit or quality.get('calendar_recovery'):
             explained.add('error_day_weekday_mismatch')
         blocked = any(e['type'] == 'event' and e['id'] not in ready for e in live.values())
     recovered = bool(not blocked and covered and closed_by_integrations(view, covered, recovered_reasons=explained)

@@ -3,6 +3,7 @@ from collections import defaultdict, Counter
 import json
 from hashlib import sha256
 from datetime import date
+from functools import partial
 
 from core.drive.io_json import load_json
 from core.pipeline.completion import track_progress
@@ -63,11 +64,11 @@ def _matches_metadata(info, expected):
     return all(info.get(k) == expected.get(k) for k in expected.keys() | {'ai_review', 'ai_gap_policy'})
 
 
-def _materialize(page, item):
+def _materialize(page, item, *, documentary=False):
     ref = page['page_ref']
     entities = {e['id']:e for e in page['entities']}
     origin = item.get('source_origin','ai_integration')
-    if origin not in {'ai_integration','manual_integration'}:
+    if origin not in {'ai_integration','manual_integration'} and not (documentary and origin=='parser'):
         raise ValueError(f'Unsupported integration origin: {origin}')
     iid = item.get('proposal_id') or fingerprint([ref,item['target'],item['date'],item.get('time'),item.get('direction')])
     provenance = Provenance(origin,integration_id=iid,base_revision=item['revision'])
@@ -112,7 +113,7 @@ def _materialize(page, item):
                 'direction': {'origin':'parser','method':'documentary_candidate'}}
 
 
-def merge_page(page, view, items):
+def merge_page(page, view, items, *, documentary=False):
     """Copy only mutable portions; parser entities/layout remain read-only."""
     page = {**page, 'quality': dict(page['quality']), 'page_record': dict(page['page_record'])}
     page['quality'].setdefault('parsed_state', functional_state(page))
@@ -125,8 +126,9 @@ def merge_page(page, view, items):
     if items:
         page['entities'] = list(page['entities'])
         page['gaps'] = [dict(gap) for gap in page['gaps']]
+        materialize = partial(_materialize, documentary=True) if documentary else _materialize
         for item in sorted(active,key=lambda i:({'period':0,'date':1,'event':2}[i['kind']],i['target'])):
-            _materialize(page,item)
+            materialize(page,item)
         known_targets = {g.get('integration_target') for g in page['gaps']}
         for item in items:
             if item['target'] in known_targets or item['status']=='active':
