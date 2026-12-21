@@ -4,6 +4,7 @@ import logging
 from time import monotonic
 
 from core.drive.io_json import write_json
+from core.pipeline.progress import has_stage_monitor
 
 logger = logging.getLogger(__name__)
 COUNTS = ('included', 'available', 'new', 'reused', 'missing', 'failed', 'retries',
@@ -19,12 +20,13 @@ def publish(root, status, started, stats, hashes, errors, **details):
                   errors=dict(errors), pdf_sizes=hashes, duration_seconds=round(monotonic()-started, 3),
                   report=str(path), **details)
     write_json(str(path), report)
-    logger.log(logging.INFO if status == 'ok' else logging.WARNING,
-               'Collect PDF | %s | disponibili=%s/%s | nuovi=%d riusi=%d mancanti=%s errori=%s '
-               'retry=%d byte=%d | durata=%.1fs | report=%s',
-               status, stats['available'], stats['included'], stats['new'], stats['reused'],
-               stats['missing'], dict(errors), stats['retries'], stats['bytes_transferred'],
-               report['duration_seconds'], path)
+    if not has_stage_monitor():
+        logger.log(logging.INFO if status == 'ok' else logging.WARNING,
+                   'Collect PDF | %s | disponibili=%s/%s | nuovi=%d riusi=%d mancanti=%s errori=%s '
+                   'retry=%d byte=%d | durata=%.1fs | report=%s',
+                   status, stats['available'], stats['included'], stats['new'], stats['reused'],
+                   stats['missing'], dict(errors), stats['retries'], stats['bytes_transferred'],
+                   report['duration_seconds'], path)
     return report
 
 

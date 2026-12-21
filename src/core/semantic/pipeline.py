@@ -103,11 +103,14 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None):
                         stats = report.get('stats', {})
                         counts = {k:v for k,v in stats.items() if isinstance(v, int)}
                         outcomes[-1]["status"] = report.get("status", "ok")
+                        if "progress" in report:
+                            outcomes[-1]["progress"] = report["progress"]
                         if name == "collect_pdfs":
                             outcomes[-1]["collection"] = report
-                        if name == "extract_documents" and "outputs" in report:
-                            outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused") if k in counts}
-                            outcomes[-1]["report"] = report["outputs"]["report_json"]
+                        if name == "extract_documents":
+                            outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused", "reused") if k in counts}
+                            if "outputs" in report:
+                                outcomes[-1]["report"] = report["outputs"]["report_json"]
                         stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
                                      details=f"contatori={counts}")
                 pipeline.advance()

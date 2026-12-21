@@ -127,6 +127,9 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
     summary = f"lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | run={args.run}"
     if len(results) == 1 and isinstance(next(iter(results.values())), dict):
         lot, result = next(iter(results.items()))
+        for outcome in result.get("outcomes", []):
+            if "progress" in outcome:
+                summary += f" | stato={outcome['progress']}"
         if 'stage' in result:
             summary += f" | generazione={result['generation']} | manifest={roots[lot] / result['stage'] / 'run_manifest.json'}"
     if getattr(args, 'dry_run', False) and results:
@@ -142,9 +145,9 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
     if extraction_outcomes:
         totals = {key: sum(item["stats"].get(key, 0) for item in extraction_outcomes)
                   for key in ("succeeded", "failed", "skipped_included", "documents_reused",
-                              "pages_executed", "pages_reused")}
+                              "pages_executed", "pages_reused", "reused") if any(key in item["stats"] for item in extraction_outcomes)}
         summary += " | estrazione: " + ", ".join(f"{key}={value}" for key, value in totals.items())
-        if len(extraction_outcomes) == 1:
+        if len(extraction_outcomes) == 1 and 'report' in extraction_outcomes[0]:
             summary += f" | report={extraction_outcomes[0]['report']}"
     if partial_lots:
         summary += f" | lotti parziali={len(partial_lots)}"

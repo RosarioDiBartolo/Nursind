@@ -1,4 +1,5 @@
 """Acquire verified immutable PDF sources; OCR never owns the source bytes."""
+from contextlib import contextmanager
 from pathlib import Path
 import threading
 from zipfile import ZipFile
@@ -10,20 +11,44 @@ from core.drive.fs_utils import atomic_output
 from core.drive.index_downloads import resolve_index_pdf_source
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
+from core.pipeline.task_signals import waiting
 from core.documents.versioning import compatible_document
 from core.documents.pdf_sources import PDFSources, source_store
+
+
+@contextmanager
+def _remote_lock(lock):
+    with waiting("lock sorgente"):
+        lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class SourceChanged(RuntimeError):
     """The scanned revision cannot be published. Refresh Scan first."""
 
 
+class _TransferStream:
+    def __init__(self, stream, on_bytes):
+        self.stream, self.on_bytes = stream, on_bytes
+
+    def write(self, data):
+        size = self.stream.write(data)
+        self.on_bytes(size)
+        return size
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 class DiskAcquisition:
     def __init__(self, root, creds, stop_event, *, out=None, signature=None, force=False, sources=None,
-                 retries=3, on_transfer=None):
+                 retries=3, on_transfer=None, on_bytes=None):
         self.root = Path(root)
         self.sources = sources or (source_store(Path(out).parent if Path(out).name == "documents" else Path(out)) if out else PDFSources(root))
-        self.retries, self.on_transfer = retries, on_transfer
+        self.retries, self.on_transfer, self.on_bytes = retries, on_transfer, on_bytes
         self.creds = creds
         self.stop_event = stop_event
         self.out, self.signature, self.force = out, signature, force
@@ -35,18 +60,19 @@ class DiskAcquisition:
     def _revision(self, file_id):
         with self._lock:
             lock = self._locks.setdefault(file_id, threading.RLock())
-        with lock:
+        with _remote_lock(lock):
             if file_id not in self._revisions:
-                self._revisions[file_id] = get_drive_service(self.creds).files().get(
-                    fileId=file_id, supportsAllDrives=True,
-                    fields="id,version,modifiedTime,md5Checksum,size",
-                ).execute(num_retries=self.retries)
+                with waiting("rete"):
+                    self._revisions[file_id] = get_drive_service(self.creds).files().get(
+                        fileId=file_id, supportsAllDrives=True,
+                        fields="id,version,modifiedTime,md5Checksum,size",
+                    ).execute(num_retries=self.retries)
             return self._revisions[file_id]
 
     def _remote_file(self, file_id):
         with self._lock:
             lock = self._locks.setdefault(file_id, threading.RLock())
-        with lock:
+        with _remote_lock(lock):
             if file_id in self._remote:
                 return self._remote[file_id]
             drive = get_drive_service(self.creds)
@@ -63,12 +89,15 @@ class DiskAcquisition:
             if not reusable:
                 with atomic_output(destination, "w+b") as handle:
                     try:
-                        download_into(drive, file_id, handle, stop_event=self.stop_event, retries=self.retries)
+                        stream = _TransferStream(handle, self.on_bytes) if self.on_bytes else handle
+                        with waiting("rete"):
+                            download_into(drive, file_id, stream, stop_event=self.stop_event, retries=self.retries)
                     finally:
                         if self.on_transfer:
                             self.on_transfer(handle.tell())
-                current = drive.files().get(fileId=file_id, supportsAllDrives=True,
-                    fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=self.retries)
+                with waiting("rete"):
+                    current = drive.files().get(fileId=file_id, supportsAllDrives=True,
+                        fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=self.retries)
                 if current != revision:
                     destination.unlink(missing_ok=True)
                     stamp.unlink(missing_ok=True)
@@ -189,7 +218,8 @@ class DiskAcquisition:
                               'reused_document': True}
                     result['ocr_pages'] = metadata.get('ocr_pages') or 0
                     result['page_errors'] = metadata.get('page_errors') or []
-                    return {'artifact': str(Path(self.out) / doc['existing_doc_json']), 'canonical_result': result}
+                    return {'artifact': str(Path(self.out) / doc['existing_doc_json']), 'canonical_result': result,
+                            'reused_page_count': payload['document']['page_count']}
         digest, destination, revision = self._snapshot(doc, expected=source_hash)
         return {'path': str(destination), 'sha256': digest,
                 'source_revision': revision, 'artifact': str(destination)}

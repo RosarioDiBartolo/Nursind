@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 
 from core.pipeline.fingerprints import fingerprint
+from core.pipeline.task_signals import run_signalled
 
 logger = logging.getLogger(__name__)
 TERMINAL = {"completed", "partial", "failed", "blocked", "interrupted"}
@@ -32,6 +33,7 @@ class TaskGraph:
     store: object
     executors: dict
     limits: dict
+    monitor: object = None
     tasks: dict = field(default_factory=dict)
     states: dict = field(default_factory=dict)
     results: dict = field(default_factory=dict)
@@ -99,12 +101,20 @@ class TaskGraph:
                         cached.get("artifacts", []))
                     self.metrics["ocr_pages_reused"] = self.metrics.get("ocr_pages_reused", 0) + (
                         cached.get("ocr_pages_executed", 0) + cached.get("ocr_pages_reused", 0))
+                if self.monitor is not None and task.kind == "extract_pages":
+                    self.monitor.update(pages={"reused": len(cached.get("artifacts", []))})
                 changed = True
                 continue
             self.store.start(task, inputs)
             kwargs = {"dependencies": dependencies} if task.with_dependencies else {}
             try:
-                future = self.executors[task.resource].submit(task.function, *task.args, **kwargs)
+                executor = self.executors[task.resource]
+                if self.monitor is None:
+                    future = executor.submit(task.function, *task.args, **kwargs)
+                else:
+                    events = self.monitor.events if task.resource == "io" else None
+                    future = executor.submit(run_signalled, events, key, task.group,
+                                             task.resource, task.function, task.args, kwargs)
             except Exception as exc:
                 self._finish(key, {"error": f"{type(exc).__name__}: {exc}"}, "failed")
                 changed = True
@@ -116,6 +126,8 @@ class TaskGraph:
             metric = f"peak_{task.resource}_tasks"
             self.metrics[metric] = max(self.metrics.get(metric, 0), counts[task.resource])
             changed = True
+        if self.monitor is not None:
+            self.monitor.slots(tasks=set(self.futures.values()), **counts)
         return changed
 
     def _finish(self, key, result, state):
@@ -139,10 +151,18 @@ class TaskGraph:
         except Exception as exc:
             result, state = {"error": f"{type(exc).__name__}: {exc}"}, "failed"
         self._finish(key, result, state)
+        if self.monitor is not None:
+            self.refresh_slots()
         elapsed = time.monotonic() - started if started is not None else 0.0
-        logger.info("Task %s: %s | wall=%.2fs | pages executed=%s reused=%s",
+        logger.debug("Task %s: %s | wall=%.2fs | pages executed=%s reused=%s",
                     self.tasks[key].kind, state, elapsed,
                     result.get("pages_executed", 0), result.get("pages_reused", 0))
+
+    def refresh_slots(self):
+        counts = dict.fromkeys(self.limits, 0)
+        for key in self.futures.values():
+            counts[self.tasks[key].resource] += 1
+        self.monitor.slots(tasks=set(self.futures.values()), **counts)
 
     def interrupt(self):
         # Running processes finish their atomic checkpoints; no dependent task starts.
@@ -151,6 +171,8 @@ class TaskGraph:
                 key = self.futures.pop(future)
                 self.started_at.pop(future, None)
                 self._finish(key, {"error": "interrupted"}, "interrupted")
+        if self.monitor is not None:
+            self.refresh_slots()
         started = time.monotonic()
         from core.pipeline.completion import completed_with_progress
         for future in completed_with_progress(list(self.futures), stage="task shutdown"):

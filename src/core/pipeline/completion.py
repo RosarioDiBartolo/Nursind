@@ -14,11 +14,13 @@ def completed_with_progress(
     stage: str,
     interval: float = 15.0,
 ) -> Iterator[Future]:
+    from core.pipeline.progress import has_stage_monitor
+    monitored = has_stage_monitor()
     pending = set(futures)
     started = time.monotonic()
     while pending:
         done, pending = wait(pending, timeout=interval, return_when=FIRST_COMPLETED)
-        if not done:
+        if not done and not monitored:
             logger.info(
                 "Waiting for %s: %s tasks outstanding (running or queued), %.0fs elapsed; "
                 "no task completed in the last %.0fs",

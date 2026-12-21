@@ -32,7 +32,7 @@ def maybe_flush_indexes(
     *,
     processed: int,
     flush_every: int,
-    log_every: int,
+    log_every: int | None,
     start_ts: float,
     included_index: Any,
     excluded_index: Any,
@@ -50,7 +50,7 @@ def maybe_flush_indexes(
         included_index.save_index(included_path)
         excluded_index.save_index(excluded_path)
 
-    if processed % log_every == 0:
+    if log_every and processed % log_every == 0:
         elapsed = max(0.01, time.time() - start_ts)
         rate = processed / elapsed * 60.0
         logger.info("Progress %s files (%.1f files/min)", processed, rate)

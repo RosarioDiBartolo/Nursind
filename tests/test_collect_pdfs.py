@@ -61,7 +61,8 @@ def report(tmp_path):
     return json.loads((tmp_path/'runs/block/collect_pdfs/report.json').read_text(encoding='utf-8'))
 
 
-def test_cli_scopes_dedup_empty_and_repeated_resume(tmp_path, cli, capsys, monkeypatch):
+def test_cli_scopes_dedup_empty_and_repeated_resume(tmp_path, cli, capsys, monkeypatch, caplog):
+    caplog.set_level('INFO')
     pdf = tmp_path/'s.pdf'
     pdf.write_bytes(make_pdf(1, rows=2))
     for lot in 'AB':
@@ -73,6 +74,8 @@ def test_cli_scopes_dedup_empty_and_repeated_resume(tmp_path, cli, capsys, monke
     assert cli('--through', 'collect_pdfs') == 0
     output = capsys.readouterr().out
     assert '2/2' in output and 'report.json' in output and 'private' not in output
+    assert 'progress.json' in caplog.text and 'Collect PDF' in caplog.text
+    assert 'private' not in caplog.text and 'heartbeat' not in output
     result = report(tmp_path)
     assert result['stats']['unique_pdfs'] == 1
     assert result['stats']['bytes_on_disk'] == pdf.stat().st_size
@@ -81,7 +84,9 @@ def test_cli_scopes_dedup_empty_and_repeated_resume(tmp_path, cli, capsys, monke
     pdf.unlink()
     monkeypatch.setattr(acquisition.DiskAcquisition, 'collect', lambda *a, **k: pytest.fail('completed'))
     assert cli('--lot', 'B', '--steps', 'collect_pdfs', '--verbose') == 0
-    assert 'riusi=1' in capsys.readouterr().out
+    verbose = capsys.readouterr().out
+    assert 'riusi=1' in verbose and 'progress.json' in verbose
+    assert 'private' not in verbose and not verbose.startswith("{")
     assert list(report(tmp_path)['lots']) == ['B']
     assert cli('--from', 'collect_pdfs', '--through', 'collect_pdfs', '--json') == 0
     assert json.loads(capsys.readouterr().out)['collect_pdfs']['stats']['reused'] == 2
@@ -89,11 +94,14 @@ def test_cli_scopes_dedup_empty_and_repeated_resume(tmp_path, cli, capsys, monke
 
 @pytest.mark.parametrize('failed,root_id', [(1, 'test'), (0, 'other')])
 def test_untrusted_scan_blocks_coverage(tmp_path, cli, failed, root_id):
-    inventory(tmp_path, {'remote': {}}, failed=failed, root_id=root_id)
+    cfg = inventory(tmp_path, {'remote': {}}, failed=failed, root_id=root_id)
     assert cli('--steps', 'collect_pdfs') == 2
     data = report(tmp_path)
     assert data['coverage'] is None and not data['empty']
     assert data['stats']['included'] is None
+    state = progress_state(cfg)
+    assert state['status'] == 'partial'
+    assert state['documents']['total'] is state['documents']['percent'] is state['eta_seconds'] is None
 
 
 def test_partial_local_verify_bound_to_original_and_no_downstream_changes(tmp_path, cli):
@@ -172,10 +180,16 @@ def test_zip_revision_resume_repair_and_retirement(tmp_path, cli, monkeypatch):
     calls, versions = remote(monkeypatch, data)
     assert cli('--steps', 'collect_pdfs') == 0
     assert calls == ['z']
+    state = progress_state(cfg)
+    assert state['downloads'] == 1
+    assert state['bytes_transferred'] == len(stream.getvalue())
+    assert state['documents']['completed'] == 2
     assert report(tmp_path)['stats']['bytes_transferred'] == len(stream.getvalue())
     with monkeypatch.context() as m:
         m.setattr(auth_service, 'load_creds', lambda: pytest.fail('credentials on resume/verify'))
         assert cli('--steps', 'collect_pdfs') == cli('--steps', 'collect_pdfs', '--verify') == 0
+    assert progress_state(cfg)['documents']['reused'] == 2
+    assert progress_state(cfg)['bytes_transferred'] == 0
     store = source_store(cfg.paths.pipeline_root)
     next(store.root.glob('*.pdf')).unlink()
     assert cli('--steps', 'collect_pdfs', '--verify') == 0
@@ -202,32 +216,52 @@ def test_change_during_transfer_retries_and_interruption(tmp_path, cli, monkeypa
     assert report(tmp_path)['errors'] == {'source_changed_refresh_scan': 1}
     assert calls.count('b') == 2 and calls.count('a') == 1
     assert report(tmp_path)['stats']['retries'] == 1
+    state = progress_state(cfg)
+    assert state['status'] == 'partial' and state['retry_attempts'] == 1
+    assert state['documents']['failed'] == state['documents']['new'] == 1
+    assert state['documents']['queued'] == 0
     def interrupt():
         raise KeyboardInterrupt
     data['a'] = interrupt
     inventory(tmp_path, {'a': dict(source_revision=revision(dict(id='a', version='2'))), 'b': {}})
     assert cli('--steps', 'collect_pdfs') == 2
     assert report(tmp_path)['status'] == 'interrupted'
+    assert progress_state(cfg)['status'] == 'cancelled'
+    assert progress_state(cfg)['documents']['queued'] == 1
     data['a'] = pdf
     assert cli('--steps', 'collect_pdfs') == 0
     assert calls.count('b') == 2
     assert collect_pdfs(cfg, mode=ExecutionMode.VERIFY)['stats']['downloads'] == 0
 
 
-def test_stalled_worker_logs_real_wait(tmp_path, cli, monkeypatch, caplog):
-    from core.documents.collection import transfer
-    from core.pipeline.progress import progress_operation
+def progress_state(cfg):
+    return json.loads((cfg.paths.pipeline_root / 'collect_pdfs/progress.json').read_bytes())
+
+
+def test_stalled_worker_logs_real_wait(tmp_path, cli, monkeypatch, caplog, capsys):
+    from core.pipeline.progress_view import format_snapshot
+
     caplog.set_level('INFO')
-    monkeypatch.setattr(transfer, 'progress_operation', lambda *a, **kw: progress_operation(*a, **kw, interval=.02))
     pdf = make_pdf(1, rows=1)
+    cfg = inventory(tmp_path, {'a': {}})
+    observed = []
+
     def slow():
-        time.sleep(.15)
+        time.sleep(15.1)
+        observed.append(progress_state(cfg))
         return pdf
+
     remote(monkeypatch, {'a': slow})
-    inventory(tmp_path, {'a': {}})
     assert cli('--steps', 'collect_pdfs') == 0
-    assert any('heartbeat' in msg and '0/1' in msg and 'in corso=1' in msg for msg in caplog.messages)
+    state, = observed
+    assert 0 < state['elapsed_seconds'] <= 15
+    assert state['documents']['completed'] == 0 and state['documents']['active'] == 1
+    assert state['waits'] == {'rete': 1}
+    assert state['eta_seconds'] is None
+    assert any('heartbeat' in msg and format_snapshot(state) in msg for msg in caplog.messages)
     assert any('disponibili=1/1' in msg and 'report.json' in msg for msg in caplog.messages)
+    assert 'heartbeat' not in capsys.readouterr().out
+    assert progress_state(cfg)['status'] == 'success'
 
 
 def test_corrupt_pdf_and_exhausted_retry_budget(tmp_path, cli, monkeypatch):

@@ -15,7 +15,7 @@ from core.pipeline.task_store import artifacts_valid, run_lease
 logger = logging.getLogger(__name__)
 
 PENDING_SQL = """
-    SELECT u.step,u.unit,u.input_id,u.logical_version,u.config_id,u.attempt
+    SELECT u.step,u.unit,u.input_id,u.logical_version,u.config_id,u.attempt,u.failures
     FROM checkpoint_units u INDEXED BY checkpoint_pending
     WHERE u.lot=? AND u.step=? AND u.state IN ('pending','interrupted','retry')
       AND NOT EXISTS (
@@ -34,6 +34,7 @@ class Claim:
     logical_version: str
     config_id: str
     attempt: int
+    retry: bool = False
 
 
 def _status(db, lot):
@@ -125,7 +126,7 @@ class CheckpointStore:
                            ((self.lot, row[0], row[1]) for row in rows))
         self.claimed += len(rows)
         self.progress.set_activity(f"step={step} | batch claimed={len(rows)} | awaiting result")
-        return [Claim(WorkKey(row[0], row[1]), *row[2:5], row[5]+1) for row in rows]
+        return [Claim(WorkKey(row[0], row[1]), *row[2:5], row[5]+1, row[6] > 0) for row in rows]
 
     def _checked_update(self, db, claim, sql, values):
         cursor = db.execute(
