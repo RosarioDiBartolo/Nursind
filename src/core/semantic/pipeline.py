@@ -74,11 +74,13 @@ def select_steps(*, steps=None, start=None, end=None, skip=None):
                                  })
 
 
-def run(config, steps=None, verbose=False, *, resume=False, mode=None):
+def run(config, steps=None, verbose=False, *, resume=False, mode=None, offline=False):
     from core.semantic.resume import decision
     actions = dict(merge_integrations=run_merge, filter_events=run_filter,
                    pair_events=run_pair, enrich_shifts=run_enrich, summarize_shifts=run_summary)
     selected = select_steps(steps=steps) if steps is None or steps else []
+    if offline and selected != ['extract_documents']:
+        raise ValueError('Offline execution requires extract_documents alone')
     legacy_resume = resume or mode in (ExecutionMode.RESUME, ExecutionMode.VERIFY)
     mode = ExecutionMode(mode or ExecutionMode.RESUME)
     outcomes = []
@@ -94,7 +96,8 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None):
                         stage.finish(details=f"riuso verificato | {reason}")
                         pipeline.advance()
                         continue
-                    report = (CHECKPOINT_ACTIONS[name](config, verbose, mode=mode) if migrated
+                    options = {'offline': True} if offline else {}
+                    report = (CHECKPOINT_ACTIONS[name](config, verbose, mode=mode, **options) if migrated
                               else actions[name](config,verbose))
                     if migrated and (not isinstance(report, dict) or report.get('status') not in
                                      {'ok', 'warning', 'interrupted'}):
@@ -106,7 +109,12 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None):
                         if name == "collect_pdfs":
                             outcomes[-1]["collection"] = report
                         if name == "extract_documents" and "outputs" in report:
-                            outcomes[-1]["stats"] = {k: counts[k] for k in ("queued", "succeeded", "failed", "skipped_included", "pages_executed", "pages_reused", "documents_reused") if k in counts}
+                            outcomes[-1]["stats"] = {k: counts[k] for k in (
+                                "queued", "succeeded", "failed", "skipped_included", "pages_executed",
+                                "pages_reused", "documents_reused", "available", "blocked", "pending",
+                                "ocr_pages_executed") if k in counts}
+                            if offline:
+                                outcomes[-1]["blocked_reasons"] = report["blocked_reasons"]
                             outcomes[-1]["report"] = report["outputs"]["report_json"]
                         stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
                                      details=f"contatori={counts}")

@@ -19,6 +19,7 @@ from core.drive.text_extraction_csv import (
 
 from core.documents.ocr_options import OcrOptions
 from core.documents.page_extraction import extract_document_pages
+from core.pipeline.fingerprints import fingerprint
 from .quality import extract_best_text
 
 logger = logging.getLogger(__name__)
@@ -78,8 +79,8 @@ def download_pdf_bytes(
         }
 
     started = time.monotonic()
-    label = doc_info.get("file_name") or file_id
-    logger.info("Download/read started: %s [%s]", label, file_id)
+    label = fingerprint(file_id)[:12]
+    logger.info("Download/read started: %s", label)
     is_local = bool(doc_info.get("local")) or str(file_id).startswith("local::")
 
     try:
@@ -99,7 +100,7 @@ def download_pdf_bytes(
         )
     except Exception as exc:
         logger.warning(
-            "Download/read failed: %s after %.1fs: %s", label, time.monotonic() - started, exc
+            "Download/read failed: %s after %.1fs: %s", label, time.monotonic() - started, type(exc).__name__
         )
         return {
             "status": "failed",
@@ -109,7 +110,7 @@ def download_pdf_bytes(
         }
 
     if result["status"] != "success":
-        logger.warning("Download/read failed: %s: %s", label, result.get("reason"))
+        logger.warning("Download/read failed: %s", label)
         return {
             "status": "failed",
             "stage": "download",
@@ -165,9 +166,8 @@ def extract_and_write(
     )
 
     started = time.monotonic()
-    logger.info(
-        "Extraction started: %s [%s] | OCR=%s", file_name, file_id, bool(ocr and ocr.enabled)
-    )
+    label = fingerprint(file_id)[:12]
+    logger.info("Extraction started: %s | OCR=%s", label, bool(ocr and ocr.enabled))
     try:
         if extracted is not None:
             layout = extracted["layout"]
@@ -177,7 +177,7 @@ def extract_and_write(
                 min_normal_score=min_normal_score,
                 min_score_delta=min_score_delta,
                 ocr=ocr,
-                document_label=f"{file_name} [{file_id}]",
+                document_label=label,
             )
             layout = extracted["layout"]
         else:
@@ -197,7 +197,7 @@ def extract_and_write(
                     min_normal_score=min_normal_score,
                     min_score_delta=min_score_delta,
                     ocr=OcrOptions(enabled=False),
-                    document_label=f"{file_name} [{file_id}]",
+                    document_label=label,
                 )
                 layout = extracted["layout"]
         extracted_text = extracted.get("text", "")
@@ -249,7 +249,7 @@ def extract_and_write(
         else:
             reason = f"{type(exc).__name__}: {exc}"
         logger.warning(
-            "Extraction failed: %s after %.1fs: %s", file_name, time.monotonic() - started, reason
+            "Extraction failed: %s after %.1fs: %s", label, time.monotonic() - started, type(exc).__name__
         )
         return {
             "status": "failed",
@@ -260,7 +260,7 @@ def extract_and_write(
 
     logger.info(
         "Extraction saved: %s | mode=%s pages=%s OCR pages=%s | %.1fs",
-        file_name,
+        label,
         extracted["mode"],
         layout["page_count"],
         extracted.get("ocr_pages", 0),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import logging
 from contextlib import nullcontext
 from uuid import uuid4
 import time
@@ -10,7 +11,7 @@ from typing import Any
 
 from core.drive.auth_service import load_creds
 from core.drive.index_runtime import maybe_flush_indexes
-from core.drive.logging_utils import get_logger, setup_logging
+from core.drive.logging_utils import setup_logging
 from core.drive.schema import IndexFile
 from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
@@ -21,10 +22,13 @@ from core.documents.ocr_profile_io import publish_profile_summary
 from core.documents.progress import completed_with_progress
 from core.documents.scheduling import document_results
 from core.documents.task_runtime import task_document_results
+from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 
 from .options import ExtractDocumentsFromIndexOptions
 from .service import apply_extraction_result, finalize_extraction_run, prepare_extraction_run
+
+logger = logging.getLogger(__name__)
 
 
 def _flush_progress(
@@ -81,19 +85,8 @@ def _record_result(
     if result.get("status") != "success":
         # Publish exclusion before the next checkpoint of the indexes.
         write_text_extraction_rows(state["output_dir"], state["text_rows_by_file_id"])
-    doc = result.get("doc") or result
-    log = logger.info if result.get("status") == "success" else logger.warning
-    log(
-        "Documents %s/%s: %s | %s | succeeded=%s failed=%s OCR pages in published docs=%s%s",
-        processed,
-        stats["queued"],
-        result.get("status"),
-        doc.get("file_id") or "unknown",
-        stats["succeeded"],
-        stats["failed"],
-        stats.get("ocr_pages", 0),
-        f" | {result['reason']}" if result.get("reason") else "",
-    )
+    if result.get("status") != "success" and stats["failed"] == 1:
+        logger.warning("Document extraction failed, see the extraction report for details")
     _flush_progress(
         processed=processed,
         flush_every=state["flush_every"],
@@ -165,13 +158,13 @@ def _run_extraction(
     options: ExtractDocumentsFromIndexOptions,
     *,
     creds=None,
+    collected=None,
     auto_load_creds: bool = True,
     configure_logging: bool = True,
     return_report: bool = False,
 ) -> int | dict:
     if configure_logging:
         setup_logging(options.verbose)
-    logger = get_logger()
     logger.info("Starting document extraction pipeline at out=%s", options.out)
 
     state = prepare_extraction_run(options)
@@ -205,7 +198,10 @@ def _run_extraction(
         if options.ocr.enabled:
             log_runtime_budget(options.ocr,state['extract_workers'])
             check_ocr(options.ocr)
-        needs_drive = any(not bool(doc.get("local")) for doc in docs)
+            if collected is not None and options.ocr.engine == 'rapidocr':
+                from core.documents.offline_sources import require_local_models
+                require_local_models()
+        needs_drive = collected is None and any(not bool(doc.get("local")) for doc in docs)
         if needs_drive:
             if creds is None:
                 if not auto_load_creds:
@@ -221,14 +217,21 @@ def _run_extraction(
             creds = None
 
         if options.task_engine:
-            with ResourceSampler() if options.profile_ocr else nullcontext() as sampler:
+            with (ResourceSampler() if options.profile_ocr else nullcontext()) as sampler, \
+                    progress_operation("Extract | document tasks", total=len(docs)) as progress:
+                progress.set_activity("attesa worker I/O e OCR")
                 for result in task_document_results(
-                    docs, options=options, state=state, creds=creds, stop_event=stop_event,
+                    docs, options=options, state=state, creds=creds, stop_event=stop_event, collected=collected,
                 ):
                     processed = _record_result(
                         result=result, processed=processed, stats=stats, items=items,
                         state=state, start_ts=t0, logger=logger,
                     )
+                    progress.advance()
+                    progress.set_activity(f"attesa worker | successi={stats['succeeded']} "
+                                          f"errori={stats['failed']} pendenti={len(docs)-processed}")
+                progress.finish(status='cancelled' if stats['interrupted'] else
+                                'partial' if stats['failed'] else None, details=progress.message())
             if sampler is not None:
                 resources = sampler.summary()
             if stats["interrupted"]:
@@ -325,9 +328,11 @@ def _run_extraction(
 
 def run_extraction(
     options: ExtractDocumentsFromIndexOptions, *, creds=None, auto_load_creds: bool = True,
-    configure_logging: bool = True, return_report: bool = False,
+    configure_logging: bool = True, return_report: bool = False, collected=None,
 ) -> int | dict:
-    kwargs = {"creds": creds, "auto_load_creds": auto_load_creds,
+    if collected is not None and not options.task_engine:
+        raise ValueError("Offline extraction requires the persistent task engine")
+    kwargs = {"creds": creds, "auto_load_creds": auto_load_creds, "collected": collected,
               "configure_logging": configure_logging, "return_report": return_report}
     if options.task_engine:
         # Hold the lease across planning AND publication, including zero-task runs.

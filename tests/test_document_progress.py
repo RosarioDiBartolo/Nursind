@@ -7,6 +7,7 @@ import sys
 import threading
 
 from core.documents.progress import completed_with_progress
+from core.pipeline.fingerprints import fingerprint
 
 
 def test_wait_reports_pending_work_then_delivers_completion(caplog):
@@ -63,10 +64,12 @@ if __name__ == "__main__":
         timeout=45,
     )
     assert result.returncode == 0, result.stderr
+    label = fingerprint("sample")[:12]
+    assert "sample.pdf" not in result.stderr
     for message in (
-        "Extraction started: sample.pdf",
+        f"Extraction started: {label}",
         "Page 1/1 started:",
         "Page 1/1 finished:",
-        "Extraction saved: sample.pdf",
+        f"Extraction saved: {label}",
     ):
         assert message in result.stderr

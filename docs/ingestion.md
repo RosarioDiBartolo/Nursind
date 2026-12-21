@@ -5,8 +5,8 @@
 .\.venv\Scripts\python.exe src\scripts\extract_documents.py --run "runs/Blocco 2-input"
 ```
 
-Both scripts resolve the block `config.json` and lot manifest. Scan writes included/filtered indexes
-under `scan/`. Document extraction consumes the included index and writes
+Both scripts resolve the block `config.json` and lot manifest. Scan publishes the inventory
+in the Workspace. Document extraction consumes included assignments and writes
 employee manifests plus `documents/docs/*.json`.
 
 Implementation: `core.drive.scan`, `core.documents`, and shared `core.drive`
@@ -34,6 +34,34 @@ without reopening completed PDFs. Use `--steps collect_pdfs --verify` to
 audit stored bytes. Exit 0 means success, 2 partial or interrupted, 1 execution
 error. Standard and verbose stdout include a short summary and report path.
 Use `--json` for full results. Progress goes to stderr.
+
+## Offline extraction
+
+Use `run_pipeline.py --run $run --lot $lot --steps extract_documents --offline`
+after Collect, with the persistent task engine and any OCR models installed locally.
+The flag accepts Extract alone. Direct extraction without the flag still supports Drive.
+The offline coordinator checks each pending assignment against the complete Scan
+inventory and the Collect receipt, including the revision, ZIP member, size and
+SHA-256. It opens the verified copy in `runs/sources` even if a local original
+has moved. It never authenticates, queries Drive or repairs a source over the network.
+RapidOCR weights are checked locally before starting OCR workers.
+
+Resume trusts completed Extract checkpoints. Add `--verify` to audit those
+receipts and stored PDFs too. Offline `--refresh` has the same scope as Verify.
+Switching modes preserves compatible document and page checkpoints.
+
+The one-line summary and `<lot>/artifacts/documents/offline.report.json`
+show available inputs (including completed assignments), reused documents,
+blocked inputs and pending work (including blocked inputs). The report records
+the reason per blocked assignment and links to the extraction outputs when written.
+Use `--json` for structured lot outcomes. Progress is written to stderr even
+without `--verbose`. Exit 0 means success, 2 partial or interrupted, 1 execution error.
+
+- For missing or invalid receipts or missing or damaged PDFs, run
+  `--steps collect_pdfs --verify` separately with access to the originals.
+- For a changed revision run `--steps scan --refresh`, then `--steps collect_pdfs`.
+- Repeat offline Extract. Blocked assignments remain pending without consuming
+  the extraction retry budget. Completed documents stay available.
 
 ## Bounded extraction scheduling
 
@@ -234,7 +262,7 @@ and the completed/queued document count. Individual page errors include the page
 Worker logging is initialized explicitly for Windows spawned processes. While
 waiting for download or extraction futures, the coordinator reports outstanding
 work every 15 seconds; this is a waiting notice, not proof of worker progress.
-Document text, credentials and tokens are not logged. File names/IDs are logged.
+Worker logs identify files by a short fingerprint to keep names and paths private.
 These logs are independent of `log_every` (the existing index progress setting).
 Changes take effect on the next run; already-running workers keep the old code.
 

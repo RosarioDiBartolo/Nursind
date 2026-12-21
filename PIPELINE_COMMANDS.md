@@ -18,6 +18,19 @@ For a source revision conflict, run the range with `--refresh` to refresh Scan.
 Direct Extract remains available. The [ingestion guide](docs/ingestion.md)
 describes the reports, download settings and exit codes.
 
+## Extract from collected PDFs offline
+
+After Collect has finished on the selected lot, with the OCR models already installed locally, run
+
+```powershell
+python src/scripts/run_pipeline.py --run $run --lot LATINA --steps extract_documents --offline
+python src/scripts/run_pipeline.py --run $run --lot LATINA --steps extract_documents --offline --verify
+```
+
+Omit `--lot LATINA` for the whole block. Use a single writer per lot.
+The first command resumes pending work. The second also checks completed assignments.
+Read [offline extraction and repair](docs/ingestion.md#offline-extraction) for partial results.
+
 ## Pipeline and review
 
 Canonical Python scripts, from the repository root:

@@ -6,6 +6,7 @@ from threading import Event
 import logging
 
 from core.documents.acquisition import DiskAcquisition
+from core.documents.offline_sources import OfflineSources
 from core.documents.versioning import compatible_document
 from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import file_digest
@@ -72,7 +73,7 @@ def recover_document(root, file_id, relative, item, acquisition):
     return True
 
 
-def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
+def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME, offline=False):
     from core.pipeline.steps import build_extract_documents_options
     root=config.paths.pipeline_root
     path,lot=location(root)
@@ -80,16 +81,25 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
     if not options.task_engine:
         raise ValueError('Workspace extraction requires the persistent task engine')
     ws=Workspace(path)
-    with ws.checkpoints(lot) as cp:
+    with ws.checkpoints(lot, recover_steps=(STEP,)) as cp:
+        inputs = OfflineSources(cp, root) if offline else None
+        force = options.reprocess_included or options.reprocess_excluded or options.reprocess_pages
+        reused = None
         with cp.transaction() as db:
             initialize(db)
-            if mode==ExecutionMode.RESUME and not (options.reprocess_included or options.reprocess_excluded or options.reprocess_pages):
+            if mode == ExecutionMode.RESUME and not force:
                 active=db.execute('SELECT root_id,complete FROM scan_inventory WHERE lot=?',(lot,)).fetchone()
                 counts=db.execute('SELECT state,count(*) FROM checkpoint_units WHERE lot=? AND step=? GROUP BY state',(lot,STEP)).fetchall()
                 if active and tuple(active)==(config.drive_root_id,1) and counts and all(state in ('completed','retired') for state,_ in counts):
-                    return {'status':'ok','stats':{'reused':dict(counts).get('completed',0)}}
-            inventory=snapshot(db,lot)
-            planned=db.execute('SELECT 1 FROM checkpoint_units WHERE lot=? AND step=? LIMIT 1',(lot,STEP)).fetchone()
+                    reused = dict(counts).get('completed', 0)
+            if reused is None:
+                inventory=snapshot(db,lot)
+                planned=db.execute('SELECT 1 FROM checkpoint_units WHERE lot=? AND step=? LIMIT 1',(lot,STEP)).fetchone()
+        if reused is not None:
+            if offline:
+                inputs.reused = max(0, reused - 1)  # Exclude @inventory.
+                return inputs.finish({'status': 'ok', 'stats': {}})
+            return {'status':'ok','stats':{'reused':reused}}
         if inventory is None:
             inventory=read_inventory(root)
             with cp.transaction() as db:
@@ -100,16 +110,22 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
                 extract_plan(db,lot,inventory)
         if inventory['root_id'] != config.drive_root_id:
             raise ValueError('Scan root differs from configuration')
-        if mode == ExecutionMode.VERIFY:
-            cp.verify(STEP)
+        if mode != ExecutionMode.RESUME:
+            def compatible(db, key, result):
+                if key == PUBLICATION:
+                    return True
+                digest, _, revision = inputs.resolve(db, key, inventory)
+                return (digest == result['source_sha256']
+                        and (result.get('source_revision') or digest) == revision)
+
+            cp.verify(STEP, validate_result=compatible if offline else None)
         # Explicit OCR refresh is separate from source refresh. Normal Resume never audits completed JSONs.
         explicit=set(options.file_ids or options.reprocess_pages)
-        if options.reprocess_included or options.reprocess_excluded or options.reprocess_pages:
+        if force:
             cp.invalidate([WorkKey(STEP,key) for key in (explicit or set(inventory['included']))]+[PUBLICATION])
         # Refresh invoked directly must not use a stale source inventory.
         # Scan is the authoritative revision discovery stage.
-        if mode == ExecutionMode.REFRESH:
-            cp.verify(STEP)  # Scan refresh already registered changed remote assignments.
+        if mode == ExecutionMode.REFRESH and not offline:
             with cp.transaction() as db:
                 rows=db.execute("SELECT unit,result FROM checkpoint_units WHERE lot=? AND step=? AND state='completed' AND unit<>?",(lot,STEP,PUBLICATION.unit)).fetchall()
             changed=[]
@@ -121,6 +137,10 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
             if changed:
                 cp.invalidate(changed+[PUBLICATION])
         with cp.transaction() as db:
+            if offline:
+                inputs.reused = db.execute("""SELECT count(*) FROM checkpoint_units
+                    WHERE lot=? AND step=? AND state='completed' AND unit<>?""",
+                    (lot, STEP, PUBLICATION.unit)).fetchone()[0]
             pending=db.execute("SELECT 1 FROM checkpoint_units WHERE lot=? AND step=? AND unit<>? AND state NOT IN ('completed','retired') LIMIT 1",(lot,STEP,PUBLICATION.unit)).fetchone()
             if pending:
                 state=db.execute("SELECT state FROM checkpoint_units WHERE lot=? AND step=? AND unit=?",(lot,STEP,PUBLICATION.unit)).fetchone()
@@ -137,18 +157,25 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
         if not claims:
             status=ws.checkpoint_status(lot)['steps'].get(STEP,{})
             good=sum(status.values())==status.get('completed',0)+status.get('retired',0)
+            if offline:
+                return inputs.finish({'status': 'ok' if good else 'warning', 'stats': {}},
+                                     pending=status.get('failed', 0))
             return {'status':'ok' if good else 'warning','stats':{'reused':status.get('completed',0)}}
+        if offline:
+            selected = inputs.select(by_id, selected, inventory)
         # Unselected pending claims are interrupted (do not burn retry budget).
         with cp.transaction() as db:
             for key,claim in by_id.items():
-                if key not in selected:
+                if offline and key in inputs.blocked:
+                    cp._checked_update(db, claim, "state='pending',error=?", (inputs.blocked[key],))
+                elif key not in selected:
                     cp._checked_update(db,claim,"state='interrupted'",())
         included=MapIndex.load_index(str(config.paths.documents_included_index))
         excluded=MapIndex.load_index(str(config.paths.documents_excluded_index))
         recovered=set()
-        acq=DiskAcquisition(Path(options.out)/'.tasks/sources',None,Event(),out=options.out)
-        try:
-            if not (options.reprocess_included or options.reprocess_pages or options.reprocess_excluded):
+        if not offline and not force:
+            acq=DiskAcquisition(Path(options.out)/'.tasks/sources',None,Event(),out=options.out)
+            try:
                 for key in track_progress(sorted(selected),total=len(selected),stage='Adopt Extract sources'):
                     old=included.files.get(key)
                     if not old or not old.outputs or not old.outputs.doc_json:
@@ -163,8 +190,8 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
                         # silently be rebound after a failed recovery.
                         cp.fail(by_id[key],'source_recovery_failed')
                         recovered.add(key)
-        finally:
-            acq.clean_remote()
+            finally:
+                acq.clean_remote()
         selected-=recovered
         membership=set(inventory['included'])
         reconciled=(set(included.files)|set(excluded.files)) == membership
@@ -172,18 +199,21 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
             report=run_extraction(replace(options,file_ids=tuple(sorted(selected)),limit=0,
                                           workspace_inventory=True,reconcile_only=not selected,
                                           reprocess_pages={k:v for k,v in options.reprocess_pages.items() if k in selected}),
-                                  configure_logging=False,return_report=True)
+                                  configure_logging=False,return_report=True,
+                                  collected=inputs.sources if offline else None)
             included=MapIndex.load_index(str(config.paths.documents_included_index),strict=True)
         else:
             report={'status':'ok','stats':{'documents_reused':len(recovered),'pages_executed':0,'ocr_pages_executed':0}}
         failed_ids={item.get('file_id') or (item.get('doc') or {}).get('file_id')
                     for item in report.get('items',[]) if item.get('status')!='success'}
-        for key in selected:
+        for key in track_progress(selected, total=len(selected), stage='Extract | conferma documenti'):
             try:
                 if key in failed_ids:
                     raise ValueError('Extract attempt failed')
                 item=included.files[key]
                 result,artifacts=document_receipt(root,key,item.outputs.doc_json,inventory['included'][key])
+                if offline and (result['source_sha256'], artifacts[1], result['source_revision']) != inputs.sources[key]:
+                    raise ValueError('Extract source differs from Collect')
                 cp.confirm(by_id[key],result,artifacts=artifacts)
             except (OSError,ValueError,TypeError,AttributeError,KeyError):
                 if report['status']=='interrupted':
@@ -204,6 +234,9 @@ def run_checkpoint_extract(config, verbose=False, *, mode=ExecutionMode.RESUME):
         complete=sum(states.values())==states.get('completed',0)+states.get('retired',0)
         if not complete and report['status']=='ok':
             report['status']='warning'
+        if offline:
+            pending = sum(states.values()) - states.get('completed', 0) - states.get('retired', 0)
+            return inputs.finish(report, pending=pending - int(bool(public and not complete)))
         return report
 
 

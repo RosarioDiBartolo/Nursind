@@ -140,12 +140,16 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
         summary += (f" | PDF {collection['status']} {coverage} | nuovi={stats['new']} "
                     f"riusi={stats['reused']} unici={stats['unique_pdfs']} | report={collection['report']}")
     if extraction_outcomes:
+        keys = ("succeeded", "failed", "skipped_included", "documents_reused", "pages_executed", "pages_reused")
+        if getattr(args, 'offline', False):
+            keys = ("available", "documents_reused", "blocked", "pending", "succeeded", "failed", "ocr_pages_executed")
         totals = {key: sum(item["stats"].get(key, 0) for item in extraction_outcomes)
-                  for key in ("succeeded", "failed", "skipped_included", "documents_reused",
-                              "pages_executed", "pages_reused")}
+                  for key in keys}
         summary += " | estrazione: " + ", ".join(f"{key}={value}" for key, value in totals.items())
         if len(extraction_outcomes) == 1:
             summary += f" | report={extraction_outcomes[0]['report']}"
+        elif getattr(args, 'offline', False):
+            summary += " | report=<lot>/artifacts/documents/offline.report.json"
     if partial_lots:
         summary += f" | lotti parziali={len(partial_lots)}"
         output["partial_lots"] = partial_lots

@@ -1,5 +1,10 @@
 # Shared Logic Registry
 
+Offline Extract uses `documents/offline_sources.py` under the S1 lot lease.
+It shares `collection.plan.assignment_id` and `matches_binding` with Collect,
+the S2 PDF resolver, and the same acquisition, page tasks and document
+publication as direct Extract. See `tests/test_extract_offline.py`.
+
 Component benchmark: `tools/benchmark_dataset.py` selects from verified
 Parsed page CSVs and freezes complete source documents; `benchmark_storage.py`
 owns receipts and input checksums. `benchmark_experiment.py` reuses production

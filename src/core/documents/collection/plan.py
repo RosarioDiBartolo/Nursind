@@ -2,12 +2,17 @@
 import json
 
 from core.drive.io_json import load_json
+from core.drive.index_downloads import resolve_index_pdf_source
 from core.drive.text_extraction_csv import resolve_doc_json_path
 from core.drive.scan.inventory import identity, initialize, read_inventory
 from core.pipeline.checkpoint_plan import WorkKey, WorkUnit, register_plan
 from core.pipeline.fingerprints import fingerprint
 
 STEP = 'collect_pdfs'
+
+
+def assignment_id(root_id, item):
+    return fingerprint([root_id, item])
 
 
 def prepare(cp, config, *, resume):
@@ -50,7 +55,7 @@ def prepare(cp, config, *, resume):
             continue
         if item.get('file_id') and item['file_id'] != key:
             raise ValueError('scan_inconsistent')
-        units.append(WorkUnit(WorkKey(STEP, key), fingerprint([inventory['root_id'], item]),
+        units.append(WorkUnit(WorkKey(STEP, key), assignment_id(inventory['root_id'], item),
                               'pdf-v1', 'source-v1'))
     with cp.transaction() as db:
         register_plan(db, cp.lot, units, replace_step=STEP)
@@ -116,13 +121,19 @@ def confirm(cp, claim, result, pdf):
                     result['source_revision'], result['size']))
 
 
-def valid_receipt(cp, store, db, key, result):
-    binding = db.execute("""SELECT b.digest,b.size FROM checkpoint_units u
+def matches_binding(cp, db, key, result):
+    binding = db.execute("""SELECT b.digest,b.size,b.revision FROM checkpoint_units u
         JOIN collect_bindings b USING(lot,unit,input_id)
         WHERE u.lot=? AND u.step=? AND u.unit=?""", (cp.lot, STEP, key.unit)).fetchone()
+    _, archive, member = resolve_index_pdf_source(key.unit)
+    return (binding == (result['source_sha256'], result['size'], result['source_revision'])
+            and result['archive_file_id'] == archive and result['archive_member_path'] == member
+            and result['lot'] == cp.lot and result['file_id'] == key.unit)
+
+
+def valid_receipt(cp, store, db, key, result):
     path = store.path(result['source_sha256'])
-    return (binding == (result['source_sha256'], result['size']) and result['lot'] == cp.lot
-            and result['file_id'] == key.unit and str(path) == result['pdf']
+    return (matches_binding(cp, db, key, result) and str(path) == result['pdf']
             and not path.is_symlink() and path.stat().st_size == result['size'])
 
 

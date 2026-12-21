@@ -34,6 +34,8 @@ def main(argv=None):
                        help='Aggiorna le sorgenti; non forza la ricostruzione OCR compatibile')
     parser.add_argument('--verify-retirement', action='store_true', help='Verifica integrità e individua artefatti V1 da archiviare; sola lettura')
     parser.add_argument('--dry-run', action='store_true', help='Mostra piano senza scrivere artefatti')
+    parser.add_argument('--offline', action='store_true',
+                        help='Solo extract_documents, usa esclusivamente i PDF verificati da Collect')
     parser.add_argument('--only-incomplete-pages', action='store_true')
     parser.add_argument('--verbose', '-v', action='store_true')
     add_json_option(parser)
@@ -49,11 +51,13 @@ def main(argv=None):
         if args.cleanup_generations and (args.dry_run or args.verify_retirement):
             raise ValueError('--cleanup-generations richiede una esecuzione V2 reale con --run')
         if args.verify_retirement:
-            if selected or args.start or args.end or args.skip or args.mode or args.only_incomplete_pages or args.dry_run:
+            if selected or args.start or args.end or args.skip or args.mode or args.only_incomplete_pages or args.dry_run or args.offline:
                 raise ValueError('--verify-retirement richiede --run senza selezione di step')
             from core.semantic.retirement import check_retirement
             return run_lots(args, check_retirement, description='Verifica dismissione V1')
         steps = select_steps(steps=selected, start=args.start, end=args.end, skip=args.skip)
+        if args.offline and steps != ['extract_documents']:
+            raise ValueError('--offline richiede --steps extract_documents')
         args.collect_pdfs = 'collect_pdfs' in steps and not args.dry_run
         expected = ['parse_documents']
         if args.only_incomplete_pages and steps != expected:
@@ -73,7 +77,7 @@ def main(argv=None):
                     from core.semantic.resume import plan
                     result['plan'] = plan(config, steps, mode=args.mode)
                 return result
-            return run(config, steps, verbose, mode=args.mode)
+            return run(config, steps, verbose, mode=args.mode, offline=args.offline)
 
         return run_lots(args, execute, configured=True, description='Pipeline V2')
     except (PipelineError, ValueError, OSError, RuntimeError) as exc:

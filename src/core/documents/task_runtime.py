@@ -88,7 +88,7 @@ def _expand(graph, job, options, root, signature, provenance, bases, signatures,
     job["assemble"] = key
 
 
-def task_document_results(docs, *, options, state, creds, stop_event):
+def task_document_results(docs, *, options, state, creds, stop_event, collected=None):
     root = Path(options.out) / ".tasks"
     active = {}
     remaining = iter(docs)
@@ -127,7 +127,8 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                         if doc.get("_force"):
                             doc["_force"] = uuid4().hex
                         key = fingerprint(["acquire", doc["file_id"]])
-                        graph.add([Task(key, "acquire", acquisition.acquire, (doc,),
+                        args = (doc,) if collected is None else (doc, collected[doc["file_id"]])
+                        graph.add([Task(key, "acquire", acquisition.acquire, args,
                                         resource="io", cacheable=False,
                                         group=doc["file_id"],
                                         identity=document_signature(doc))])
@@ -159,7 +160,7 @@ def task_document_results(docs, *, options, state, creds, stop_event):
                             output = {"status": "failed", "doc": job["doc"],
                                       "stage": "selection" if job.get("selection_error") else ("download" if terminal == acquire_key else "extract"),
                                       "reason": output.get("error") or "task_failed"}
-                        elif not output.get('page_errors') and job['doc'].get('local'):
+                        elif collected is None and not output.get('page_errors') and job['doc'].get('local'):
                             acquisition.release(job['doc'])
                         # Retain verified remote PDF snapshots for incremental extraction.
                         del active[key]

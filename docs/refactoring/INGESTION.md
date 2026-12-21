@@ -5,6 +5,7 @@
 - `core.drive.scan.inventory.read_inventory(artifacts)`: inventario incluso/escluso, root, report e completezza. Se non ancora migrato legge gli indici legacy senza modificarli. `require_complete=False` è riservato alla diagnostica; durante una scansione incompleta restituisce l'ultima fotografia pubblicata e `complete=False`.
 - `core.documents.checkpoint_runtime.resolve_document(artifacts, file_id)`: ricevuta della singola assegnazione Extract completata con lotto, revisione, SHA-256, JSON, numero di pagine, versioni OCR effettive e percorsi verificati. Le pagine fisiche sono `(source_sha256, page_no)` con numero a partire da 1; non deduplicare le assegnazioni logiche.
 - `core.documents.pdf_sources.source_store(artifacts).resolve(sha256)`: PDF verificato oppure `None`, senza rete. Nessun percorso del client è usato come identità. Il resolver Explorer e Review usano lo stesso archivio.
+- `core.documents.checkpoint_runtime.run_checkpoint_extract(config, offline=True)` usa `OfflineSources.resolve` per collegare le assegnazioni pendenti alle ricevute Collect. Per verificare anche i completati usare `--verify`. [Comandi e riparazione](../ingestion.md#offline-extraction).
 
 ## Esecuzione
 
