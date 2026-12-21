@@ -1,8 +1,8 @@
 # Nursind · Piano operativo del refactoring
 
-**Prima attività da avviare · P0 — [S2.1A, raccolta autonoma dei PDF](S2.1A.md).** Richiede solo S2, già integrata. Apri un worktree separato e lascia proseguire D2. Appena la raccolta supera le prove di accettazione, può partire sui blocchi scelti senza attendere S2.1B, M1 o S4.
+**Prossima attività · [S4](S4.md).** Consulta [STATUS](STATUS.md) e riprendi il lavoro già avviato su `codex/refactor-s4` dopo averlo allineato alla base integrata.
 
-Oggi Extract acquisisce anche i PDF. Il flusso previsto è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
+Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Per estrarre dai soli originali raccolti usa [Extract offline](../ingestion.md#offline-extraction). Resta disponibile Extract diretto online. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
 
 ## Priorità operative
 
@@ -12,7 +12,7 @@ Oggi Extract acquisisce anche i PDF. Il flusso previsto è Scan → Collect PDFs
 | P1 | [S2.1B](S2.1B.md) | S2.1A integrata | Extract offline dagli originali raccolti, senza credenziali Drive |
 | P1 | [M1](M1.md) | S1 e S2 | Monitoraggio condiviso di documenti, pagine, trasferimenti e attese |
 
-Avvia M1 in parallelo se c’è capacità. S2.1A usa subito i log INFO e gli heartbeat esistenti. M1 cura gli helper comuni e integra Collect dopo la disponibilità di S2.1A. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
+M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 
 ## Avvio di una sessione
 
