@@ -1,12 +1,20 @@
 """C5 fixtures shared by the selection and Explorer follow-ups."""
 from copy import deepcopy
 from datetime import date
+from functools import partial
 from shutil import copytree
+import json
+from pathlib import Path
+import subprocess
+import sys
+from time import sleep
 
 import pytest
 
 from core.semantic.publication import parser_input_digests, publish as publish_canonical, read_documents
 from core.pipeline.fingerprints import fingerprint
+from core.pipeline.progress import progress_operation
+from core.integration import workspace_review
 from core.parsing import calendar_dow
 from core.workspace.composition import Profile
 from core.workspace.period_diagnostics import period_diagnostic
@@ -79,6 +87,49 @@ def test_query_and_selection_share_filtered_logical_pages(c5_workspace):
     ws.save_profile(lot, 'Fixture preview', {'ai': False}, expected=preview['revision'])
     with pytest.raises(ValueError, match='Workspace changed'):
         ws.prepare_page_selection(lots, filters=filters, expected=preview['revision'])
+
+
+def test_review_preview_cli(c5_workspace):
+    ws = c5_workspace
+    script = Path(__file__).resolve().parents[1] / 'src/scripts/review.py'
+    args = [sys.executable, str(script), 'preview', '--db', str(ws.path),
+            '--lot', 'block/a', 'block/b']
+    original = ws.path.read_bytes()
+    for options in ([], ['--verbose'], ['--json']):
+        proc = subprocess.run(args + options, capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', check=True, timeout=30)
+        assert 'Review anteprima' in proc.stderr and 'stato=success' in proc.stderr
+        if options == ['--json']:
+            result = json.loads(proc.stdout)
+            assert result['candidates'] == 3
+            assert result['known_duplicates'] == 1
+            assert result['unverified'] == 0
+            assert result['lots']['block/a']['excluded_page_kind'] == 2
+            assert result['lots']['block/a']['non_review_state'] == 1
+        else:
+            assert 'candidati=3' in proc.stdout and len(proc.stdout.splitlines()) == 1
+    changed = subprocess.run(args + ['--expected', str(result['revision'] + 1)],
+                             capture_output=True, text=True, timeout=30)
+    assert changed.returncode == 1
+    assert 'Workspace changed' in changed.stderr and 'stato=failed' in changed.stderr
+    assert ws.path.read_bytes() == original
+
+
+def test_review_preview_reports_stalled_index(c5_workspace, monkeypatch, caplog):
+    ws = c5_workspace
+    read_pages = ws.pages
+
+    def delayed_pages(*args, **kwargs):
+        if not kwargs.get('expected'):
+            sleep(0.08)
+        return read_pages(*args, **kwargs)
+
+    monkeypatch.setattr(ws, 'pages', delayed_pages)
+    monkeypatch.setattr(workspace_review, 'progress_operation', partial(progress_operation, interval=0.02))
+    with caplog.at_level('INFO', logger='core.pipeline.progress'):
+        workspace_review.preview_review(ws, ['block/a'])
+    assert any('heartbeat' in message and 'lettura stati e revisione SQLite' in message
+               and 'nessun elemento completato' in message for message in caplog.messages)
 
 
 def test_calendar_diagnostic_preserves_ambiguity_and_original_period():

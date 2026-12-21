@@ -2,6 +2,7 @@
 import argparse
 import csv
 import sys
+from pathlib import Path
 from zipfile import BadZipFile
 
 from _bootstrap import bootstrap
@@ -13,11 +14,19 @@ from core.integration.observation_cli import add_observation_commands, execute_o
 from core.integration.simple_review_cli import add_simple_commands, execute_simple
 from core.pipeline.progress import progress_operation
 from core.semantic.cli import add_scope, add_json_option, print_result
+from core.integration.workspace_review import preview_review
+from core.workspace.store import Workspace
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     ops = cli.add_subparsers(dest="action", required=True)
+    preview = ops.add_parser("preview", help="Anteprima dei candidati AI da Workspace")
+    preview.add_argument("--db", required=True, type=Path)
+    preview.add_argument("--lot", required=True, nargs="+", help="ID dei lotti in Workspace")
+    preview.add_argument("--expected", type=int, help="Revisione Workspace attesa")
+    preview.add_argument("--verbose", action="store_true")
+    add_json_option(preview)
     for name in ("generate", "status", "collect"):
         cmd = ops.add_parser(name)
         add_scope(cmd)
@@ -44,7 +53,13 @@ def main(argv=None):
             return execute_observation_command(args)
         if args.action in {"export", "validate", "ingest"}:
             return execute_manual(args)
-        if args.action == "generate":
+        if args.action == "preview":
+            result = preview_review(Workspace(args.db), args.lot, expected=args.expected)
+            message = (f"preview | revisione={result['revision']} | lotti={len(result['lots'])} "
+                       f"| candidati={result['candidates']} | duplicati certi={result['known_duplicates']} "
+                       f"| identità mancanti={result['unverified']} | DB={args.db}")
+            failed = False
+        elif args.action == "generate":
             options = dict(max_pages=args.max_pages, budget=args.budget, observations=not args.legacy_csv)
             result = generate(args.run, lot=args.lot, limit=args.limit, refs=args.page, **options)
             message = (f"{args.action} | batch={result['added']} | pagine={result['pages']} "

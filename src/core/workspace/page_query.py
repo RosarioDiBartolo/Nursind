@@ -28,6 +28,7 @@ ORDERS = {
 FILTERS = {
     "state": "s.state",
     "page_kind": "s.page_kind",
+    "exclude_page_kind": "s.page_kind",
     "employee_id": "s.employee_id",
     "lot": "s.lot",
     "doc": "s.doc",
@@ -62,7 +63,8 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
             item, path = MULTIVALUED[key]
             clauses.append(f"EXISTS (SELECT 1 FROM json_each(s.payload, '{path}') WHERE {item} IN ({placeholders}))")
         else:
-            clauses.append(f"{FILTERS[key]} IN ({placeholders})")
+            operator = "NOT IN" if key == "exclude_page_kind" else "IN"
+            clauses.append(f"{FILTERS[key]} {operator} ({placeholders})")
         args.extend(values)
     placeholders = ",".join("?" for _ in lots)
     projection = 'preview_projection' if preview else 'explorer_projection'
