@@ -45,7 +45,7 @@ def run_checkpoint_scan(config, verbose=False, *, mode=ExecutionMode.RESUME):
     terms = settings.get('exclude_terms', exclude_terms_normalized)
     config_id = fingerprint(terms)
     ws = Workspace(path)
-    with ws.checkpoints(lot) as cp:
+    with ws.checkpoints(lot, recover_steps=('scan', 'scan_folder')) as cp:
         with cp.transaction() as db:
             initialize(db)
             active=db.execute('SELECT root_id,complete FROM scan_inventory WHERE lot=?',(lot,)).fetchone()

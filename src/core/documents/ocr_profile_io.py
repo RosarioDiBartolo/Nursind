@@ -20,7 +20,7 @@ def profiled_extract_range(output, document_id, *args):
                 write_json(str(output), {"document_id": document_id, "pages": list(profiles.values())})
             except OSError:
                 # A diagnostics I/O failure cannot invalidate valid extraction.
-                logger.warning("OCR profile sidecar write failed for document=%s", document_id)
+                logger.warning("OCR profile sidecar write failed")
 
 
 def publish_profile_summary(directory, *, stats, wall_seconds, resources, expected_ranges=None, provenance=None):

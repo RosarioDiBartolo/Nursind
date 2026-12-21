@@ -15,7 +15,7 @@ from core.pipeline.task_store import artifacts_valid, run_lease
 logger = logging.getLogger(__name__)
 
 PENDING_SQL = """
-    SELECT u.step,u.unit,u.input_id,u.logical_version,u.config_id,u.attempt
+    SELECT u.step,u.unit,u.input_id,u.logical_version,u.config_id,u.attempt,u.failures
     FROM checkpoint_units u INDEXED BY checkpoint_pending
     WHERE u.lot=? AND u.step=? AND u.state IN ('pending','interrupted','retry')
       AND NOT EXISTS (
@@ -34,6 +34,7 @@ class Claim:
     logical_version: str
     config_id: str
     attempt: int
+    retry: bool = False
 
 
 def _status(db, lot):
@@ -125,7 +126,7 @@ class CheckpointStore:
                            ((self.lot, row[0], row[1]) for row in rows))
         self.claimed += len(rows)
         self.progress.set_activity(f"step={step} | batch claimed={len(rows)} | awaiting result")
-        return [Claim(WorkKey(row[0], row[1]), *row[2:5], row[5]+1) for row in rows]
+        return [Claim(WorkKey(row[0], row[1]), *row[2:5], row[5]+1, row[6] > 0) for row in rows]
 
     def _checked_update(self, db, claim, sql, values):
         cursor = db.execute(
@@ -155,13 +156,16 @@ class CheckpointStore:
             self._checked_update(tx, claim,
                 "state=CASE WHEN ? AND failures+1<max_failures THEN 'retry' ELSE 'failed' END,"
                 "failures=failures+1,error=?,result=NULL", (int(retryable), code))
+            retry = tx.execute("SELECT state FROM checkpoint_units WHERE lot=? AND step=? AND unit=?",
+                               (self.lot, claim.key.step, claim.key.unit)).fetchone()[0] == 'retry'
         self.failed_attempts += 1
         # Aggregate repeated failures in the heartbeat/final report.
         if self.failed_attempts == 1:
             logger.warning("Checkpoint | lot=%s | step=%s | attempt failed", self.lot, claim.key.step)
         self.progress.set_activity(f"step={claim.key.step} | failed attempts={self.failed_attempts}")
+        return retry
 
-    def verify(self, step, *, validate_result=None):
+    def verify(self, step, *, validate_result=None, on_invalid=None):
         """Explicitly verify completed receipts; DB-native consumers supply validator."""
         # A long Verify must not hold SQLite's database-wide writer lock while
         # hashing files. The lot lease keeps this scope stable.
@@ -183,6 +187,8 @@ class CheckpointStore:
                         valid = False
                     if not valid:
                         invalid.append(key)
+                        if on_invalid:
+                            on_invalid(key)
                     progress.advance()
                 db.rollback()
                 affected = self.invalidate(invalid) if invalid else 0
@@ -192,7 +198,7 @@ class CheckpointStore:
 
 
 @contextmanager
-def checkpoint_coordinator(path, lot, *, interval=15.0):
+def checkpoint_coordinator(path, lot, *, interval=15.0, recover_steps=()):
     """Acquire one lot lease before recovery; different lots may share SQLite."""
     if not isinstance(lot, str) or not lot:
         raise ValueError("Stable lot identity required")
@@ -209,8 +215,10 @@ def checkpoint_coordinator(path, lot, *, interval=15.0):
                     db.execute("PRAGMA journal_mode=WAL")
                 with store.transaction() as db:
                     initialize_checkpoints(db)
-                    recovered = db.execute("UPDATE checkpoint_units SET state='interrupted' "
-                                           "WHERE lot=? AND state='running'", (lot,)).rowcount
+                    sql = "UPDATE checkpoint_units SET state='interrupted' WHERE lot=? AND state='running'"
+                    if recover_steps:
+                        sql += " AND step IN (" + ",".join("?" for _ in recover_steps) + ")"
+                    recovered = db.execute(sql, (lot, *recover_steps)).rowcount
                 logger.info("Checkpoint | lot=%s | recovered=%s", lot, recovered)
                 yield store
             finally:
@@ -224,4 +232,8 @@ def checkpoint_coordinator(path, lot, *, interval=15.0):
                            f"failed attempts={store.failed_attempts} | counts={counts} | db={path}")
                 if sys.exc_info()[0] is not None:
                     logger.info("Checkpoint | lot=%s | aborted | %s", lot, details)
-                progress.finish(status="partial" if not status["complete"] else None, details=details)
+                complete = status["complete"]
+                if recover_steps:
+                    complete = all(state in ("completed", "retired")
+                                   for step in recover_steps for state in status["steps"].get(step, {}))
+                progress.finish(status="partial" if not complete else None, details=details)

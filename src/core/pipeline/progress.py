@@ -9,6 +9,7 @@ import logging
 logger = logging.getLogger(__name__)
 _current = ContextVar('operation_progress', default=None)
 _compact = ContextVar('compact_progress', default=False)
+_structured = ContextVar('structured_operation', default=False)
 
 
 @contextmanager
@@ -78,7 +79,7 @@ def current_operation():
 
 
 @contextmanager
-def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
+def progress_operation(stage, *, total=None, interval=15.0, quiet=False, emit=None):
     """Report a phase and guarantee periodic INFO while it is active.
 
     Nested phases have independent counters. Threads never touch business data.
@@ -86,7 +87,8 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
     """
     if interval <= 0:
         raise ValueError('Progress interval must be positive')
-    if _compact.get() and not stage.startswith('Workspace |'):
+    parent = _current.get()
+    if _structured.get() or (_compact.get() and not stage.startswith('Workspace |')):
         op = Operation(stage,total,silent=True)
         token = _current.set(op)
         try:
@@ -94,20 +96,34 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
         finally:
             _current.reset(token)
         return
-    parent = _current.get()
     if parent:
         with parent.lock:
             parent.children += 1
     op = Operation(stage, total)
     token = _current.set(op)
     stopped = Event()
-    if not quiet:
+    if emit:
+        try:
+            emit("inizio")
+        except BaseException:
+            _current.reset(token)
+            if parent:
+                with parent.lock:
+                    parent.children -= 1
+            raise
+    elif not quiet:
         logger.info('%s | inizio', op.message())
     started = monotonic()
 
     def heartbeat():
         previous = 0
         while not stopped.wait(interval):
+            if emit:
+                try:
+                    emit("heartbeat")
+                except OSError:
+                    logger.error("%s | pubblicazione heartbeat non riuscita", stage)
+                continue
             with op.lock:
                 done = op.done
                 if op.children:
@@ -120,6 +136,7 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
     # Only the innermost active phase emits a heartbeat.
     worker = Thread(target=heartbeat, name='nursind-progress', daemon=True)
     worker.start()
+    structured = _structured.set(bool(emit) or _structured.get())
     try:
         yield op
     except BaseException as exc:
@@ -129,6 +146,7 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
     finally:
         stopped.set()
         worker.join()
+        _structured.reset(structured)
         _current.reset(token)
         if parent:
             with parent.lock:
@@ -136,6 +154,12 @@ def progress_operation(stage, *, total=None, interval=15.0, quiet=False):
                 if op.status == 'partial' and parent.status == 'success':
                     parent.status = 'partial'
         level = logging.ERROR if op.status == 'failed' else logging.WARNING if op.status != 'success' else logging.INFO
-        if not quiet or op.status != 'success' or monotonic() - started >= interval:
+        if emit:
+            emit("fine", op.status)
+        elif not quiet or op.status != 'success' or monotonic() - started >= interval:
             logger.log(level, '%s | fine | stato=%s | durata %.1fs | %s', stage, op.status,
                        monotonic() - started, op.details or op.message())
+
+
+def has_stage_monitor():
+    return _structured.get()

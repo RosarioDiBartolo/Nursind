@@ -1,4 +1,5 @@
 """Acquire verified immutable PDF sources; OCR never owns the source bytes."""
+from contextlib import contextmanager
 from pathlib import Path
 import threading
 from zipfile import ZipFile
@@ -10,14 +11,44 @@ from core.drive.fs_utils import atomic_output
 from core.drive.index_downloads import resolve_index_pdf_source
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
+from core.pipeline.task_signals import waiting
 from core.documents.versioning import compatible_document
 from core.documents.pdf_sources import PDFSources, source_store
 
 
+@contextmanager
+def _remote_lock(lock):
+    with waiting("lock sorgente"):
+        lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+class SourceChanged(RuntimeError):
+    """The scanned revision cannot be published. Refresh Scan first."""
+
+
+class _TransferStream:
+    def __init__(self, stream, on_bytes):
+        self.stream, self.on_bytes = stream, on_bytes
+
+    def write(self, data):
+        size = self.stream.write(data)
+        self.on_bytes(size)
+        return size
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 class DiskAcquisition:
-    def __init__(self, root, creds, stop_event, *, out=None, signature=None, force=False, sources=None):
+    def __init__(self, root, creds, stop_event, *, out=None, signature=None, force=False, sources=None,
+                 retries=3, on_transfer=None, on_bytes=None):
         self.root = Path(root)
         self.sources = sources or (source_store(Path(out).parent if Path(out).name == "documents" else Path(out)) if out else PDFSources(root))
+        self.retries, self.on_transfer, self.on_bytes = retries, on_transfer, on_bytes
         self.creds = creds
         self.stop_event = stop_event
         self.out, self.signature, self.force = out, signature, force
@@ -29,18 +60,19 @@ class DiskAcquisition:
     def _revision(self, file_id):
         with self._lock:
             lock = self._locks.setdefault(file_id, threading.RLock())
-        with lock:
+        with _remote_lock(lock):
             if file_id not in self._revisions:
-                self._revisions[file_id] = get_drive_service(self.creds).files().get(
-                    fileId=file_id, supportsAllDrives=True,
-                    fields="id,version,modifiedTime,md5Checksum,size",
-                ).execute(num_retries=3)
+                with waiting("rete"):
+                    self._revisions[file_id] = get_drive_service(self.creds).files().get(
+                        fileId=file_id, supportsAllDrives=True,
+                        fields="id,version,modifiedTime,md5Checksum,size",
+                    ).execute(num_retries=self.retries)
             return self._revisions[file_id]
 
     def _remote_file(self, file_id):
         with self._lock:
             lock = self._locks.setdefault(file_id, threading.RLock())
-        with lock:
+        with _remote_lock(lock):
             if file_id in self._remote:
                 return self._remote[file_id]
             drive = get_drive_service(self.creds)
@@ -56,13 +88,20 @@ class DiskAcquisition:
                     pass
             if not reusable:
                 with atomic_output(destination, "w+b") as handle:
-                    download_into(drive, file_id, handle, stop_event=self.stop_event)
-                current = drive.files().get(fileId=file_id, supportsAllDrives=True,
-                    fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=3)
+                    try:
+                        stream = _TransferStream(handle, self.on_bytes) if self.on_bytes else handle
+                        with waiting("rete"):
+                            download_into(drive, file_id, stream, stop_event=self.stop_event, retries=self.retries)
+                    finally:
+                        if self.on_transfer:
+                            self.on_transfer(handle.tell())
+                with waiting("rete"):
+                    current = drive.files().get(fileId=file_id, supportsAllDrives=True,
+                        fields="id,version,modifiedTime,md5Checksum,size").execute(num_retries=self.retries)
                 if current != revision:
                     destination.unlink(missing_ok=True)
                     stamp.unlink(missing_ok=True)
-                    raise RuntimeError("Remote source changed during acquisition; retry the document")
+                    raise SourceChanged("Remote source changed during acquisition; refresh Scan")
                 write_json(str(stamp), {"sha256": file_digest(destination)})
             self._remote[file_id] = destination
             return destination
@@ -110,6 +149,35 @@ class DiskAcquisition:
         write_json(str(stamp), {'sha256': digest})
         return digest, path, revision
 
+    def collect(self, doc, *, expected=None):
+        """Publish only source bytes, without inspecting or running extraction."""
+        file_id = doc['file_id']
+        local = doc.get('local') or file_id.startswith('local::')
+        _, archive, _ = resolve_index_pdf_source(file_id)
+        if expected and (path := self.sources.resolve(expected)):
+            return expected, path, doc.get('source_revision') or expected, True
+        if local:
+            before = file_digest(doc['drive_path'])
+            if expected and before != expected:
+                raise ValueError('source_pdf_hash_mismatch')
+            reused = bool(self.sources.resolve(before))
+            try:
+                digest, path, _ = self._snapshot(doc, expected=before)
+            except ValueError as exc:
+                if str(exc) == 'source_pdf_hash_mismatch':
+                    raise SourceChanged() from exc
+                raise
+            if file_digest(doc['drive_path']) != digest:
+                raise SourceChanged()
+            return digest, path, doc.get('source_revision') or digest, reused
+        digest, path, revision = self._snapshot(doc, expected=expected)
+        return digest, path, revision, (archive or file_id) not in self._remote
+
+    def release_remote(self, file_id):
+        if temp := self._remote.pop(file_id, None):
+            temp.unlink(missing_ok=True)
+            temp.with_suffix('.json').unlink(missing_ok=True)
+
     def recover(self, doc, expected):
         """Restore only source bytes, never invoke OCR or parse. Strict hash binding."""
         if not expected:
@@ -117,22 +185,24 @@ class DiskAcquisition:
         digest, path, _ = self._snapshot(doc, expected=expected)
         return {'path': str(path), 'sha256': digest}
 
-    def acquire(self, doc):
+    def acquire(self, doc, collected=None):
         if self.stop_event.is_set():
             raise InterruptedError('Acquisition cancelled')
         file_id = doc['file_id']
         local = doc.get('local') or file_id.startswith('local::')
-        kind, archive, member = resolve_index_pdf_source(file_id)
-        revision = None if local else fingerprint([self._revision(archive or file_id), member])
+        _, archive, member = resolve_index_pdf_source(file_id)
+        if collected is not None:
+            source_hash, destination, revision = collected
+        else:
+            revision = None if local else fingerprint([self._revision(archive or file_id), member])
+            source_hash = None
         if doc.get('source_revision') and revision and doc['source_revision'] != revision:
             raise ValueError('inventory_source_revision_mismatch')
-        if local:
+        if local and collected is None:
             try:
                 source_hash = file_digest(doc['drive_path'])
             except OSError:
                 source_hash = None
-        else:
-            source_hash = None
         if not self.force and not doc.get('_force') and not doc.get('_resume_refresh') and doc.get('existing_doc_json'):
             payload = compatible_document(self.out, doc['existing_doc_json'], doc,
                                           source_sha256=source_hash, source_revision=revision,
@@ -140,8 +210,9 @@ class DiskAcquisition:
             if payload is not None:
                 metadata = payload['extraction']
                 expected = metadata.get('source_sha256')
-                if expected:
-                    self.recover({**doc, 'source_revision': revision}, expected)
+                if expected and (collected is None or metadata.get('source_revision') == revision):
+                    if collected is None:
+                        self.recover({**doc, 'source_revision': revision}, expected)
                     result = {'status': 'success', **payload['source'],
                               **{key: metadata.get(key) for key in (
                                   'selected_mode', 'has_text_layer', 'normal_quality',
@@ -150,9 +221,11 @@ class DiskAcquisition:
                               'reused_document': True}
                     result['ocr_pages'] = metadata.get('ocr_pages') or 0
                     result['page_errors'] = metadata.get('page_errors') or []
-                    return {'artifact': str(Path(self.out) / doc['existing_doc_json']), 'canonical_result': result}
-        digest, destination, revision = self._snapshot(doc, expected=source_hash)
-        return {'path': str(destination), 'sha256': digest,
+                    return {'artifact': str(Path(self.out) / doc['existing_doc_json']), 'canonical_result': result,
+                            'reused_page_count': payload['document']['page_count']}
+        if collected is None:
+            source_hash, destination, revision = self._snapshot(doc, expected=source_hash)
+        return {'path': str(destination), 'sha256': source_hash,
                 'source_revision': revision, 'artifact': str(destination)}
 
     def release(self, doc):
@@ -163,6 +236,5 @@ class DiskAcquisition:
 
     def clean_remote(self):
         # Remove only remote snapshots used by this run after successful import.
-        for path in self._remote.values():
-            path.unlink(missing_ok=True)
-            path.with_suffix('.json').unlink(missing_ok=True)
+        for file_id in list(self._remote):
+            self.release_remote(file_id)

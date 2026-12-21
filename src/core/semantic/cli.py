@@ -2,6 +2,7 @@
 import argparse
 import json
 import logging
+from time import monotonic
 from pathlib import Path
 
 from core.drive.logging_utils import setup_logging
@@ -57,6 +58,8 @@ def stage_command(description, stage, argv=None):
 
 
 def run_lots(args, action, *, configured=False, description='Pipeline'):
+    started = monotonic()
+    collection = None
     results, errors, cleanup_errors = {}, {}, {}
     extraction_outcomes = []
     partial_lots = []
@@ -115,23 +118,41 @@ def run_lots(args, action, *, configured=False, description='Pipeline'):
                 logger.error('%s | %s', lot, exc)
             finally:
                 progress.advance()
+        if getattr(args, 'collect_pdfs', False):
+            from core.documents.collection.reports import block_report
+            progress.set_activity('Pubblicazione report Collect PDF')
+            collection = block_report(args.run, roots, results, started)
         progress.finish(status='failed' if errors and not results else 'partial' if errors or cleanup_errors or partial_lots else None,
                         details=f"completati={len(results)} | errori={len(errors)} | run={args.run}")
     summary = f"lotti={len(roots)} | completati={len(results)} | errori={len(errors)} | run={args.run}"
     if len(results) == 1 and isinstance(next(iter(results.values())), dict):
         lot, result = next(iter(results.items()))
+        for outcome in result.get("outcomes", []):
+            if "progress" in outcome:
+                summary += f" | stato={outcome['progress']}"
         if 'stage' in result:
             summary += f" | generazione={result['generation']} | manifest={roots[lot] / result['stage'] / 'run_manifest.json'}"
     if getattr(args, 'dry_run', False) and results:
         summary += " | piano: " + (", ".join(next(iter(results.values()))['steps']) or "nessuno step")
     output = dict(lots=results, errors=errors)
+    if collection:
+        output['collect_pdfs'] = collection
+        stats = collection['stats']
+        coverage = 'non verificata' if stats['included'] is None else (
+            'vuoto' if collection['empty'] else f"{stats['available']}/{stats['included']}")
+        summary += (f" | PDF {collection['status']} {coverage} | nuovi={stats['new']} "
+                    f"riusi={stats['reused']} unici={stats['unique_pdfs']} | report={collection['report']}")
     if extraction_outcomes:
+        keys = ("succeeded", "failed", "skipped_included", "documents_reused", "pages_executed", "pages_reused", "reused")
+        if getattr(args, 'offline', False):
+            keys = ("available", "documents_reused", "blocked", "pending", "succeeded", "failed", "ocr_pages_executed")
         totals = {key: sum(item["stats"].get(key, 0) for item in extraction_outcomes)
-                  for key in ("succeeded", "failed", "skipped_included", "documents_reused",
-                              "pages_executed", "pages_reused")}
+                  for key in keys if getattr(args, "offline", False) or any(key in item["stats"] for item in extraction_outcomes)}
         summary += " | estrazione: " + ", ".join(f"{key}={value}" for key, value in totals.items())
-        if len(extraction_outcomes) == 1:
+        if len(extraction_outcomes) == 1 and 'report' in extraction_outcomes[0]:
             summary += f" | report={extraction_outcomes[0]['report']}"
+        elif getattr(args, 'offline', False):
+            summary += " | report=<lot>/artifacts/documents/offline.report.json"
     if partial_lots:
         summary += f" | lotti parziali={len(partial_lots)}"
         output["partial_lots"] = partial_lots

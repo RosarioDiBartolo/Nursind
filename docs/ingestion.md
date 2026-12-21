@@ -5,12 +5,66 @@
 .\.venv\Scripts\python.exe src\scripts\extract_documents.py --run "runs/Blocco 2-input"
 ```
 
-Both scripts resolve the block `config.json` and lot manifest. Scan writes included/filtered indexes
-under `scan/`. Document extraction consumes the included index and writes
+Both scripts resolve the block `config.json` and lot manifest. Scan publishes the inventory
+in the Workspace. Document extraction consumes included assignments and writes
 employee manifests plus `documents/docs/*.json`.
 
 Implementation: `core.drive.scan`, `core.documents`, and shared `core.drive`
 helpers.
+
+## Standalone PDF collection
+
+Use the [Collect commands](../PIPELINE_COMMANDS.md#collect-original-pdfs-without-ocr-or-parsing)
+from a stable checkout with a single writer per lot. Scan owns discovery,
+revision changes and removals. Collect reads included assignments, uses
+`extract_documents.download_workers` (fallback `workers`, default 8), and
+confirms its own S1 receipts under the lot lease. It never confirms Extract.
+Each lot shares one temporary download per archive. Only validated PDFs
+are published in `runs/sources/<sha256>.pdf`. Historical hashes constrain
+repair. A mismatch leaves a gap. Review unversioned legacy sources before
+changing their assignment. A revision conflict requires Scan Refresh.
+
+Read `<lot>/artifacts/collect_pdfs/report.json` and the selected lots in
+`<run>/collect_pdfs/report.json`. Coverage counts logical assignments, while
+unique PDFs and disk bytes are deduplicated by digest. Transfer counters
+cover Collect only. An empty lot has no percentage. An unverified inventory
+has no denominator. Verify records invalid receipts before attempting repair,
+then reports repaired assignments separately. A normal repeat trusts the ledger
+without reopening completed PDFs. Use `--steps collect_pdfs --verify` to
+audit stored bytes. Exit 0 means success, 2 partial or interrupted, 1 execution
+error. Standard and verbose stdout include a short summary and report path.
+Use `--json` for full results. Progress goes to stderr.
+
+## Offline extraction
+
+Use `run_pipeline.py --run $run --lot $lot --steps extract_documents --offline`
+after Collect, with the persistent task engine and any OCR models installed locally.
+The flag accepts Extract alone. Direct extraction without the flag still supports Drive.
+The offline coordinator checks each pending assignment against the complete Scan
+inventory and the Collect receipt, including the revision, ZIP member, size and
+SHA-256. It opens the verified copy in `runs/sources` even if a local original
+has moved. It never authenticates, queries Drive or repairs a source over the network.
+RapidOCR weights are checked locally before starting OCR workers.
+
+Resume trusts completed Extract checkpoints. Add `--verify` to audit those
+receipts and stored PDFs too. Offline `--refresh` has the same scope as Verify.
+Switching modes preserves compatible document and page checkpoints.
+
+The one-line summary and `<lot>/artifacts/documents/offline.report.json`
+show available inputs (including completed assignments), reused documents,
+blocked inputs and pending work (including blocked inputs). The report records
+the reason per blocked assignment and links to the extraction outputs when written.
+In `extract_documents/progress.json`, blocked assignments count as skipped
+for this batch and stay pending in the ledger. Coverage counts confirmed
+Extract results. A repeat with nothing to extract has a zero-sized batch.
+Use `--json` for structured lot outcomes. Progress is written to stderr even
+without `--verbose`. Exit 0 means success, 2 partial or interrupted, 1 execution error.
+
+- For missing or invalid receipts or missing or damaged PDFs, run
+  `--steps collect_pdfs --verify` separately with access to the originals.
+- For a changed revision run `--steps scan --refresh`, then `--steps collect_pdfs`.
+- Repeat offline Extract. Blocked assignments remain pending without consuming
+  the extraction retry budget. Completed documents stay available.
 
 ## Bounded extraction scheduling
 
@@ -203,17 +257,31 @@ Tesseract 50/130 (median 1.51 s) and RapidOCR 119/130 (median 3.29 s,
 six false/wrong clocks). Crop accuracy is not end-to-end parser accuracy;
 the incremental workflow preserves compatible OCR; retroactive refresh is explicit.
 
-### Extraction progress logs
+### Monitoraggio di Extract e Collect
 
-At the default INFO level, extraction logs each download/read start and finish,
-file queue/start/save or failure, the first page start, the final page completion,
-and the completed/queued document count. Individual page errors include the page number.
-Worker logging is initialized explicitly for Windows spawned processes. While
-waiting for download or extraction futures, the coordinator reports outstanding
-work every 15 seconds; this is a waiting notice, not proof of worker progress.
-Document text, credentials and tokens are not logged. File names/IDs are logged.
-These logs are independent of `log_every` (the existing index progress setting).
-Changes take effect on the next run; already-running workers keep the old code.
+I comandi canonici aggiornano il pannello su stderr in un terminale interattivo.
+Con stderr rediretto scrivono righe aggregate a livello INFO all’avvio, ai cambi
+di fase, alla fine e almeno ogni 15 secondi durante gli stalli. La stessa
+fotografia viene pubblicata atomicamente in ciascun lotto:
+
+- `artifacts/extract_documents/progress.json`
+- `artifacts/collect_pdfs/progress.json`
+
+La versione 1 espone l’identità dell’esecuzione, l’ora UTC di pubblicazione, lo
+stato della fase, i tempi, la copertura del lotto e i contatori del batch.
+Extract misura il batch selezionato dai checkpoint e registra a parte la
+copertura già confermata, anche quando Resume trova zero documenti da eseguire.
+Per Collect il batch è l’inventario incluso e comprende le ricevute riutilizzate.
+I contatori dei retry descrivono tentativi eseguiti. Gli slot assegnati possono
+includere task ancora in coda. La velocità e l’ETA richiedono misure recenti.
+I byte di Collect misurano il traffico effettivo, inclusi i byte già ricevuti
+prima di un errore. I membri di uno ZIP condividono il trasferimento
+dell’archivio. I report di copertura conservano i dettagli operativi.
+
+Lo stdout predefinito contiene un riepilogo breve. `--verbose` mantiene il
+riepilogo, aggiungendo diagnostica su stderr. `--json` restituisce il risultato
+strutturato con i riferimenti ai report e alle fotografie dei singoli lotti.
+Un esito parziale o interrotto restituisce codice 2.
 
 Drive scanning and local/ZIP PDF discovery ignore macOS AppleDouble `._*` sidecars
 and `__MACOSX` containers. Drive sidecars are reported with reason `macos_metadata`;

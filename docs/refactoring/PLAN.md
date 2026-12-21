@@ -1,30 +1,43 @@
 # Nursind · Piano operativo del refactoring
 
-A regime Scan alimenta l’inventario, Extract conserva i PDF e i risultati OCR, Parse scrive in SQLite. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi. Le schede descrivono il risultato da raggiungere.
+**Prossima attività · [S4](S4.md).** Consulta [STATUS](STATUS.md) e riprendi il lavoro già avviato su `codex/refactor-s4` dopo averlo allineato alla base integrata.
+
+Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Per estrarre dai soli originali raccolti usa [Extract offline](../ingestion.md#offline-extraction). Resta disponibile Extract diretto online. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
+
+## Priorità operative
+
+| Priorità | Scheda | Prerequisito | Risultato |
+|---|---|---|---|
+| P0 | [S2.1A](S2.1A.md) | S2 | Raccolta riprendibile per lotto o blocco, senza OCR né parser, con report di copertura |
+| P1 | [S2.1B](S2.1B.md) | S2.1A integrata | Extract offline dagli originali raccolti, senza credenziali Drive |
+| P1 | [M1](M1.md) | S1 e S2 | Monitoraggio condiviso di documenti, pagine, trasferimenti e attese |
+
+M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 
 ## Avvio di una sessione
 
 Copia il prompt cambiando solo la sigla. Per S6 servono entrambi i repository.
 
-> Implementa S1 di docs/refactoring. Segui le istruzioni della repository, verifica i prerequisiti in STATUS.md, leggi la scheda S1.md e le sole sezioni richiamate di CONTRACTS.md. Esegui i test di accettazione, registra il passaggio di consegne, fai commit e push sul branch di lavoro e verifica lo SHA remoto. Segnala ciò che resta da verificare.
+> Implementa S2.1A di docs/refactoring. Segui le istruzioni della repository, verifica i prerequisiti in STATUS.md, leggi la scheda S2.1A.md e le sole sezioni richiamate di CONTRACTS.md. Applica la sezione [Pulizia di fine sessione](#pulizia-di-fine-sessione), esegui i test di accettazione, registra il passaggio di consegne, fai commit e push sul branch di lavoro e verifica lo SHA remoto. Segnala ciò che resta da verificare.
 
 Ogni scheda è autonoma. Apri nuove chat senza trasferire la conversazione precedente. Segui le letture obbligatorie del repository. Per il resto parti dai simboli indicati ed estendi la ricerca solo per dipendenze concrete. Usa dati sintetici per i test e copie isolate per le verifiche di migrazione.
 
-## Ordine e responsabilità
+## Migrazioni e dipendenze diagnostiche
 
 | Fase | Scheda | Risultato che sblocca il lavoro successivo |
 |---|---|---|
 | 1 | [S1](S1.md) | Checkpoint, invalidazione e API del lavoro pendente |
 | 2 | [S2](S2.md) | Inventario, PDF verificati e accesso agli input del parser |
 | 3 | [S3](S3.md) | Parsed in SQLite con integrazioni preservate |
-| 4 | [S4](S4.md) | Composizione, indice pagine e contratto di selezione testati |
+| 3 | [D2](REVIEW_DIAGNOSTICS.md) | Validazione della rilevanza e della confidenza dopo S3, prima di S4 |
+| 4 | [S4](S4.md) | Composizione, indice pagine e contratto di selezione, inclusi D3 e la parte SQL/API di D4 |
 | 5 | [S5](S5.md) | Policy AI, diagnostica e pacchetti |
 | 5 | [S6](S6.md) | Explorer Bulk, miniature e selezione |
 | 5 | [S7](S7.md) | Delivery, integrazione finale e dismissione legacy |
 
-S1 → S2 → S3 → S4 sono sequenziali. S2 cambia gli input che oggi Parse controlla in `semantic/input_coverage.py`. S3 sostituisce la sincronizzazione usata da Workspace. S4 stabilizza le letture condivise.
+S1 → S2 → S3 → D2 → S4 è la sequenza per Workspace. [D1–D4](REVIEW_DIAGNOSTICS.md) dettaglia le prove. D1 segue S2. S4 integra D3 e fissa il contratto di D4 che S5 e S6 completano. Le priorità operative sopra non bloccano questo percorso.
 
-Dopo S4, S5 e S6 possono lavorare in parallelo su branch distinti. S5 implementa il servizio di review e la CLI, S6 l’adattatore HTTP e la UI. Usano lo stesso esempio di selezione fissato da S4. S7 può iniziare la sola Delivery in parallelo. Per spendere meno token in coordinamento, avvia S7 dopo S5 e S6. La sua seconda parte richiede entrambi i risultati integrati.
+Dopo S4, S5 e S6 possono lavorare in parallelo su branch distinti. S5 implementa il servizio di review e la CLI, S6 l’adattatore HTTP e la UI. Usano lo stesso esempio di selezione fissato da S4. S7 può iniziare la sola Delivery in parallelo. Per spendere meno token in coordinamento, avvia S7 dopo S5 e S6. Per la chiusura finale verifica anche S2.1A, S2.1B e M1 insieme a S5 e S6.
 
 ## Regole di passaggio
 
@@ -33,6 +46,25 @@ Dopo S4, S5 e S6 possono lavorare in parallelo su branch distinti. S5 implementa
 - I contratti [C0–C6](CONTRACTS.md) descrivono il comportamento. Chi produce un’interfaccia registra il simbolo reale e un test di esempio nella propria riga di stato. Evita doppie implementazioni.
 - Mantieni funzionanti i comandi ancora necessari. Se serve un adattatore transitorio, indicane chiamante e data di rimozione logica in S7. Nessuna cancellazione automatica dei dati operativi.
 - Ogni sessione modifica solo la propria riga di stato. S7 consolida i riferimenti e verifica l’insieme. Nessun invio AI o pubblicazione Drive durante i test.
+
+## Pulizia di fine sessione
+
+### Flussi e file obsoleti
+
+Ogni agente applica [Simplification First](../../AGENTS.md#simplification-first) al flusso che modifica. Cerca percorsi duplicati, condizioni o fallback superati, vecchie configurazioni, comandi, script, test e riferimenti rimasti dopo la sostituzione. Controlla i chiamanti diretti e indiretti, inclusi registri degli step, CLI, CI, notebook, Explorer e import di run storiche. L’assenza di import Python da sola non dimostra che un comando sia inutilizzato.
+
+- **Rimuovi nella stessa modifica** i componenti del tuo ambito di cui hai verificato la dismissione. Aggiorna i riferimenti e conserva la copertura di regressione. Verifica il percorso sostitutivo, la ripresa e le migrazioni interessate.
+- **Conserva e segnala** ciò che serve ancora o richiede prove ulteriori. Nella tua riga di [STATUS](STATUS.md) indica percorso o comportamento, chiamante residuo o dubbio, scheda responsabile e prova necessaria per rimuoverlo. [S7](S7.md) riesamina i casi trasversali e quelli rimasti aperti.
+- **Riferisci al committente** cosa hai rimosso, cosa hai mantenuto e perché, con le verifiche eseguite. Se non hai trovato candidati, indica brevemente quale flusso hai controllato. Proteggi sempre dati operativi, integrazioni accettate e diagnostica attiva.
+
+### Worktree dopo l’integrazione
+
+L’agente uscente indica nel passaggio di consegne se il proprio worktree serve ancora a prove, run o altre sessioni. Chi integra il branch verifica i worktree rilasciati dopo ogni integrazione. S7 ripete il controllo finale. Questa attività non blocca S2.1A.
+
+1. Da un altro checkout esegui `git worktree list --porcelain`. Conferma il rilascio da parte della sessione e l’integrazione del lavoro nella destinazione prevista. Verifica anche eventuali commit locali o HEAD scollegati. Conserva il checkout principale e quelli attivi, bloccati, non integrati o di stato incerto.
+2. Per ogni candidato controlla il percorso assoluto, le modifiche locali, i file non tracciati e ignorati, i submodule e le dipendenze di processi o run. Un albero Git pulito può ancora contenere dati locali. In caso di dubbio conserva il worktree e annota il motivo.
+3. Per un worktree rilasciato e verificato usa `git worktree remove "<percorso-verificato>"` senza forzare. Per registrazioni orfane esamina `git worktree prune --dry-run --verbose`. Prima di applicare `git worktree prune --verbose` verifica **tutti** i candidati, escludendo percorsi spostati o dischi temporaneamente scollegati. In caso contrario rinvia la potatura.
+4. Ripeti l’inventario e riferisci worktree rimossi, registrazioni ripulite e casi rinviati. Evita cancellazioni manuali di cartelle, rimozioni forzate e cancellazioni di branch. Nel repository registra solo riferimenti tecnici privi di percorsi personali.
 
 ## Esecuzione asincrona
 

@@ -16,6 +16,11 @@ def _scan(*args, **kwargs):
     return run_checkpoint_scan(*args, **kwargs)
 
 
+def _collect(*args, **kwargs):
+    from core.documents.collection.runtime import collect_pdfs
+    return collect_pdfs(*args, **kwargs)
+
+
 def _extract(*args, **kwargs):
     from core.documents.checkpoint_runtime import run_checkpoint_extract
     return run_checkpoint_extract(*args, **kwargs)
@@ -27,4 +32,4 @@ def _parse(config, verbose, *, mode):
     return {'status': 'ok'}
 
 
-CHECKPOINT_ACTIONS = {"parse_documents": _parse, "scan": _scan, "extract_documents": _extract}
+CHECKPOINT_ACTIONS = {"parse_documents": _parse, "scan": _scan, "collect_pdfs": _collect, "extract_documents": _extract}

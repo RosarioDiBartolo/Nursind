@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import logging
 from contextlib import nullcontext
 from uuid import uuid4
 import time
@@ -10,7 +11,7 @@ from typing import Any
 
 from core.drive.auth_service import load_creds
 from core.drive.index_runtime import maybe_flush_indexes
-from core.drive.logging_utils import get_logger, setup_logging
+from core.drive.logging_utils import setup_logging
 from core.drive.schema import IndexFile
 from core.drive.text_extraction_csv import write_text_extraction_rows
 from core.errors import CredentialsError
@@ -21,10 +22,13 @@ from core.documents.ocr_profile_io import publish_profile_summary
 from core.documents.progress import completed_with_progress
 from core.documents.scheduling import document_results
 from core.documents.task_runtime import task_document_results
+from core.pipeline.progress import has_stage_monitor
 from core.pipeline.task_store import run_lease
 
 from .options import ExtractDocumentsFromIndexOptions
 from .service import apply_extraction_result, finalize_extraction_run, prepare_extraction_run
+
+logger = logging.getLogger(__name__)
 
 
 def _flush_progress(
@@ -44,7 +48,7 @@ def _flush_progress(
     maybe_flush_indexes(
         processed=processed,
         flush_every=flush_every,
-        log_every=log_every,
+        log_every=None if has_stage_monitor() else log_every,
         start_ts=start_ts,
         included_index=included_index,
         excluded_index=excluded_index,
@@ -81,19 +85,8 @@ def _record_result(
     if result.get("status") != "success":
         # Publish exclusion before the next checkpoint of the indexes.
         write_text_extraction_rows(state["output_dir"], state["text_rows_by_file_id"])
-    doc = result.get("doc") or result
-    log = logger.info if result.get("status") == "success" else logger.warning
-    log(
-        "Documents %s/%s: %s | %s | succeeded=%s failed=%s OCR pages in published docs=%s%s",
-        processed,
-        stats["queued"],
-        result.get("status"),
-        doc.get("file_id") or "unknown",
-        stats["succeeded"],
-        stats["failed"],
-        stats.get("ocr_pages", 0),
-        f" | {result['reason']}" if result.get("reason") else "",
-    )
+    if result.get("status") != "success" and stats["failed"] == 1:
+        logger.warning("Document extraction failed, see the extraction report for details")
     _flush_progress(
         processed=processed,
         flush_every=state["flush_every"],
@@ -165,15 +158,18 @@ def _run_extraction(
     options: ExtractDocumentsFromIndexOptions,
     *,
     creds=None,
+    collected=None,
     auto_load_creds: bool = True,
     configure_logging: bool = True,
     return_report: bool = False,
+    monitor=None,
 ) -> int | dict:
     if configure_logging:
         setup_logging(options.verbose)
-    logger = get_logger()
     logger.info("Starting document extraction pipeline at out=%s", options.out)
 
+    if monitor is not None:
+        monitor.phase_changed("pianificazione")
     state = prepare_extraction_run(options)
     stats = state["stats"]
     docs = state["docs"]
@@ -201,11 +197,21 @@ def _run_extraction(
         state["profile_directory"].mkdir(parents=True, exist_ok=False)
         logger.info("OCR profiling enabled for newly executed pages | output=%s", state["profile_directory"])
 
+    if monitor is not None:
+        for key in set(options.file_ids).difference(doc["file_id"] for doc in docs):
+            monitor.document(key, "skipped")
+        monitor.slots(io=0, cpu=0)
+        with monitor.lock:
+            monitor.limits = dict(io=state["download_workers"],
+                                  cpu=min(state["extract_workers"], state["max_in_flight"]))
     if docs:
         if options.ocr.enabled:
             log_runtime_budget(options.ocr,state['extract_workers'])
             check_ocr(options.ocr)
-        needs_drive = any(not bool(doc.get("local")) for doc in docs)
+            if collected is not None and options.ocr.engine == 'rapidocr':
+                from core.documents.offline_sources import require_local_models
+                require_local_models()
+        needs_drive = collected is None and any(not bool(doc.get("local")) for doc in docs)
         if needs_drive:
             if creds is None:
                 if not auto_load_creds:
@@ -213,6 +219,8 @@ def _run_extraction(
                         "Drive credentials are required for document extraction. "
                         "Pass explicit credentials or enable environment-based loading."
                     )
+                if monitor is not None:
+                    monitor.phase_changed("autenticazione", wait="rete")
                 logger.info("Loading credentials...")
                 creds = load_creds()
                 logger.info("Credentials loaded")
@@ -221,9 +229,11 @@ def _run_extraction(
             creds = None
 
         if options.task_engine:
+            if monitor is not None:
+                monitor.phase_changed("estrazione")
             with ResourceSampler() if options.profile_ocr else nullcontext() as sampler:
                 for result in task_document_results(
-                    docs, options=options, state=state, creds=creds, stop_event=stop_event,
+                    docs, options=options, state=state, creds=creds, stop_event=stop_event, monitor=monitor, collected=collected,
                 ):
                     processed = _record_result(
                         result=result, processed=processed, stats=stats, items=items,
@@ -305,6 +315,8 @@ def _run_extraction(
             )
         except OSError:
             logger.warning("OCR profile summary could not be published | output=%s", state["profile_directory"])
+    if monitor is not None:
+        monitor.phase_changed("pubblicazione indici")
     logger.info("Saving extraction indexes, manifests and report...")
     report = finalize_extraction_run(
         options=options,
@@ -312,12 +324,13 @@ def _run_extraction(
         items=items,
         start_ts=t0,
     )
-    logger.info("Report saved to %s", state["report_path"])
-    logger.info("Extraction %s | queued=%s succeeded=%s failed=%s skipped=%s reused documents=%s pages=%s new pages=%s new OCR=%s | %.1fs | report=%s",
-                report["status"], stats["queued"], stats["succeeded"], stats["failed"],
-                stats["skipped_included"], stats.get("documents_reused", 0),
-                stats.get("pages_reused", 0), stats.get("pages_executed", 0),
-                stats.get("ocr_pages_executed", 0), time.time() - t0, state["report_path"])
+    if monitor is None:
+        logger.info("Report saved to %s", state["report_path"])
+        logger.info("Extraction %s | queued=%s succeeded=%s failed=%s skipped=%s reused documents=%s pages=%s new pages=%s new OCR=%s | %.1fs | report=%s",
+                    report["status"], stats["queued"], stats["succeeded"], stats["failed"],
+                    stats["skipped_included"], stats.get("documents_reused", 0),
+                    stats.get("pages_reused", 0), stats.get("pages_executed", 0),
+                    stats.get("ocr_pages_executed", 0), time.time() - t0, state["report_path"])
     if return_report:
         return report
     return 2 if report["status"] in {"warning", "interrupted"} else 0
@@ -325,10 +338,12 @@ def _run_extraction(
 
 def run_extraction(
     options: ExtractDocumentsFromIndexOptions, *, creds=None, auto_load_creds: bool = True,
-    configure_logging: bool = True, return_report: bool = False,
+    configure_logging: bool = True, return_report: bool = False, collected=None, monitor=None,
 ) -> int | dict:
-    kwargs = {"creds": creds, "auto_load_creds": auto_load_creds,
-              "configure_logging": configure_logging, "return_report": return_report}
+    if collected is not None and not options.task_engine:
+        raise ValueError("Offline extraction requires the persistent task engine")
+    kwargs = {"creds": creds, "auto_load_creds": auto_load_creds, "collected": collected,
+              "configure_logging": configure_logging, "return_report": return_report, "monitor": monitor}
     if options.task_engine:
         # Hold the lease across planning AND publication, including zero-task runs.
         with run_lease(Path(options.out) / ".tasks/coordinator.lock"):
