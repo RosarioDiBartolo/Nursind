@@ -24,7 +24,7 @@ S1, S2, S3 e D1 sono presenti in Nursind `main` alla revisione `50b6883`. Per Nu
 | [S6](S6.md) | S4 | In attesa | — | — | Indicare entrambi i repository |
 | [S7](S7.md) | S4 per Delivery, S5, S6, S2.1A, S2.1B e M1 per chiusura | In attesa | — | — | — |
 
-Aggiorna solo la tua riga. Registra lo SHA del commit di codice prima del commit di stato oppure usa un riferimento a PR. Riporta l’esito dei test, gli adattatori da ritirare e le verifiche mancanti. Indica “Verificata” solo dopo i test e la verifica del push. Una sessione in attesa può iniziare appena i prerequisiti risultano integrati. Non incollare log, identificativi dei dipendenti o dati delle run.
+Aggiorna solo la tua riga. Registra lo SHA del commit di codice prima del commit di stato oppure usa un riferimento a PR. Riporta l’esito dei test e le verifiche mancanti. Segui la [pulizia di fine sessione](PLAN.md#pulizia-di-fine-sessione). Registra i residui con motivo, scheda responsabile e prova per il ritiro. Nel passaggio di consegne indica se il worktree è ancora in uso o rilasciato per la verifica dopo l’integrazione. Indica “Verificata” solo dopo i test e la verifica del push. Una sessione in attesa può iniziare appena i prerequisiti risultano integrati. Non incollare log, identificativi dei dipendenti o dati delle run.
 
 ## Follow-up diagnostici e review
 
