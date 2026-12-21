@@ -8,7 +8,7 @@ S1, S2, S3 e D1 sono presenti in Nursind `main` alla revisione `50b6883`. Per Nu
 
 | Scheda | Priorità | Prerequisiti | Stato | Branch e commit codice | Prossima verifica |
 |---|---|---|---|---|---|
-| [S2.1A](S2.1A.md) | P0 | S2 | READY | — | Ripresa, copertura e zero OCR/parser, poi campione Drive isolato prima della raccolta estesa |
+| [S2.1A](S2.1A.md) | P0 | S2 | AWAITING_VALIDATION | `codex/plan-collect-pdfs` — `c2834eae3e6389d2df50d3353dbfd48f7c86346e` | `collect_pdfs`, `test_zip_revision_resume_repair_and_retirement`. 85 test offline superati, Ruff e diff OK, heartbeat a 15 s, push verificato. Pilota Drive isolato pendente. Revisione automatica bloccante sul download di documenti privati. Attendere autorizzazione esplicita per il solo campione, poi verificare arresto, ripresa, hash e zero download alla ripetizione prima del rilascio. Raccolta operativa non avviata. Worktree in uso per il lancio. S7 conservare `download_from_index` per campionamento ed export nominativo da MapIndex storici fino a prova di parità e dismissione dei relativi comandi. |
 | [S2.1B](S2.1B.md) | P1 | S2.1A integrata | In attesa | — | Extract senza rete e senza credenziali su copie verificate |
 | [M1](M1.md) | P1 | S1 e S2 | READY | — | Heartbeat e contatori del coordinatore, poi integrazione con Collect |
 
