@@ -1,16 +1,28 @@
 # Stato delle sessioni
 
-S0 ha prodotto il piano. S1 e S2 sono integrate in `main` (fast-forward a `4e9fab9f9ffd`). La base verificata è Nursind `abf472f94b5a` e NursindExplorer `84d150408d3c` su main. Verifica gli aggiornamenti prima di partire.
+**P0 · [S2.1A](S2.1A.md) è pronta per l’implementazione.** La raccolta operativa richiede le prove indicate nella scheda. D2 procede sul proprio branch.
+
+S1, S2, S3 e D1 sono presenti in Nursind `main` alla revisione `50b6883`. Per NursindExplorer il riferimento storico è `84d150408d3c`. Verifica la base di lavoro prima di partire.
+
+## Raccolta e monitoraggio
+
+| Scheda | Priorità | Prerequisiti | Stato | Branch e commit codice | Prossima verifica |
+|---|---|---|---|---|---|
+| [S2.1A](S2.1A.md) | P0 | S2 | READY | — | Ripresa, copertura e zero OCR/parser, poi campione Drive isolato prima della raccolta estesa |
+| [S2.1B](S2.1B.md) | P1 | S2.1A integrata | In attesa | — | Extract senza rete e senza credenziali su copie verificate |
+| [M1](M1.md) | P1 | S1 e S2 | READY | — | Heartbeat e contatori del coordinatore, poi integrazione con Collect |
+
+## Migrazioni
 
 | Scheda | Prerequisiti integrati | Stato | Branch e commit codice | Simbolo e test di riferimento | Residui o blocchi |
 |---|---|---|---|---|---|
 | [S1](S1.md) | S0 | Verificata | `refactor/s1` — `fab7681db4b161542075d3816e3fc048767fefa2` | `Workspace.checkpoints(lot)`, `CheckpointStore.confirm(..., db=db)`, `CHECKPOINT_ACTIONS`, [contratto operativo](CHECKPOINTS.md); `test_indexed_resume_does_not_open_12000_completed_outputs` (58 test mirati/regressioni passati, Ruff OK) | S2: migrare Scan/Extract e ritirare audit OCR storico; S3: migrare Parse; S4–S7: step restanti e dismissione delivery legacy. Test HTTP Explorer esterno a S1 interrotto per attesa; da rieseguire in S6. Integrata in `main`. |
 | [S2](S2.md) | S1 (base `refactor/s1`) | Verificata | `refactor/s2` — `a582622187164a4fc768c596244414fce72b422f` | `read_inventory(artifacts)`, `resolve_document(artifacts, file_id)`, `source_store(artifacts).resolve(sha256)`; [contratti e handoff](INGESTION.md); 58 test offline passati, Ruff e diff check OK; ripresa, refresh, PDF/ZIP duplicato, cache legacy, verifica hash e recupero senza OCR/parser | Integrata in `main`; S3 migrare Parse e collegare le ricevute; S7 ritirare percorsi legacy di mapping/consegna e lettori del report JSON. Indici Extract/CSV e checkpoint OCR su disco conservati. Storici privi di hash richiedono verifica/nuova estrazione; nessuna prova su Drive reale. |
-| [S3](S3.md) | S2 | Verificata | `refactor/s3` - `929610313fc24e1d54d564ebb74de80f5c353194` | `Workspace.read_parsed(lot, document_id=None)`, `read_documents`, [handoff e ripristino](PARSED.md). 52 test finali superati, Ruff e diff OK, SHA remoto verificato. Parità integrale su fixture, doppio import senza OCR/parser, copia, arresto, delta e ripresa. | Riprendere con Parse Resume. Conservare manifest e adattatori legacy fino a S7. Da integrare in main. D2 prima di S4. Nessuna prova su blocco reale. Snapshot AI su cartelle da adattare. Suite estesa: test_manual_empty_classification_reconciles_every_operational_view fallisce anche sulla base e2fed8e (recovery_pages 0 anziché 1), da riesaminare in Explorer. |
-| [S4](S4.md) | S3 | In attesa | — | — | — |
+| [S3](S3.md) | S2 | Verificata | `refactor/s3` - `929610313fc24e1d54d564ebb74de80f5c353194` | `Workspace.read_parsed(lot, document_id=None)`, `read_documents`, [handoff e ripristino](PARSED.md). 52 test finali superati, Ruff e diff OK, SHA remoto verificato. Parità integrale su fixture, doppio import senza OCR/parser, copia, arresto, delta e ripresa. | Riprendere con Parse Resume. Conservare manifest e adattatori legacy fino a S7. Integrata in `main`. D2 prima di S4. Nessuna prova su blocco reale. Snapshot AI su cartelle da adattare. Suite estesa: test_manual_empty_classification_reconciles_every_operational_view fallisce anche sulla base e2fed8e (recovery_pages 0 anziché 1), da riesaminare in Explorer. |
+| [S4](S4.md) | S3 e D2 verificata e integrata | In attesa | — | — | — |
 | [S5](S5.md) | S4 | In attesa | — | — | — |
 | [S6](S6.md) | S4 | In attesa | — | — | Indicare entrambi i repository |
-| [S7](S7.md) | S4 per Delivery, S5 e S6 per chiusura | In attesa | — | — | — |
+| [S7](S7.md) | S4 per Delivery, S5, S6, S2.1A, S2.1B e M1 per chiusura | In attesa | — | — | — |
 
 Aggiorna solo la tua riga. Registra lo SHA del commit di codice prima del commit di stato oppure usa un riferimento a PR. Riporta l’esito dei test, gli adattatori da ritirare e le verifiche mancanti. Indica “Verificata” solo dopo i test e la verifica del push. Una sessione in attesa può iniziare appena i prerequisiti risultano integrati. Non incollare log, identificativi dei dipendenti o dati delle run.
 
