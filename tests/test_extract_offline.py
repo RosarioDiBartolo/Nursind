@@ -98,6 +98,12 @@ def test_offline_matches_direct_and_resumes(tmp_path, cli, monkeypatch, fake_tes
     assert cli('--steps', 'extract_documents', '--verify', '--json') == 0
     lots = json.loads(capsys.readouterr().out)['lots']
     assert all(lot['outcomes'][0]['stats']['ocr_pages_executed'] == 0 for lot in lots.values())
+    for lot, total in [('A', 3), ('B', 1)]:
+        outcome = lots[lot]['outcomes'][0]
+        state = json.loads(Path(outcome['progress']).read_bytes())
+        assert state['coverage'] == {'total': total, 'available': total}
+        assert state['documents']['total'] == state['downloads'] == state['pages']['ocr'] == 0
+        assert state['status'] == 'success' and outcome['stats']['documents_reused'] == total
     assert len(fake_tesseract) == 2
 
 
@@ -125,6 +131,11 @@ def test_offline_partial_repair_and_moved_local(tmp_path, cli, monkeypatch, caps
             assert outcome['stats']['blocked'] == outcome['stats']['pending'] == 2
             report = json.loads(Path(outcome['report']).read_bytes())
             assert report['status'] == 'warning' and report['stats']['available'] == 1
+            state = json.loads(Path(outcome['progress']).read_bytes())
+            assert state['status'] == 'partial' and state['report'] == outcome['report']
+            assert state['documents']['skipped'] == 2 and state['documents']['queued'] == 0
+            assert state['coverage'] == {'total': 3, 'available': 1}
+            assert state['downloads'] == 0
             assert set(report['blocked']) == {'local::missing', 'local::corrupt'}
     assert any('Collect --verify' in msg for msg in caplog.messages)
     saved = resolve_document(root, 'local::ok')['document']
@@ -239,7 +250,7 @@ def test_offline_missing_model_never_starts_workers(tmp_path, cli, monkeypatch):
 
 def test_offline_missing_receipt_and_slow_verification(tmp_path, cli, monkeypatch, caplog):
     from core.documents import offline_sources
-    from core.pipeline.completion import track_progress
+    from core.pipeline import stage_monitor
 
     caplog.set_level('INFO')
     pdf = tmp_path/'s.pdf'
@@ -249,7 +260,7 @@ def test_offline_missing_receipt_and_slow_verification(tmp_path, cli, monkeypatc
     assert run_checkpoint_extract(cfg, offline=True)['blocked_reasons'] == {'collect_missing': 1}
     assert collect_pdfs(cfg)['status'] == 'ok'
     disconnect(monkeypatch)
-    monkeypatch.setattr(offline_sources, 'track_progress', lambda *a, **k: track_progress(*a, **k, interval=.02))
+    monkeypatch.setattr(stage_monitor, 'HEARTBEAT_SECONDS', .02)
     resolve = offline_sources.OfflineSources.resolve
 
     def slow(*args):
@@ -298,4 +309,7 @@ def test_local_rapidocr_offline_cli(tmp_path, monkeypatch):
     assert result.returncode == 0, result.stderr[-1000:]
     assert 'INFO Extract offline' in result.stderr and 'private' not in result.stderr
     assert 'ocr_pages_executed=1' in result.stdout and len(result.stdout.splitlines()) == 1
+    state = json.loads((cfg.paths.pipeline_root/'extract_documents/progress.json').read_bytes())
+    assert state['pages']['ocr'] == state['documents']['new'] == 1
+    assert state['downloads'] == state['bytes_transferred'] == 0
     assert snapshot(cfg, key) == expected

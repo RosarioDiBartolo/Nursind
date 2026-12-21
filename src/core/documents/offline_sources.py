@@ -10,7 +10,6 @@ from time import monotonic
 from core.documents.collection.plan import STEP, assignment_id, matches_binding
 from core.documents.pdf_sources import source_store
 from core.drive.io_json import write_json
-from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import file_digest
 
 logger = logging.getLogger(__name__)
@@ -74,19 +73,22 @@ class OfflineSources:
             raise ValueError('collect_invalid')
         return digest, path, revision
 
-    def select(self, claims, selected, inventory):
+    def select(self, claims, selected, inventory, monitor):
         # No SQLite writer lock while reading PDF bytes. Never consume a retry
         # for a missing prerequisite, even on repeated offline attempts.
         with closing(sqlite3.connect(self.cp.path.as_uri() + '?mode=ro', uri=True)) as db:
-            for unit in track_progress(sorted(selected), total=len(selected), stage='Extract offline | verifica PDF'):
+            for unit in sorted(selected):
                 try:
-                    self.sources[unit] = self.resolve(db, claims[unit].key, inventory)
+                    with monitor.processing(unit, wait="verifica PDF"):
+                        self.sources[unit] = self.resolve(db, claims[unit].key, inventory)
                 except FileNotFoundError:
                     self.blocked[unit] = 'pdf_missing'
                 except (KeyError, TypeError, ValueError, OSError) as exc:
                     code = str(exc)
                     self.blocked[unit] = code if code in (
                         'collect_missing', 'source_changed_refresh_scan', 'pdf_corrupt') else 'collect_invalid'
+                if unit in self.blocked:
+                    monitor.document(unit, "skipped")
         if self.blocked:
             logger.warning('Extract offline | bloccati=%s | Collect --verify oppure Scan --refresh '
                            'per revisioni cambiate, poi Collect', dict(Counter(self.blocked.values())))

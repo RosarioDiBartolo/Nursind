@@ -54,6 +54,9 @@ The one-line summary and `<lot>/artifacts/documents/offline.report.json`
 show available inputs (including completed assignments), reused documents,
 blocked inputs and pending work (including blocked inputs). The report records
 the reason per blocked assignment and links to the extraction outputs when written.
+In `extract_documents/progress.json`, blocked assignments count as skipped
+for this batch and stay pending in the ledger. Coverage counts confirmed
+Extract results. A repeat with nothing to extract has a zero-sized batch.
 Use `--json` for structured lot outcomes. Progress is written to stderr even
 without `--verbose`. Exit 0 means success, 2 partial or interrupted, 1 execution error.
 
@@ -254,17 +257,31 @@ Tesseract 50/130 (median 1.51 s) and RapidOCR 119/130 (median 3.29 s,
 six false/wrong clocks). Crop accuracy is not end-to-end parser accuracy;
 the incremental workflow preserves compatible OCR; retroactive refresh is explicit.
 
-### Extraction progress logs
+### Monitoraggio di Extract e Collect
 
-At the default INFO level, extraction logs each download/read start and finish,
-file queue/start/save or failure, the first page start, the final page completion,
-and the completed/queued document count. Individual page errors include the page number.
-Worker logging is initialized explicitly for Windows spawned processes. While
-waiting for download or extraction futures, the coordinator reports outstanding
-work every 15 seconds; this is a waiting notice, not proof of worker progress.
-Worker logs identify files by a short fingerprint to keep names and paths private.
-These logs are independent of `log_every` (the existing index progress setting).
-Changes take effect on the next run; already-running workers keep the old code.
+I comandi canonici aggiornano il pannello su stderr in un terminale interattivo.
+Con stderr rediretto scrivono righe aggregate a livello INFO all’avvio, ai cambi
+di fase, alla fine e almeno ogni 15 secondi durante gli stalli. La stessa
+fotografia viene pubblicata atomicamente in ciascun lotto:
+
+- `artifacts/extract_documents/progress.json`
+- `artifacts/collect_pdfs/progress.json`
+
+La versione 1 espone l’identità dell’esecuzione, l’ora UTC di pubblicazione, lo
+stato della fase, i tempi, la copertura del lotto e i contatori del batch.
+Extract misura il batch selezionato dai checkpoint e registra a parte la
+copertura già confermata, anche quando Resume trova zero documenti da eseguire.
+Per Collect il batch è l’inventario incluso e comprende le ricevute riutilizzate.
+I contatori dei retry descrivono tentativi eseguiti. Gli slot assegnati possono
+includere task ancora in coda. La velocità e l’ETA richiedono misure recenti.
+I byte di Collect misurano il traffico effettivo, inclusi i byte già ricevuti
+prima di un errore. I membri di uno ZIP condividono il trasferimento
+dell’archivio. I report di copertura conservano i dettagli operativi.
+
+Lo stdout predefinito contiene un riepilogo breve. `--verbose` mantiene il
+riepilogo, aggiungendo diagnostica su stderr. `--json` restituisce il risultato
+strutturato con i riferimenti ai report e alle fotografie dei singoli lotti.
+Un esito parziale o interrotto restituisce codice 2.
 
 Drive scanning and local/ZIP PDF discovery ignore macOS AppleDouble `._*` sidecars
 and `__MACOSX` containers. Drive sidecars are reported with reason `macos_metadata`;

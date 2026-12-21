@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
+from queue import Queue
 
 from core.documents.acquisition import DiskAcquisition, SourceChanged
 from core.documents.collection.plan import STEP, History, confirm, pending
@@ -11,7 +12,7 @@ from core.documents.pdf_sources import source_store
 from core.drive import auth_service
 from core.drive.index_downloads import resolve_index_pdf_source
 from core.pipeline.completion import completed_with_progress
-from core.pipeline.progress import progress_operation
+from core.pipeline.task_signals import run_signalled, signal, waiting
 
 
 def archive_counts(cp):
@@ -36,32 +37,30 @@ def failure(exc):
 
 
 class Transfers:
-    def __init__(self, directory, paths, stats):
-        self.stats = stats
+    def __init__(self, directory, paths):
         self.lock = Lock()
         self.history = History(paths)
         self.store = source_store(paths.pipeline_root)
         self.acq = DiskAcquisition(directory, None, Event(), sources=self.store,
-                                   retries=0, on_transfer=self.transferred)
+                                   retries=0, on_transfer=lambda _: signal("download", None),
+                                   on_bytes=lambda size: signal("bytes", size))
         self.authenticated = False
         self.auth_failed = False
 
-    def transferred(self, size):
-        with self.lock:
-            self.stats['downloads'] += 1
-            self.stats['bytes_transferred'] += size
-
-    def fetch(self, doc, binding, historical):
+    def fetch(self, doc, binding, historical, retry):
+        if retry:
+            signal("retry", None)
         key = doc['file_id']
         _, archive, member = resolve_index_pdf_source(key)
         expected = self.history.expected(doc, binding, historical)
         if not (doc.get('local') or key.startswith('local::') or (expected and self.store.resolve(expected))):
-            with self.lock:
+            with waiting("lock autenticazione"), self.lock:
                 if not self.authenticated:
                     if self.auth_failed:
                         raise ValueError('credentials_unavailable')
                     try:
-                        self.acq.creds = auth_service.load_creds()
+                        with waiting("rete"):
+                            self.acq.creds = auth_service.load_creds()
                     except Exception as exc:
                         self.auth_failed = True
                         raise ValueError('credentials_unavailable') from exc
@@ -74,51 +73,57 @@ class Transfers:
         return result, pdf, reused
 
 
-def dispatch(cp, config, items, stats, workers, outstanding):
+def dispatch(cp, config, items, stats, workers, outstanding, monitor):
     if not outstanding:
         return
-    with progress_operation(f'Collect PDF | {cp.lot} | trasferimenti', total=outstanding) as progress, \
-            TemporaryDirectory(prefix='collect-') as scratch, ThreadPoolExecutor(max_workers=workers) as pool:
-        archives = archive_counts(cp)
-        transfers = Transfers(Path(scratch), config.paths, stats)
-
-        def activity(running):
-            progress.set_activity(
-                f"attesa download o verifica | in corso={running} | pendenti={outstanding-progress.done-running} "
-                f"| disponibili={stats['new']+stats['reused']}/{stats['included']} | riusi={stats['reused']} "
-                f"| errori={stats['failed']} | retry={stats['retries']} | byte={stats['bytes_transferred']}")
-
-        try:
-            while claims := cp.claim(STEP, limit=workers):
-                activity(len(claims))
-                batch = list(pending(cp, claims, items))
-                futures = {pool.submit(transfers.fetch, doc, binding, old): claim
-                           for claim, doc, binding, old in batch}
-                running = len(futures)
-                for future in completed_with_progress(futures, stage='Collect PDF'):
-                    claim = futures[future]
-                    running -= 1
-                    try:
-                        result, pdf, reused = future.result()
-                    except Exception as exc:
-                        code, transient = failure(exc)
-                        if cp.fail(claim, code, retryable=transient):
-                            stats['retries'] += 1
-                            activity(running)
-                            continue
-                        stats['failed'] += 1
-                    else:
-                        confirm(cp, claim, dict(result, lot=cp.lot), pdf)
-                        stats['reused' if reused else 'new'] += 1
-                    key = claim.key.unit
-                    _, archive, _ = resolve_index_pdf_source(key)
-                    if archive:
-                        archives[archive] -= 1
-                    if not archive or not archives[archive]:
-                        transfers.acq.release_remote(archive or key)
-                    progress.advance()
-                    activity(running)
-        except KeyboardInterrupt:
-            transfers.acq.stop_event.set()
-            raise
-        progress.finish(status='partial' if stats['failed'] else None, details=progress.message())
+    events = Queue()
+    monitor.events = events
+    try:
+        with TemporaryDirectory(prefix="collect-") as scratch, ThreadPoolExecutor(max_workers=workers) as pool:
+            archives = archive_counts(cp)
+            transfers = Transfers(Path(scratch), config.paths)
+            futures = {}
+            try:
+                while claims := cp.claim(STEP, limit=workers):
+                    batch = list(pending(cp, claims, items))
+                    futures = {
+                        pool.submit(run_signalled, events, claim.key.unit, claim.key.unit, "io",
+                                    transfers.fetch, (doc, binding, old, claim.retry), {}): claim
+                        for claim, doc, binding, old in batch
+                    }
+                    monitor.slots(io=len(futures))
+                    for future in completed_with_progress(futures, stage="Collect PDF"):
+                        claim = futures.pop(future)
+                        monitor.slots(io=len(futures))
+                        try:
+                            result, pdf, reused = future.result()
+                        except Exception as exc:
+                            code, transient = failure(exc)
+                            if cp.fail(claim, code, retryable=transient):
+                                monitor.retry_pending(claim.key.unit)
+                                continue
+                            outcome = "failed"
+                        else:
+                            confirm(cp, claim, dict(result, lot=cp.lot), pdf)
+                            outcome = "reused" if reused else "new"
+                            stats[outcome] += 1
+                        key = claim.key.unit
+                        monitor.document(key, outcome, available=int(outcome != "failed"))
+                        _, archive, _ = resolve_index_pdf_source(key)
+                        if archive:
+                            archives[archive] -= 1
+                        if not archive or not archives[archive]:
+                            transfers.acq.release_remote(archive or key)
+            except KeyboardInterrupt:
+                monitor.phase_changed("annullamento", wait="worker")
+                transfers.acq.stop_event.set()
+                for future in futures:
+                    future.cancel()
+                raise
+    finally:
+        with monitor.lock:
+            monitor.drain()
+            monitor.events = None
+            monitor.slots(io=0)
+            stats.update(downloads=monitor.downloads, bytes_transferred=monitor.transferred,
+                         retries=monitor.retries)

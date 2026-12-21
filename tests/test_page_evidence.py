@@ -35,7 +35,11 @@ def test_partial_coverage_requires_source_anchor():
 
 def test_administrative_document_and_unreadable_page():
     text = "messa in mora " + "testo amministrativo " * 20
+    # D2 requires reliable extraction before administrative prose can be excluded.
     evidence = analyze_page({}, text)
+    uncertain = validate_page(evidence, [], [], "skipped_non_event")
+    assert uncertain["attendance_relevance"] == "unknown" and uncertain["review_required"]
+    evidence = analyze_page({}, text, extraction_meta={"method": "normal", "has_text_layer": True})
     assert validate_page(evidence, [], [], "skipped_non_event")["quality_state"] == "NON_ATTENDANCE"
     evidence = analyze_page({}, text, True)
     assert validate_page(evidence, [], [], "skipped_non_event", True)["quality_state"] == "EXTRACTION_ERROR"

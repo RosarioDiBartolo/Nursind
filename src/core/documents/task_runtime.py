@@ -1,6 +1,7 @@
 """Document-specific DAG expansion over a shared, bounded CPU/IO executor."""
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 import logging
 from uuid import uuid4
@@ -15,6 +16,7 @@ from core.pipeline.completion import completed_with_progress
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.task_graph import Task, TaskGraph, TERMINAL
 from core.pipeline.task_store import TaskStore
+from core.pipeline.task_signals import init_process_signals
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +90,8 @@ def _expand(graph, job, options, root, signature, provenance, bases, signatures,
     job["assemble"] = key
 
 
-def task_document_results(docs, *, options, state, creds, stop_event, collected=None):
+def task_document_results(docs, *, options, state, creds, stop_event, monitor=None, collected=None):
     root = Path(options.out) / ".tasks"
-    active = {}
-    remaining = iter(docs)
-    exhausted = False
     # Keep a bounded buffer of documents beyond the download slots so completed
     # acquisitions do not starve the independent CPU pool.
     cpu_limit = min(state["extract_workers"], state["max_in_flight"])
@@ -108,13 +107,30 @@ def task_document_results(docs, *, options, state, creds, stop_event, collected=
         signatures = known_legacy_signatures(options.out)
         legacy_directories = legacy_journal_directories(store, root, docs)
         logger.info("Checkpoint history: %d source scopes, %d legacy signatures", len(bases), len(signatures))
+        yield from _run_graph(docs, options, state, creds, stop_event, monitor, collected, store, root,
+                              cpu_limit, active_limit, bases, signatures, legacy_directories)
+    finally:
+        store.close()
+
+
+def _run_graph(docs, options, state, creds, stop_event, monitor, collected, store, root,
+               cpu_limit, active_limit, bases, signatures, legacy_directories):
+    active = {}
+    remaining = iter(docs)
+    exhausted = False
+    initializer, initargs = setup_logging, (options.verbose,)
+    events = None
+    if monitor is not None:
+        events = get_context("spawn").Queue()
+        monitor.events = events
+        initializer, initargs = init_process_signals, (events, setup_logging, options.verbose)
+    try:
         with (ThreadPoolExecutor(max_workers=state["download_workers"]) as io_pool,
               ProcessPoolExecutor(max_workers=state["extract_workers"],
-                                  initializer=setup_logging,
-                                  initargs=(options.verbose,)) as cpu_pool):
+                                  initializer=initializer, initargs=initargs) as cpu_pool):
             graph = TaskGraph(store, {"io": io_pool, "cpu": cpu_pool},
                               {"io": state["download_workers"],
-                               "cpu": cpu_limit})
+                               "cpu": cpu_limit}, monitor=monitor)
             acquisition = DiskAcquisition(root / "sources", creds, stop_event,
                                           out=options.out, signature=state["signature"])
             try:
@@ -165,6 +181,12 @@ def task_document_results(docs, *, options, state, creds, stop_event, collected=
                         # Retain verified remote PDF snapshots for incremental extraction.
                         del active[key]
                         graph.forget(job["keys"])
+                        if monitor is not None:
+                            monitor.update(pages={"reused": result.get("reused_page_count", 0)})
+                            outcome = ("failed" if output.get("status") != "success" else
+                                       "partial" if output.get("page_errors") else
+                                       "reused" if "canonical_result" in result or output.get("reused_document") else "new")
+                            monitor.document(job["doc"]["file_id"], outcome)
                         yield output
                     if not active and exhausted:
                         break
@@ -178,6 +200,8 @@ def task_document_results(docs, *, options, state, creds, stop_event, collected=
             except KeyboardInterrupt:
                 stop_event.set()
                 state["stats"]["interrupted"] = 1
+                if monitor is not None:
+                    monitor.phase_changed("annullamento", wait="worker")
                 graph.interrupt()
                 state["runtime_issues"].append({"code": "interrupt",
                     "message": "Stopped task dispatch; running page checkpoints were preserved."})
@@ -185,11 +209,24 @@ def task_document_results(docs, *, options, state, creds, stop_event, collected=
                 for job in active.values():
                     key = job.get("assemble")
                     if key and graph.results.get(key, {}).get("status") == "success":
-                        yield graph.results[key]
+                        output = graph.results[key]
+                        if monitor is not None:
+                            monitor.document(job["doc"]["file_id"], "partial" if output.get("page_errors") else "new")
+                        yield output
             finally:
                 # Stop and drain IO before removing shared archive snapshots.
                 io_pool.shutdown(wait=True, cancel_futures=True)
                 acquisition.clean_remote()
                 state["stats"].update(graph.metrics)
     finally:
-        store.close()
+        if monitor is not None:
+            with monitor.lock:
+                try:
+                    # All executors have stopped. Flush the parent process's
+                    # asynchronous feeder before closing its queue.
+                    events.put(None)
+                    monitor.drain(until_sentinel=True)
+                finally:
+                    monitor.events = None
+                    monitor.slots(tasks=set(), io=0, cpu=0)
+                    events.close()

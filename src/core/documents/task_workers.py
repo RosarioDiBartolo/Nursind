@@ -13,6 +13,7 @@ from core.documents.page_results import combine_page_records, failed_page
 from core.documents.workers import extract_and_write
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
+from core.pipeline.task_signals import signal
 
 
 def read_page_checkpoint(path):
@@ -91,6 +92,7 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
                         })
                         save_page(artifact, record)
                         break
+            was_reused = record is not None
             if record is None:
                 record = extract_page_record(
                     pdf.pages[number - 1], min_normal_score=min_normal_score,
@@ -118,6 +120,9 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
             # Persist after every page so a killed range resumes inside the range.
             write_json(str(manifest), {"pages": pages + [item for key, item in previous.items()
                                                         if key > number]})
+            method = record["metadata"]["method"]
+            signal("page", "failed" if error else "reused" if was_reused else
+                   method if method in {"ocr", "blank"} else "native")
     result = {"artifact": str(manifest), "first": first, "last": last,
               "artifacts": pages,
               "page_errors": errors, "pages_executed": processed, "pages_reused": reused,

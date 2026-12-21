@@ -6,6 +6,7 @@ import re
 
 import pdfplumber
 import pymupdf
+from core.pipeline.task_signals import is_signalled
 from core.documents.native_recovery import recover_native
 
 from core.documents.ocr import OcrError, recognize_page
@@ -104,7 +105,8 @@ def extract_page_record(
             page.images or page.chars or page.lines or page.curves or page.rects))
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
-        logger.warning("Page %s: %s", index, error)
+        if not is_signalled():
+            logger.warning("Page %s: %s", index, error)
     finally:
         page.close()
     return {

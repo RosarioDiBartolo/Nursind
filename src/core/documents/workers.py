@@ -5,6 +5,7 @@ import logging
 import time
 import threading
 
+from core.pipeline.task_signals import is_signalled
 from core.drive.drive_client import get_drive_service
 from core.drive.archive_cache import ArchiveCache
 from core.drive.index_downloads import download_pdf_bytes_for_index_item
@@ -167,7 +168,8 @@ def extract_and_write(
 
     started = time.monotonic()
     label = fingerprint(file_id)[:12]
-    logger.info("Extraction started: %s | OCR=%s", label, bool(ocr and ocr.enabled))
+    if not is_signalled():
+        logger.info("Extraction started: %s | OCR=%s", label, bool(ocr and ocr.enabled))
     try:
         if extracted is not None:
             layout = extracted["layout"]
@@ -248,9 +250,8 @@ def extract_and_write(
             reason = "missing_text_layer"
         else:
             reason = f"{type(exc).__name__}: {exc}"
-        logger.warning(
-            "Extraction failed: %s after %.1fs: %s", label, time.monotonic() - started, type(exc).__name__
-        )
+        if not is_signalled():
+            logger.warning("Extraction failed: %s after %.1fs: %s", label, time.monotonic() - started, type(exc).__name__)
         return {
             "status": "failed",
             "stage": "extract",
@@ -258,14 +259,15 @@ def extract_and_write(
             "doc": doc_info,
         }
 
-    logger.info(
-        "Extraction saved: %s | mode=%s pages=%s OCR pages=%s | %.1fs",
-        label,
-        extracted["mode"],
-        layout["page_count"],
-        extracted.get("ocr_pages", 0),
-        time.monotonic() - started,
-    )
+    if not is_signalled():
+        logger.info(
+            "Extraction saved: %s | mode=%s pages=%s OCR pages=%s | %.1fs",
+            label,
+            extracted["mode"],
+            layout["page_count"],
+            extracted.get("ocr_pages", 0),
+            time.monotonic() - started,
+        )
     return {
         "status": "success",
         "employee": employee,

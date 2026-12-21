@@ -105,7 +105,7 @@ def test_native_monthly_balance_continuation_keeps_daily_and_ocr_cases_in_review
     assert ocr["relevance"] == "unknown"
 
 
-def test_ocr_upgrade_reuses_native_and_verified_blank_but_not_old_ocr(tmp_path, monkeypatch):
+def test_ocr_upgrade_preserves_valid_pages_until_explicit_refresh(tmp_path, monkeypatch):
     from core.documents import ocr as engine
     from core.documents.task_workers import extract_range, read_page_checkpoint
     from tests.test_document_ocr import make_pdf, TSV
@@ -120,8 +120,14 @@ def test_ocr_upgrade_reuses_native_and_verified_blank_but_not_old_ocr(tmp_path, 
         return rapid_ocr.layout_from_readings([('E09:12',[[100,200],[180,200],[180,230],[100,230]],.97)],
             page_no=page_no,width=width,height=height,image_size=raster.size,origin=origin)
     monkeypatch.setattr(rapid_ocr,'recognize',new_model)
+    resumed = tmp_path/'resumed'
+    info = extract_range(str(source),1,3,str(resumed),OcrOptions(enabled=True),.72,.08,str(old))
+    assert (info['pages_reused'],info['pages_executed']) == (3,0)
+    assert info['ocr_pages_reused'] == 1
+    assert read_page_checkpoint(resumed/'page-2.json')['layout'] == read_page_checkpoint(old/'page-2.json')['layout']
     new = tmp_path/'new'
-    info = extract_range(str(source),1,3,str(new),OcrOptions(enabled=True),.72,.08,str(old))
+    info = extract_range(str(source),1,3,str(new),OcrOptions(enabled=True),.72,.08,str(resumed),
+                         refresh_pages=(2,))
     assert (info['pages_reused'],info['pages_executed']) == (2,1)
     assert read_page_checkpoint(new/'page-2.json')['metadata']['ocr_engine'].startswith('PP-OCRv5')
     assert read_page_checkpoint(new/'page-1.json')['metadata']['method']=='normal'
