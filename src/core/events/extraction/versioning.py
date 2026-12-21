@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
 
-PARSER_VERSION = "1.1.3"
+PARSER_VERSION = "1.1.4"
 MANIFEST_NAME = "run_manifest.json"
 _ENGINE_IDS = ("explicit_punches", "column_punches", "movement_list")
 
@@ -15,7 +15,8 @@ def current_parser():
     # Composition and delivery changes do not affect structural parsing.
     code = code_digest([*Path(__file__).parent.rglob("*.py"),
                         *(root / 'semantic' / name for name in
-                          ('convert.py', 'direct_parse.py', 'parsing.py', 'models.py', 'page_state.py')),
+                          ('convert.py', 'direct_parse.py', 'parsing.py', 'models.py', 'page_state.py',
+                           'ocr_gaps.py')),
                         root / 'integration/catalog.py'])
     engines = {name: {"source_fingerprint": file_digest(
         Path(__file__).parent / "parsers" / (name + ".py"))} for name in _ENGINE_IDS}

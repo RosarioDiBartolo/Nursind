@@ -274,13 +274,14 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 continue
             box = [min(b[0] for b in boxes),min(b[1] for b in boxes),
                    max(b[2] for b in boxes),max(b[3] for b in boxes)]
-            clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group))
+            clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group),
+                                    [w["word_index"] for _, w in group if "word_index" in w])
         for i, word in enumerate(lw):
             token = str(word.get("text") or "")
             clock_data = clocks.get(i)
             if clock_data is None and i not in explicit_by_word:
                 continue
-            clock, box, token = clock_data or (None,bbox(word),token)
+            clock, box, token, clock_indices = clock_data or (None, bbox(word), token, [])
             clock_signals += 1
             kind = None
             if i in explicit_by_word:
@@ -307,7 +308,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     accounting = direction is None
             evidence = dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, word_index=i,
                             text=token, time=clock, direction=kind, bbox=box)
-            evidence.update(page_word_index=word.get("word_index"), context=raw)
+            evidence.update(page_word_index=word.get("word_index"), word_indices=clock_indices, context=raw)
             if kind:
                 punches.append(evidence)
             elif i == movement_word:
@@ -379,6 +380,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         relevance = 'non_attendance'
     elif extraction_error or not text.strip():
         relevance = "unknown"
+    elif rows or punches or movement:
+        relevance = "attendance"
+    elif uncertain or geometry_issues:
+        relevance = "unknown"
     elif exclusion:
         relevance = "non_attendance"
     elif (labels and any(label["kind"] == "summary" for label in labels)
@@ -386,9 +391,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
           and not any(probable_daily_prefix(view.text) or explicit_signals(view, 1, "") for view in views)
           and sum(id(view) in summaries for view in views) >= max(2, len(views) // 2)):
         relevance = "non_attendance"
-    elif attendance or columns or punches or len(rows) >= 3 or uncertain:
-        relevance = "attendance"
-    elif (admin or prose) and not rows and not uncertain and not layout.get("tables") and not clock_signals and len(text.split()) >= 20:
+    elif (native and (admin or prose) and not attendance and not columns
+          and not layout.get("tables") and not clock_signals and len(text.split()) >= 20
+          and not any(probable_daily_prefix(view.text) for view in views)):
         relevance = "non_attendance"
     else:
         relevance = "unknown"
@@ -568,7 +573,7 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     }
     def ratio(a, b):
         return round(a / b, 6) if b else None
-    return dict(quality_state=state, attendance_relevance=evidence["relevance"],
+    return dict(quality_state=state, attendance_relevance="attendance" if events else evidence["relevance"],
                 review_required=state not in {"COMPLETE", "EMPTY_VALID", "NON_ATTENDANCE"},
                 row_coverage=ratio(matched_rows, len(evidence["rows"])),
                 punch_coverage=ratio(len(used), len(candidates)),
