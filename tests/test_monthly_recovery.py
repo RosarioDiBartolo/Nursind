@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 
 from core.events.extraction.monthly_header import monthly_title_year_month
-from core.events.extraction.attendance_period import recover_attendance_period
+from core.events.extraction.attendance_period import recover_attendance_period, reconsider_attendance_period
 from types import SimpleNamespace
 from core.events.extraction.page_analysis import parse_document_pages
 from core.events.extraction.service import process_many_text_rows
@@ -95,3 +95,16 @@ def test_extraction_report_exposes_missing_title(tmp_path):
     assert [e["time"] for e in report["issues"][0]["undated_events"]] == ["13:32", "21:21"]
     assert report["stats"]["pages_relevant"] == 1
     assert report["stats"]["coverage_ratio_relevant_pages"] == 0
+
+
+def test_replacement_period_needs_exact_title_and_concordant_weekdays():
+    rows = [SimpleNamespace(day=day, dow=dow, printed_date=None)
+            for day, dow in [(1, "VE"), (2, "SA"), (3, "DO")]]
+    title = "Stampa Cartellino Aprile 2016 Data e ora stampa 15/05/2022"
+    assert reconsider_attendance_period({1: title}, 1, rows, (2002, 8)) == (2016, 4, "ocr_title_calendar")
+    assert reconsider_attendance_period({1: title}, 1, rows, (2016, 4)) is None
+    assert reconsider_attendance_period({1: title}, 1, rows[:2], (2002, 8)) is None
+    assert reconsider_attendance_period({1: "Maggio 2016\n"+title}, 1, rows, (2002, 8)) is None
+    assert reconsider_attendance_period({1: "Data e ora stampa 15/05/2022"}, 1, rows, (2002, 8)) is None
+    rows[1].dow = "LU"
+    assert reconsider_attendance_period({1: title}, 1, rows, (2002, 8)) is None

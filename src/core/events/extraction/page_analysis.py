@@ -15,7 +15,7 @@ from core.parsing import (
 )
 
 from core.events.extraction.monthly_header import monthly_title_year_month
-from core.events.extraction.attendance_period import recover_attendance_period
+from core.events.extraction.attendance_period import recover_attendance_period, reconsider_attendance_period
 from core.events.extraction.workflow_header import workflow_year_month, is_workflow_monthly
 
 from core.pipeline.fingerprints import fingerprint
@@ -435,6 +435,11 @@ def parse_document_pages(
             page_year, page_month, year_month_source = None, None, "none"
         if page_year is None and page_rows_input:
             recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
+            if recovered:
+                page_year, page_month, year_month_source = recovered
+        elif page_rows_input:
+            recovered = reconsider_attendance_period(page_texts, page_no, page_rows_input,
+                                                    (page_year, page_month))
             if recovered:
                 page_year, page_month, year_month_source = recovered
 

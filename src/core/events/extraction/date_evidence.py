@@ -14,6 +14,7 @@ _RESOLVERS = {
     "text": infer_year_month_from_text,
     "header": infer_year_month_from_header,
     "monthly_title": monthly_title_year_month,
+    "ocr_title_calendar": monthly_title_year_month,
     "workflow_header": workflow_year_month,
 }
 
