@@ -132,11 +132,14 @@ class Workspace:
         return ident
 
     def _sources(self, db, lot, doc=None):
-        sql = 'SELECT s.* FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref WHERE s.lot=?'
-        args = [lot]
-        if doc is not None:
-            sql += ' AND p.doc=?'
-            args.append(doc)
+        if doc is None:
+            sql = 'SELECT s.* FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref WHERE s.lot=?'
+            args = [lot]
+        else:
+            # Start from the document's indexed pages, not every source in the lot.
+            sql = ('SELECT s.* FROM pages p CROSS JOIN sources s ON p.lot=s.lot AND p.ref=s.ref '
+                   'WHERE p.lot=? AND p.doc=?')
+            args = [lot,doc]
         return [dict(row, payload=json.loads(row['payload']), active=bool(row['active']))
                 for row in db.execute(sql+' ORDER BY s.rowid',args)]
 
@@ -159,9 +162,13 @@ class Workspace:
             pages[p['ref']] = page
             documents[p['doc']]['pages'].append(page)
         for table, field in (('parsed_entities','entities'),('parsed_gaps','gaps')):
-            sql = f'SELECT e.ref,e.payload FROM {table} e JOIN pages p ON p.lot=e.lot AND p.ref=e.ref WHERE e.lot=?'
-            if doc is not None:
-                sql += ' AND p.doc=?'
+            if doc is None:
+                sql = f'SELECT e.ref,e.payload FROM {table} e JOIN pages p ON p.lot=e.lot AND p.ref=e.ref WHERE e.lot=?'
+            else:
+                # SQLite otherwise may scan all lot entities for each document.
+                # CROSS JOIN fixes the indexed pages -> page entities loop order.
+                sql = (f'SELECT e.ref,e.payload FROM pages p CROSS JOIN {table} e '
+                       'ON p.lot=e.lot AND p.ref=e.ref WHERE p.lot=? AND p.doc=?')
             for item in db.execute(sql+' ORDER BY e.ref,e.ordinal',args):
                 pages[item['ref']][field].append(json.loads(item['payload']))
         if doc is not None:
@@ -998,10 +1005,13 @@ class Workspace:
         preserved=[]
         detached=0
         retained=db.execute('SELECT count(*) FROM sources WHERE lot=?',(lot,)).fetchone()[0]
-        for key in sorted(affected):
+        from core.pipeline.completion import track_progress
+        for key in track_progress(sorted(affected),total=len(affected),
+                                  stage=f'Workspace | {lot} | rimozione Parsed superati'):
+            sources=self._sources(db,lot,key)
             before={r['ref']:identity(json.loads(r['payload'])['integration_context']) for r in
-                    db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))}
-            for source in self._sources(db,lot,key):
+                    db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))} if sources else {}
+            for source in sources:
                 ref=source['ref']
                 if ref in after and before[ref]==after[ref] and after[ref][1]:
                     preserved.append(source)

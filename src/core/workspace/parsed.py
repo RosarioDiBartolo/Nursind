@@ -5,6 +5,7 @@ from pathlib import Path
 
 from core.drive.scan.inventory import location
 from core.pipeline.fingerprints import fingerprint
+from core.pipeline.completion import track_progress
 from core.semantic.models import validate_document
 from core.workspace.store import Workspace, dump
 
@@ -144,7 +145,9 @@ def promote(ws, lot, root, inputs, run):
                 "SELECT 1 FROM documents WHERE lot=? AND id=?", (tmp, r["key"])
             ).fetchone()
         ]
-        docs = [receipt_document(ws, db, lot, r) for r in changed]
+        docs = [receipt_document(ws, db, lot, r) for r in track_progress(
+            changed, total=len(changed), stage=f"Workspace | {lot} | verifica ricevute Parsed"
+        )]
         # Verify can repair a damaged row even when the expected digest is unchanged.
         for r in changed:
             old["document_hashes"][r["key"]] = None
