@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections import Counter
 from dataclasses import asdict
 import json
+import logging
 from pathlib import Path
 import sqlite3
 import zlib
@@ -79,13 +80,20 @@ class Workspace:
         return checkpoint_status(self.path, lot)
 
     @contextmanager
-    def transaction(self, *, write=False):
+    def transaction(self, *, write=False, interactive=False):
         if not self.path.is_file():
             raise FileNotFoundError('Workspace not initialized')
-        with closing(sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True, timeout=30)) as db:
+        with closing(sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True, timeout=.25 if write else 30)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
-            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            if write:
+                from core.pipeline.sqlite_lock import begin_immediate
+                mode='interactive' if interactive else 'background'
+                begin_immediate(db,max_wait=4 if interactive else 180,interval=.1,
+                    on_wait=lambda elapsed:logging.getLogger(__name__).info(
+                        'Workspace | attesa writer SQLite | mode=%s | elapsed=%.1fs',mode,elapsed))
+            else:
+                db.execute('BEGIN')
             try:
                 self._revision(db)
                 yield db
@@ -201,22 +209,81 @@ class Workspace:
         ]))
         return result
 
+    def _edit_snapshot(self, lot, ref, expected):
+        """Compose from a consistent read snapshot, not under the writer lock."""
+        with self.transaction() as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            doc=self._doc(db,lot,ref)
+            return doc,self._compose(db,lot,doc=doc),self._revision(db)
+
+    def _check_edit_snapshot(self, db, lot, ref, doc, revision):
+        # Every canonical source/Parsed publication advances the global
+        # revision. A stale snapshot must be rejected, never replayed silently.
+        self._check(db,revision)
+        self._require_projection(db,lot)
+        if self._doc(db,lot,ref)!=doc:
+            raise ValueError('Workspace changed; reload before editing')
+
     def compose(self, lot, profile=Profile()):
         with self.transaction() as db:
             return self._compose(db,lot,profile)
 
     def _write_projection(self, db, lot, result, keys):
+        """Publish the exact document delta, preserving document-wide dependencies.
+
+        The projector still sees every page. Compare serialized values, not just
+        the edited ref or event count: neighbouring pages can change through
+        calendar recovery, strategies or review. Unchanged rows never get a
+        write lock operation, WAL record or trigger.
+        """
         doc=result['document']
-        db.execute('DELETE FROM ready_projection WHERE lot=? AND ref IN (SELECT ref FROM pages WHERE lot=? AND doc=?)',(lot,lot,doc))
-        db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',result['details'])
-        db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?)',result['ready'])
+        def existing(table, fields, key_size):
+            # Start from pages_document_number rather than scanning the lot.
+            columns=','.join('r.'+field for field in fields)
+            rows=db.execute(f'SELECT {columns} FROM pages p CROSS JOIN {table} r '
+                            'ON r.lot=p.lot AND r.ref=p.ref WHERE p.lot=? AND p.doc=?',(lot,doc))
+            return {tuple(row[:key_size]):tuple(row[key_size:]) for row in rows}
+
+        def same_detail(old, new):
+            if old == (new,):
+                return True
+            if old is None:
+                return False
+            try:
+                # Imported/bulk and interactive compositions can serialize
+                # object keys in different orders. Compare canonical JSON,
+                # preserving arrays and scalar types; corrupt data is replaced.
+                canonical=lambda value:json.dumps(json.loads(zlib.decompress(value)),
+                    sort_keys=True,ensure_ascii=False,separators=(',',':'))
+                return canonical(old[0])==canonical(new)
+            except (TypeError,ValueError,zlib.error):
+                return False
+
+        current=existing('detail_projection',('ref','payload'),1)
+        details=[row for row in result['details'] if not same_detail(current.get((row[1],)),row[2])]
+        db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',details)
+
+        current=existing('ready_projection',('ref','entity_id','payload'),2)
+        ready={(row[1],row[2]):row for row in result['ready']}
+        if len(ready)!=len(result['ready']):
+            raise ValueError('Duplicate READY projection identity')
+        db.executemany('DELETE FROM ready_projection WHERE lot=? AND ref=? AND entity_id=?',
+                       ((lot,*key) for key in current.keys()-ready.keys()))
+        db.executemany('INSERT INTO ready_projection VALUES(?,?,?,?) ON CONFLICT(lot,ref,entity_id) DO UPDATE SET payload=excluded.payload',
+                       (row for key,row in ready.items() if current.get(key)!=(row[3],)))
+
+        current=existing('explorer_projection',('ref','stage','payload','ready','open_gaps','ai_missing','period_eligible'),2)
+        rows=[row for row in result['rows'] if current.get((row[1],row[2]))!=tuple(row[3:])]
         db.executemany("""INSERT INTO explorer_projection
             (lot,ref,stage,payload,ready,open_gaps,ai_missing,period_eligible) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(lot,ref,stage) DO UPDATE SET payload=excluded.payload,
             ready=excluded.ready,open_gaps=excluded.open_gaps,ai_missing=excluded.ai_missing,
-            period_eligible=excluded.period_eligible""", result['rows'])
+            period_eligible=excluded.period_eligible""", rows)
         db.execute('INSERT INTO document_projection VALUES(?,?,?,?) ON CONFLICT(lot,doc) DO UPDATE SET '
-                   'composition_key=excluded.composition_key,projection_key=excluded.projection_key',(lot,doc,*keys))
+                   'composition_key=excluded.composition_key,projection_key=excluded.projection_key '
+                   'WHERE document_projection.composition_key IS NOT excluded.composition_key '
+                   'OR document_projection.projection_key IS NOT excluded.projection_key',(lot,doc,*keys))
 
     def _project(self, db, lot, result):
         # Interactive edits use the same projector as the bulk worker path.
@@ -226,11 +293,13 @@ class Workspace:
             decisions[d['page_ref']].append(d)
         for doc in result['documents']:
             key=doc['document_id']
-            original,=self._baseline(db,lot,key,parsed=parsed)[0]
             sources=self._sources(db,lot,key)
             local=[d for p in doc['pages'] for d in decisions[p['page_ref']]]
             old=db.execute('SELECT composition_key,projection_key FROM document_projection WHERE lot=? AND doc=?',(lot,key)).fetchone()
             include_parsed=not old or old[1]!=projection_identity(old[0])
+            # A current parsed list projection is immutable on manual edits;
+            # don't decode the same original document again just to skip it.
+            original=self._baseline(db,lot,key,parsed=parsed)[0][0] if include_parsed else None
             self._write_projection(db,lot,project_document(lot,original,doc,local,sources,include_parsed=include_parsed),
                                    identities(parsed['document_hashes'][key],sources))
 
@@ -587,7 +656,7 @@ class Workspace:
             return self._read_page(db,lot,ref,profile)
 
     def set_period(self, lot, ref, period, *, expected=None):
-        with self.transaction(write=True) as db:
+        with self.transaction() as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             doc = self._doc(db,lot,ref)
@@ -597,6 +666,9 @@ class Workspace:
             local = [s['payload'] for s in self._sources(db,lot,doc)
                      if s['ref']==ref and s['active'] and s['kind']=='history']
             item = prepare_period(original,self._page(before,ref),local,period)
+            snapshot_revision = self._revision(db)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
             ident = self._add_source(db,lot,ref,'history','manual',item)
             db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
             after = self._compose(db,lot,doc=doc)
@@ -648,7 +720,7 @@ class Workspace:
 
     def delete_manual_sources(self, lot, ref, source_id=None, *, expected=None):
         """Remove one manual source or all manual sources on exactly one page."""
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             doc=self._doc(db,lot,ref)
@@ -720,7 +792,7 @@ class Workspace:
         from core.semantic.page_classification import is_classification
         if not isinstance(changes,dict):
             raise ValueError('Invalid manual edit')
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             source=self._manual_source(db,lot,ref,source_id)
@@ -780,7 +852,7 @@ class Workspace:
     def set_active(self, lot, source_id, active, *, expected=None, replace=False):
         if type(active) is not bool or type(replace) is not bool:
             raise ValueError('Boolean active required')
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             row = db.execute('SELECT ref,active,kind,origin FROM sources WHERE lot=? AND id=?',(lot,source_id)).fetchone()
@@ -811,11 +883,10 @@ class Workspace:
     def set_review(self, lot, ref, checked, *, expected=None):
         if type(checked) is not bool:
             raise ValueError('Boolean review required')
-        with self.transaction(write=True) as db:
-            self._check(db,expected)
-            self._require_projection(db,lot)
-            doc=self._doc(db,lot,ref)
-            page=self._page(self._compose(db,lot,doc=doc),ref)
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
+            page=self._page(before,ref)
             if page['page_record'].get('source_mismatch'):
                 raise ValueError('Source mismatch')
             for source in self._sources(db,lot,doc):
@@ -852,7 +923,7 @@ class Workspace:
     def set_page_state(self, lot, ref, state, reason='', *, expected=None):
         """Replace the active human page decision; AUTO restores composition."""
         self._validate_page_state(state,reason)
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             doc=self._doc(db,lot,ref)
@@ -867,7 +938,7 @@ class Workspace:
                 or any(not isinstance(ref,str) or not ref for ref in refs)
                 or len(set(refs))!=len(refs)):
             raise ValueError('Invalid page selection')
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             groups=defaultdict(list)
@@ -909,7 +980,7 @@ class Workspace:
         if not isinstance(values,dict) or set(values)-(SETTINGS | {'historical_ai'}) or any(type(v) is not bool for v in values.values()):
             raise ValueError('Invalid profile')
         profile=public_settings(values)
-        with self.transaction(write=True) as db:
+        with self.transaction(write=True,interactive=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             db.execute('INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(lot,name) DO UPDATE SET payload=excluded.payload',(lot,name,dump(profile)))
@@ -928,11 +999,9 @@ class Workspace:
                 raise ValueError('Complete punch required')
         elif changes:
             raise ValueError('Unexpected changes')
-        with self.transaction(write=True) as db:
-            self._check(db,expected)
-            self._require_projection(db,lot)
-            doc=self._doc(db,lot,ref)
-            before=self._compose(db,lot,doc=doc)
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
             page=self._page(before,ref)
             view=page['integration_context']
             if view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
@@ -973,11 +1042,9 @@ class Workspace:
         from core.integration.validation import prepare
         from core.integration.service import reconcile
         from core.events.extraction.versioning import utc_now
-        with self.transaction(write=True) as db:
-            self._check(db,expected)
-            self._require_projection(db,lot)
-            doc=self._doc(db,lot,ref)
-            before=self._compose(db,lot,doc=doc)
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
             page=self._page(before,ref)
             view=page['integration_context']
             info=view['targets'].get(target)

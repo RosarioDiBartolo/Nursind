@@ -293,3 +293,22 @@ Testate interruzioni sintetiche prima/dopo promozione SQLite, con recupero
 senza ripetere i documenti confermati; nessuna prova operativa su Blocco 1.
 Il digest del parser attivo e rimasto invariato; la modifica al coordinatore
 si applica a nuove esecuzioni, senza interrompere la run D8.5 in corso.
+
+### D10 - Formati orari compatti e frammentati
+
+Punto di partenza: Bologna p3, nuova revisione D8.5 pubblicata 22/12/2026.
+`07:050` -> `07:05` U e un evento Parsed confermato; `06550` a confidenza
+98,6 rimane non interpretato. La stessa pagina e documentalmente COMPLETE,
+ma contiene avvisi OCR. P9 mostra conflitti di lettura nonostante confidence
+alta: non abbassare indiscriminatamente la soglia. Tenere separati recupero
+formato, letture discordanti e qualita OCR.
+
+Censire su allineamenti/layout congelati di tutti i lotti anche COMPLETE.
+Verificare PDF originali tramite digest; riconoscere `HHMM0` (o stampata)
+soltanto nella cella E/U osservata con riga giornaliera valida. Per frammenti
+richiedere ricostruzione geometricamente univoca, altrimenti gap specifico
+con bbox e testo originale. Non promuovere conti, durate, placeholder o
+zeri isolati; conservare timbrature reali di mezzanotte. Test negativi,
+replay a parita di input, nessun evento precedente rimosso; D9 selettore
+conservativo su tutti gli input potenzialmente modificabili. Costruire e
+verificare fuori dalla run attiva; applicare dopo autorizzazione operativa.

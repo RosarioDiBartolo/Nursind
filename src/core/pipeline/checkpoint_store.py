@@ -10,6 +10,7 @@ import sys
 from core.pipeline.checkpoint_plan import WorkKey, initialize_checkpoints, invalidate, register_plan
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.pipeline.progress import progress_operation
+from core.pipeline.sqlite_lock import begin_immediate
 from core.pipeline.task_store import artifacts_valid, run_lease
 
 logger = logging.getLogger(__name__)
@@ -96,10 +97,11 @@ class CheckpointStore:
                 raise ValueError("An active transaction on this Workspace is required")
             yield db
             return
-        with closing(sqlite3.connect(self.path, timeout=30)) as own:
+        with closing(sqlite3.connect(self.path, timeout=1)) as own:
             own.execute("PRAGMA foreign_keys=ON")
             with own:
-                own.execute("BEGIN IMMEDIATE")
+                begin_immediate(own, max_wait=180, on_wait=lambda elapsed: logger.info(
+                    'Checkpoint | lot=%s | waiting for SQLite writer | %.1fs', self.lot, elapsed))
                 yield own
 
     def register_plan(self, units, *, replace_step=None):

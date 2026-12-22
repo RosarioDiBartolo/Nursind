@@ -16,6 +16,8 @@ from threading import RLock
 from pathlib import Path
 
 from core.workspace.store import Workspace, ManualDependencyError
+import sqlite3
+from core.pipeline.sqlite_lock import is_busy
 from core.workspace.discovery import discover_lots
 from core.workspace.explorer import explore as explore_workspace, source_document
 from core.workspace.profile_settings import profile_from_query
@@ -922,6 +924,10 @@ class InspectorService:
             if route in REVISION_ROUTES:
                 return error_reply(409, "Revision rejected; refresh Inspector")
             return error_reply(400, "Invalid annotation")
+        except sqlite3.OperationalError as exc:
+            if is_busy(exc):
+                return error_reply(503, 'Workspace occupato; verifica lo stato prima di riprovare.')
+            raise
         except RuntimeError:
             return error_reply(503, "Artifact writer busy")
         except OSError:

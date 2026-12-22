@@ -47,6 +47,7 @@ Stato dei follow-up funzionali (quelli senza riga sono pianificati): [D1–D4](R
 | D8.4 | D7 + D8.1 | SHADOW VERIFIED | `dfca17f` | 3 test, Grosseto S21: 3/4 regioni non lette rilevate, 423 box allineati e nessun falso positivo sulla banda bianca di controllo. | Nessun nuovo OCR; integrazione Explorer e recupero automatico dopo Extract CID. |
 | D8.5 | D8.1 | VERIFIED ON REPLAY | main | 553/553 replay, 6.686 nuovi candidati parser su 466 pagine, 0 rimossi, 25 non emessi e segnalati; 31 test superati. | Data/periodo da verificare a valle; token multipli senza box distinti non recuperati; Parse operativo in attesa. |
 | D9 | S3, D8.5 | MVP VERIFIED ON FIXTURES | main | 6 test, incl. riuso documento/pagina, target COMPLETE, crash pre/post promozione e resume zero analisi. | Dichiarazioni esplicite; preview blocco e catena multi-patch pendenti. Nessuna prova operativa; run D8.5 invariata. |
+| D10 | D8.5, D9 | STAGED VERIFIED | staging locale | 9.164 documenti, 13 lotti, 2.933 candidate raw; 88 replay +131 candidati, zero rimossi, 23 test. | Attendere baseline D8.5 completa dopo recupero lock; applicare D9 selettivo su autorizzazione. |
 
 ### D1 — passaggio di consegne
 
