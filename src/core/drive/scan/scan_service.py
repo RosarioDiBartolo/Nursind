@@ -114,6 +114,12 @@ def collect_files_recursive(
                 is_zip = mime_type in ZIP_MIME_TYPES or (item.get("name") or "").lower().endswith(
                     ".zip"
                 )
+                if not is_zip and str(item.get("size", "")) == "0":
+                    # Confirmed empty originals cannot be parsed; retain their identity in filtered Scan.
+                    filtered_files.append({"employee": emp["name"], "employee_id": emp["id"],
+                        "local": False, "file_id": item["id"], "file_name": item["name"],
+                        "drive_path": file_path, "type": "file", "reason": "empty_pdf_source"})
+                    continue
                 if not is_zip:
                     files.append(
                         {

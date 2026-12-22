@@ -58,16 +58,25 @@ class PreviousDocument:
         return retained, origins
 
 
-def parse_one(root, row, run, index, previous=None, namespace=None):
+def parse_one(root, row, run, index, previous=None, namespace=None, recovery=None):
     checkpoints = parser_work(root) / ".page_checkpoints"
     if namespace:
         checkpoints = checkpoints / "selective" / namespace
+    corrected = None
+    if recovery:
+        from core.events.extraction.source_context import load_manifest_document
+        from core.events.extraction.ocr_recovery_overlay import apply_overlay
+        payload = load_manifest_document(row, input_dir=str(root / 'documents'))
+        if payload is None:
+            raise StructuralParseError('missing_recovery_source')
+        corrected = apply_overlay(payload, recovery, source_doc=row['doc_json'])
     result, events, pages, _, _ = _process_one_document(
         row,
         input_dir=str(root / "documents"),
         max_unmatched_examples_per_file=run["config"]["max_unmatched_examples_per_file"],
         checkpoint_dir=checkpoints,
         previous_publication=previous,
+        **({"payload_override": corrected} if corrected is not None else {}),
     )
     if result["status"] != "ok":
         raise StructuralParseError(result.get("error_code") or "parser_document_failed")
@@ -98,7 +107,8 @@ def parse_one(root, row, run, index, previous=None, namespace=None):
             raise StructuralParseError("inconsistent_event_identity")
         grouped[ref].append(event)
         order[event["event_id"]] = offset + ordinal
-    views = catalogue_records(root, run, records, grouped, evidence)
+    views = catalogue_records(root, run, records, grouped, evidence,
+                              **({"document_payload": corrected} if corrected is not None else {}))
     (doc,) = convert_views(views, order, offset)
     if previous:
         for i, page in enumerate(doc["pages"]):

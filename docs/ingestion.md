@@ -399,3 +399,22 @@ ammesse; i documenti non completati restano esplicitamente fuori dalla scansione
 `--json` restituisce dati strutturati; stato `warning` indica lavoro parziale,
 incluso un limite intenzionale. La modalita shadow non attiva alcuna correzione,
 finche un benchmark indipendente non dimostri sia recupero sia assenza di danni.
+
+### Approvazione e consumo in Parse
+
+Il report shadow non viene applicato automaticamente. Il file locale
+`<lot>/artifacts/ocr_recovery/approved.json` (schema
+`nursind.ocr_recovery.approved.v1`) contiene esclusivamente gli edit approvati,
+con identita lotto/file, hash sorgente e layout, pagina, indice, bbox, testo
+originale, orario verificato, tipo di prova e score delle letture. Non va
+versionato nel Git. Parse verifica ogni ancoraggio, applica una vista in
+memoria del layout senza riscrivere Extract, conserva testo/confidenza
+originali nella provenienza e ricostruisce solo le righe interessate.
+
+Gli edit visualmente verificati possono cambiare il valore; le corroborazioni
+possono aggiornare l'evidenza numerica ma non cambiano il testo. Un suffisso
+stampato non viene rimosso; la confidenza dell'orario e distinta da quella
+della sigla. Modifiche all'overlay cambiano le identita dei soli documenti
+interessati e il manifest Parsed; un consumer rifiuta una revisione obsoleta.
+Un PDF Drive confermato a 0 byte e censito tra i filtrati come `empty_pdf_source`:
+non viene cancellato e non viene contato come estratto. Non e un OCR fallito.

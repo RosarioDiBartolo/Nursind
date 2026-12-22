@@ -162,7 +162,7 @@ def catalogue(root, *, include_semantic=False, verify_pdf=True, directory=None):
 
 
 def catalogue_records(root, manifest, pages, grouped, records, include_semantic=True,
-                      semantic_review=True, verify_pdf=False):
+                      semantic_review=True, verify_pdf=False, document_payload=None):
     started = perf_counter()
     result = {}
     last_doc, layouts = None, {}
@@ -180,7 +180,7 @@ def catalogue_records(root, manifest, pages, grouped, records, include_semantic=
         if doc != last_doc:
             last_doc = doc
             legacy_layout_match = None
-            payload = json.loads(doc.read_bytes()) if doc.is_file() else {}
+            payload = document_payload if document_payload is not None else (json.loads(doc.read_bytes()) if doc.is_file() else {})
             layouts = {str(p["page_no"]): p for p in get_layout_pages(payload)}
             source = payload.get("source", {})
             digest = payload.get("extraction", {}).get("source_sha256")

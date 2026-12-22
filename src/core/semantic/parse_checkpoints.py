@@ -9,6 +9,7 @@ from core.drive.scan.inventory import location
 from core.events.extraction.page_checkpoint import _version
 from core.events.extraction.source_context import normalize_source_doc_json
 from core.events.extraction.versioning import new_run, parser_config
+from core.events.extraction.ocr_recovery_overlay import load_approved
 from core.pipeline.checkpoint_modes import ExecutionMode
 from core.pipeline.checkpoint_plan import WorkKey, WorkUnit
 from core.pipeline.fingerprints import fingerprint
@@ -43,7 +44,8 @@ def ordered_inputs(db, lot, rows):
     return inputs
 
 
-def plan(db, lot, inputs, run):
+def plan(db, lot, inputs, run, recovery=None):
+    recovery = recovery or {}
     receipts = dict(
         db.execute(
             "SELECT unit,result FROM checkpoint_units WHERE lot=? AND step=? AND state='completed'",
@@ -62,7 +64,7 @@ def plan(db, lot, inputs, run):
         units.append(
             WorkUnit(
                 WorkKey(STEP, key),
-                fingerprint([index, row, receipt]),
+                fingerprint([index, row, receipt, recovery[key]]) if key in recovery else fingerprint([index, row, receipt]),
                 run["parser_fingerprint"],
                 fingerprint(run["config"]),
                 (WorkKey(EXTRACT, key),),
@@ -107,6 +109,10 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
             rows = verify_inputs(root, check_files=False)
             if rows is None:
                 raise ValueError("Missing S2 inventory")
+            recovery = load_approved(root, lot)
+            if not set(recovery).issubset({row["file_id"] for row in rows}):
+                raise ValueError("Approved OCR recovery references unavailable documents")
+            rows_digest = fingerprint([rows, recovery]) if recovery else fingerprint(rows)
             _version.cache_clear()
             run = new_run(parser_config(settings.get("max_unmatched_examples_per_file", 5)))
             run["status"] = "complete"
@@ -119,7 +125,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                     and old.get("storage") == "sqlite"
                     and old["parser"]["parser_fingerprint"] == run["parser_fingerprint"]
                     and old["extract_inventory"] == inventory_token(db, lot)
-                    and old["parser"].get("rows_digest") == fingerprint(rows)
+                    and old["parser"].get("rows_digest") == rows_digest
                     and pointer.exists()
                     and load_json(str(pointer)) == old
                     and not db.execute(
@@ -131,9 +137,11 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                         details=f"documenti={len(rows)} riusati={len(rows)} output={path}"
                     )
                     return old
-                run["rows_digest"] = fingerprint(rows)
+                run["rows_digest"] = rows_digest
+                if recovery:
+                    run["ocr_recovery_revision"] = fingerprint(recovery)
                 inputs = ordered_inputs(db, lot, rows)
-                units = plan(db, lot, inputs, run)
+                units = plan(db, lot, inputs, run, recovery)
             prior = parser_manifest(root, old) if selective and old["generation"] else {}
             write_json(str(pending), {"phase": "sqlite", "selective": bool(selective)})
             cp.register_plan(units, replace_step=STEP)
@@ -192,6 +200,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                             index,
                             previous,
                             old["generation"] if selective else None,
+                            **({"recovery": recovery[key]} if key in recovery else {}),
                         )
                         if (
                             sorted(int(p["page_record"]["page_no"]) for p in doc["pages"])
@@ -249,7 +258,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                     "Correggere gli errori e riprendere; invalidare i checkpoint al limite di retry."
                 )
             progress.phase("Attivazione atomica Parsed e proiezioni")
-            if verify_inputs(root, check_files=False) != rows:
+            if verify_inputs(root, check_files=False) != rows or load_approved(root, lot) != recovery:
                 raise ValueError("Extract inventory changed during Parse")
             info = promote(ws, lot, root, inputs, run)
             write_json(str(pointer), info)

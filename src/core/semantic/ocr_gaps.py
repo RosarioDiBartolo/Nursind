@@ -20,9 +20,13 @@ def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRE
         reasons = []
         relevant = word['word_index'] in linked or bool(EXPLICIT_CLOCK.search(token))
         is_date_part = word['word_index'] in date_indices and re.search(r'\d', token)
+        score = word['confidence']
+        corroboration = word.get('ocr_recovery') or {}
+        if relevant and not is_date_part and not DATE.search(token) and (CLOCK.search(token) or word['word_index'] in clock_indices):
+            score = max(score, corroboration.get('clock_confidence', 0))
         if (relevant and (CLOCK.search(token) or DATE.search(token) or is_date_part
                           or word['word_index'] in clock_indices)
-                and 0 <= word['confidence'] < confidence_threshold):
+                and 0 <= score < confidence_threshold):
             reasons.append('low_confidence_date_or_clock')
         if relevant and CLOCK.search(token):
             clock = re.search(r'(\d{1,2})[:.](\d{2})', token)

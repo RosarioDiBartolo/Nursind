@@ -43,6 +43,10 @@ def checked_manifest(root, db, lot, info):
         raise ValueError("Stale Parsed revision")
     if stored["extract_inventory"] != inventory_token(db, lot):
         raise ValueError("Extract inventory changed; resume Parse")
+    from core.events.extraction.ocr_recovery_overlay import load_approved
+    recovery = load_approved(root, lot)
+    if stored["parser"].get("ocr_recovery_revision") != (fingerprint(recovery) if recovery else None):
+        raise ValueError("Approved OCR recovery changed; resume Parse")
     if any(stored["document_hashes"].get(k) != v for k, v in info["document_hashes"].items()):
         raise ValueError("Invalid Parsed document identity")
     return stored

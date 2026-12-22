@@ -388,3 +388,31 @@ def test_d5_structural_failure_continues_and_resumes(tmp_path, monkeypatch, capl
     assert published != baseline
     assert published == parse_config(cfg, False)
     assert calls == ["local::a"]
+
+
+def test_approved_ocr_overlay_updates_parse_once_without_touching_extract(tmp_path, monkeypatch):
+    import json
+    from core.documents.checkpoint_runtime import resolve_document
+    from core.events.extraction.ocr_recovery_overlay import SCHEMA,apply_overlay
+    from core.pipeline.fingerprints import fingerprint
+    from core.semantic import parse_checkpoints as runtime
+    cfg=prepare(tmp_path,monkeypatch); root=cfg.paths.pipeline_root; _,lot=location(root)
+    before=parse_config(cfg,False)
+    receipt=resolve_document(root,'local::a'); document=receipt['document']; raw=document.read_bytes(); payload=json.loads(raw)
+    layout=payload['layout']['pages'][0]; word=next(w for w in layout['words'] if w['text']=='08:00')
+    entry={'identity':{'lot':lot,'file_id':'local::a','source_digest':receipt['source_sha256'],'document':receipt['doc_json'],'page_no':1,'layout_digest':fingerprint(layout)},
+           'word_index':word['word_index'],'original':'08:00','bbox':[word[k] for k in ('x0','y0','x1','y1')],
+           'kind':'visual_change','proposed':'08:15','clock_confidence':96,'review_ref':'synthetic'}
+    expected=apply_overlay(payload,[entry],source_doc=receipt['doc_json'])
+    write_json(str(root/'ocr_recovery/approved.json'),{'schema':SCHEMA,'lot':lot,'edits':[entry]})
+    calls=[]; original=runtime.parse_one
+    def track(r,row,*args,**kwargs):
+        calls.append(row['file_id']);return original(r,row,*args,**kwargs)
+    monkeypatch.setattr(runtime,'parse_one',track)
+    after=parse_config(cfg,False)
+    assert calls==['local::a'] and after['generation']!=before['generation']
+    assert document.read_bytes()==raw
+    docs=list(read_documents(root,'parsed'))
+    changed=next(d for d in docs if d['pages'][0]['page_record']['source_file_id']=='local::a')
+    assert changed['pages'][0]['diagnostics']['layout_revision']==fingerprint(expected['layout']['pages'][0])
+    assert parse_config(cfg,False)==after and calls==['local::a']

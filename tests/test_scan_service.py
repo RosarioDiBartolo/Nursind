@@ -138,3 +138,14 @@ def test_build_folder_report_no_stdout_on_excluded_file(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
 
+
+
+def test_scan_filters_confirmed_empty_pdf_not_unknown_size(monkeypatch):
+    emp = {"id":"staff", "name":"staff"}
+    monkeypatch.setattr(scan_service,"list_children",lambda *_: [
+        {"id":"empty","name":"empty.pdf","mimeType":"application/pdf","size":"0"},
+        {"id":"unknown","name":"normal.pdf","mimeType":"application/pdf"},
+    ])
+    files, folders, filtered = scan_service.collect_files_recursive(object(),emp,[])
+    assert not folders and [x['file_id'] for x in files]==['unknown']
+    assert filtered[0]['file_id']=='empty' and filtered[0]['reason']=='empty_pdf_source'

@@ -50,6 +50,7 @@ def _process_one_document(
     max_unmatched_examples_per_file: int,
     checkpoint_dir: Path | None = None,
     previous_publication: PreviousPublication | None = None,
+    payload_override: dict[str, Any] | None = None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -58,7 +59,7 @@ def _process_one_document(
     list[dict[str, Any]],
 ]:
     source_context = resolve_source_context(row, {}, input_dir=input_dir)
-    payload = load_manifest_document(row, input_dir=input_dir)
+    payload = payload_override if payload_override is not None else load_manifest_document(row, input_dir=input_dir)
     if payload is None:
         result = base_process_result(source_context)
         result["error_code"] = "missing_document_extraction_doc"
