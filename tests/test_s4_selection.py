@@ -89,6 +89,35 @@ def test_query_and_selection_share_filtered_logical_pages(c5_workspace):
         ws.prepare_page_selection(lots, filters=filters, expected=preview['revision'])
 
 
+def test_explorer_group_counts_and_exact_filters_share_results(c5_workspace):
+    from types import SimpleNamespace
+
+    from core.workspace.explorer import explore
+
+    lot = 'block/a'
+    catalog = SimpleNamespace(lots={lot: c5_workspace.path.parent / '0'})
+
+    def query(**params):
+        return explore(c5_workspace, catalog, dict(lot=lot, stage='effective', **params), None)
+
+    first = query(group_by='employee', limit='1')
+    assert (first['total'], first['group_total'], len(first['groups'])) == (5, 3, 1)
+    groups = first['groups'] + query(group_by='employee', offset='1')['groups']
+    assert {group['key']: group['pages'] for group in groups} == {None: 1, 'one': 2, 'two': 2}
+    assert next(group for group in groups if group['key'] == 'one')['label'] == next(
+        group for group in groups if group['key'] == 'two')['label']
+    filtered = query(group_by='document', employee_id='two', functional_state='REVIEW_REQUIRED')
+    assert (filtered['total'], filtered['group_total']) == (1, 1)
+    document = filtered['groups'][0]
+    assert document['pages'] == document['review_pages'] == 1
+    result = query(employee_id='two', filter_doc=document['key'], generation=filtered['generation'])
+    assert result['total'] == 1
+    assert result['rows'][0]['employee_id'] == 'two'
+    assert query(filter_doc='docs/' + document['key'])['total'] == 1
+    assert query(employee_unassigned='1')['total'] == 1
+    assert query(employee_id='one', filter_doc=document['key'])['total'] == 0
+
+
 def test_review_preview_cli(c5_workspace):
     ws = c5_workspace
     script = Path(__file__).resolve().parents[1] / 'src/scripts/review.py'

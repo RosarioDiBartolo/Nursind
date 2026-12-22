@@ -12,6 +12,7 @@ from core.semantic.generation_storage import PROTOCOL, RECEIPT
 from core.semantic.publication import generation
 from core.explorer.summary_cache import operational_summary
 from core.explorer.index_store import indexed_projection, page_decisions
+from core.explorer.page_groups import group_pages
 from core.explorer.index_projection import operational_issues, AI_ISSUES
 from core.semantic.manual_gap_review import MANUAL, original_gap
 from core.semantic.page_state import PENDING, functional_state, STATES as FUNCTIONAL_STATES
@@ -193,8 +194,18 @@ class ReviewIndex:
         offset = max(0, int(q.get('offset', 0)))
         review = q.get('view') == 'to-review'
         functional_review = review and not (self.info['generation'].startswith('workspace:') and q.get('stage','effective') == 'effective')
+        grouping = q.get('group_by')
+        if grouping and grouping not in ('employee', 'document'):
+            raise ValueError('Invalid Explorer grouping')
         rows, kinds = [], set()
+        document = (q.get('filter_doc') or '').removeprefix('docs/')
         for raw in self.rows:
+            if document and raw['doc'] != document:
+                continue
+            if q.get('employee_id') and raw.get('employee_id') != q['employee_id']:
+                continue
+            if q.get('employee_unassigned') == '1' and raw.get('employee_id'):
+                continue
             row = self.reviewed_row(raw, reviews)
             manual = q.get('manual', 'all')
             if functional_review and manual != 'closed' and row['state'] != 'REVIEW_REQUIRED':
@@ -218,6 +229,10 @@ class ReviewIndex:
             if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
                 continue
             rows.append(dict(row, issues=issues, count=count))
+        if grouping:
+            groups, group_total = group_pages(rows, grouping, offset, limit)
+            return dict(generation=self.info['generation'], total=len(rows), offset=offset,
+                        kinds=sorted(kinds), rows=[], groups=groups, group_total=group_total)
         focus = self.pages.get((q.get('focus'), int(q.get('number') or 0)))
         pos, pivot, previous, following = navigation(rows, focus)
         if pivot is not None:

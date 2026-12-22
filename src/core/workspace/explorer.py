@@ -74,11 +74,11 @@ def explore(workspace, catalog, q, box):
             rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
                                  employee=q.get('employee', ''), name=q.get('name', ''),
                                  missing_period=q.get('missing_period')=='1',
-                                 filters={k:[q[v]] for k,v in {'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','doc':'filter_doc'}.items() if q.get(v)})
+                                 filters={k:[q[v]] for k,v in {'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id'}.items() if q.get(v)})
             for row in rows:
                 _annotate_failure(row, failed)
             index=WorkspaceIndex(rows,ident)
-            rest = {k:v for k,v in q.items() if k not in ('employee', 'name')}
+            rest = {k:v for k,v in q.items() if k not in ('employee', 'name', 'employee_id')}
             return dict(index.query(rest),workspace=True,workspace_revision=revision,pending_periods=0,
                         preview=stage=='effective' and profile!=Profile())
         rows = [json.loads(r[0]) for r in db.execute("""SELECT payload FROM explorer_projection

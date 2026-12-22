@@ -9,6 +9,7 @@ import traceback
 from hashlib import sha256
 from time import perf_counter
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import RLock
@@ -735,9 +736,20 @@ class InspectorService:
             result = catalog.block_overview(q.get("block", ""))
         elif route == "/api/explorer":
             try:
-                if self.workspace.has_lot(q["lot"]):
-                    return Reply(body=explore_workspace(self.workspace,catalog,q,box))
-                result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
+                monitor = (progress_operation(f'Explorer | query gruppi | lotto={lot_id(q["lot"])}')
+                           if q.get('group_by') else nullcontext())
+                with monitor as progress:
+                    workspace = self.workspace.has_lot(q["lot"])
+                    if workspace:
+                        result = explore_workspace(self.workspace,catalog,q,box)
+                    else:
+                        result = catalog.consistent(q["lot"], lambda version: catalog.explore(q, version))
+                    if progress:
+                        progress.finish(
+                            status='failed' if 'stale_generation' in result else 'success',
+                            details=f'{result.get("total", 0)} pagine | {result.get("group_total", 0)} gruppi')
+                if workspace:
+                    return Reply(body=result)
                 if "stale_generation" in result:
                     return Reply(409, headers={"X-Published-Generation": result["stale_generation"]})
             except (ValueError, KeyError):
