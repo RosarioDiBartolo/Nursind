@@ -829,31 +829,74 @@ class Workspace:
             self._project(db,lot,after)
             return self._page_result(db,lot,ref,after)
 
+    def _classify_page(self, db, lot, ref, doc, state, reason):
+        # Shared by individual and bulk mutations. Caller owns the transaction.
+        for source in self._page_sources(db,lot,ref):
+            if source['kind']=='review' and source['active']:
+                self._remove_manual(db,lot,source)
+        before=self._compose(db,lot,doc=doc)
+        if state=='AUTO':
+            return before
+        payload=prepare_classification(self._page(before,ref),state,reason)
+        ident=self._add_source(db,lot,ref,'review','manual',payload)
+        db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
+        self._record(db,'classify_page',lot,ident,{'state':state})
+        return self._compose(db,lot,doc=doc)
+
+    @staticmethod
+    def _validate_page_state(state, reason):
+        from core.integration.page_revisions import STATES
+        if state not in ('AUTO', *STATES) or not isinstance(reason,str) or len(reason)>4000:
+            raise ValueError('Invalid page classification')
+
     def set_page_state(self, lot, ref, state, reason='', *, expected=None):
         """Replace the active human page decision; AUTO restores composition."""
-        from core.integration.page_revisions import STATES
-        if state not in ('AUTO', *STATES):
-            raise ValueError('Invalid page classification')
+        self._validate_page_state(state,reason)
         with self.transaction(write=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             doc=self._doc(db,lot,ref)
-            # Classify the composed evidence without an earlier acknowledgement.
-            # Rollback restores all old decisions if the new one is incompatible.
-            for source in self._page_sources(db,lot,ref):
-                if source['kind']=='review' and source['active']:
-                    self._remove_manual(db,lot,source)
-            before=self._compose(db,lot,doc=doc)
-            if state!='AUTO':
-                payload=prepare_classification(self._page(before,ref),state,reason)
-                ident=self._add_source(db,lot,ref,'review','manual',payload)
-                db.execute('UPDATE sources SET active=1 WHERE id=?',(ident,))
-                self._record(db,'classify_page',lot,ident,{'state':state})
-                after=self._compose(db,lot,doc=doc)
-            else:
-                after=before
+            after=self._classify_page(db,lot,ref,doc,state,reason)
             self._project(db,lot,after)
             return self._page_result(db,lot,ref,after)
+
+    def set_page_states(self, lot, refs, state, reason='', *, expected=None):
+        """Partial batch, same evidence-bound mutation, one projection per document."""
+        self._validate_page_state(state,reason)
+        if (type(expected) is not int or not isinstance(refs,list) or not 1<=len(refs)<=100
+                or any(not isinstance(ref,str) or not ref for ref in refs)
+                or len(set(refs))!=len(refs)):
+            raise ValueError('Invalid page selection')
+        with self.transaction(write=True) as db:
+            self._check(db,expected)
+            self._require_projection(db,lot)
+            groups=defaultdict(list)
+            results={}
+            for ref in refs:
+                try:
+                    groups[self._doc(db,lot,ref)].append(ref)
+                except KeyError:
+                    results[ref]=dict(ref=ref,accepted=False,reason='unknown_page')
+            for doc, local in groups.items():
+                after=None
+                for ref in local:
+                    db.execute('SAVEPOINT classify_one')
+                    try:
+                        candidate=self._classify_page(db,lot,ref,doc,state,reason)
+                    except ValueError as exc:
+                        db.execute('ROLLBACK TO classify_one')
+                        reason_code=str(exc)
+                        if reason_code not in ('source_mismatch','ready_events_present','no_ready_events'):
+                            reason_code='classification_rejected'
+                        results[ref]=dict(ref=ref,accepted=False,reason=reason_code)
+                    else:
+                        after=candidate
+                        results[ref]=dict(ref=ref,accepted=True)
+                    finally:
+                        db.execute('RELEASE classify_one')
+                if after is not None:
+                    self._project(db,lot,after)
+            return dict(revision=self._revision(db),results=[results[ref] for ref in refs])
 
     def profiles(self, lot):
         with self.transaction() as db:

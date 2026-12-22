@@ -73,7 +73,8 @@ def explore(workspace, catalog, q, box):
             table = projection_for(workspace, db, (lot,), stage, profile)
             rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
                                  employee=q.get('employee', ''), name=q.get('name', ''),
-                                 missing_period=q.get('missing_period')=='1')
+                                 missing_period=q.get('missing_period')=='1',
+                                 filters={k:[q[v]] for k,v in {'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','doc':'filter_doc'}.items() if q.get(v)})
             for row in rows:
                 _annotate_failure(row, failed)
             index=WorkspaceIndex(rows,ident)

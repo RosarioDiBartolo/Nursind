@@ -35,6 +35,7 @@ from core.integration.ai_review_state import INPUT as AI_INPUT
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id
+from core.tools.inspector_thumbnail import ThumbnailCache
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
@@ -47,7 +48,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
-                    "/api/documents", "/api/page", "/api/pdf", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
+                    "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
 
@@ -626,10 +627,13 @@ class Reply:
     body: object = None
     headers: dict = field(default_factory=dict)
     pdf: Path | None = None
+    image: bytes | None = None
+    archive: Path | None = None
+    cleanup: object = None
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -663,16 +667,28 @@ class InspectorService:
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
         self.pdf_cache = RemotePDFCache(catalog.root / "sources", legacy_root=state_dir / ".pdf-cache")
+        self.thumbnails = ThumbnailCache(state_dir / ".thumbnail-cache")
 
     def get(self, route, q):
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
-        if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf"):
+        if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail"):
             if q.get("lot") not in catalog.lots:
                 return error_reply(404, "Artifact unavailable")
-        if route in ("/api/page", "/api/pdf") and not q.get("doc"):
+        if route in ("/api/page", "/api/pdf", "/api/thumbnail") and not q.get("doc"):
             return error_reply(404, "Artifact unavailable")
+        if route == "/api/page-search/identity":
+            if q.get('lot') not in catalog.lots:
+                return error_reply(404,'Workspace resource unavailable')
+            from core.workspace.page_search import page_identity
+            try:
+                with self.workspace.transaction() as db:
+                    result = page_identity(db, q['lot'], q['ref'])
+                    result['workspace_revision'] = self.workspace._revision(db)
+                return Reply(body=result)
+            except (KeyError, FileNotFoundError):
+                return error_reply(404,'Workspace resource unavailable')
         if route == "/api/page":
             try:
                 number = int(q.get("page", ""))
@@ -702,7 +718,7 @@ class InspectorService:
                 elif route == '/api/workspace/pages':
                     result = self.workspace.pages(lot,employee=q.get('employee',''),name=q.get('name',''),
                         missing_period=q.get('missing_period')=='1',open_only=q.get('open_only')=='1',
-                        offset=q.get('offset',0),limit=q.get('limit',50))
+                        offset=q.get('offset',0),limit=q.get('limit',50),stage=q.get('stage','effective'),group_by=q.get('group_by','none'))
                 else:
                     profile = profile_from_query(q)
                     result = workspace_page_response(self.workspace.page(lot,q['ref'],profile))
@@ -743,6 +759,24 @@ class InspectorService:
             result = list(catalog.documents(q["lot"]).values())
         elif route == "/api/page":
             result = catalog.page(q["lot"], q["doc"], number)
+        elif route == "/api/thumbnail":
+            try:
+                number, width = int(q.get("page","")), int(q.get("width","320"))
+                if number < 1 or width not in (160,320,640,1280):
+                    raise ValueError()
+            except ValueError:
+                return error_reply(400,"Invalid thumbnail dimensions")
+            lot = q['lot']
+            if self.workspace.has_lot(lot):
+                try:
+                    payload = source_document(self.workspace, catalog, lot, q['doc'])
+                except (KeyError, FileNotFoundError):
+                    raise ArtifactUnavailable() from None
+            else:
+                payload, _ = catalog.consistent(lot, lambda version:
+                    catalog.payload(lot, q['doc'], version))
+            path = self.pdf_cache.get(payload)
+            return Reply(image=self.thumbnails.get(payload, path, None, number, width))
         elif route == "/api/pdf":
             lot = q['lot']
             with progress_operation(f'Explorer | PDF | lotto={lot_id(lot)}', total=1) as progress:
@@ -789,6 +823,28 @@ class InspectorService:
                         return error_reply(409,'Workspace not imported or revision missing')
                     if route == '/api/workspace/period':
                         result = self.workspace.set_period(lot,payload['ref'],payload['period'],expected=payload['revision'])
+                    elif route in ('/api/workspace/review-preview','/api/workspace/review-prepare'):
+                        from core.integration.workspace_review import preview_review
+                        refs = payload.get('refs')
+                        if (not isinstance(refs,list) or not 1<=len(refs)<=100
+                                or any(not isinstance(ref,str) or not ref for ref in refs)
+                                or len(set(refs))!=len(refs)):
+                            raise ValueError('Invalid page selection')
+                        if route.endswith('review-preview'):
+                            return Reply(body=preview_review(self.workspace,[lot],expected=payload['revision'],refs=refs))
+                        from tempfile import TemporaryDirectory
+                        from core.integration.review_package import prepare_package
+                        staging = TemporaryDirectory(prefix='nursind-review-')
+                        archive = Path(staging.name) / 'review.zip'
+                        try:
+                            prepare_package(catalog.root,archive,lot=lot.removesuffix('/artifacts'),
+                                            expected=payload['revision'],refs=refs)
+                        except BaseException:
+                            staging.cleanup()
+                            raise
+                        return Reply(archive=archive,cleanup=staging)
+                    elif route == '/api/workspace/page-state/bulk':
+                        return Reply(201,self.workspace.set_page_states(lot,payload['refs'],payload['state'],payload.get('reason',''),expected=payload['revision']))
                     elif route == '/api/workspace/page-state':
                         result = self.workspace.set_page_state(lot,payload['ref'],payload['state'],payload.get('reason',''),expected=payload['revision'])
                     elif route == '/api/workspace/manual-source':

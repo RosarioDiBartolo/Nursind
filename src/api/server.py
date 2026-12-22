@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -25,6 +26,11 @@ MAX_BODY = 1024 * 1024
 
 def render(reply: Reply):
     headers = {"Cache-Control": "private, no-store", **reply.headers}
+    if reply.image is not None:
+        return Response(reply.image, status_code=reply.status, media_type="image/png", headers=headers)
+    if reply.archive is not None:
+        return FileResponse(reply.archive,media_type='application/zip',filename='review.zip',headers=headers,
+                            background=BackgroundTask(reply.cleanup.cleanup))
     if reply.pdf is not None:
         return FileResponse(reply.pdf, media_type="application/pdf", headers=headers,
                             stat_result=reply.pdf.stat())

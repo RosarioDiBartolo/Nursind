@@ -3,6 +3,7 @@ from pathlib import Path
 from threading import RLock
 
 from core.drive.auth_service import load_creds
+from core.errors import ConfigurationError
 from core.drive.drive_client import get_drive_service
 from core.drive.index_downloads import download_pdf_bytes_for_index_item
 from core.drive.archive_cache import ArchiveCache
@@ -71,6 +72,8 @@ class RemotePDFCache:
                     raise SourcePDFError('drive_download_failed')
                 _,path=self.sources.publish_bytes(result['data'],expected=expected)
                 return path
+            except ConfigurationError:
+                raise SourcePDFError('drive_configuration_missing',503) from None
             except SourcePDFError:
                 raise
             except ValueError as exc:

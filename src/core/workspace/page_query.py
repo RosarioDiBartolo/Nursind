@@ -138,11 +138,11 @@ def query_pages(db, lots, *, offset, limit, group_by, stage, filters, employee, 
                 group_by=group_by, navigation=navigation)
 
 
-def explorer_rows(db, lot, *, stage, preview, employee='', name='', missing_period=False):
+def explorer_rows(db, lot, *, stage, preview, employee='', name='', missing_period=False, filters=None):
     """Apply the shared index predicates before the historical Explorer issue filters."""
     db.create_function('casefold', 1, str.casefold, deterministic=True)
     sql, args = _selection((lot,), employee=employee, name=name, missing_period=missing_period,
-                           open_only=False, filters=None, stage=stage, preview=preview)
+                           open_only=False, filters=filters, stage=stage, preview=preview)
     return [json.loads(row[0]) for row in db.execute(sql + 'SELECT payload FROM filtered', args)]
 
 
