@@ -197,3 +197,36 @@ def test_footer_does_not_remove_supported_events():
         ("E", "08:00"), ("U", "14:00"),
     ]
     assert pages[0]["quality_state"] != "NON_ATTENDANCE"
+
+
+@pytest.mark.parametrize("code,label", [("5M90", "MALATTIA 90%"), ("VM10", "VISITA MEDICA"), ("3", "INFORTUNIO INAIL")])
+def test_single_native_balance_continuation_needs_arithmetic_and_geometry(code, label):
+    header = [[("Stampa del", 0, 60)], [("RILEVAZIONE DEL MESE DI APRILE", 0, 200)]]
+    row = [(code, 12, 36), ("(", 46, 52), (label, 55, 170),
+           ("90", 193, 205), ("1", 320, 330), ("89", 435, 450)]
+    layout, text = layout_for(header + [row])
+    e = analyze_page(layout, text, extraction_meta=NATIVE)
+    assert e["classification_evidence"]["non_attendance_family"] == "monthly_accounting_continuation"
+    assert quality(e, decision="skipped_non_event")["quality_state"] == "NON_ATTENDANCE"
+    for variant, meta in [(row[:-1]+[("88", 435, 450)], NATIVE),
+                          (row[:-1]+[("89", 341, 352)], NATIVE),
+                          (row, {"method": "ocr"})]:
+        layout, text = layout_for(header + [variant])
+        assert analyze_page(layout, text, extraction_meta=meta)["classification_evidence"]["non_attendance_family"] is None
+    layout, text = layout_for(header + [row, [("01 LU E08:00 U14:00", 5, 120)]])
+    assert analyze_page(layout, text, extraction_meta=NATIVE)["relevance"] != "non_attendance"
+
+
+@pytest.mark.parametrize("text,family", [
+    ("Codice fiscale Matricola Competenze Imponibile Netto Importo Contributo", "payroll_statement"),
+    ("Informativa trattamento dati personali consenso garante", "privacy_information_form"),
+    ("Mandato trattamento dati personali delega firma avvocati", "legal_delegation_form"),
+])
+def test_full_page_form_positive_signature_without_daily_evidence(text, family):
+    layout, full_text = layout_for([[(text, 20, 380)]])
+    for w in layout["words"]:
+        w["y0"], w["y1"] = 700, 710
+    e = analyze_page(layout, full_text, extraction_meta={"method": "ocr"})
+    assert e["classification_evidence"]["non_attendance_family"] == family
+    layout, full_text = layout_for([[(text, 20, 380)], [("01 LU E08:00 U14:00", 5, 120)]])
+    assert analyze_page(layout, full_text, extraction_meta={"method": "ocr"})["relevance"] != "non_attendance"

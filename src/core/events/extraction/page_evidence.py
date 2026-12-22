@@ -372,7 +372,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     family = accounting_document(text) if native_layout(meta) else None
     if (family is None and native_layout(meta) and not extraction_error and not rows and not punches
             and not uncertain and not movement and not column_labels and not geometry_issues
-            and accounting_continuation(views)):
+            and accounting_continuation(views, layout)):
         family = "monthly_accounting_continuation"
     if (family is None and not extraction_error and not rows and not punches
             and not uncertain and not movement and not column_labels and not geometry_issues):

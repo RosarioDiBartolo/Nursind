@@ -8,12 +8,12 @@ from .parsers.structural_rows import daily_table_header, probable_daily_prefix
 
 
 BALANCE_ROW = re.compile(
-    r"^[A-Z][A-Z0-9]{2,9}\s+\(\s*"
+    r"^(?:[A-Z][A-Z0-9]{2,9}|\d[A-Z0-9]{0,8})\s+\(\s*"
     r"(?P<label>.+?)\s+(?P<credit>\d{1,5}(?:[.:]\d{2})?)\s+"
     r"(?P<used>\d{1,5}(?:[.:]\d{2})?)\s+(?P<balance>\d{1,5}(?:[.:]\d{2})?)$", re.I,
 )
 BALANCE_LABEL = re.compile(
-    r"\b(?:ore|permess\w*|recuper\w*|ferie|malatti\w*|festivit\w*|"
+    r"\b(?:ore|permess\w*|recuper\w*|ferie|malatti\w*|festiv\w*\.?|infortunio|assemblea|"
     r"assenze?|riposo|conged\w*|visita\s+medica|saldo|maternit\w*)\b", re.I,
 )
 BALANCE_SEPARATOR = re.compile(r"[\s_\-–|=]+")
@@ -36,7 +36,26 @@ def _balance_row(text):
     return credit[0] is not None and credit[0] == used[0] == balance[0] and credit[1] - used[1] == balance[1]
 
 
-def accounting_continuation(views):
+def _balance_geometry(view, layout):
+    """The last three amounts occupy separate, widely spaced balance columns."""
+    try:
+        width = float(layout["width"])
+        words = sorted(view.words, key=lambda w: float(w["x0"]))
+        if len(words) < 5 or width <= 0:
+            return False
+        amounts = words[-3:]
+        if not all(re.fullmatch(r"\d{1,5}(?:[.:]\d{2})?", str(w["text"])) for w in amounts):
+            return False
+        positions = [float(w["x0"]) for w in amounts]
+        return (0 <= float(words[0]["x0"]) < width * .15
+                and width * .2 < positions[0] < width * .5
+                and all(b-a >= width * .1 for a,b in zip(positions, positions[1:]))
+                and float(amounts[-1]["x1"]) <= width)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def accounting_continuation(views, layout=None):
     """Recognize a native monthly continuation with positive balance evidence."""
     lines = [view for view in views if view.text.strip()]
     texts = [view.text.strip() for view in lines]
@@ -45,8 +64,24 @@ def accounting_continuation(views):
     if not any(re.search(r"\brilevazione\s+del\s+mese\s+di\b", text, re.I) for text in texts[:8]):
         return False
     balances = [index for index, text in enumerate(texts) if _balance_row(text)]
-    if len(balances) < 2 or balances[0] > 12:
+    if not balances or balances[0] > 12:
         return False
+    # Preserve the already-proven multi-row grammar. Its new variants (one
+    # row, numeric codes or new labels) additionally require column geometry.
+    legacy_label = re.compile(r"\b(?:ore|permess\w*|recuper\w*|ferie|malatti\w*|festivit\w*|"
+                              r"assenze?|riposo|conged\w*|visita\s+medica|saldo|maternit\w*)\b", re.I)
+    legacy = len(balances) >= 2 and all(
+        re.match(r"^[A-Z][A-Z0-9]{2,9}\s+\(", texts[index], re.I)
+        and legacy_label.search(BALANCE_ROW.fullmatch(texts[index])["label"])
+        for index in balances)
+    if not legacy and (not layout or not all(_balance_geometry(lines[index], layout) for index in balances)):
+        return False
+    if len(balances) == 1:
+        try:
+            if max(float(w["y1"]) for w in layout["words"]) > .25 * float(layout["height"]):
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
     if any(probable_daily_prefix(text) or daily_table_header(text) or explicit_signals(view, 1, "")
            for view, text in zip(lines, texts)):
         return False
@@ -112,6 +147,17 @@ def administrative_form(layout, text, views, meta):
     if (bottom <= 0.5 and (native_layout(meta) or meta.get("method") == "ocr")
             and {"cedolino", "matricola", "competenze", "imponibile", "lordo", "netto"} <= terms):
         return "payroll_statement"
+    # Full-page positive forms: the named concepts must be present together.
+    # The caller independently vetoes any credible daily rows or punches.
+    if native_layout(meta) or meta.get("method") == "ocr":
+        if ({"matricola", "competenze", "imponibile", "netto", "importo", "contributo"} <= terms
+                and re.search(r"\bcodice\s+fiscale\b", normalized)):
+            return "payroll_statement"
+        if {"informativa", "trattamento", "dati", "personali", "consenso", "garante"} <= terms:
+            return "privacy_information_form"
+        if ({"mandato", "trattamento", "dati", "personali", "delega", "firma"} <= terms
+                and terms & {"avvocati", "avvocato", "procura"}):
+            return "legal_delegation_form"
     return None
 
 
