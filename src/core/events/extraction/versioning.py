@@ -17,7 +17,7 @@ def current_parser():
                         *(root / 'semantic' / name for name in
                           ('convert.py', 'direct_parse.py', 'parsing.py', 'models.py', 'page_state.py',
                            'ocr_gaps.py')),
-                        root / 'integration/catalog.py'])
+                        root / 'integration/catalog.py', root / 'parsing.py'])
     engines = {name: {"source_fingerprint": file_digest(
         Path(__file__).parent / "parsers" / (name + ".py"))} for name in _ENGINE_IDS}
     return {"parser_version": PARSER_VERSION, "code_fingerprint": code,

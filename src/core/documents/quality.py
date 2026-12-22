@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 from io import BytesIO
+import re
 from collections.abc import Callable
 
 import pdfplumber
 
 from core.pdf import extract_page_layout, extract_page_text
+
+
+_UNMAPPED_CID = re.compile(r"\(cid:\d+\)")
+
+def unmapped_glyph_ratio(text: str) -> float:
+    """Share of native text occupied by unmapped PDF character codes."""
+    return sum(len(m.group()) for m in _UNMAPPED_CID.finditer(text)) / max(1, len(text))
 
 
 def score_text_quality(text: str) -> dict:
@@ -41,7 +49,7 @@ def score_text_quality(text: str) -> dict:
         + (0.10 * length_score)
         - min(0.20, replacement_ratio * 4.0)
     )
-    score = max(0.0, min(1.0, score))
+    score = max(0.0, min(1.0, score * (1.0 - unmapped_glyph_ratio(text))))
 
     return {
         "score": round(score, 6),

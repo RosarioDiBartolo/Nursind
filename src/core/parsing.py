@@ -417,7 +417,7 @@ def infer_year_month_from_text(text: str) -> tuple[int | None, int | None]:
         r"riepilogo presenze/assenze\s*-\s*(?P<month>[a-z]+)\s+(?P<year>\d{4})",
         r"elenco timbrature\s*-\s*(?P<month>[a-z]+)\s+(?P<year>\d{4})",
         r"rilevazione del mese di\s+(?P<month>[a-z]+)\s+(?P<year>\d{4})",
-        r"totali mensili nel mese di[^\n\r]{0,60}(?P<month>[a-z]+)\s+(?P<year>\d{4})",
+        r"totali mensili nel mese di\s*[:\-]?\s*(?P<month>[a-z]{3,15})\s+(?P<year>\d{4})\b",
     )
     for pattern in strong_patterns:
         match = re.search(pattern, norm, flags=re.IGNORECASE)

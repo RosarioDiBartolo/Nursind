@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
-import re
 
 import pdfplumber
 import pymupdf
@@ -11,7 +10,7 @@ from core.documents.native_recovery import recover_native
 
 from core.documents.ocr import OcrError, recognize_page
 from core.documents.ocr_options import OcrOptions
-from core.documents.quality import score_text_quality, select_best_text
+from core.documents.quality import score_text_quality, select_best_text, unmapped_glyph_ratio
 from core.pdf import extract_page_layout, extract_page_text
 
 
@@ -26,11 +25,9 @@ def ocr_reason(
         if page.images or page.curves or page.lines or page.rects or page.chars:
             return "no_usable_text"
         return None  # An actually empty PDF page.
-    # In these unmapped fonts even the padding spaces are rendered as glyph zero.
-    if "(cid:0)(cid:0)" in native_text:
-        cid_tokens = re.findall(r"\(cid:\d+\)", native_text)
-        if sum(map(len, cid_tokens)) > len(native_text) / 2:
-            return "unmapped_pdf_glyphs"
+    # Unmapped glyphs need raster OCR even when no padding glyph zero recurs.
+    if unmapped_glyph_ratio(native_text) > 0.5:
+        return "unmapped_pdf_glyphs"
     page_area = float(page.width * page.height)
     for image in page.images:
         x0, y0 = max(page.bbox[0], image["x0"]), max(page.bbox[1], image["top"])

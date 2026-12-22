@@ -16,7 +16,7 @@ from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
-from .parsers.punch_regions import labelled_region, accounting_box
+from .parsers.punch_regions import labelled_region, accounting_box, centered_punch_region
 from .page_relevance import (accounting_continuation, accounting_document,
     administrative_form, native_layout, header_print_timestamp)
 from .empty_page_evidence import empty_punch_region
@@ -174,14 +174,17 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         # whether they look like HH:MM. Retain the older punch-region detection
         # for layouts whose adjacent label does not prove accounting.
         ordered = sorted(lw, key=lambda w: float(w["x0"]))
+        centered = centered_punch_region(view)
         for label, following in zip(ordered, ordered[1:]):
             if str(label.get("text", "")).casefold() in {"timbrature", "transiti"}:
                 punch_region = None
                 accounting_region = labelled_region(view)
-                if re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
+                if centered:
+                    punch_region = accounting_region = centered
+                elif re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
-        detected = inspect_header(view)
+        detected = None if centered else inspect_header(view)
         if detected:
             columns = detected.columns
             column_bands = punch_bands(detected)
@@ -207,8 +210,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           direction=label.direction, center=label.center,
                                           line_id=lid, line_no=view.line_no, bbox=bbox(label.word),
                                           geometry=header_geometry, inferred_center=label.inferred))
-        elif daily_table_header(raw) and not labelled_region(view):
+        elif daily_table_header(raw) and not (labelled_region(view) or centered):
             accounting_region = None
+            punch_region = None
         movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
         daily = id(view) in structural or movement_daily
         if not daily and (detected or daily_table_header(raw)):

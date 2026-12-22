@@ -1,10 +1,12 @@
 """Recover usable native text when the primary PDF layout decoder cannot read it."""
-from core.documents.quality import score_text_quality
+from core.documents.quality import score_text_quality, unmapped_glyph_ratio
 from core.pdf import group_words_into_lines
 
 
 def recover_native(page, mupdf_page, text, layout, threshold):
-    if mupdf_page is None:
+    if mupdf_page is None or unmapped_glyph_ratio(text) > 0.5:
+        # A dominant unmapped font can look printable in the alternate PDF
+        # decoder too. Preserve the explicit signal so raster OCR is requested.
         return text, layout
     if text.strip() and score_text_quality(text)['score'] >= threshold and '(cid:' not in text:
         return text, layout

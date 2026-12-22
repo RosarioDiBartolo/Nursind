@@ -112,3 +112,40 @@ policy conservativa. Totale 8/20 errori certi recuperati, nessuna prova di
 sicurezza generale: proposte shadow, non applicazione automatica. Tempi 18,1
 e 13,9 secondi per i due replay (inclusi inizializzazione, lettura PDF e
 verifica hash), su PC in uso. Nessun identificativo reale nel Git.
+
+
+## D7 — Recupero presenze da layout e periodo (22/12/2026)
+
+Baseline: 6 lotti pubblicati del Blocco 1, 3.220 pagine in review.
+Evidenze locali in `runs/Blocco 1/diagnostics/classification-review-20261222/`:
+identificativi raggruppati, 34 verifiche PDF, 340 snapshot unici (layout,
+Parsed, eventi, gap, revisione e SHA-256), manifest e confronto shadow.
+Nessun PDF, dato personale o snapshot operativo va nel Git.
+
+- **CID**: 106 pagine candidate su Bologna, ratio CID 98–99% nei due
+  controlli reali, precedente score 1.0 e nessun OCR. Il fix usa la quota
+  di glifi non mappati senza dipendere da `(cid:0)(cid:0)`; impedisce che
+  un secondo decoder apparentemente stampabile nasconda il difetto.
+  106/106 input congelati superano la soglia; sui due PDF reali il nuovo
+  trigger e' `unmapped_pdf_glyphs`, sul controllo nativo valido non scatta.
+  OCR shadow su un cartellino: 28 giorni e 85 stringhe-orario, non 85
+  timbrature verificate. Recuperare solo pagine afflitte.
+- **Timbrature centrate**: 45 pagine Bologna con >=20 righe, zero
+  candidati. La banda e' provata dalle intestazioni Giorno, Timbrature,
+  Tot. e Orario di lavoro; la prima ora puo precedere l'etichetta
+  centrata. 45/45 recuperano evidenze, 2.039 candidati senza direzione
+  inventata. Il replay reale S16 recupera 18 candidati e resta in review
+  finche' le direzioni non sono dimostrate. La colonna dei totali e
+  l'orario teorico non generano candidati.
+- **Periodo**: l'espressione regolare greedy per Totali mensili nel mese
+  di catturava l'ultima lettera di maggio e la interpretava come ottobre.
+  67/67 periodi Mantova sul layout congelato coincidono ora con l'ancora
+  esplicita, corroborata dai giorni della settimana. Replay reale S14:
+  due orari da zero a due eventi, maggio 2021, COMPLETE.
+
+Test di regressione `tests/test_diagnostic_recovery.py`; `core/parsing.py`
+ora incluso nel fingerprint semantico del parser. Dopo il fix: recupero
+Extract selettivo su PDF gia verificati con manifest specifico, controllo
+integrita degli overlay OCR sulle sole pagine interessate, Parse completo
+per il nuovo fingerprint, pubblicazione Workspace e verifica prima/dopo.
+Non usare `--only-incomplete-pages` per una modifica semantica globale.

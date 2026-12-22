@@ -8,6 +8,30 @@ _DAY = re.compile(r"giorn[oi]|gg|data", re.I)
 _OTHER_PUNCH = re.compile(r"(?:ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])(?:\d+)?", re.I)
 
 
+def centered_punch_region(line):
+    """Recognize the centered, single Timbrature field surrounded by explicit headers.
+
+    The left edge is the end of Giorno, not the centered Timbrature label.
+    The adjacent Tot. and Orario di lavoro prove the right boundary. Direction
+    is deliberately not inferred from slot order.
+    """
+    if not re.match(r"^\s*giorno\s+timbrature\s+tot", line.text, re.I):
+        return None
+    words = sorted(line.words, key=lambda w: float(w["x0"]))
+    tokens = [str(w.get("text", "")).strip().casefold() for w in words]
+    if len(tokens) < 6 or tokens[:2] != ["giorno", "timbrature"]:
+        return None
+    if not re.fullmatch(r"tot(?:\.|ale|ali)?", tokens[2]) or tokens[3:6] != ["orario", "di", "lavoro"]:
+        return None
+    if any(t != "e" and _OTHER_PUNCH.fullmatch(t) for t in tokens[2:]):
+        return None
+    left, right = float(words[0]["x1"]), float(words[2]["x0"])
+    title = words[1]
+    if not left <= float(title["x0"]) < float(title["x1"]) <= right:
+        return None
+    return (left, right) if left < right else None
+
+
 def labelled_region(line):
     """A single labelled punch area bounded by an adjacent accounting header.
 
