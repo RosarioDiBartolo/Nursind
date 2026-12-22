@@ -146,3 +146,54 @@ def test_positive_family_is_published_as_page_decision_reason():
     assert pages[0]["quality_state"] == "NON_ATTENDANCE"
     assert pages[0]["decision_reason"] == "payroll_statement"
     assert not pages[0]["review_required"]
+
+
+@pytest.mark.parametrize("lines,meta,extra,expected", [
+    (("Per autorizzazione a liquidare / compensare", "AVVERTENZE: VEDI RETRO"),
+     NATIVE, None, "settlement_authorization"),
+    (("Per autorizzazione a liquidare / compensare", "AVVERTENZE: VEDI RETRO"),
+     {"method": "ocr"}, None, None),
+    (("Per autorizzazione a liquidare / compensare",),
+     NATIVE, None, None),
+    (("Per autorizzazione a liquidare / compensare", "AVVERTENZE: VEDI RETRO"),
+     NATIVE, "lower_content", None),
+    (("Per autorizzazione a liquidare / compensare", "AVVERTENZE: VEDI RETRO",
+      "Timbrature", "07 LU E08:00 U14:00"),
+     NATIVE, None, None),
+    (("Cedolino", "Matricola Competenze Imponibile", "Lordo Netto"),
+     {"method": "ocr"}, None, "payroll_statement"),
+    (("Cedolino", "Matricola Competenze"), {"method": "ocr"}, None, None),
+    (("Cedolino", "Matricola Competenze Imponibile", "Lordo Netto",
+      "07 LU E08:00 U14:00"),
+     {"method": "ocr"}, None, None),
+    (("Cedolino", "Matricola Competenze Imponibile", "Lordo Netto"),
+     {"method": "ocr", "error": "incomplete"}, None, None),
+])
+def test_positioned_admin_form_requires_positive_evidence(lines, meta, extra, expected):
+    layout, text = layout_for([[(line, 20, 320)] for line in lines])
+    if extra == "lower_content":
+        layout["words"].append(dict(word_index=len(layout["words"]), text="???",
+                                    x0=20, x1=50, y0=500, y1=510))
+    evidence = analyze_page(layout, text, extraction_meta=meta)
+    assert evidence["classification_evidence"]["non_attendance_family"] == expected
+    assert (quality(evidence, decision="skipped_non_event")["quality_state"]
+            == "NON_ATTENDANCE") == bool(expected)
+
+
+def test_footer_does_not_remove_supported_events():
+    layout, text = layout_for([
+        [("2026 luglio", 20, 100)],
+        [("LU | 06", 20, 70), ("E08:00", 100, 145), ("U14:00", 160, 205)],
+        [("Per autorizzazione a liquidare / compensare", 20, 320)],
+        [("AVVERTENZE: VEDI RETRO", 20, 250)],
+    ])
+    _, events, pages, *_ = parse_document_pages(
+        document={"layout": {"pages": [layout]},
+                  "document": {"full_text": text, "page_count": 1},
+                  "extraction": {"pages": [{**NATIVE, "page_no": 1}]}},
+        source_context={"source_doc_json": "fixture.json"},
+        source_path=Path("fixture.pdf"), max_unmatched_examples_per_file=0)
+    assert [(event["event_kind"], event["event_time_hhmm"]) for event in events] == [
+        ("E", "08:00"), ("U", "14:00"),
+    ]
+    assert pages[0]["quality_state"] != "NON_ATTENDANCE"

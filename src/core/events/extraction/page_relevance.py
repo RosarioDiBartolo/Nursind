@@ -82,6 +82,39 @@ def accounting_document(text):
     return None
 
 
+def administrative_form(layout, text, views, meta):
+    """Recognize positioned administrative forms with distinct positive labels."""
+    normalized = normalize_text(text)
+    terms = set(re.findall(r"\b[a-z]+\b", normalized))
+    if (meta.get("error") or layout.get("tables")
+            or terms & {"cartellino", "cartellini", "timbratura", "timbrature", "transiti"}
+            or any(daily_table_header(view.text) for view in views)):
+        return None
+
+    # Text fragments alone cannot establish that the recognized form is
+    # confined to the top of the page.
+    if not layout.get("words"):
+        return None
+    try:
+        height = float(layout["height"])
+        positions = [(float(word["y0"]), float(word["y1"])) for word in layout["words"]]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(0 <= start < end <= height for start, end in positions):
+        return None
+    bottom = max(end for _, end in positions) / height
+
+    if (native_layout(meta) and bottom <= 0.25
+            and {"liquidare", "compensare"} <= terms
+            and re.search(r"\bper\s+autorizzazione\b", normalized)
+            and re.search(r"\bavvertenze\s*:\s*vedi\s+retro\b", normalized)):
+        return "settlement_authorization"
+    if (bottom <= 0.5 and (native_layout(meta) or meta.get("method") == "ocr")
+            and {"cedolino", "matricola", "competenze", "imponibile", "lordo", "netto"} <= terms):
+        return "payroll_statement"
+    return None
+
+
 def header_print_timestamp(text, leading_text):
     """A bare header timestamp corroborated by a nearby printed-period label."""
     return bool(re.fullmatch(r"\s*[|!]*\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\s+"
