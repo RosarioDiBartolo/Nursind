@@ -1,6 +1,6 @@
 # Nursind · Piano operativo del refactoring
 
-**Prossima attività · [S4](S4.md).** Consulta [STATUS](STATUS.md) e riprendi il lavoro già avviato su `codex/refactor-s4` dopo averlo allineato alla base integrata.
+**Prossima attività — [S6](S6.md).** S5 verificata sul branch `codex/refactor-s5` (base locale `a2a1b68`); integra le dipendenze prima di iniziare S6 e consulta [STATUS](STATUS.md).
 
 Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Per estrarre dai soli originali raccolti usa [Extract offline](../ingestion.md#offline-extraction). Resta disponibile Extract diretto online. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
 
@@ -16,7 +16,7 @@ M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccol
 
 ## Avvio di una sessione
 
-Copia il prompt cambiando solo la sigla. Per S6 servono entrambi i repository.
+Copia il prompt cambiando solo la sigla. Per S6 servono entrambi i repository. La ricerca di pagine correlate è divisa in backend CLI/contratto e UI di import (S6.1); non serve un query builder grafico.
 
 > Implementa S2.1A di docs/refactoring. Segui le istruzioni della repository, verifica i prerequisiti in STATUS.md, leggi la scheda S2.1A.md e le sole sezioni richiamate di CONTRACTS.md. Applica la sezione [Pulizia di fine sessione](#pulizia-di-fine-sessione), esegui i test di accettazione, registra il passaggio di consegne, fai commit e push sul branch di lavoro e verifica lo SHA remoto. Segnala ciò che resta da verificare.
 
@@ -32,7 +32,7 @@ Ogni scheda è autonoma. Apri nuove chat senza trasferire la conversazione prece
 | 3 | [D2](REVIEW_DIAGNOSTICS.md) | Validazione della rilevanza e della confidenza dopo S3, prima di S4 |
 | 4 | [S4](S4.md) | Composizione, indice pagine e contratto di selezione, inclusi D3 e la parte SQL/API di D4 |
 | 5 | [S5](S5.md) | Policy AI, diagnostica e pacchetti |
-| 5 | [S6](S6.md) | Explorer Bulk, miniature e selezione |
+| 5 | [S6](S6.md) | Explorer Bulk, miniature, selezione e import ricerche diagnostiche |
 | 5 | [S7](S7.md) | Delivery, integrazione finale e dismissione legacy |
 
 S1 → S2 → S3 → D2 → S4 è la sequenza per Workspace. [D1–D4](REVIEW_DIAGNOSTICS.md) dettaglia le prove. D1 segue S2. S4 integra D3 e fissa il contratto di D4 che S5 e S6 completano. Le priorità operative sopra non bloccano questo percorso.
