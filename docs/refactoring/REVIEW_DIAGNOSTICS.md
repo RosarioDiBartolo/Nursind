@@ -221,3 +221,75 @@ restano gap in review. I due campioni PDF sono recuperati a livello di candidato
 31 test strutturali ed evidenza passati. Nessun aggiornamento OCR ne artefatto
 operativo; periodo e timbrature datate da validare nel parsing completo.
 Report locale pisa-suffix-clock-replay-final.json.
+
+### D9 - Compatibilita e invalidazione selettiva parser
+
+Obiettivo: separare identita del codice e compatibilita semantica dei risultati.
+Oggi il nuovo fingerprint del parser invalida globalmente i checkpoint; una
+patch locale come D8.5 non deve ripetere decine di migliaia di pagine estranee.
+
+- Una patch dichiara fingerprint sorgente/destinazione esatti, ambito e
+  selettore deterministico sul layout congelato (non sulla sola review).
+  Ripetere tutti i casi potenzialmente cambiati, incluso COMPLETE; mai
+  limitarsi ai casi noti degli agenti. Selettore versionato e spiegabile.
+- Fallback conservativo: regola non conosciuta, catena incompleta, modifica
+  globale, calendario/config o input incompatibile, inventario non verificato
+  richiedono ricalcolo; nessun riuso per fingerprint asseriti ma non verificati.
+- Con la semantica attuale il periodo puo dipendere dal documento: chiudere
+  il perimetro sulle dipendenze documentali, senza forzare replay della sola
+  pagina se il contesto potrebbe cambiare. Separare esplicitamente le future
+  regole page-local da quelle document-level e globali.
+- Preservare le ricevute valide e la provenienza parser originale (non
+  riscrivere il risultato come prodotto dalla versione corrente); registrare
+  il motivo di compatibilita con la patch, input e revisione verificati.
+  Pubblicare atomico e ricomporre solo documenti realmente interessati.
+- Accettazione: patch D8.5 da fingerprint precedente, target su token orari
+  potenziali anche in pagine COMPLETE, pagine di controllo immutate, aggiunta
+  modifica/rimozione input, cambio config, versione sconosciuta, interruzione
+  e resume idempotente, parita eventi/gap e proiezioni. Dry-run con lista e
+  conteggi dei target; fixture isolate e nessuna nuova OCR.
+- Sviluppo mentre Parse post-D8.5 e in corso: non cambiare in modo dinamico
+  il digest o il runtime della run attiva; integrare/testare in isolamento.
+
+#### Uso operativo del MVP
+
+1. Prima della modifica registra `py src\scripts\parser_compatibility.py --describe-current`
+   e ripeti dopo la modifica (stesso parametro `--max-unmatched-examples-per-file`
+   del lotto). Confronta il `parser_fingerprint` esatto, non lo SHA Git.
+2. Registra nel config del blocco (`steps.extract_events.parser_patches`) una
+   lista di dichiarazioni. Esempio schematico, non attivo:
+
+```json
+{
+  "schema": "nursind.parser_patch.v1",
+  "id": "D8.5",
+  "from": "<fingerprint esatto precedente>",
+  "to": "<fingerprint esatto successivo>",
+  "selector": "d8.5_card_marker_zero.v1",
+  "scope": "page"
+}
+```
+
+   Il selettore appartiene al catalogo verificato in `parser_compatibility.py`.
+   Non riutilizzare un selettore per modifiche semantiche diverse. Usare
+   `scope: document` se il contesto condiviso cambia; senza dichiarazione
+   applicabile il comportamento resta full. Anche pagine incomplete o con
+   geometria incerta vengono ricalcolate in via conservativa.
+3. `py src\scripts\parser_compatibility.py <bundle.json>` fornisce dry-run
+   in sola lettura su un documento serializzato (prior/current/manifest,
+   doc, payload, row, input_dir e patch); espone target, riusi e motivi.
+   La preview aggregata direttamente sul blocco e la catena multi-patch
+   rimangono follow-up; origine mista non verificabile ricade in full.
+4. Il normale `py src\scripts\run_pipeline.py --run "runs/Blocco 1" --resume --steps parse_documents`
+   applica automaticamente la dichiarazione esatta. Receipt e digest sono
+   verificati, manifest espone `parser_compatibility`, pagine conservano
+   `parser_run` originale. Il nuovo fingerprint e la compatibilita di una
+   pagina non implicano che questa sia stata rielaborata.
+
+Esito MVP: 4 test del planner + 2 fixture end-to-end passati; nella fixture
+mista un documento compatibile e una pagina compatibile restano identici,
+una sola pagina COMPLETE target viene riparsata, secondo resume zero analisi.
+Testate interruzioni sintetiche prima/dopo promozione SQLite, con recupero
+senza ripetere i documenti confermati; nessuna prova operativa su Blocco 1.
+Il digest del parser attivo e rimasto invariato; la modifica al coordinatore
+si applica a nuove esecuzioni, senza interrompere la run D8.5 in corso.

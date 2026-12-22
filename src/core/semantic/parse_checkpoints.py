@@ -18,7 +18,9 @@ from core.pipeline.task_store import run_lease
 from core.semantic.direct_parse import PreviousDocument, StructuralParseError, complete, parse_one
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.source import parser_lock, pending_path, parser_manifest
-from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage
+from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage, staging
+from core.semantic.parser_compatibility import choose_patch, plan_document, CompatibilityPreviousDocument
+from core.events.extraction.source_context import load_manifest_document
 from core.workspace.store import Workspace
 
 
@@ -89,6 +91,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
     root = config.paths.pipeline_root
     settings = config.step("extract_events")
     selective = settings.get("only_incomplete_pages")
+    declarations = settings.get("parser_patches", [])
     path, lot = location(root)
     ws = Workspace(path)
     pointer = root / "parsed/run_manifest.json"
@@ -142,8 +145,39 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                     run["ocr_recovery_revision"] = fingerprint(recovery)
                 inputs = ordered_inputs(db, lot, rows)
                 units = plan(db, lot, inputs, run, recovery)
-            prior = parser_manifest(root, old) if selective and old["generation"] else {}
-            write_json(str(pending), {"phase": "sqlite", "selective": bool(selective)})
+            prior = parser_manifest(root, old) if (selective or declarations) and old["generation"] else {}
+            patch, patch_reason = None, "no_patch_requested"
+            if declarations and not selective and mode == ExecutionMode.RESUME:
+                if pointer.exists() and load_json(str(pointer)) == old:
+                    patch, patch_reason = choose_patch(declarations, prior, run)
+                else:
+                    patch_reason = "unverified_prior_pointer"
+            patch_attempt = dict(target=run["parser_fingerprint"], prior=old["generation"],
+                                 patch=patch, fallback=patch_reason) if declarations else None
+            saved_patch = attempt.get("parser_patch") if interrupted else None
+            published_patch = old.get("parser", {}).get("parser_compatibility", {})
+            if (saved_patch and old.get("parser",{}).get("parser_fingerprint") == run["parser_fingerprint"]
+                    and old["parser"].get("rows_digest") == rows_digest
+                    and all(published_patch.get(k) == v for k,v in saved_patch.items())):
+                # Promotion committed before interruption. Verify receipt hashes
+                # again, then atomically repair only the publication pointer.
+                with ws.transaction() as db:
+                    receipts = [json.loads(raw)["result"] for (raw,) in db.execute(
+                        "SELECT result FROM checkpoint_units WHERE lot=? AND step=? AND state='completed'",
+                        (lot,STEP))]
+                    if (old["extract_inventory"] == inventory_token(db,lot)
+                            and len(receipts) == len(rows)
+                            and {r['key']:r['digest'] for r in receipts} == old['document_hashes']):
+                        for result in receipts:
+                            receipt_document(ws,db,lot,result)
+                        write_json(str(pointer),old)
+                        pending.unlink()
+                        progress.finish(details="pubblicazione compatibile gia completata")
+                        return old
+            if interrupted and (attempt.get("parser_patch") != patch_attempt):
+                raise ValueError("Parser patch changed during interrupted attempt")
+            pending_record = {"phase": "sqlite", "selective": bool(selective), "parser_patch":patch_attempt}
+            write_json(str(pending), pending_record)
             cp.register_plan(units, replace_step=STEP)
             if selective and not (interrupted and attempt.get("planned")):
                 with ws.transaction() as db:
@@ -158,7 +192,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                 if retry:
                     cp.invalidate(retry)
             write_json(
-                str(pending), {"phase": "sqlite", "selective": bool(selective), "planned": True}
+                str(pending), dict(pending_record, planned=True)
             )
             if mode == ExecutionMode.VERIFY:
 
@@ -193,15 +227,34 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                             if selective
                             else None
                         )
-                        doc, digest = parse_one(
-                            root,
-                            row,
-                            run,
-                            index,
-                            previous,
-                            old["generation"] if selective else None,
-                            **({"recovery": recovery[key]} if key in recovery else {}),
-                        )
+                        compatibility = None
+                        reuse_document = False
+                        if patch and key not in recovery:
+                            try:
+                                baseline = previous_document(ws, lot, old, prior, root, row)
+                                payload = load_manifest_document(row, input_dir=str(root / "documents"))
+                                if baseline is not None and payload is not None:
+                                    compatibility = plan_document(patch=patch, prior=prior, current=run,
+                                        manifest=old, doc=baseline.doc, payload=payload, row=row,
+                                        input_dir=str(root / "documents"))
+                                    if compatibility["reuse"]:
+                                        previous = CompatibilityPreviousDocument(baseline.doc, compatibility)
+                                        if compatibility["mode"] == "reuse_document":
+                                            with ws.transaction() as tx:
+                                                reuse_document = not tx.execute(
+                                                    "SELECT 1 FROM documents WHERE lot=? AND id=?",
+                                                    (staging(lot),baseline.doc["document_id"])).fetchone()
+                                            reuse_document = reuse_document and all(
+                                                p['page_record'].get('_semantic_order') == (index << 32) + i
+                                                for i,p in enumerate(baseline.doc['pages']))
+                                            if reuse_document:
+                                                doc, digest = baseline.doc, compatibility["input_fingerprint"]
+                            except (OSError, KeyError, TypeError, ValueError):
+                                compatibility = {"mode":"full","reason":"invalid_baseline_receipt","audit":[]}
+                        if not reuse_document:
+                            doc, digest = parse_one(root,row,run,index,previous,
+                                old["generation"] if previous else None,
+                                **({"recovery": recovery[key]} if key in recovery else {}))
                         if (
                             sorted(int(p["page_record"]["page_no"]) for p in doc["pages"])
                             != list(range(1, source["pages"] + 1))
@@ -233,7 +286,15 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                             },
                         )
                         work.set_activity("scrittura checkpoint Parsed")
-                        stage(ws, cp, claim, doc, result)
+                        if patch:
+                            result["parser_compatibility"] = compatibility or {
+                                "mode":"full","reason":"missing_or_changed_source","audit":[]}
+                        if reuse_document:
+                            with ws.transaction(write=True) as tx:
+                                receipt_document(ws, tx, lot, result)
+                                cp.confirm(claim, result, db=tx)
+                        else:
+                            stage(ws, cp, claim, doc, result)
                         pages_processed += len(doc["pages"])
                         pages_review += sum(
                             p["quality"]["functional_state"] in {"REVIEW_REQUIRED", "BLOCKED"}
@@ -260,6 +321,13 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
             progress.phase("Attivazione atomica Parsed e proiezioni")
             if verify_inputs(root, check_files=False) != rows or load_approved(root, lot) != recovery:
                 raise ValueError("Extract inventory changed during Parse")
+            if patch_attempt:
+                with ws.transaction() as db:
+                    decisions = {unit:json.loads(raw)["result"].get("parser_compatibility")
+                                 for unit,raw in db.execute(
+                                     "SELECT unit,result FROM checkpoint_units WHERE lot=? AND step=? AND state='completed'",
+                                     (lot,STEP))}
+                run["parser_compatibility"] = dict(patch_attempt, documents=decisions)
             info = promote(ws, lot, root, inputs, run)
             write_json(str(pointer), info)
             pending.unlink()
