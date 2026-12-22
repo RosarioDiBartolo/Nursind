@@ -1,6 +1,6 @@
 # Nursind · Piano operativo del refactoring
 
-**Attività correnti - [S6](S6.md) e [D8](REVIEW_DIAGNOSTICS.md#d8--qualità-e-tracciabilità-del-parser).** S5 e D5 integrate; D7 verificata, recupero CID in corso. Consulta [STATUS](STATUS.md).
+**Attivita correnti - [S6](S6.md), D8 e [D8.5](REVIEW_DIAGNOSTICS.md#d85--suffissi-orari-e-copertura-celle-timbratura-22122026).** OCR CID completato; Parse fermato dopo 11 lotti per guardia sulle timbrature. Consulta [STATUS](STATUS.md).
 
 Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Per estrarre dai soli originali raccolti usa [Extract offline](../ingestion.md#offline-extraction). Resta disponibile Extract diretto online. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
 
@@ -19,6 +19,7 @@ Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inve
 | P1 | [D8.2](REVIEW_DIAGNOSTICS.md#d82--periodo-con-evidenze-concordanti) | D8.1 | Periodi corroborati, conflitti espliciti |
 | P1 | [D8.3](REVIEW_DIAGNOSTICS.md#d83--classificazione-documentale) | D8.1 | Esclusioni positive e cartellini realmente vuoti |
 | P2 | [D8.4](REVIEW_DIAGNOSTICS.md#d84--qualità-regionale-extract) | D7, D8.1 | Identificazione celle e righe visibili ma non lette |
+| P0 | [D8.5](REVIEW_DIAGNOSTICS.md#d85--suffissi-orari-e-copertura-celle-timbratura-22122026) | D8.1 | Recupero contestuale suffisso e controllo copertura evento/gap |
 
 M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 

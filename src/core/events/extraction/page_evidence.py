@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
 from .parsers.column_geometry import inspect_header, punch_bands
-from .parsers.column_punches import _clock_groups, accounting_event
+from .parsers.column_punches import _clock_groups, accounting_event, _suffix_clock, SUFFIX_NORMALIZATION
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
@@ -128,6 +128,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     columns = ()
     column_bands = ()
     header_geometry = None
+    observed_columns = ()
     punch_region = None
     accounting_region = None
     attendance = bool(ATTENDANCE.search(normalize_text(text)))
@@ -167,6 +168,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         if id(view) in summaries or summary_line(raw):
             columns, punch_region = (), None
             column_bands, header_geometry = (), None
+            observed_columns = ()
             accounting_region = None
             labels.append(dict(kind="summary", text=raw, line_id=lid, bbox=bbox(line)))
             continue
@@ -192,6 +194,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             columns = detected.columns
             column_bands = punch_bands(detected)
             header_geometry = detected.geometry
+            observed_columns = columns if header_geometry == "observed" else ()
             punch_region = None
             accounting_region = None
             punch_columns = [label for label in detected.labels if label.direction]
@@ -213,7 +216,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           direction=label.direction, center=label.center,
                                           line_id=lid, line_no=view.line_no, bbox=bbox(label.word),
                                           geometry=header_geometry, inferred_center=label.inferred))
-        elif daily_table_header(raw) and not (labelled_region(view) or centered):
+        elif daily_table_header(raw):
+            observed_columns = ()
+        if not detected and daily_table_header(raw) and not (labelled_region(view) or centered):
             accounting_region = None
             punch_region = None
         movement_daily = view.line_no in movement_lines or (movement_rows is None and movement and bool(DATE.match(raw)))
@@ -275,7 +280,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 positions = [i for i,w in enumerate(lw) if w.get("text") == match[1]]
                 if len(positions) == 1:
                     movement_word = positions[0]
-        for group, clock in _clock_groups(view):
+        suffix_columns = observed_columns if id(view) in structural else ()
+        for group, clock in _clock_groups(view, suffix_columns):
             indices = [i for i,_ in group]
             boxes = [bbox(w) for _,w in group]
             if any(box is None for box in boxes):
@@ -318,6 +324,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                             text=token, time=clock, direction=kind, bbox=box)
             evidence.update(page_word_index=word.get("word_index"), word_indices=clock_indices, context=raw)
             if kind:
+                if _suffix_clock(word, suffix_columns):
+                    evidence.update(normalized_from=token, normalization_kind=SUFFIX_NORMALIZATION)
                 punches.append(evidence)
             elif i == movement_word:
                 evidence.update(source_origin="dated_movement_record")

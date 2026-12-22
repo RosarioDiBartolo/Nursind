@@ -45,6 +45,7 @@ Stato dei follow-up funzionali (quelli senza riga sono pianificati): [D1–D4](R
 | D8.2 | D8.1 | VERIFIED ON SAMPLE | `eb237f0` | Bologna 0150/0151: periodo 2016-04 confermato da titolo e giorni; 67 Mantova e 8 controlli invariati. | 6 test superati; regressione preesistente weekday conflict da indagare. |
 | D8.3 | D8.1 | VERIFIED ON SAMPLE | `bee6269` | 17 pagine amministrative verificate visivamente, 35 test; conservata grammatica storica. | 1521 candidati non sono conferme; verificare parse completo. |
 | D8.4 | D7 + D8.1 | SHADOW VERIFIED | `dfca17f` | 3 test, Grosseto S21: 3/4 regioni non lette rilevate, 423 box allineati e nessun falso positivo sulla banda bianca di controllo. | Nessun nuovo OCR; integrazione Explorer e recupero automatico dopo Extract CID. |
+| D8.5 | D8.1 | VERIFIED ON REPLAY | main | 553/553 replay, 6.686 nuovi candidati parser su 466 pagine, 0 rimossi, 25 non emessi e segnalati; 31 test superati. | Data/periodo da verificare a valle; token multipli senza box distinti non recuperati; Parse operativo in attesa. |
 
 ### D1 — passaggio di consegne
 

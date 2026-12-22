@@ -192,3 +192,32 @@ ma non lette, anche con mediana OCR alta; distinguere durata e timbratura,
 usare regioni/linee esistenti e retry limitati. Shadow con ground truth
 visiva, niente modifiche automatiche senza evidenza, nessun refresh
 operativo durante test.
+
+### D8.5 - Suffissi orari e copertura celle timbratura (22/12/2026)
+
+P0. Nel replay post-D8 di Pisa AOUP/AUSL 2026 due ritagli PDF verificati
+mostrano `07:06 o` e `06:57 o`; il layout acquisito contiene `07:060` e
+`06:570`. Le colonne E/U sono osservate, ma i token non diventano candidati.
+La query diagnostica trova 553 pagine candidate con almeno un valore di
+questo formato assente dagli orari Parsed; 472 presentano almeno due righe,
+307 sono documentalmente COMPLETE. Non assumere che tutti i 4.750 valori
+potenziali siano timbrature reali. Evidenze locali in
+`diagnostics/classification-review-20261222/pisa-suffix-clock-*.json`.
+
+- Riconoscere il suffisso soltanto nella cella E/U osservata, con riga
+  giornaliera valida; conservare testo originale, coordinate e motivazione.
+- Non ripulire globalmente gli orari, non promuovere durate o importi,
+  non inventare data o direzione. La copertura delle celle con orari
+  riconoscibili deve produrre evento o gap motivato, mai perdita silenziosa.
+- Replay isolato sugli stessi layout, confronto eventi prima/dopo,
+  controlli negativi per durate, importi e colonne non osservate; verificare
+  almeno i due token PDF, parita degli eventi gia corretti e nessun OCR nuovo.
+- Parse fermato dal committente: 11/13 lotti pubblicati, Ragusa 2025 al 51%.
+  Riprendere dopo verifica dei test e decisione operativa.
+
+Esito replay isolato: 553/553 pagine, 3.520 -> 10.206 eventi parser candidati
+(+6.686 su 466 pagine), nessuno precedente rimosso; 25 candidati non emessi
+restano gap in review. I due campioni PDF sono recuperati a livello di candidato.
+31 test strutturali ed evidenza passati. Nessun aggiornamento OCR ne artefatto
+operativo; periodo e timbrature datate da validare nel parsing completo.
+Report locale pisa-suffix-clock-replay-final.json.

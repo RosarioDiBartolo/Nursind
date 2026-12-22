@@ -210,3 +210,55 @@ def test_wrapped_compact_punch_not_inherited_across_missing_day_or_summary():
     ):
         parsed = ExplicitPunchesEngine().parse_document(document(rows))
         assert not any(e.event_time_hhmm == "20:02" for row in parsed for e in row.events)
+
+
+def test_trailing_zero_card_marker_requires_observed_punch_slot_and_daily_row():
+    from core.events.extraction.page_evidence import analyze_page
+    d = document([[(10,"Giorno"),(70,"Ent1"),(110,"Usc1"),(150,"Totale")],
+                  [(10,"17"),(28,"Lu"),(70,"07:060"),(110,"14:00"),(150,"06:570")],
+                  [(10,"18"),(28,"Ma"),(70,"29:990"),(110,"06:570")],
+                  [(10,"Note"),(70,"07:060")]])
+    _, rows, _ = reconcile(d)
+    assert punches(rows) == [(17,"E","07:06"),(17,"U","14:00"),(18,"U","06:57")]
+    normalized = [e for row in rows for e in row.events if e.normalization_kind]
+    assert [(e.event_raw,e.normalization_kind) for e in normalized] == [
+        ("07:060","ocr_card_marker_zero_suffix"),("06:570","ocr_card_marker_zero_suffix")]
+    e = analyze_page(d['layout']['pages'][0], d['document']['full_text'])
+    assert [(p['time'],p['direction']) for p in e['punches']] == [("07:06","E"),("14:00","U"),("06:57","U")]
+    assert sum(p.get('normalization_kind') == 'ocr_card_marker_zero_suffix' for p in e['punches']) == 2
+    no_header = document([[(10,"17"),(28,"Lu"),(70,"07:060"),(110,"06:570")]])
+    assert not punches(reconcile(no_header)[1])
+    assert not analyze_page(no_header['layout']['pages'][0],no_header['document']['full_text'])['punches']
+
+
+def test_suffix_duplicate_cell_is_detectable_not_silently_emitted():
+    from core.events.extraction.page_evidence import analyze_page, validate_page
+    d = document([[(10,"Giorno"),(70,"Ent1"),(110,"Usc1"),(150,"Totale")],
+                  [(10,"17"),(28,"Lu"),(65,"07:060"),(76,"07:15"),(110,"14:00")]])
+    _, rows, _ = reconcile(d)
+    assert punches(rows) == [(17,"E","07:15"),(17,"U","14:00")]
+    e = analyze_page(d['layout']['pages'][0], d['document']['full_text'])
+    assert len(e['punches']) == 3
+    assert any(p.get('normalization_kind') == 'ocr_card_marker_zero_suffix' for p in e['punches'])
+    _, events, pages, *_ = parse_document_pages(document=d, source_context={'source_doc_json':'synthetic.json'},
+                                               source_path=Path('synthetic.pdf'), max_unmatched_examples_per_file=2)
+    assert len(events) == 2
+    assert pages[0]['unmatched_punches'] == 1 and pages[0]['review_required']
+
+
+def test_already_read_o_card_marker_does_not_duplicate_punch():
+    d = document([[(10,"Giorno"),(70,"Ent1"),(110,"Usc1"),(150,"Totale")],
+                  [(10,"17"),(28,"Lu"),(70,"07:06"),(82,"o"),(110,"14:00O")]])
+    assert punches(reconcile(d)[1]) == [(17,"E","07:06"),(17,"U","14:00")]
+
+
+def test_two_discordant_suffixes_in_one_slot_remain_unmatched():
+    from core.events.extraction.page_evidence import analyze_page
+    d = document([[(10,"Giorno"),(70,"Ent1"),(110,"Usc1"),(150,"Totale")],
+                  [(10,"17"),(28,"Lu"),(65,"07:060"),(76,"07:150"),(110,"14:00")]])
+    assert punches(reconcile(d)[1]) == [(17,"U","14:00")]
+    e = analyze_page(d['layout']['pages'][0], d['document']['full_text'])
+    assert sum(p.get('normalization_kind') == 'ocr_card_marker_zero_suffix' for p in e['punches']) == 2
+    _, events, pages, *_ = parse_document_pages(document=d, source_context={'source_doc_json':'synthetic.json'},
+                                               source_path=Path('synthetic.pdf'), max_unmatched_examples_per_file=2)
+    assert len(events) == 1 and pages[0]['unmatched_punches'] == 2 and pages[0]['review_required']

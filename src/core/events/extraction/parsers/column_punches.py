@@ -6,7 +6,7 @@ from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
 from .column_geometry import inspect_header
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows, summary_regions
+from .structural_rows import pages, daily_rows, summary_regions, daily_table_header
 
 def accounting_event(event, columns):
     if len(columns) < 2 or event.source_bbox_x0 is None or event.source_bbox_x1 is None:
@@ -31,13 +31,31 @@ def _read(word):
         clean = clean[:-2] + ":" + clean[-2:]
     return parse_time(clean)
 
-def _clock_groups(line):
+SUFFIX_NORMALIZATION = "ocr_card_marker_zero_suffix"
+
+
+def _suffix_clock(word, observed_columns):
+    """The printed o can become a trailing 0 only in an observed punch slot."""
+    raw = str(word.get("text", ""))
+    if not re.fullmatch(r"\d{1,2}[:.,]\d{2}0", raw) or len(observed_columns) < 2:
+        return None
+    x0, x1 = float(word["x0"]), float(word["x1"])
+    center = (x0 + x1) / 2
+    slot = min(range(len(observed_columns)), key=lambda j: abs(observed_columns[j][0] - center))
+    x, direction, _ = observed_columns[slot]
+    gap = min(abs(x - other[0]) for j, other in enumerate(observed_columns) if j != slot)
+    if direction and abs(x - center) < .48 * gap:
+        return parse_time(raw[:-1])
+    return None
+
+
+def _clock_groups(line, observed_columns=()):
     words = sorted(enumerate(line.words), key=lambda item: float(item[1]["x0"]))
     i = 0
     while i < len(words):
         index, word = words[i]
         raw = str(word.get("text", ""))
-        parsed = _read(word)
+        parsed = _read(word) or _suffix_clock(word, observed_columns)
         group = [(index, word)]
         if parsed is None and i+1 < len(words) and re.fullmatch(r"\d{1,2}[:.,]", raw):
             j, nxt = words[i+1]
@@ -64,20 +82,24 @@ class ColumnPunchesEngine(BaseFormatParser):
         for lines in pages(document):
             daily = {id(line):(day,dow,printed) for line, day, dow, printed in daily_rows(lines)}
             columns = ()
+            observed_columns = ()
             summaries = summary_regions(lines)
             for line in lines:
                 if id(line) in summaries:
-                    columns = ()
+                    columns = observed_columns = ()
                     continue
                 found = inspect_header(line)
                 if found:
                     columns = found.columns
+                    observed_columns = columns if found.geometry == "observed" else ()
                     continue
+                if daily_table_header(line.text):
+                    observed_columns = ()
                 if id(line) not in daily or not columns:
                     continue
                 day,dow,printed = daily[id(line)]
                 slots = defaultdict(list)
-                for group, time in _clock_groups(line):
+                for group, time in _clock_groups(line, observed_columns):
                     x0 = min(float(w["x0"]) for _, w in group)
                     x1 = max(float(w["x1"]) for _, w in group)
                     center = (x0 + x1) / 2
@@ -97,13 +119,24 @@ class ColumnPunchesEngine(BaseFormatParser):
                         continue
                     if len(slots[slot]) != 1:
                         errors.append("multiple clocks in punch column")
-                        continue
-                    group,time = slots[slot][0]
+                        # A speculative suffix repair must not erase a clock
+                        # already supported by this slot. The extra candidate
+                        # remains unmatched in independent page evidence.
+                        original = [(group, time) for group, time in slots[slot]
+                                    if not (len(group) == 1 and _suffix_clock(group[0][1], observed_columns))]
+                        if len(original) != 1:
+                            continue
+                        group,time = original[0]
+                    else:
+                        group,time = slots[slot][0]
                     indices = [i for i,_ in group]
                     raw = " ".join(str(w["text"]) for _,w in group)
                     slot_name = ("ent_" if direction=="E" else "usc_") + (str(counts[direction]) if not number else number.replace("i","1").replace("l","1"))
+                    normalized = len(group) == 1 and _suffix_clock(group[0][1], observed_columns)
                     events.append(ParsedEvent(line, day,dow,direction,time,raw,
                         "column_punches:"+slot_name, source_origin="layout_column",
+                        normalized_from=raw if normalized else None,
+                        normalization_kind=SUFFIX_NORMALIZATION if normalized else None,
                         source_slot=slot_name, source_word_start=min(indices),source_word_end=max(indices),
                         source_bbox_x0=min(float(w["x0"]) for _,w in group),
                         source_bbox_y0=min(float(w["y0"]) for _,w in group),
