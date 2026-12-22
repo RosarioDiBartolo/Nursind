@@ -1,6 +1,6 @@
 # Nursind · Piano operativo del refactoring
 
-**Prossima attività — [S6](S6.md).** S5 integrata in `main` (base `52636e0`); D5 P0 prima della verifica operativa. Consulta [STATUS](STATUS.md).
+**Attività correnti - [S6](S6.md) e [D8](REVIEW_DIAGNOSTICS.md#d8--qualità-e-tracciabilità-del-parser).** S5 e D5 integrate; D7 verificata, recupero CID in corso. Consulta [STATUS](STATUS.md).
 
 Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inventario, Collect conserva gli originali verificati, Extract produce testo e OCR, Parse scrive in SQLite. Per estrarre dai soli originali raccolti usa [Extract offline](../ingestion.md#offline-extraction). Resta disponibile Extract diretto online. Workspace compone le correzioni. Explorer e review interrogano le stesse pagine. Delivery applica il filtro delle mezzanotti prima dei conteggi.
 
@@ -13,6 +13,12 @@ Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inve
 | P1 | [S2.1B](S2.1B.md) | S2.1A integrata | Extract offline dagli originali raccolti, senza credenziali Drive |
 | P1 | [M1](M1.md) | S1 e S2 | Monitoraggio condiviso di documenti, pagine, trasferimenti e attese |
 | P1 | [D6](REVIEW_DIAGNOSTICS.md#d6---extract-recupero-mirato-delle-letture-ocr-shadow) | S2 | Recupero OCR riprendibile in shadow, benchmark indipendente prima di applicare correzioni canoniche |
+
+| P0 | [D7](REVIEW_DIAGNOSTICS.md#d7--recupero-presenze-da-layout-e-periodo-22122026) | S3, D5 | Tre fix verificati; recupero CID mirato, poi Parse completo |
+| P0 | [D8.1](REVIEW_DIAGNOSTICS.md#d81--righe-e-orari-indipendenti) | D7 | Geometria giornaliera e candidati anche quando direzione ignota |
+| P1 | [D8.2](REVIEW_DIAGNOSTICS.md#d82--periodo-con-evidenze-concordanti) | D8.1 | Periodi corroborati, conflitti espliciti |
+| P1 | [D8.3](REVIEW_DIAGNOSTICS.md#d83--classificazione-documentale) | D8.1 | Esclusioni positive e cartellini realmente vuoti |
+| P2 | [D8.4](REVIEW_DIAGNOSTICS.md#d84--qualità-regionale-extract) | D7, D8.1 | Identificazione celle e righe visibili ma non lette |
 
 M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 
@@ -73,3 +79,14 @@ L’agente uscente indica nel passaggio di consegne se il proprio worktree serve
 Applica [AGENTS.md](../../AGENTS.md#execution-and-context-budget). All'avvio individua le prove lunghe e prepara i comandi appena la revisione da provare è stabile. Le schede indicano attività delegabili, senza imporre esecuzioni aggiuntive. Continua il lavoro indipendente su dati separati. Se cambia il codice interessato, rivaluta la validità della prova.
 
 Quando resta solo una verifica esterna, registra in [STATUS](STATUS.md) la revisione, la prova pendente e il criterio per riprendere. Alla ripresa leggi il riepilogo locale e aggiorna la stessa riga. Un push da solo non sblocca le dipendenze.
+
+### Esecuzione D8 a contesto ridotto
+
+Una sessione per dominio, massimo due agenti contemporanei con file
+strettamente disgiunti. S6 e D8.1 possono avanzare in parallelo su fixture;
+D8.2/D8.3 seguono la stabilizzazione del contratto delle righe, D8.4 solo
+dopo l'OCR operativo in corso. Commit e push coordinati in sequenza su main.
+Non cambiare core/parsing.py, versioning Extract o moduli OCR mentre Extract
+sta elaborando; nessuna modifica a runs, checkpoint o sorgenti durante le prove.
+Riusare il campione congelato D7 e le famiglie correlate, non rigenerare il blocco
+per ogni tentativo. Misurare parità degli eventi corretti e recupero dei mancanti.

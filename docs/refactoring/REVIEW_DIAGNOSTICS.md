@@ -149,3 +149,46 @@ Extract selettivo su PDF gia verificati con manifest specifico, controllo
 integrita degli overlay OCR sulle sole pagine interessate, Parse completo
 per il nuovo fingerprint, pubblicazione Workspace e verifica prima/dopo.
 Non usare `--only-incomplete-pages` per una modifica semantica globale.
+
+
+## D8 — Qualità e tracciabilità del parser
+
+Baseline bloccata: 340 snapshot D7 verificati e gruppi di 3.220 pagine in
+review su sei lotti, nel dossier locale `runs/Blocco 1/diagnostics/classification-review-20261222`.
+Il codice/test Git non contiene documenti reali, identificativi o dati personali.
+Ogni sessione parte dalla sola scheda pertinente, da test mirati e dagli
+input congelati; nessun avvio pipeline durante sviluppo.
+
+### D8.1 — Righe e orari indipendenti
+
+P0. Estendere evidenze geometriche esistenti: prima giorno e banda della
+riga, poi celle e orari, poi direzione/data. Caso Grosseto S21 con colonne
+Ent/Usc su intestazioni spezzate: 10 orari osservati ma verso non assegnato.
+45 Bologna già riconosciute come candidati dal D7; non forzare l'alternanza.
+Prova layout funzionanti, celle mancanti, intestazione separata e orario
+contabile fuori banda. Registrare attori, motivi non riconosciuti e confronto
+prima/dopo sui casi correlati, senza eventi inventati.
+
+### D8.2 — Periodo con evidenze concordanti
+
+Dopo D8.1: mese/anno stampato, intestazione/ancora esplicita, giorno e
+weekday e continuità con pagine adiacenti come evidenze indipendenti.
+Preferisci candidato unico corroborato, separa stampa dal periodo e conserva
+orari senza data certa con gap, mai inventare un mese. D7 Mantova 67 periodi
+corretti costituisce regressione obbligatoria. Test conflitti e controlli.
+
+### D8.3 — Classificazione documentale
+
+Dopo D8.1: 785 riepiloghi contabili, 284 moduli amministrativi, 452 cedolini
+candidati (insiemi disgiunti), 42 EMPTY_VALID candidati. Criteri positivi
+per famiglie, mai zero eventi = NON_ATTENDANCE. Verificare assenza di
+timbrature con geometria di banda, contenuto visivo e controlli positivi
+di cartellino con stesso header. Conservare casi incerti in review.
+
+### D8.4 — Qualità regionale Extract
+
+Dopo la conclusione OCR e D8.1. Segnalare celle visibilmente occupate
+ma non lette, anche con mediana OCR alta; distinguere durata e timbratura,
+usare regioni/linee esistenti e retry limitati. Shadow con ground truth
+visiva, niente modifiche automatiche senza evidenza, nessun refresh
+operativo durante test.
