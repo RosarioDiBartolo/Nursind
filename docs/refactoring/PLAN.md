@@ -8,6 +8,7 @@ Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inve
 
 | Priorità | Scheda | Prerequisito | Risultato |
 |---|---|---|---|
+| P0 | [D5](REVIEW_DIAGNOSTICS.md#d5---parse-lacune-semantiche-non-bloccanti-follow-up-s3-p0) | S3 | Parse robusto: lacune in review, prosecuzione e checkpoint dei documenti indipendenti; prima della validazione operativa S6 |
 | P0 | [S2.1A](S2.1A.md) | S2 | Raccolta riprendibile per lotto o blocco, senza OCR né parser, con report di copertura |
 | P1 | [S2.1B](S2.1B.md) | S2.1A integrata | Extract offline dagli originali raccolti, senza credenziali Drive |
 | P1 | [M1](M1.md) | S1 e S2 | Monitoraggio condiviso di documenti, pagine, trasferimenti e attese |
