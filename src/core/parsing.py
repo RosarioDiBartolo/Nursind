@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
 
 DOW_BY_WEEKDAY: tuple[str, ...] = ("LU", "MA", "ME", "GI", "VE", "SA", "DO")
@@ -152,6 +153,7 @@ def strip_accents(value: str) -> str:
     )
 
 
+@lru_cache(maxsize=4096)
 def normalize_text(value: str) -> str:
     value = strip_accents(value)
     value = value.lower()
@@ -270,6 +272,7 @@ def _parse_alt_day_header(line: str) -> tuple[int, str] | None:
     return day, dow
 
 
+@lru_cache(maxsize=4096)
 def parse_day_header(line: str) -> tuple[int, str] | None:
     parsed = _parse_tokenized_day_header(line)
     if parsed is not None:
