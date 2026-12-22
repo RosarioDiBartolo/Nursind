@@ -12,6 +12,7 @@ Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inve
 | P0 | [S2.1A](S2.1A.md) | S2 | Raccolta riprendibile per lotto o blocco, senza OCR né parser, con report di copertura |
 | P1 | [S2.1B](S2.1B.md) | S2.1A integrata | Extract offline dagli originali raccolti, senza credenziali Drive |
 | P1 | [M1](M1.md) | S1 e S2 | Monitoraggio condiviso di documenti, pagine, trasferimenti e attese |
+| P1 | [D6](REVIEW_DIAGNOSTICS.md#d6---extract-recupero-mirato-delle-letture-ocr-shadow) | S2 | Recupero OCR riprendibile in shadow, benchmark indipendente prima di applicare correzioni canoniche |
 
 M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 

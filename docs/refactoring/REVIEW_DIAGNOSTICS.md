@@ -74,3 +74,41 @@ Segui [il piano](PLAN.md#esecuzione-asincrona). Le prove estese sono delegabili 
 | D2 | Parità S3 | Riparsing selettivo prima/dopo | Test di ancore e durate contabili | Verificare esclusioni e timbrature perse prima di S4 |
 | D3 | Contratto Parse D2 | Confronto dei profili offline | Test di ambiguità, riapertura e rollback | Dimostrare le prove di ogni recupero e conservare i casi ambigui |
 | D4 | Query S4 per le prove estese | Selezioni multi-lotto su copia | Fixture per omonimi, filtri e paginazione | Validare il contratto SQL prima di S5/S6 e la parità UI e review prima della chiusura integrata |
+
+## D6 - Extract: recupero mirato delle letture OCR (shadow)
+
+Un campione stratificato locale di 36 pagine con PDF verificati ha mostrato
+che confidenza bassa e conflitti non provano da soli un errore: 15/20 orari
+espliciti iniziali visivamente corretti, 1 errato e 4 dubbi; 5/5 orari di
+conflitto visivamente corretti. Degli orari impossibili, 5/6 errati dopo
+confronto visivo e retry, uno ancora dubbio. Le date di stampa non sono
+necessariamente il periodo del cartellino.
+
+Implementazione shadow: due letture direct-recognition di un ritaglio con
+rotazione verificabile (nessuna text detection); selezione e decisione in
+`documents/ocr_recovery_policy.py`; checkpoint e report separati in
+`documents/ocr_recovery.py`. Standalone `recover_ocr.py`; flag
+`run_pipeline.py --steps extract_documents --ocr-recovery`. Non modifica
+la fonte Extract o Parsed e non invalida retroattivamente l'OCR compatibile.
+
+Acceptance per la futura applicazione: confronto con ground truth visuale
+indipendente per famiglie, falsi positivi, eventi corretti preservati, casi
+irrisolti, costo per pagina, recupero di celle prive di token tramite le
+strategie regionali esistenti. Se si introduce una nuova revisione Extract,
+pubblicarla attraverso il journal canonico e invalidare i soli Parse
+interessati; vietato modificare in-place il layout o chiudere gap per sola
+confidenza. Nessun identificativo reale nel Git: riferimenti e benchmark
+restano locali.
+
+### Esito benchmark shadow
+
+La policy conservativa applicata al pilot su 26 timbrature ha proposto 3/6
+correzioni giuste, nessuna proposta errata sui 15 controlli visivi. Su un
+secondo campione indipendente di 30 pagine (riferimento trascritto prima delle
+inferenze), 29 token ammessi, 14 errori certi, 5/14 proposte giuste, zero
+proposte sbagliate sui 13 controlli ammessi e una proposta su un caso dubbio.
+Una lettura corretta con un trattino iniziale non e stata candidata dalla
+policy conservativa. Totale 8/20 errori certi recuperati, nessuna prova di
+sicurezza generale: proposte shadow, non applicazione automatica. Tempi 18,1
+e 13,9 secondi per i due replay (inclusi inizializzazione, lettura PDF e
+verifica hash), su PC in uso. Nessun identificativo reale nel Git.

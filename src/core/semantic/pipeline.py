@@ -1,10 +1,14 @@
 """Opt-in semantic pipeline, with review as a separate user-operated stage."""
+import logging
+
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_modes import CHECKPOINT_ACTIONS, ExecutionMode
 from core.semantic.parse_runtime import parse_config
 from core.semantic.source import parser_lock
 from core.semantic.merge import merge_integrations
 from core.semantic.downstream import filter_effective, current_filtered
+
+logger = logging.getLogger(__name__)
 
 STEPS = ('scan','collect_pdfs','extract_documents','parse_documents','merge_integrations','filter_events',
          'pair_events','enrich_shifts','summarize_shifts')
@@ -74,7 +78,7 @@ def select_steps(*, steps=None, start=None, end=None, skip=None):
                                  })
 
 
-def run(config, steps=None, verbose=False, *, resume=False, mode=None, offline=False):
+def run(config, steps=None, verbose=False, *, resume=False, mode=None, offline=False, ocr_recovery=False):
     from core.semantic.resume import decision
     actions = dict(merge_integrations=run_merge, filter_events=run_filter,
                    pair_events=run_pair, enrich_shifts=run_enrich, summarize_shifts=run_summary)
@@ -119,6 +123,16 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None, offline=F
                                 outcomes[-1]["blocked_reasons"] = report["blocked_reasons"]
                             if "outputs" in report:
                                 outcomes[-1]["report"] = report["outputs"]["report_json"]
+                            if ocr_recovery and report.get('status') == 'ok':
+                                try:
+                                    from core.documents.ocr_recovery import recover_lot
+                                    recovered = recover_lot(config.paths.pipeline_root)
+                                    outcomes[-1]['ocr_recovery'] = {k: recovered[k] for k in ('status', 'report', 'stats')}
+                                except Exception as exc:
+                                    # Shadow evidence must never invalidate a successful Extract or block Parse.
+                                    logger.warning('OCR recovery shadow failed: %s', type(exc).__name__)
+                                    outcomes[-1]['ocr_recovery'] = {'status': 'warning', 'error': type(exc).__name__}
+
                         stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
                                      details=f"contatori={counts}")
                 pipeline.advance()

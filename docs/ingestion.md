@@ -353,3 +353,49 @@ the extraction output directory, with per-range JSON and `summary.json`.
 The extraction report links the summary. Each invocation has a fresh profiling
 directory; it does not overwrite previous measurements. The same timing
 definitions are used in isolated benchmark experiments (see [benchmark.md](benchmark.md)).
+
+## Recupero mirato dei token OCR (shadow)
+
+Dopo un Extract completato, senza ripetere l'OCR integrale:
+
+```powershell
+py src/scripts/recover_ocr.py --run "runs/Blocco 1" --lot "Pisa AOUP/2026" --limit 20
+```
+
+`--reason invalid_clock` limita il recupero prioritario agli orari impossibili.
+`--limit` limita le nuove pagine per lotto; una ripresa riusa i checkpoint
+compatibili e prosegue sulle pagine successive. Ometterlo per tutto il lotto.
+`--max-cells` (default 32) limita le celle per pagina ed entra nell'identita del
+checkpoint; le celle oltre il limite restano esplicitamente rinviate.
+
+La stessa operazione si puo includere in Extract:
+
+```powershell
+py src/scripts/run_pipeline.py --run "runs/Blocco 1" --resume --steps extract_documents --ocr-recovery
+```
+
+Il flag e opzionale e attiva soltanto la produzione di evidenza. Un problema
+nel recupero shadow non rende invalido Extract, e non ferma Parse. Non modifica
+layout, ricevute Extract, integrati AI/manuali, Parsed o PDF. Il recupero dei
+valori assenti senza bounding box resta in carico alle strategie regionali
+preesistenti (OCR della tabella/riga); nessuna cella vuota viene inventata.
+
+Vengono candidati esclusivamente orari con E/U esplicita, sintassi impossibile
+oppure confidenza del token inferiore a 65, non durate e date di stampa.
+Il ritaglio rispetta la rotazione documentata, con due letture del medesimo
+modello (300 DPI, e 450 DPI con contrasto), senza text detection. Le due letture
+sono evidenze correlate: anche se concordi e con score >=85%, non sono ground
+truth. `same_reading` ripete il valore iniziale, `suggested_invalid_repair`
+propone un valore valido per un orario impossibile, `review_changed_valid`
+segnala un cambiamento di un orario gia formalmente valido. Gli altri casi
+rimangono irrisolti. La confidenza non autorizza sovrascritture.
+
+`<lot>/artifacts/ocr_recovery/report.json` collega i checkpoint per pagina
+in `ocr_recovery/pages/`, identificati da sorgente SHA-256, layout, documento,
+numero pagina e policy. Il report contiene contatori, errori, attese e
+riferimenti ai risultati; ogni checkpoint conserva bbox, vecchio token, le
+letture alternative, score e decisione. Solo ricevute Extract completate sono
+ammesse; i documenti non completati restano esplicitamente fuori dalla scansione.
+`--json` restituisce dati strutturati; stato `warning` indica lavoro parziale,
+incluso un limite intenzionale. La modalita shadow non attiva alcuna correzione,
+finche un benchmark indipendente non dimostri sia recupero sia assenza di danni.
