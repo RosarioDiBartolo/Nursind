@@ -35,6 +35,7 @@ FILTERS = {
     "page_ref": "s.ref",
     "review_status": "s.review_status",
     "documentary_state": "json_extract(s.payload, '$.documentary_state')",
+    "classification": "coalesce(json_extract(s.payload, '$.manual_classification.state'), 'AUTO')",
 }
 MULTIVALUED = {
     "revision_status": ("value", "$.revision_statuses"),

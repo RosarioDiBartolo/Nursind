@@ -71,10 +71,12 @@ def explore(workspace, catalog, q, box):
         failed = failures(root) if stage=='effective' else {}
         if 'page' not in q:
             table = projection_for(workspace, db, (lot,), stage, profile)
+            filter_keys = {'state':'functional_state', 'page_kind':'page_kind',
+                           'employee_id':'employee_id', 'classification':'classification'}
             rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
                                  employee=q.get('employee', ''), name=q.get('name', ''),
                                  missing_period=q.get('missing_period')=='1',
-                                 filters={k:[q[v]] for k,v in {'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id'}.items() if q.get(v)})
+                                 filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)})
             for row in rows:
                 _annotate_failure(row, failed)
             index=WorkspaceIndex(rows,ident)

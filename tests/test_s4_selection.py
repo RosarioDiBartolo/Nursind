@@ -117,6 +117,19 @@ def test_explorer_group_counts_and_exact_filters_share_results(c5_workspace):
     assert query(employee_unassigned='1')['total'] == 1
     assert query(employee_id='one', filter_doc=document['key'])['total'] == 0
 
+    ref = query(employee_id='one')['rows'][0]['ref']
+    c5_workspace.set_page_state(lot, ref, 'PARTIAL')
+    classified = query(classification='PARTIAL')
+    assert classified['total'] == 1
+    assert classified['rows'][0]['ref'] == ref
+    grouped = query(group_by='employee', classification='PARTIAL')
+    assert grouped['total'] == 1
+    assert [group['key'] for group in grouped['groups']] == ['one']
+    assert query(classification='AUTO')['total'] == 4
+    assert query(classification='PARTIAL', employee_id='two')['total'] == 0
+    c5_workspace.set_page_state(lot, ref, 'AUTO')
+    assert query(classification='AUTO')['total'] == 5
+
 
 def test_review_preview_cli(c5_workspace):
     ws = c5_workspace
