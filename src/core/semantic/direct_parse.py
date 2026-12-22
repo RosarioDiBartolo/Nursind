@@ -10,6 +10,16 @@ from core.semantic.parsing import convert_views
 from core.semantic.source import parser_work
 
 
+REVIEW_DECISIONS = {
+    "error_missing_year_month", "error_day_weekday_mismatch", "error_invalid_event",
+    "error_unresolved_movements", "error_unrecognized_page",
+}
+
+
+class StructuralParseError(ValueError):
+    """A safe, specific reason for an unusable document checkpoint."""
+
+
 def columns(row, names):
     # Preserve the string-valued fields used in existing anchor fingerprints.
     return {key: "" if row.get(key) is None else str(row[key]) for key in names}
@@ -59,11 +69,19 @@ def parse_one(root, row, run, index, previous=None, namespace=None):
         checkpoint_dir=checkpoints,
         previous_publication=previous,
     )
-    if result["status"] != "ok" or result.get("pages_error") or not pages:
-        raise ValueError("Structural parse incomplete")
+    if result["status"] != "ok":
+        raise StructuralParseError(result.get("error_code") or "parser_document_failed")
+    if not pages:
+        raise StructuralParseError("missing_parsed_pages")
+    for page in pages:
+        if not page.get("_evidence", {}).get("layout_revision"):
+            raise StructuralParseError("missing_page_layout")
+        decision = page["decision"]
+        if decision.startswith("error_") and decision not in REVIEW_DECISIONS:
+            raise StructuralParseError(decision)
     records = {p["page_ref"]: columns(p, PAGE_COLUMNS) for p in pages}
     if len(records) != len(pages):
-        raise ValueError("Duplicate page identity")
+        raise StructuralParseError("duplicate_page_identity")
     evidence = (dict(p.get("_evidence", {}), page_ref=p["page_ref"]) for p in pages)
     grouped, order = defaultdict(list), {}
     # Leave space for local ordinals without renumbering subsequent documents.
@@ -71,8 +89,13 @@ def parse_one(root, row, run, index, previous=None, namespace=None):
     for ordinal, raw in enumerate(events):
         event = columns(raw, EVENT_COLUMNS)
         ref = f"{event['source_doc_json']}#p{event['source_page_no']}"
-        if records[ref]["source_file_id"] != event["source_file_id"] or event["event_id"] in order:
-            raise ValueError("Inconsistent event identity")
+        if (
+            ref not in records
+            or records[ref]["source_file_id"] != event["source_file_id"]
+            or not event["event_id"]
+            or event["event_id"] in order
+        ):
+            raise StructuralParseError("inconsistent_event_identity")
         grouped[ref].append(event)
         order[event["event_id"]] = offset + ordinal
     views = catalogue_records(root, run, records, grouped, evidence)

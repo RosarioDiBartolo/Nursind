@@ -260,3 +260,131 @@ def test_changed_extract_failed_activation_and_retry(tmp_path, monkeypatch):
     assert (
         sum(before["document_hashes"].get(k) == v for k, v in after["document_hashes"].items()) == 1
     )
+
+
+def test_d5_semantic_pages_reach_parsed(tmp_path, monkeypatch, capsys):
+    from io import BytesIO
+    from reportlab.pdfgen.canvas import Canvas
+
+    cfg = config(tmp_path)
+    output = BytesIO()
+    canvas = Canvas(output)
+    for lines in (
+        ("4 ven E 13:32 U 21:21",),
+        ("2021 giugno", "4 ven E 13:32 U 21:21", "4 mar E 06:27 U 14:01"),
+        ("2021 giugno", "7 lun E 08:00 U 15:00"),
+    ):
+        for index, line in enumerate(("SITUAZIONE MENSILE PRESENZE", *lines)):
+            canvas.drawString(20, 810 - 20 * index, line)
+        canvas.showPage()
+    canvas.save()
+    files = {}
+    for key, data in (("a", output.getvalue()), ("b", make_pdf(1, rows=2))):
+        source = tmp_path / (key + ".pdf")
+        source.write_bytes(data)
+        files[key] = dict(file_id=key, employee="Synthetic", local=True,
+                          drive_path=str(source), file_name=source.name, type="file")
+    write_json(str(cfg.paths.scan_included_index),
+               dict(root_id="root", generated_at="2026-01-01", employee_count=1, files=files))
+    monkeypatch.setattr(task_runtime, "ProcessPoolExecutor", ThreadPoolExecutor)
+    assert run_checkpoint_extract(cfg)["status"] == "ok"
+
+    import json
+    from pathlib import Path
+    from core import config as config_module
+    from core.semantic import cli
+
+    root = cfg.paths.pipeline_root
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "src/scripts"))
+    from parse_documents import main
+
+    monkeypatch.setattr(cli, "select_lots", lambda *_: {"lot": root})
+    monkeypatch.setattr(config_module, "load_lot_config", lambda _: cfg)
+    for flags in ([], ["--verbose"], ["--json"]):
+        assert main(["--run", str(tmp_path), "--lot", "lot", *flags]) == 0
+        stdout = capsys.readouterr().out
+        if flags == ["--json"]:
+            assert json.loads(stdout)["lots"]["lot"]["stage"] == "parsed"
+        else:
+            assert len(stdout.splitlines()) == 1 and "manifest=" in stdout
+    docs = {doc["pages"][0]["page_record"]["source_file_id"]: doc
+            for doc in read_documents(root, "parsed")}
+    assert set(docs) == {"a", "b"}
+    missing, mismatch, valid = docs["a"]["pages"]
+    assert missing["page_record"]["decision"] == "error_missing_year_month"
+    assert mismatch["page_record"]["decision"] == "error_day_weekday_mismatch"
+    assert [len(p["integration_context"]["protected_events"]) for p in (missing, mismatch, valid)] == [0, 2, 2]
+    for page in (missing, mismatch):
+        assert page["quality"]["functional_state"] in {"REVIEW_REQUIRED", "BLOCKED"}
+        assert page["gaps"]
+        assert page["diagnostics"]["parser_trace"]
+    path, lot = location(root)
+    ws = Workspace(path)
+    filters = {"state": ["REVIEW_REQUIRED", "BLOCKED"]}
+    explorer = ws.pages(lot, stage="parsed", filters=filters)
+    wanted = {missing["page_ref"], mismatch["page_ref"]}
+    assert wanted <= {row["ref"] for row in explorer["rows"]}
+    selection = ws.prepare_page_selection(lot, stage="parsed", filters=filters,
+                                          expected=explorer["revision"])
+    assert wanted <= {assignment["page_ref"] for assignment in selection["assignments"]}
+    from core.integration.workspace_review import select_review
+
+    eligible = {page["page_ref"] for page in (missing, mismatch)
+                if page["quality"]["functional_state"] == "REVIEW_REQUIRED"}
+    selected = select_review(ws, lot)
+    assert eligible and eligible <= {row["page_ref"] for row in selected["assignments"]}
+
+
+def test_d5_structural_failure_continues_and_resumes(tmp_path, monkeypatch, caplog):
+    import logging
+    from time import sleep
+
+    from core.semantic import direct_parse, parse_checkpoints as runtime
+    from core.pipeline.progress import progress_operation
+
+    cfg = prepare(tmp_path, monkeypatch)
+    baseline = parse_config(cfg, False)
+    root = cfg.paths.pipeline_root
+    path, lot = location(root)
+    ws = Workspace(path)
+    cfg.step = lambda _: {"max_unmatched_examples_per_file": 6}
+    original = direct_parse._process_one_document
+    calls = []
+
+    def fail_first(row, **kwargs):
+        calls.append(row["file_id"])
+        if row["file_id"] == "local::a":
+            sleep(0.08)
+            raise OSError("private input details")
+        return original(row, **kwargs)
+
+    def accelerated_progress(stage, **kwargs):
+        return progress_operation(stage, interval=0.02, **kwargs)
+
+    monkeypatch.setattr(runtime, "progress_operation", accelerated_progress)
+    caplog.set_level(logging.INFO)
+    with monkeypatch.context() as patch:
+        patch.setattr(direct_parse, "_process_one_document", fail_first)
+        with pytest.raises(ValueError, match="Parse parziale.*falliti=1"):
+            parse_config(cfg, False)
+    assert calls == ["local::a", "local::b"]
+    assert ws.read_parsed(lot)[1] == baseline
+    with ws.transaction() as db:
+        assert dict(db.execute(
+            "SELECT unit,error FROM checkpoint_units WHERE lot=? AND step=?",
+            (lot, runtime.STEP),
+        )) == {"local::a": "OSError", "local::b": None}
+    assert "heartbeat" in caplog.text and "analisi layout ed evidenze" in caplog.text
+    assert "stato=partial" in caplog.text and "private input details" not in caplog.text
+
+    calls.clear()
+
+    def track(row, **kwargs):
+        calls.append(row["file_id"])
+        return original(row, **kwargs)
+
+    monkeypatch.setattr(direct_parse, "_process_one_document", track)
+    published = parse_config(cfg, False)
+    assert published != baseline
+    assert published == parse_config(cfg, False)
+    assert calls == ["local::a"]

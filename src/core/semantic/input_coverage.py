@@ -10,7 +10,7 @@ from core.drive.text_extraction_csv import find_text_extraction_csvs, read_text_
 logger = logging.getLogger(__name__)
 
 
-def verify_inputs(root, pages=None):
+def verify_inputs(root, pages=None, *, check_files=True):
     directory = root / 'documents'
     inventory = read_inventory(root, strict=False)
     index = directory / 'included_documents.index.json'
@@ -37,7 +37,7 @@ def verify_inputs(root, pages=None):
     paths = {row['file_id']: Path(row['doc_json']) for row in rows}
     invalid = sum(
         not (rel := (item.get('outputs') or {}).get('doc_json'))
-        or paths.get(key) != Path(rel) or not (directory / rel).is_file()
+        or paths.get(key) != Path(rel) or (check_files and not (directory / rel).is_file())
         for key, item in included.items()
     )
     if invalid or paths.keys() != included.keys() or len(paths) != len(rows):

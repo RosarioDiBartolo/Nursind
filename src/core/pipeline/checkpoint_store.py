@@ -18,6 +18,7 @@ PENDING_SQL = """
     SELECT u.step,u.unit,u.input_id,u.logical_version,u.config_id,u.attempt,u.failures
     FROM checkpoint_units u INDEXED BY checkpoint_pending
     WHERE u.lot=? AND u.step=? AND u.state IN ('pending','interrupted','retry')
+      AND (u.state <> 'retry' OR u.unit NOT IN (SELECT value FROM json_each(?)))
       AND NOT EXISTS (
         SELECT 1 FROM checkpoint_dependencies d
         JOIN checkpoint_units p ON p.lot=d.lot AND p.step=d.parent_step AND p.unit=d.parent_unit
@@ -115,12 +116,12 @@ class CheckpointStore:
         logger.info("Checkpoint | lot=%s | invalidated=%s", self.lot, count)
         return count
 
-    def claim(self, step, limit=1):
+    def claim(self, step, limit=1, *, defer_retries=()):
         if type(limit) is not int or limit < 1:
             raise ValueError("Positive checkpoint batch size required")
         self.progress.set_activity(f"step={step} | querying pending work")
         with self.transaction() as db:
-            rows = db.execute(PENDING_SQL, (self.lot, step, limit)).fetchall()
+            rows = db.execute(PENDING_SQL, (self.lot, step, json.dumps(list(defer_retries)), limit)).fetchall()
             db.executemany("UPDATE checkpoint_units SET state='running',attempt=attempt+1,error=NULL "
                            "WHERE lot=? AND step=? AND unit=?",
                            ((self.lot, row[0], row[1]) for row in rows))

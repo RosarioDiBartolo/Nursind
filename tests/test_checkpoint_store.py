@@ -36,7 +36,7 @@ def test_indexed_resume_does_not_open_12000_completed_outputs(tmp_path, monkeypa
     monkeypatch.setattr(legacy, "file_digest", lambda path: accesses.append(path) or real_digest(path))
     with checkpoint_coordinator(database, "block/lot") as store:
         with store.transaction() as db:
-            plan = db.execute("EXPLAIN QUERY PLAN " + PENDING_SQL, ("block/lot", "extract", 20)).fetchall()
+            plan = db.execute("EXPLAIN QUERY PLAN " + PENDING_SQL, ("block/lot", "extract", "[]", 20)).fetchall()
             assert any("SEARCH u USING INDEX checkpoint_pending" in row[3] for row in plan), plan
         claims = store.claim("extract", 20)
         assert {c.key.unit for c in claims} == {"12000", "12001", "12002"}

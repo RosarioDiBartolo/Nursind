@@ -14,7 +14,7 @@ from core.pipeline.checkpoint_plan import WorkKey, WorkUnit
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
-from core.semantic.direct_parse import parse_one, PreviousDocument, complete
+from core.semantic.direct_parse import PreviousDocument, StructuralParseError, complete, parse_one
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.source import parser_lock, pending_path, parser_manifest
 from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage
@@ -103,7 +103,8 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                 if attempt["phase"] != "sqlite":
                     raise ValueError("Recover previous parser publication before SQLite migration")
                 selective = attempt["selective"]
-            rows = verify_inputs(root)
+            # Validate assignment metadata here; resolve and verify files per document.
+            rows = verify_inputs(root, check_files=False)
             if rows is None:
                 raise ValueError("Missing S2 inventory")
             _version.cache_clear()
@@ -160,21 +161,25 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
 
                 cp.verify(STEP, validate_result=validate)
             counts = ws.checkpoint_status(lot)["steps"].get(STEP, {})
-            if counts.get("failed"):
-                raise ValueError(
-                    "Parse retry limit reached; repair inputs and invalidate failed checkpoints"
-                )
             reused = counts.get("completed", 0)
-            total = len(inputs) - reused
+            exhausted = counts.get("failed", 0)
+            total = len(inputs) - reused - exhausted
+            failures = set()
+            pages_processed = pages_review = 0
             with progress_operation(
                 f"Parse Documents | {lot} | riusati={reused}", total=total
             ) as work:
-                while claims := cp.claim(STEP):
+                while claims := cp.claim(STEP, defer_retries=failures):
                     (claim,) = claims
                     key = claim.key.unit
                     index, row = inputs[key]
                     try:
-                        source = resolve_document(root, key)
+                        work.set_activity("verifica ricevuta e sorgente Extract")
+                        try:
+                            source = resolve_document(root, key)
+                        except (OSError, KeyError, ValueError) as exc:
+                            raise StructuralParseError("invalid_extract_source_or_receipt") from exc
+                        work.set_activity("analisi layout ed evidenze")
                         previous = (
                             previous_document(ws, lot, old, prior or {}, root, row)
                             if selective
@@ -189,15 +194,19 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                             old["generation"] if selective else None,
                         )
                         if (
-                            len(doc["pages"]) != source["pages"]
-                            or doc["source_digest"] != source["source_sha256"]
+                            sorted(int(p["page_record"]["page_no"]) for p in doc["pages"])
+                            != list(range(1, source["pages"] + 1))
+                        ):
+                            raise StructuralParseError("incomplete_page_coverage")
+                        if (
+                            doc["source_digest"] != source["source_sha256"]
                             or any(
                                 p["page_record"]["source_file_id"] != key
                                 or p["page_record"]["source_mismatch"]
                                 for p in doc["pages"]
                             )
                         ):
-                            raise ValueError("Parse source mismatch")
+                            raise StructuralParseError("parse_source_mismatch")
                         result = dict(
                             key=doc["document_id"],
                             ordinal=index,
@@ -214,17 +223,36 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                                 )
                             },
                         )
+                        work.set_activity("scrittura checkpoint Parsed")
                         stage(ws, cp, claim, doc, result)
+                        pages_processed += len(doc["pages"])
+                        pages_review += sum(
+                            p["quality"]["functional_state"] in {"REVIEW_REQUIRED", "BLOCKED"}
+                            for p in doc["pages"]
+                        )
                     except Exception as exc:
-                        cp.fail(claim, type(exc).__name__)
-                        raise
+                        code = str(exc) if isinstance(exc, StructuralParseError) else type(exc).__name__
+                        cp.fail(claim, code)
+                        failures.add(key)
                     work.advance()
-                work.finish(details=f"nuovi={work.done} riusati={reused} output={path}")
+                failed = exhausted + len(failures)
+                summary = (
+                    f"checkpoint nuovi={work.done - len(failures)} riusati={reused} "
+                    f"falliti={failed} limite_retry={exhausted} in_coda={total - work.done} "
+                    f"pagine_processate={pages_processed} pagine_review={pages_review}"
+                )
+                work.finish(status="partial" if failed or work.done < total else None,
+                            details=f"{summary} checkpoint={path}")
+            if failed or work.done < total:
+                raise ValueError(
+                    f"Parse parziale | {summary} | checkpoint={path}. "
+                    "Correggere gli errori e riprendere; invalidare i checkpoint al limite di retry."
+                )
             progress.phase("Attivazione atomica Parsed e proiezioni")
-            if verify_inputs(root) != rows:
+            if verify_inputs(root, check_files=False) != rows:
                 raise ValueError("Extract inventory changed during Parse")
             info = promote(ws, lot, root, inputs, run)
             write_json(str(pointer), info)
             pending.unlink()
-        progress.finish(details=f"documenti={len(inputs)} riusati={reused} output={path}")
+        progress.finish(details=f"documenti={len(inputs)} {summary} output={pointer}")
         return info
