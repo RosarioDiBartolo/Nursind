@@ -32,6 +32,31 @@ def centered_punch_region(line):
     return (left, right) if left < right else None
 
 
+def multi_heading_punch_region(line):
+    """Candidate-only bounds for the Data / TIMBRATURE / ORE / ORE grid.
+
+    Its group title sits across the middle of the punch grid, not at its left
+    edge. Subheadings can be missing from OCR. Limit the title expansion on
+    both sides to avoid shift codes and accounting; never derive E/U from it.
+    """
+    if not re.fullmatch(r"\s*data\s+timbrature\s+ore\s+ore\s+credito/debito\s*", line.text, re.I):
+        return None
+    words = sorted(line.words, key=lambda w: float(w["x0"]))
+    tokens = [str(w.get("text", "")).strip().casefold() for w in words]
+    if tokens != ["data", "timbrature", "ore", "ore", "credito/debito"]:
+        return None
+    _, title, ore, _, _ = words
+    left, right = float(title["x0"]), float(title["x1"])
+    width = right - left
+    if width <= 0:
+        return None
+    # Reject overlapping/tightly spaced neighbouring headers.
+    margin = .25 * width
+    if left - float(words[0]["x1"]) < margin or float(ore["x0"]) - right < 2 * margin:
+        return None
+    return left - margin, right + margin
+
+
 def labelled_region(line):
     """A single labelled punch area bounded by an adjacent accounting header.
 

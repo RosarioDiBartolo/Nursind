@@ -187,3 +187,38 @@ def test_partial_without_candidates_exposes_unsupported_output_event():
     issue, = evidence["validation"]["issues"]
     assert issue["event_id"] == "one" and issue["category"] == "validation_gap"
     assert evidence["validation"]["metrics"]["output_events"] == {"matched": 0, "total": 1}
+
+
+def test_multi_heading_grid_preserves_candidate_clocks_without_inventing_direction():
+    # Synthetic geometric analogue of a cartellino with missing E/U subheaders.
+    words, lines = [], []
+    rows = [
+        [("Data", 17, 33), ("TIMBRATURE", 89, 167), ("ORE", 223, 243),
+         ("ORE", 310, 322), ("CREDITO/DEBITO", 327, 386)],
+        [("21 LU", 12, 31), ("222", 54, 65), ("6,58", 75, 90),
+         ("14,19", 100, 120), ("7,00", 201, 217), ("6,00", 231, 249)],
+        [("22 MA", 12, 31), ("13,34", 71, 90), ("20,15", 100, 120),
+         ("6,15", 201, 217)],
+        [("23 ME", 12, 31), ("6,00", 231, 249)],
+    ]
+    for i, tokens in enumerate(rows):
+        y = 20 * i
+        indices = []
+        for text, x0, x1 in tokens:
+            index = len(words)
+            indices.append(index)
+            words.append(dict(word_index=index, text=text, x0=x0, x1=x1, y0=y, y1=y+10))
+        lines.append(dict(line_id=f"p1_l{i+1}", text=" ".join(t[0] for t in tokens),
+                          word_indices=indices, x0=min(t[1] for t in tokens),
+                          x1=max(t[2] for t in tokens), y0=y, y1=y+10))
+    evidence = analyze_page(dict(page_no=1, words=words, lines=lines),
+                            "\n".join(line["text"] for line in lines))
+    assert len(evidence["rows"]) == 3
+    assert [(p["time"], p["direction"]) for p in evidence["punches"]] == [
+        ("06:58", None), ("14:19", None), ("13:34", None), ("20:15", None)]
+    # With a different heading the new geometry must not be used.
+    words[4]["text"] = "Note"
+    lines[0]["text"] = "Data TIMBRATURE ORE ORE Note"
+    evidence = analyze_page(dict(page_no=1, words=words, lines=lines),
+                            "\n".join(line["text"] for line in lines))
+    assert all(p["bbox"][0] >= 89 for p in evidence["punches"])

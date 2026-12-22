@@ -16,7 +16,7 @@ from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
-from .parsers.punch_regions import labelled_region, accounting_box, centered_punch_region
+from .parsers.punch_regions import labelled_region, accounting_box, centered_punch_region, multi_heading_punch_region
 from .page_relevance import (accounting_continuation, accounting_document,
     administrative_form, native_layout, header_print_timestamp)
 from .empty_page_evidence import empty_punch_region
@@ -175,12 +175,15 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         # for layouts whose adjacent label does not prove accounting.
         ordered = sorted(lw, key=lambda w: float(w["x0"]))
         centered = centered_punch_region(view)
+        multi_heading = multi_heading_punch_region(view)
         for label, following in zip(ordered, ordered[1:]):
             if str(label.get("text", "")).casefold() in {"timbrature", "transiti"}:
                 punch_region = None
                 accounting_region = labelled_region(view)
                 if centered:
                     punch_region = accounting_region = centered
+                elif multi_heading:
+                    punch_region = multi_heading
                 elif re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
