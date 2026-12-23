@@ -8,7 +8,10 @@ from core.tools.structural_ocr_benchmark import run
 from core.tools.structural_ocr_crops import STRATEGIES
 
 def main(argv=None):
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('dataset',type=Path);p.add_argument('b2',type=Path);p.add_argument('output',type=Path);p.add_argument('--all',action='store_true');p.add_argument('--saved-pipeline',action='store_true');p.add_argument('--summary',action='store_true');p.add_argument('--strategy',nargs='+',choices=STRATEGIES);p.add_argument('--segmentation',default='S2_projection_components');p.add_argument('--max-calls',type=int,default=8);p.add_argument('--budget-seconds',type=float,default=45);p.add_argument('--resume',action='store_true');p.add_argument('--verbose',action='store_true');p.add_argument('--json',action='store_true');a=p.parse_args(argv);setup_logging(a.verbose)
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('dataset',type=Path);p.add_argument('b2',type=Path);p.add_argument('output',type=Path);p.add_argument('--all',action='store_true');p.add_argument('--saved-pipeline',action='store_true');p.add_argument('--summary',action='store_true');p.add_argument('--targets',type=Path);p.add_argument('--strategy',nargs='+',choices=STRATEGIES);p.add_argument('--segmentation',default='S2_projection_components');p.add_argument('--max-calls',type=int,default=8);p.add_argument('--budget-seconds',type=float,default=45);p.add_argument('--resume',action='store_true');p.add_argument('--verbose',action='store_true');p.add_argument('--json',action='store_true');a=p.parse_args(argv);setup_logging(a.verbose)
+ if a.targets:
+  from core.tools.structural_ocr_targeted import run as target_run
+  result=target_run(a.dataset,a.targets,a.output,resume=a.resume);print(json.dumps(result,ensure_ascii=False) if a.json else f"Targeted OCR | {result['summary']} | {a.output/'report.json'}");return 0
  if a.summary:
   from core.tools.structural_ocr_summary import summarize
   from core.tools.benchmark_storage import receipt,seal

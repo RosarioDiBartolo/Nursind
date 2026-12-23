@@ -33,3 +33,26 @@ def test_conflicting_overlapping_clock_values_not_credited():
     tokens=dedupe([a,b]);assert all(t['clock_conflict'] for t in tokens)
     sections={'punches':{'verification':'verified','coverage':'partial','items':[dict(day=1,direction='E',time='07:05')]}}
     assert score(tokens,sections)['clock_value']['matched']==0
+
+
+def test_targeted_fixture_reuses_receipts_and_counts_false_clock(tmp_path,monkeypatch):
+    import json
+    import pymupdf
+    from types import SimpleNamespace
+    from core.pipeline.fingerprints import file_digest
+    from core.tools.structural_benchmark_dataset import prepare,STRATA
+    from core.tools import structural_ocr_targeted as targeted
+    pdf=tmp_path/'source.pdf'
+    with pymupdf.open() as doc:
+        for _ in STRATA:doc.new_page().insert_text((20,30),'07:05')
+        doc.save(pdf)
+    cases=[dict(lot='Synthetic',stratum=s,selection_reason='fixture',pdf_path=str(pdf),pdf_sha256=file_digest(pdf),pdf_page=i+1) for i,s in enumerate(STRATA)]
+    dataset=prepare(tmp_path,'target-dataset',cases,quota=1);case=dataset['cases'][0]
+    path=tmp_path/'targets.json';targets=[dict(target_id='positive',case_id=case['case_id'],raster_sha256=case['raster']['sha256'],bbox=[0,0,.2,.2],verification='verified_visual',provenance='fixture',kind='clock',expected_clock='07:05',expected_text='07:05'),dict(target_id='negative',case_id=case['case_id'],raster_sha256=case['raster']['sha256'],bbox=[.5,.5,.7,.7],verification='verified_visual',provenance='fixture',kind='blank',expected_clock=None,expected_text='')]
+    path.write_text(json.dumps(targets),encoding='utf-8');calls=[]
+    def fake(*args,**kwargs):
+        calls.append(kwargs['use_det']);return SimpleNamespace(txts=['07:05'],scores=[.9],boxes=[[[1,1],[10,1],[10,10],[1,10]]])
+    monkeypatch.setattr(targeted,'rapidocr_engine',lambda _:fake)
+    out=tmp_path/'target-results';r=targeted.run(tmp_path/'target-dataset',path,out)
+    assert len(calls)==4 and all(s['clock_hits']==1 and s['false_clock_controls']==1 for s in r['summary'].values())
+    targeted.run(tmp_path/'target-dataset',path,out,resume=True);assert len(calls)==4
