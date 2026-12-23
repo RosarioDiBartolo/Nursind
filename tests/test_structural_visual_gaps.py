@@ -30,3 +30,14 @@ def test_verified_calendar_and_column_schema_only():
     for k in ('calendar_split_month','calendar_noncalendar','calendar_wrong_pitch','column_single_legitimate','column_unpaired'):
         assert result[k]==[]
     assert 'time' not in result['calendar_positive'][0]
+
+
+def test_known_miss_overlap_veto_stays_conservative():
+    image,regions,words=fixture()
+    target=regions[1]
+    # The target contains physical clock glyphs; after deleting its token,
+    # a neighboring token still overlaps the left edge without center inside.
+    shifted=dict(words[0],bbox=[.05,.14,.27,.25])
+    result=diagnose(image,[target],[shifted],coordinate_verified=True)[0]
+    assert result['status']=='UNRESOLVED' and result['visible_text_evidence']
+    assert result['token_count']==0
