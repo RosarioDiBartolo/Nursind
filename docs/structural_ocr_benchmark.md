@@ -61,3 +61,25 @@ Non chiamare la pipeline operativa da questo script.
 - Wall seconds per caso/strategia, setup separato, detector/recognizer calls
   (recognizer = invocazione con testo o diretta, non numero di parole),
   tempi interni engine quando esposti. Nessuna latenza fittizia per O1b.
+
+## Conseguenza per l'architettura (non ancora operativa)
+
+Separare due validatori indipendenti, con lo stesso contratto minimo di gap:
+identità PDF/pagina, revisione layout, bbox/ancora sorgente, `expected` (prova
+positiva della struttura), `actual` (evidenza letta/prodotta), reason code,
+certezza/provenienza e stato candidato/confermato. Non mescolare aspettativa
+con il risultato effettivo.
+
+1. Immagine → Layout: geometria/riga/cella attesa rispetto a ink visibile e
+   token OCR reali, omissioni/discordanze esplicite; non creare orari dai pixel.
+2. Layout → Events: candidati testuali e ancore fisiche indipendenti dal
+   parser, confrontati con eventi Parsed e date/direzioni effettivamente
+   risolte. Un OCR buono non implica parser corretto, e viceversa.
+3. Recupero regionale come evidenza *aggiuntiva* sul gap, non sostituzione del
+   risultato full-page: conservare originali validi, provenienza e confronto
+   per cella; letture discordanti diventano review, non correzioni automatiche.
+   OCR diretto è un'opzione solo per bbox cella verificabile. Se geometria
+   insufficiente o budget esaurito, fallback alla lettura intera e gap aperto.
+
+L'orchestratore di scelta e applicazione delle strategie viene dopo B2/B3/B4
+con regressioni dimostrate; nessuna modifica a Extract/Parse da questo test.
