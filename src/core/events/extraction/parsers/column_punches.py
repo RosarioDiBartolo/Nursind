@@ -34,10 +34,12 @@ def _read(word):
 SUFFIX_NORMALIZATION = "ocr_card_marker_zero_suffix"
 
 
-def _suffix_clock(word, observed_columns):
-    """The printed o can become a trailing 0 only in an observed punch slot."""
-    raw = str(word.get("text", ""))
-    if not re.fullmatch(r"\d{1,2}[:.,]\d{2}0", raw) or len(observed_columns) < 2:
+COMPACT_NORMALIZATION = "ocr_compact_card_marker_zero_suffix"
+FRAGMENT_NORMALIZATION = "ocr_split_punch_clock"
+
+
+def _observed_slot(word, observed_columns, *, compact_left=False):
+    if len(observed_columns) < 2:
         return None
     x0, x1 = float(word["x0"]), float(word["x1"])
     center = (x0 + x1) / 2
@@ -45,8 +47,88 @@ def _suffix_clock(word, observed_columns):
     x, direction, _ = observed_columns[slot]
     gap = min(abs(x - other[0]) for j, other in enumerate(observed_columns) if j != slot)
     if direction and abs(x - center) < .48 * gap:
-        return parse_time(raw[:-1])
+        if not compact_left:
+            return slot
+        left = (observed_columns[slot-1][0]+x)/2 if slot else x-gap/2
+        right = (observed_columns[slot+1][0]+x)/2 if slot+1<len(observed_columns) else x+gap/2
+        if left <= x0 < x1 <= right:
+            return slot
+    # Some left-aligned card columns print the marker after the clock;
+    # its wide OCR box crosses the midpoint but starts at the observed E/U
+    # anchor and ends before the next anchor. No inference across slots.
+    if compact_left and direction and slot + 1 < len(observed_columns):
+        following, following_direction, _ = observed_columns[slot+1]
+        pitch = following-x
+        if (following_direction and pitch > 0 and abs(x0-x) <= .18*pitch
+                and 0 < x1-x0 <= .92*pitch and x1 <= following-.1*pitch):
+            return slot
     return None
+
+
+def _suffix_clock(word, observed_columns):
+    """The printed o can become a trailing 0 only in an observed punch slot."""
+    raw = str(word.get("text", ""))
+    if not re.fullmatch(r"(?:\d{1,2}[:.,]\d{2}0|\d{4}0)",raw) or _observed_slot(word, observed_columns, compact_left=bool(re.fullmatch(r"\d{4}0",raw))) is None:
+        return None
+    if re.fullmatch(r"\d{1,2}[:.,]\d{2}0", raw):
+        return parse_time(raw[:-1])
+    if re.fullmatch(r"\d{4}0", raw):
+        return parse_time(raw[:2] + ":" + raw[2:4])
+    return None
+
+
+def _near_same_slot(a,b,columns,*, ambiguous_pair=False):
+    slot = _observed_slot(a,columns)
+    if slot is None:
+        return False
+    if slot != _observed_slot(b,columns):
+        if not ambiguous_pair or slot != _observed_slot({"x0":a["x0"],"x1":b["x1"]},columns,compact_left=True):
+            return False
+    h = min(float(a["y1"])-float(a["y0"]),float(b["y1"])-float(b["y0"]))
+    gap = float(b["x0"])-float(a["x1"])
+    overlap = min(float(a["y1"]),float(b["y1"]))-max(float(a["y0"]),float(b["y0"]))
+    return h > 0 and 0 <= gap <= .5*h and overlap >= .7*h
+
+
+def _repair_group(group, columns):
+    """Return (parsed, reason) only for new bounded repairs; never guess fragments."""
+    if len(group) == 1:
+        word = group[0][1]; parsed = _suffix_clock(word,columns)
+        if parsed:
+            raw = str(word["text"])
+            return parsed, COMPACT_NORMALIZATION if re.fullmatch(r"\d{4}0",raw) else SUFFIX_NORMALIZATION
+    elif len(group) == 2:
+        a,b = (word for _,word in group)
+        if not _near_same_slot(a,b,columns):
+            return None
+        left,right = str(a["text"]),str(b["text"])
+        # HH: + MM was supported before D9. New repairs require an explicit
+        # separator and same physical E/U slot, not mere adjacent digits.
+        if ((re.fullmatch(r"\d{1,2}[:.,]",left) and re.fullmatch(r"\d{2}0",right))
+                or (re.fullmatch(r"\d{1,2}",left) and re.fullmatch(r"[:.,]\d{2}(?:0)?",right))):
+            raw = left+right
+            parsed = parse_time(raw[:-1] if re.fullmatch(r"\d{1,2}[:.,]\d{2}0",raw) else raw)
+            if parsed:
+                return parsed, FRAGMENT_NORMALIZATION
+    return None
+
+
+def unresolved_clock_fragments(line, observed_columns, used):
+    """Flag malformed clock-like cells, without treating bare zeros as punches."""
+    words = sorted(enumerate(line.words), key=lambda item: float(item[1]["x0"]))
+    for i,(index,word) in enumerate(words):
+        raw = str(word.get("text", ""))
+        if _observed_slot(word, observed_columns, compact_left=bool(re.fullmatch(r"\d{4}0",raw))) is None:
+            continue
+        if index not in used and re.fullmatch(r"\d{4}0|\d{1,2}[:.,]|[:.,]\d{2}(?:0)?",raw):
+            yield [word], "unresolved_punch_clock_fragment"
+        if i+1 < len(words):
+            j,nxt=words[i+1]; right=str(nxt.get("text", ""))
+            # Adjacent digit-only fragments can be missing punctuation or a
+            # misread marker (e.g. 00 + 006); don't fabricate their clock.
+            if (re.fullmatch(r"\d{2}",raw) and re.fullmatch(r"\d{3}",right)
+                    and _near_same_slot(word,nxt,observed_columns,ambiguous_pair=True)):
+                yield [word,nxt], "ambiguous_digit_fragments"
 
 
 def _clock_groups(line, observed_columns=()):
@@ -66,6 +148,11 @@ def _clock_groups(line, observed_columns=()):
                 if parsed:
                     group.append((j, nxt))
                     i += 1
+        if parsed is None and i+1 < len(words):
+            repaired = _repair_group([group[0],words[i+1]], observed_columns)
+            if repaired:
+                parsed = repaired[0]
+                group.append(words[i+1]); i += 1
         if parsed:
             yield group, parsed[0]
         i += 1
@@ -108,6 +195,11 @@ class ColumnPunchesEngine(BaseFormatParser):
                     gap = min(abs(x-other[0]) for j,other in enumerate(columns) if j != slot)
                     if direction and abs(x-center) < .48*gap:
                         slots[slot].append((group,time))
+                    elif (len(group)==1 and _repair_group(group,observed_columns)
+                          and re.fullmatch(r"\d{4}0",str(group[0][1]["text"]))):
+                        repaired_slot = _observed_slot(group[0][1],observed_columns,compact_left=True)
+                        if repaired_slot is not None:
+                            slots[repaired_slot].append((group,time))
                 events = []
                 errors = []
                 counts = defaultdict(int)
@@ -123,7 +215,7 @@ class ColumnPunchesEngine(BaseFormatParser):
                         # already supported by this slot. The extra candidate
                         # remains unmatched in independent page evidence.
                         original = [(group, time) for group, time in slots[slot]
-                                    if not (len(group) == 1 and _suffix_clock(group[0][1], observed_columns))]
+                                    if not _repair_group(group, observed_columns)]
                         if len(original) != 1:
                             continue
                         group,time = original[0]
@@ -132,11 +224,11 @@ class ColumnPunchesEngine(BaseFormatParser):
                     indices = [i for i,_ in group]
                     raw = " ".join(str(w["text"]) for _,w in group)
                     slot_name = ("ent_" if direction=="E" else "usc_") + (str(counts[direction]) if not number else number.replace("i","1").replace("l","1"))
-                    normalized = len(group) == 1 and _suffix_clock(group[0][1], observed_columns)
+                    normalized = _repair_group(group, observed_columns)
                     events.append(ParsedEvent(line, day,dow,direction,time,raw,
                         "column_punches:"+slot_name, source_origin="layout_column",
                         normalized_from=raw if normalized else None,
-                        normalization_kind=SUFFIX_NORMALIZATION if normalized else None,
+                        normalization_kind=normalized[1] if normalized else None,
                         source_slot=slot_name, source_word_start=min(indices),source_word_end=max(indices),
                         source_bbox_x0=min(float(w["x0"]) for _,w in group),
                         source_bbox_y0=min(float(w["y0"]) for _,w in group),

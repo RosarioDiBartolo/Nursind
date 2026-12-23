@@ -34,7 +34,39 @@ def _suffix_target(layout):
 
 # Selector names are part of the declaration contract. Do not silently change
 # a selector's meaning: register a new version instead.
-SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target}
+def _d9_target(layout):
+    words, lines = layout.get('words'), layout.get('lines')
+    if not isinstance(words,list) or not words or not isinstance(lines,list) or not lines:
+        return True
+    if any(not isinstance(item,dict) or not isinstance(item.get('text'),str) or not item['text'].strip()
+           for item in words+lines):
+        return True
+    try:
+        width,height=float(layout['width']),float(layout['height'])
+        if any(not (0 <= float(w['x0']) < float(w['x1']) <= width
+                    and 0 <= float(w['y0']) < float(w['y1']) <= height) for w in words):
+            return True
+    except (KeyError,TypeError,ValueError):
+        return True
+    # Broad lexical superset of every compact/fragment repair or new gap.
+    if any(re.fullmatch(r"\d{4}0|\d{1,2}[:.,]|[:.,]\d{2}(?:0)?",w['text']) for w in words):
+        return True
+    # A two/three-digit pair can be fragmented text; physical ordering,
+    # not text reading order, establishes a conservative candidate.
+    try:
+        indexed = {w['word_index']:w for w in words}
+        for line in lines:
+            items = sorted((indexed[i] for i in line['word_indices']), key=lambda w:float(w['x0']))
+            if any(re.fullmatch(r"\d{2}",a['text']) and re.fullmatch(r"\d{3}",b['text'])
+                   and float(b['x0'])-float(a['x1']) <= max(float(a['y1'])-float(a['y0']),float(b['y1'])-float(b['y0']))
+                   for a,b in zip(items,items[1:])):
+                return True
+    except (KeyError,TypeError,ValueError):
+        return True
+    return False
+
+
+SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target}
 
 
 def valid_run(run):

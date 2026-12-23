@@ -312,3 +312,13 @@ zeri isolati; conservare timbrature reali di mezzanotte. Test negativi,
 replay a parita di input, nessun evento precedente rimosso; D9 selettore
 conservativo su tutti gli input potenzialmente modificabili. Costruire e
 verificare fuori dalla run attiva; applicare dopo autorizzazione operativa.
+
+23/12/2026: baseline D8.5 pubblicata integralmente, 47.740 pagine, 3.350
+UNRECOGNIZED, 6.464 REVIEW_REQUIRED, 1.221.464 eventi Parsed. Patch D10
+applicata con digest sorgente esatto, 29 test (motori, selettore e runtime
+compatibilita) superati. Dichiarazione D9 verificata contro i manifest
+pubblicati dei 13 lotti; prova planner su input reali: tre documenti
+Bologna riusabili integralmente, documento Bologna p3 selezionato,
+FTGM 2024 parziale (13 pagine riusate, 111 target). Nessuna nuova
+inferenza OCR; gli eventuali eventi recuperati vanno misurati dopo
+pubblicazione. I 2.933 match raw non equivalgono a timbrature valide.

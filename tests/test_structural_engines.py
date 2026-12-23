@@ -262,3 +262,52 @@ def test_two_discordant_suffixes_in_one_slot_remain_unmatched():
     _, events, pages, *_ = parse_document_pages(document=d, source_context={'source_doc_json':'synthetic.json'},
                                                source_path=Path('synthetic.pdf'), max_unmatched_examples_per_file=2)
     assert len(events) == 1 and pages[0]['unmatched_punches'] == 2 and pages[0]['review_required']
+
+
+def test_d9_compact_and_explicit_fragments_only_in_observed_daily_cells():
+    from core.events.extraction.page_evidence import analyze_page
+    d=document([[(10,'Giorno'),(70,'Ent1'),(110,'Usc1'),(150,'Totale')],
+                [(10,'17'),(28,'Lu'),(70,'06550'),(110,'14:00'),(150,'06550')],
+                [(10,'18'),(28,'Ma'),(65,'07:'),(76,'050'),(110,'14:00')],
+                [(10,'19'),(28,'Me'),(65,'00'),(76,'006'),(110,'14:00')],
+                [(10,'20'),(28,'Gi'),(70,'29600'),(110,'14:00')],
+                [(10,'Note'),(70,'06550')]])
+    _,rows,_=reconcile(d); found=punches(rows)
+    assert (17,'E','06:55') in found and (18,'E','07:05') in found
+    assert (19,'E','00:00') not in found and (20,'E','29:60') not in found
+    normalized=[e for r in rows for e in r.events if e.normalization_kind]
+    assert [('06550','ocr_compact_card_marker_zero_suffix'),('07: 050','ocr_split_punch_clock')] == [(e.event_raw,e.normalization_kind) for e in normalized]
+    e=analyze_page(d['layout']['pages'][0],d['document']['full_text'])
+    assert any(g['reason']=='ambiguous_digit_fragments' for g in e['uncertain'])
+    assert any(g['reason']=='unresolved_punch_clock_fragment' and g['text']=='29600' for g in e['uncertain'])
+    assert not any(p['text']=='06550' and p['bbox'][0]==150 for p in e['punches'])
+    _, _, pages, *_ = parse_document_pages(document=d,source_context={'source_doc_json':'synthetic.json'},
+                                            source_path=Path('synthetic.pdf'),max_unmatched_examples_per_file=2)
+    assert pages[0]['uncertain_signals'] >= 2 and pages[0]['review_required']
+    assert not punches(reconcile(document([[(10,'17'),(28,'Lu'),(70,'06550')]]))[1])
+
+
+def test_d9_fragment_separated_columns_or_blank_zero_are_not_invented():
+    from core.events.extraction.page_evidence import analyze_page
+    d=document([[(10,'Giorno'),(70,'Ent1'),(110,'Usc1'),(150,'Totale')],
+                [(10,'17'),(28,'Lu'),(70,'07:'),(110,'050')],
+                [(10,'18'),(28,'Ma'),(70,'00'),(150,'00')]])
+    _,rows,_=reconcile(d)
+    assert (17,'E','07:05') not in punches(rows) and (18,'E','00:00') not in punches(rows)
+    e=analyze_page(d['layout']['pages'][0],d['document']['full_text'])
+    assert not any(g['text']=='00' for g in e['uncertain'])
+
+
+def test_d9_compact_left_anchor_requires_clean_observed_slot_and_no_crossing():
+    from core.events.extraction.page_evidence import analyze_page
+    d=document([[(106,'Turno'),(128,'Ent1'),(159,'Usc1'),(190,'Totale')],
+                [(10,'17'),(28,'Lu'),(132,'06550'),(159,'14:00')],
+                [(10,'18'),(28,'Ma'),(111,'06550'),(159,'14:00')],
+                [(10,'19'),(28,'Me'),(132,'06550'),(159,'14:00')]])
+    bad=[w for w in d['layout']['pages'][0]['words'] if w['text']=='06550']
+    bad[0]['x1']=157; bad[1]['x1']=135; bad[2]['x1']=165
+    _,rows,_=reconcile(d)
+    assert (17,'E','06:55') in punches(rows)
+    assert (18,'E','06:55') not in punches(rows) and (19,'E','06:55') not in punches(rows)
+    e=analyze_page(d['layout']['pages'][0],d['document']['full_text'])
+    assert sum(x.get('normalization_kind')=='ocr_compact_card_marker_zero_suffix' for x in e['punches'])==1

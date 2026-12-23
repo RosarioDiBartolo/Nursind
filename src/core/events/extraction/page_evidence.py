@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
 from .parsers.column_geometry import inspect_header, punch_bands
-from .parsers.column_punches import _clock_groups, accounting_event, _suffix_clock, SUFFIX_NORMALIZATION
+from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
@@ -281,8 +281,14 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 if len(positions) == 1:
                     movement_word = positions[0]
         suffix_columns = observed_columns if id(view) in structural else ()
+        used_clock_words = set()
+        normalizations = {}
         for group, clock in _clock_groups(view, suffix_columns):
             indices = [i for i,_ in group]
+            used_clock_words.update(indices)
+            repair = _repair_group(group,suffix_columns)
+            if repair:
+                normalizations[max(indices)] = repair[1]
             boxes = [bbox(w) for _,w in group]
             if any(box is None for box in boxes):
                 continue
@@ -290,6 +296,15 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                    max(b[2] for b in boxes),max(b[3] for b in boxes)]
             clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group),
                                     [w["word_index"] for _, w in group if "word_index" in w])
+        if suffix_columns:
+            for group, reason in unresolved_clock_fragments(view,suffix_columns,used_clock_words):
+                boxes = [bbox(w) for w in group]
+                if any(b is None for b in boxes):
+                    continue
+                coords = [min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)]
+                uncertain.append(dict(kind="punch_clock_fragment",line_id=lid,line_no=view.line_no,
+                    text=" ".join(str(w["text"]) for w in group),context=raw,bbox=coords,
+                    status="unresolved",reason=reason))
         for i, word in enumerate(lw):
             token = str(word.get("text") or "")
             clock_data = clocks.get(i)
@@ -320,12 +335,17 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 if abs(x - center) < gap * .48:
                     kind = direction
                     accounting = direction is None
+            if kind is None and normalizations.get(i)==COMPACT_NORMALIZATION and box:
+                repaired_slot = _observed_slot(word,suffix_columns,compact_left=True)
+                if repaired_slot is not None:
+                    kind = suffix_columns[repaired_slot][1]
+                    accounting = False
             evidence = dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, word_index=i,
                             text=token, time=clock, direction=kind, bbox=box)
             evidence.update(page_word_index=word.get("word_index"), word_indices=clock_indices, context=raw)
             if kind:
-                if _suffix_clock(word, suffix_columns):
-                    evidence.update(normalized_from=token, normalization_kind=SUFFIX_NORMALIZATION)
+                if i in normalizations:
+                    evidence.update(normalized_from=token, normalization_kind=normalizations[i])
                 punches.append(evidence)
             elif i == movement_word:
                 evidence.update(source_origin="dated_movement_record")

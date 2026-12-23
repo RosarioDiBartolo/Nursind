@@ -21,7 +21,7 @@ Il flusso è Scan → Collect PDFs → Extract → Parse. Scan pubblica l’inve
 | P2 | [D8.4](REVIEW_DIAGNOSTICS.md#d84--qualità-regionale-extract) | D7, D8.1 | Identificazione celle e righe visibili ma non lette |
 | P0 | [D8.5](REVIEW_DIAGNOSTICS.md#d85--suffissi-orari-e-copertura-celle-timbratura-22122026) | D8.1 | Recupero contestuale suffisso e controllo copertura evento/gap |
 | P0 | [D9](REVIEW_DIAGNOSTICS.md#d9--compatibilita-e-invalidazione-selettiva-parser) | S3, D8.5 | Versioni patch dichiarative, invalidazione sicura per ambito, riuso receipt e provenienza |
-| P0 | [D10](REVIEW_DIAGNOSTICS.md#d10--formati-orari-compatti-e-frammentati) | D8.5, D9 | Recupero contestuale HHMM0, frammenti e gap; patch selettiva |
+| P0 | [D10](REVIEW_DIAGNOSTICS.md#d10--formati-orari-compatti-e-frammentati) | D8.5, D9 | Recupero contestuale HHMM0, frammenti e gap; patch selettiva D9, verifica su baseline D8.5 e delta effettivo prima della review |
 
 M1 monitora Collect ed Extract, compresa la modalità offline. Durante la raccolta usa una revisione stabile e dati separati da sviluppo e test. Nessun altro coordinatore deve scrivere sullo stesso lotto.
 
