@@ -227,3 +227,20 @@ def test_extended_batch_keeps_period_positions_and_rejects_mixing_old_checkpoint
         prepare_batch_run(items,old,run_id='old-contract',contract=CONTRACT)
     assert 'contract' not in load_plan(old)['config']['settings']
     assert not list(output.rglob('history.json'))
+
+
+
+def test_category_batch_exports_metadata_without_extra_observations(tmp_path):
+    from core.integration.benchmark_extended_contract import CATEGORY_CONTRACT
+    from test_benchmark_extended_contract import extended_response
+    output=tmp_path/'category-run'
+    prepare_batch_run(pages(tmp_path,2),output,run_id='category',contract=CATEGORY_CONTRACT)
+    client=FakeClient();client.expected_properties={'page_type','period','observations','non_attendance_category'}
+    client.response_factory=lambda time:extended_response(page_type='non_attendance',period=None,
+        observations=[],non_attendance_category='documento_identita')
+    report=finish(output,client)
+    assert report['status']=='success' and report['counts']['succeeded']==2
+    for p in json.loads((output/'observations.json').read_text())['pages']:
+        assert p['observations']==[]
+        assert p['metadata']['document_classification']['non_attendance_category']=='documento_identita'
+    assert all(p['document_classification']['non_attendance_category']=='documento_identita' for p in report['pages'])

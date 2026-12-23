@@ -120,6 +120,12 @@ da etichette, colonne o legenda, mai dall'alternanza. Il periodo e salvato come
 osservazione `period`; il programma potra derivare le date separatamente.
 Le coordinate dichiarate non sono automaticamente localizzazioni verificate.
 
+Il profilo additivo `period-position-v1-category` conserva il contratto v2 e
+aggiunge `metadata.document_classification.non_attendance_category`: categoria
+libera sintetica in snake_case, solo per non_attendance; null negli altri casi.
+Non contiene dati identificativi e non modifica o approva la classificazione.
+Usare un run_id distinto; i checkpoint dei profili precedenti restano invariati.
+
 ```powershell
 python src/scripts/review.py generate --run $run --lot $lot
 # Lo ZIP contiene solo PDF originali a pagina singola, manifest minimo e istruzioni.

@@ -67,3 +67,41 @@ def test_pilot_selects_five_known_attendance_pages_and_prefers_distinct_lots(tmp
     assert len(selected) == 5
     assert len({p['context']['lot'] for p in selected}) == 4
     assert len({p['context']['page_ref'] for p in selected}) == 5
+
+
+@pytest.mark.parametrize('kind,category,valid', [
+    ('non_attendance', 'documento_identita', True),
+    ('non_attendance', 'tipo_nuovo', True),
+    ('non_attendance', None, False),
+    ('non_attendance', 'nome cognome 123', False),
+    ('attendance', 'cedolino', False),
+    ('attendance', None, True),
+    ('uncertain', None, True),
+])
+def test_category_only_for_non_attendance(kind, category, valid):
+    from core.integration.benchmark_extended_contract import CATEGORY_CONTRACT
+    raw = extended_response(page_type=kind, period=None, observations=[], non_attendance_category=category)
+    status, rows, classification = decode_response(raw, contract=CATEGORY_CONTRACT)
+    assert status == ('ok' if valid else 'error')
+    if valid:
+        assert classification == {'page_type':kind, 'non_attendance_category':category}
+        assert rows == []
+    else:
+        assert classification is None
+
+
+def test_category_contract_preserves_existing_event_fields_and_old_profile(tmp_path):
+    from core.integration.benchmark_extended_contract import CATEGORY_CONTRACT
+    raw = extended_response(non_attendance_category=None)
+    client = Client(raw)
+    report = run_benchmark([page()], tmp_path, client, run_id='category', contract=CATEGORY_CONTRACT)
+    assert report['counts']['succeeded'] == 1
+    saved = json.loads((tmp_path / 'observations.json').read_text())['pages'][0]
+    assert saved['observations'][1]['bbox'] == [0.1, 0.2, 0.3, 0.25]
+    assert saved['metadata']['document_classification'] == {'page_type':'attendance','non_attendance_category':None}
+    schema = client.calls[0]['text']['format']['schema']
+    assert 'non_attendance_category' in schema['required']
+    assert schema['properties']['non_attendance_category']['type'] == ['string','null']
+    assert decode_response(extended_response(), contract=CATEGORY_CONTRACT)[0] == 'error'
+    assert decode_response(extended_response(), contract=CONTRACT)[0] == 'ok'
+    assert decode_response(raw, contract=CONTRACT)[0] == 'error'

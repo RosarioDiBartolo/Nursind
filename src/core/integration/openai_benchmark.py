@@ -11,7 +11,8 @@ from core.drive.io_json import write_json
 from core.integration.observation_adapters import adapt_page
 from core.integration.observation_contract import normalize_observation
 from core.integration.openai_diagnostics import api_error
-from core.integration.benchmark_extended_contract import CONTRACT, extended_contract, extended_rows
+from core.integration.benchmark_extended_contract import (CONTRACT, CATEGORY_CONTRACT, CATEGORY_FIELD, category_classification,
+    extended_contract, extended_rows)
 from core.integration.review_page_identity import physical_page, load_page_pdf, normalized_pdf_digest
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
@@ -63,10 +64,14 @@ def decode_response(raw, *, contract='minimal'):
     text = ''.join(c.get('text', '') for c in content if c.get('type') == 'output_text')
     try:
         payload = json.loads(text)
-        if contract == CONTRACT:
+        if contract in {CONTRACT, CATEGORY_CONTRACT}:
             if not isinstance(payload, dict) or payload.get('page_type') not in PAGE_TYPES:
                 raise ValueError('Tipo pagina non valido')
-            return 'ok', extended_rows(payload), {'page_type': payload['page_type']}
+            classification = {'page_type': payload['page_type']}
+            if contract == CATEGORY_CONTRACT:
+                classification = category_classification(payload)
+                payload = {k:v for k,v in payload.items() if k != CATEGORY_FIELD}
+            return 'ok', extended_rows(payload), classification
         if (set(payload) != {'page_type', 'observations'}
                 or not isinstance(payload['observations'], list)
                 or payload['page_type'] not in PAGE_TYPES):
@@ -93,8 +98,9 @@ def request_settings(run_id, model=DEFAULT_MODEL, reasoning_effort='low', max_ou
     settings = dict(run_id=run_id, model=model, max_output_tokens=max_output_tokens,
                 reasoning={'effort': reasoning_effort}, pdf_detail='high',
                 page_identity='source-page-and-normalized-pdf-v1', prompt=PROMPT, schema=OUTPUT_SCHEMA)
-    if contract == CONTRACT:
-        settings['prompt'], settings['schema'] = extended_contract(OUTPUT_SCHEMA, PROMPT)
+    if contract in {CONTRACT, CATEGORY_CONTRACT}:
+        settings['prompt'], settings['schema'] = extended_contract(OUTPUT_SCHEMA, PROMPT,
+            include_category=contract == CATEGORY_CONTRACT)
         settings['contract'] = contract
     elif contract != 'minimal':
         raise ValueError('Contratto benchmark sconosciuto')
