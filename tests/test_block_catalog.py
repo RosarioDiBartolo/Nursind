@@ -143,3 +143,22 @@ def test_catalog_additive_update_does_not_remove_existing(tmp_path):
     assert len(read_blocks(ws.path)['blocks'][0]['lots'])==3
     raw['lots']=[l for l in raw['lots'] if l['id']!='new-lot'];manifest.write_text(json.dumps(raw))
     with pytest.raises(ValueError,match='removal or rekey'):apply(runs,plan(runs))
+
+def test_trial_snapshot_uses_only_block_manifest(tmp_path):
+    from core.integration.ai_review_trial import snapshot_config
+    from core.workspace.block_manifest_publication import publish_and_activate
+    from core.config import load_lot_config
+    from core.run_manifest import discover
+    runs,ws,key=fixture(tmp_path)
+    source=runs/'Block/City/2026/artifacts'
+    (runs/'Block/config.json').write_text(json.dumps({'steps':{'extract_documents':{'extract_workers':3}}}))
+    publish_and_activate(runs,plan(runs),tmp_path/'backup')
+    trial=tmp_path/'Trial';target=trial/'Other/2026/artifacts'
+    snapshot_config(source,target,out_run=trial)
+    snapshot_config(source,target,out_run=trial)
+    assert (trial/'manifest.json').is_file()
+    assert not (target.parent/'manifest.json').exists()
+    assert discover(trial)=={'Other/2026':target}
+    assert load_lot_config(target.parent).steps==load_lot_config(source.parent).steps
+    assert load_lot_config(target.parent).drive_root_id==load_lot_config(source.parent).drive_root_id
+    with pytest.raises(ValueError,match='isolato'):snapshot_config(source,runs/'Block/Test/artifacts',out_run=runs/'Block')

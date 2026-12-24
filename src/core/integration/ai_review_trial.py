@@ -50,14 +50,17 @@ def snapshot_lot(source, target, *, out_run=None):
 def snapshot_config(source, target, *, out_run=None):
     from pathlib import Path
     from core.config import load_lot_config
-    from core.run_manifest import read_manifest, read_lot, CONFIG, MANIFEST
+    from core.run_manifest import read_manifest, read_lot, declared_entries, CONFIG, MANIFEST
+    from core.workspace.block_catalog import stable_id
     if not read_manifest(source.parent, 'lot'):
         # Isolated artifact-only trial has no execution configuration.
         return
     original = read_lot(source.parent)
     config = load_lot_config(source.parent)
     block = Path(out_run or target.parent.parent).resolve()
-    key = target.parent.relative_to(block).as_posix()
+    if original.block is not None and block.is_relative_to(original.block):
+        raise ValueError('Snapshot deve appartenere a un blocco isolato')
+    key = target.parent.resolve().relative_to(block).as_posix()
     block.mkdir(parents=True, exist_ok=True)
     path = block / CONFIG
     settings = load_json(str(path)) if path.exists() else {'steps': {}, 'overrides': {}}
@@ -66,10 +69,22 @@ def snapshot_config(source, target, *, out_run=None):
         raise ValueError('Configurazione snapshot diversa dalla sorgente')
     overrides[key] = config.steps
     target.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path = target.parent / MANIFEST
-    if manifest_path.exists() and load_json(str(manifest_path)) != original.manifest:
+    manifest_path = block / MANIFEST
+    if manifest_path.exists():
+        manifest=load_json(str(manifest_path))
+        if not isinstance(manifest.get('lots'),list):
+            raise ValueError('Trial legacy: scegliere un nuovo out-run esplicito')
+    else:
+        manifest={'type':'block','name':block.name,'id':stable_id('block',block.name),'lots':[]}
+    entry={k:v for k,v in original.manifest.items() if k not in ('type','path','id')}
+    entry.update(path=key,id=stable_id('lot',block.name+'/'+key))
+    if original.manifest.get('id'):
+        entry['source_lot_id']=original.manifest['id']
+    old=next((lot for lot in manifest['lots'] if lot.get('path')==key),None)
+    if old is not None and old!=entry:
         raise ValueError('Manifest snapshot diverso dalla sorgente')
+    if old is None:
+        manifest['lots'].append(entry)
+    declared_entries(block,manifest)
     write_json(str(path), settings)
-    write_json(str(manifest_path), original.manifest)
-    if not (block / MANIFEST).exists():
-        write_json(str(block / MANIFEST), {'type': 'block', 'name': block.name})
+    write_json(str(manifest_path), manifest)
