@@ -2,6 +2,7 @@
 import json
 
 from core.integration.review_page_identity import physical_page
+from core.workspace.delivery_state import sql_state, describe_delivery
 
 GROUPS = {
     "lot": ("lot",),
@@ -18,7 +19,13 @@ COUNTS = """count(*) AS pages, coalesce(sum(ready), 0) AS ready_events,
     coalesce(sum(state='EXCLUDED'), 0) AS excluded_pages,
     coalesce(sum(state='CLOSED_WITH_LIMITATIONS'), 0) AS limited_pages,
     coalesce(sum(delivery_gap), 0) AS delivery_gap_pages,
-    coalesce(sum(review_status='ok'), 0) AS reviewed_pages"""
+    coalesce(sum(review_status='ok'), 0) AS reviewed_pages,
+    coalesce(sum(delivery_state='READY'),0) AS delivery_ready_pages,
+    coalesce(sum(delivery_state='NEEDS_REVIEW'),0) AS delivery_review_pages,
+    coalesce(sum(delivery_state='BLOCKED'),0) AS delivery_blocked_pages,
+    coalesce(sum(delivery_state='EXCLUDED'),0) AS delivery_excluded_pages,
+    coalesce(sum(delivery_state='CLOSED_WITH_LIMITATIONS'),0) AS delivery_limited_pages,
+    coalesce(sum(delivery_state='NOT_EVALUATED'),0) AS delivery_not_evaluated_pages"""
 ORDER = "employee, filename, doc, ordinal, lot, ref"
 ORDERS = {
     'employee': ORDER,
@@ -27,6 +34,7 @@ ORDERS = {
 }
 FILTERS = {
     "state": "s.state",
+    "delivery_state": "s.delivery_state",
     "page_kind": "s.page_kind",
     "exclude_page_kind": "s.page_kind",
     "employee_id": "s.employee_id",
@@ -88,7 +96,8 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
                    json_extract(q.payload,'$.state') AS state,
                    coalesce(json_extract(q.payload,'$.page_kind'),'unknown') AS page_kind,
                    json_extract(q.payload,'$.review_status') AS review_status,
-                   coalesce(json_extract(q.payload,'$.delivery_gap'),0) AS delivery_gap
+                   coalesce(json_extract(q.payload,'$.delivery_gap'),0) AS delivery_gap,
+                   {sql_state()} AS delivery_state
             FROM {joined}
             WHERE q.stage=? AND {lot_field} IN ({placeholders})
         ), filtered AS (SELECT s.* FROM scoped s WHERE {" AND ".join(clauses)})
@@ -137,6 +146,7 @@ def query_pages(db, lots, *, offset, limit, group_by, stage, filters, employee, 
             selection + f"SELECT * FROM filtered ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
         for row in rows:
             del row["payload"]
+            row["detail"].update(describe_delivery(row["detail"],stage))
         total = filtered["pages"]
     else:
         keys = ", ".join(GROUPS[group_by])

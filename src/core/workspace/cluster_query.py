@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 from core.workspace.page_query import _selection, COUNTS, ORDERS
 from core.workspace.strategy_projection import STRATEGIES
+from core.workspace.delivery_state import STATES, describe_delivery
 
 SCHEMA='nursind.document_similarity_membership.v1'
 UNGROUPED='@ungrouped'; STALE='@stale'
@@ -60,7 +61,8 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
         db.executemany('INSERT INTO search_scope VALUES(?,?)',search['verified']['valid'])
     if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
     db.create_function('casefold',1,str.casefold,deterministic=True)
-    filter_keys={'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
+    filter_keys={'delivery_state':'delivery_state','state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
+    if q.get('delivery_state') and q['delivery_state'] not in STATES:raise ValueError('Invalid delivery state')
     current=bool(metadata and int(metadata['workspace_revision'])==revision)
     rechecks=identity_rechecks(db,lots,metadata,revision)
     early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
@@ -141,6 +143,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
     if q.get('facets')=='1':
         facet_sql=sql+""" , facet_values AS (
             SELECT 'state' AS field,state AS value,lot,ref FROM visible
+            UNION ALL SELECT 'delivery_state',delivery_state,lot,ref FROM visible
             UNION ALL SELECT 'category',page_kind,lot,ref FROM visible
             UNION ALL SELECT 'cluster',cluster_id,lot,ref FROM visible
             UNION ALL SELECT 'year',substr(json_extract(calendar.value,'$.period'),1,4),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
@@ -182,16 +185,16 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
             result['group_total']=count
             totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
         else:result['group_total']=0
-        result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],
+        result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],'delivery_review_pages':row['delivery_review_pages'],
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
-        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
         result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
         result['summary']=totals
         for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY '+ORDERS[sort]+' LIMIT ? OFFSET ?',[*args,limit,offset]):
-            value=json.loads(row['payload']);issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
+            value=json.loads(row['payload']);value.update(describe_delivery(value,stage));issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
             value.update(lot=row['lot'],ref=row['ref'],cluster_id=row['cluster_id'],similarity=row['similarity'],count=row['issue_count'],issues=[i for i in issues if (source in ('all','review') or i['source']==source) and (not q.get('kind') or i['kind']==q['kind'])]);result['rows'].append(value)
     if not grouped_view and q.get('focus_lot') and q.get('focus') and q.get('number'):
         ordered=sql+f""", ordered AS (SELECT lot,doc,number,row_number() OVER page_order-1 AS position,

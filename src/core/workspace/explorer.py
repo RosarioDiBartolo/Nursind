@@ -17,6 +17,7 @@ from core.workspace.profile_projection import projection_for
 from core.workspace.projection import project_document
 from core.workspace.page_query import explorer_rows
 from core.workspace.profile_settings import profile_from_query
+from core.workspace.delivery_state import describe_delivery
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
 from core.semantic.page_classification import is_classification, classification, closed_classification
 from core.tools.inspector_pdf import SourcePDFError
@@ -71,7 +72,7 @@ def explore(workspace, catalog, q, box):
         failed = failures(root) if stage=='effective' else {}
         if 'page' not in q:
             table = projection_for(workspace, db, (lot,), stage, profile)
-            filter_keys = {'state':'functional_state', 'page_kind':'page_kind',
+            filter_keys = {'delivery_state':'delivery_state','state':'functional_state', 'page_kind':'page_kind',
                            'employee_id':'employee_id', 'classification':'classification'}
             rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
                                  employee=q.get('employee', ''), name=q.get('name', ''),
@@ -79,6 +80,7 @@ def explore(workspace, catalog, q, box):
                                  filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)})
             for row in rows:
                 _annotate_failure(row, failed)
+                row.update(describe_delivery(row,stage))
             index=WorkspaceIndex(rows,ident)
             rest = {k:v for k,v in q.items() if k not in ('employee', 'name', 'employee_id')}
             return dict(index.query(rest),workspace=True,workspace_revision=revision,pending_periods=0,
@@ -99,6 +101,7 @@ def explore(workspace, catalog, q, box):
                                          include_parsed=False, rows_only=True)
             row = json.loads(projected['rows'][0][3])
         _annotate_failure(row, failed)
+        row.update(describe_delivery(row,stage))
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
         layout=next((p for p in payload.get('layout',{}).get('pages',[]) if int(p['page_no'])==row['page']),{})
         info={'generation':ident,'document_hashes':{row['key']:None}}
