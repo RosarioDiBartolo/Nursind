@@ -56,6 +56,7 @@ def test_inspector_cluster_entrypoint_pending(tmp_path,monkeypatch):
     focus=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','focus_lot':'Blocco 1/C/artifacts','focus':'d2.json','number':'1','limit':'1'})
     facets=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','facets':'1'})
     assert facets.body['facets']['year']['2026']==2 and facets.body['facets']['month']['03']==2
+    assert sum(facets.body['facets']['cluster'].values())==4
     assert focus.body['position']==1 and focus.body['previous']['doc']=='d3.json' and focus.body['next']['doc']=='d1.json'
     assert service.get('/api/explorer',{'block':'Blocco 2','group_by':'cluster'}).status==409
 

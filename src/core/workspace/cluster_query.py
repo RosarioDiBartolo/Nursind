@@ -142,6 +142,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
         facet_sql=sql+""" , facet_values AS (
             SELECT 'state' AS field,state AS value,lot,ref FROM visible
             UNION ALL SELECT 'category',page_kind,lot,ref FROM visible
+            UNION ALL SELECT 'cluster',cluster_id,lot,ref FROM visible
             UNION ALL SELECT 'year',substr(json_extract(calendar.value,'$.period'),1,4),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
             UNION ALL SELECT 'month',substr(json_extract(calendar.value,'$.period'),6,2),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
         ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
