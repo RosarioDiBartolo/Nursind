@@ -1118,7 +1118,8 @@ class Workspace:
             raise ValueError('Incomplete Parsed delta')
         def identity(context):
             return context['revision'],context['page'].get('source_digest')
-        after={p['page_ref']:identity(p['integration_context']) for d in docs for p in d['pages']}
+        views={p['page_ref']:p['integration_context'] for d in docs for p in d['pages']}
+        after={ref:identity(view) for ref,view in views.items()}
         preserved=[]
         detached=0
         retained=db.execute('SELECT count(*) FROM sources WHERE lot=?',(lot,)).fetchone()[0]
@@ -1130,7 +1131,28 @@ class Workspace:
                     db.execute('SELECT ref,payload FROM pages WHERE lot=? AND doc=?',(lot,key))} if sources else {}
             for source in sources:
                 ref=source['ref']
-                if ref in after and before[ref]==after[ref] and after[ref][1]:
+                # Independent PDF readings are not parser-addressed revisions.
+                # Preserve the immutable source only on the exact same PDF/page;
+                # historical materialization re-matches it against new entities.
+                same_pdf = (ref in after and after[ref][1] and before[ref][1]==after[ref][1]
+                            and not views[ref]['page'].get('source_mismatch'))
+                independent_ai = False
+                if same_pdf and source['kind']=='ai':
+                    try:
+                        validate_review(source['payload'], {ref:views[ref]}, historical=True)
+                        independent_ai = True
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                # History is retained as evidence, not blindly reapplied. The
+                # reconciler checks current spatial/semantic anchors and page
+                # overrides require exact revisions. Reviews only close gaps
+                # with the exact original gap fingerprint.
+                bound_history = (same_pdf and source['kind']=='history'
+                    and source['payload'].get('page_ref')==ref
+                    and source['payload'].get('source_digest')==after[ref][1])
+                bound_review = same_pdf and source['kind']=='review'
+                if (independent_ai or bound_history or bound_review
+                        or (ref in after and before[ref]==after[ref] and after[ref][1])):
                     preserved.append(source)
                 else:
                     self._detach(db,lot,old['generation'],ref,source['kind'],source['origin'],

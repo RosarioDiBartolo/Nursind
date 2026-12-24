@@ -221,7 +221,7 @@ def test_original_explorer_reads_live_sources_without_effective_manifest(tmp_pat
         assert not (root/'effective/run_manifest.json').exists()
 
 
-def test_sync_preserves_original_reading_and_quarantines_changed_revision(tmp_path):
+def test_sync_preserves_original_reading_on_same_pdf(tmp_path):
     root=tmp_path/'Block'/'lot'
     original,_=setup(root)
     ws=Workspace(tmp_path/'.workspace.sqlite')
@@ -231,10 +231,16 @@ def test_sync_preserves_original_reading_and_quarantines_changed_revision(tmp_pa
     publish(root,has_period=True,resolved=True)
     publish_parsed(root)
     result=ws.sync_lot('Block/lot')
-    assert result['changed'] and result['detached']==1
-    assert ws.detached('Block/lot')[0]['payload']==old[0]['payload']
-    assert ws.pages('Block/lot')['summary']['ready_events']==2
+    assert result['changed'] and result['detached']==0
+    assert ws.sources('Block/lot')==old
+    assert not ws.detached('Block/lot')
+    assert ws.pages('Block/lot')['summary']['ready_events']==3
     assert not ws.sync_lot('Block/lot')['changed']
+    publish(root, has_period=True, resolved=True, source_digest='different-pdf')
+    publish_parsed(root)
+    changed=ws.sync_lot('Block/lot')
+    assert changed['detached']==1
+    assert ws.detached('Block/lot')[0]['payload']==old[0]['payload']
 
 
 def test_delivery_uses_workspace_not_effective_and_reuses_employee_counts(tmp_path):
