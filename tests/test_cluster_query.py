@@ -107,3 +107,42 @@ def test_group_path_three_dimensions_and_unknown_period():
     assert result['total']==1 and result['rows'][0]['ref']=='p0'
     assert run({'group_path':json.dumps(path),'year':'2025'})['total']==0
     assert run({'source':'review'})['total']==0
+
+
+def test_exact_group_sibling_navigation_across_batches():
+    with sqlite3.connect(':memory:',uri=True) as db:
+        fixture(db)
+        for i in range(52):
+            value=dict(doc=f'doc{i:02}.json',page=1,name=f'Name{i:02}',employee='Synthetic',state='READY',events=0,calendar=[],issues=[],operational_issues=[])
+            db.execute('INSERT INTO explorer_projection VALUES (?,?,?,?,?,?,?,?)',('Blocco 1/A',f'extra{i}', 'effective',0,0,0,0,json.dumps(value)))
+        expected=json.dumps(['Blocco 1/A','doc39.json'],separators=(',',':'))
+        result=cluster_query(db,['Blocco 1/A'],{'group_by':'document','focus_group':expected},236,None,'Blocco 1')
+        nav=result['group_navigation'];assert nav['total']==53 and nav['position']==40
+        assert json.loads(nav['previous']['key'])[-1]=='doc38.json' and json.loads(nav['next']['key'])[-1]=='doc40.json'
+
+
+def test_all_seven_group_dimensions_in_cyclic_orders(tmp_path):
+    side=tmp_path/'membership.sqlite'
+    with sqlite3.connect(side) as s:
+        s.executescript('CREATE TABLE metadata(key,value); CREATE TABLE groups(id,label,cohesion); CREATE TABLE membership(lot,page_ref,layout_revision,source_digest,parser_fingerprint,group_id,similarity);')
+        s.executemany('INSERT INTO metadata VALUES (?,?)',[('schema',SCHEMA),('block','Blocco 1'),('report_identity','fixture'),('workspace_revision','236')]);s.execute('INSERT INTO groups VALUES (?,?,?)',('g','Group',.9))
+        s.executemany('INSERT INTO membership VALUES (?,?,?,?,?,?,?)',[(f'Blocco 1/{lot}',f'p{i}','layout','source','parser','g',.9) for i,lot in enumerate('AB')])
+    lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C'];dimensions=['lot','employee','document','category','year','month','cluster']
+    expected=[]
+    for i,lot in enumerate(('A','B','C','B')):
+        key=f'Blocco 1/{lot}';periods=['2026-03'] if i==0 else ['2026-03','2026-04'] if i==1 else []
+        expected.append(dict(ref=f'p{i}',lot=key,employee='e0' if i<2 else '@unassigned',document=json.dumps([key,f'd{i}.json'],separators=(',',':')),category='attendance' if i<2 else 'summary',year='2026' if periods else '@unknown',month='03' if i==0 else '@multiple' if i==1 else '@unknown',cluster='g' if i<2 else '@ungrouped'))
+    def run(q):
+        with sqlite3.connect(':memory:',uri=True) as db:
+            fixture(db)
+            for i,r in enumerate(expected):
+                payload=json.loads(db.execute('SELECT payload FROM explorer_projection WHERE ref=?',(r['ref'],)).fetchone()[0]);payload.update(employee_id='e0' if i<2 else '',page_kind=r['category'],calendar=[{'period':p} for p in (['2026-03'] if i==0 else ['2026-03','2026-04'] if i==1 else [])]);db.execute('UPDATE explorer_projection SET payload=? WHERE ref=?',(json.dumps(payload),r['ref']))
+            return cluster_query(db,lots,q,236,side,'Blocco 1')
+    from collections import Counter
+    for start in range(7):
+        order=dimensions[start:]+dimensions[:start];active=expected;path=[]
+        for dim in order:
+            q={'group_by':dim,'group_path':json.dumps(path)};result=run(q)
+            assert {g['key']:g['pages'] for g in result['groups']}==dict(Counter(r[dim] for r in active)),(order,dim)
+            path.append([dim,expected[0][dim]]);active=[r for r in active if r[dim]==expected[0][dim]]
+        selected=run({'group_path':json.dumps(path)});assert selected['total']==1 and selected['rows'][0]['ref']=='p0'

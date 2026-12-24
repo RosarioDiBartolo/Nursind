@@ -172,6 +172,17 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         }[grouping]
         key_expr,label_expr=dimension
         grouped=f' FROM visible v LEFT JOIN {groups} g ON g.id=v.cluster_id GROUP BY {key_expr}'
+        if q.get('focus_group'):
+            # Locate the exact sibling in the full ordered group set, not just
+            # the visible 40-group batch. Navigation never loads page payloads.
+            nav=sql+f""", group_nav_rows AS (SELECT {key_expr} AS key, {label_expr} AS label,count(*) AS pages {grouped}),
+                ordered_groups AS (SELECT key,label,count(*) OVER() AS total,row_number() OVER group_order-1 AS position,
+                    lag(json_object('key',key,'label',label)) OVER group_order AS previous,
+                    lead(json_object('key',key,'label',label)) OVER group_order AS next
+                    FROM group_nav_rows WINDOW group_order AS (ORDER BY pages DESC,key))"""
+            found=db.execute(nav+' SELECT position,total,previous,next FROM ordered_groups WHERE key=?',(*args,q['focus_group'])).fetchone()
+            navigation=dict(position=found['position'],total=found['total'],previous=json.loads(found['previous'] or 'null'),next=json.loads(found['next'] or 'null')) if found else None
+            return dict(generation=generation,workspace_revision=revision,preview=bool(preview),group_navigation=navigation)
         cohesion='g.cohesion' if grouping=='cluster' else 'NULL'
         aggregate=sql+f""", group_rows AS (SELECT {key_expr} AS key, {label_expr} AS label,
             {COUNTS},count(DISTINCT v.lot) AS lots,avg(v.similarity) AS mean_similarity,{cohesion} AS historical_cohesion,
