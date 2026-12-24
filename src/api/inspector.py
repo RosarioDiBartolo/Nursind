@@ -50,7 +50,7 @@ from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
 
 logger = logging.getLogger(__name__)
-ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/revision", "/api/versions",
+ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
 SLOW_REQUEST_MS = 1000
@@ -129,7 +129,9 @@ class Catalog:
                     (perf_counter() - started) * 1000)
 
     def refresh(self):
-        self.lots = discover_lots(self.root)
+        from core.workspace.block_catalog import explicit_roots
+        roots=explicit_roots(self.root)
+        self.lots = discover_lots(self.root) if roots is None else roots
         self.last_scan = perf_counter()
 
     def list_lots(self):
@@ -676,12 +678,15 @@ class InspectorService:
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
-        if route == '/api/explorer' and (q.get('group_by')=='cluster' or q.get('cluster_id')):
+        if route == '/api/explorer' and (q.get('collection')=='1' or q.get('group_by')=='cluster' or q.get('cluster_id')) and not q.get('page'):
             from core.workspace.cluster_query import cluster_query, membership_path
             try:
                 block=q.get('block') or str(q.get('lot','')).split('/')[0]
-                if block!='Blocco 1': raise ValueError('Cluster unavailable for block')
-                lots=[lot for lot in catalog.lots if lot.startswith(block+'/') and (not q.get('lot') or lot==q['lot'])]
+                from core.workspace.block_catalog import read_blocks
+                visible=read_blocks(self.workspace.path)['blocks']
+                selected=next((item for item in visible if item['scope']==block),None)
+                if selected is None: raise ValueError('Collection block unavailable')
+                lots=[item['workspace_lot'] for item in selected['lots'] if item['managed'] and (not q.get('lot') or item['workspace_lot']==q['lot'])]
                 with self.workspace.transaction() as db:
                     lots=[lot for lot in lots if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone()]
                     result=cluster_query(db,lots,q,self.workspace._revision(db),membership_path(),block)
@@ -746,6 +751,9 @@ class InspectorService:
             result = self.annotations.list()
         elif route == "/api/lots":
             result = catalog.list_lots()
+        elif route == "/api/blocks":
+            from core.workspace.block_catalog import read_blocks
+            result = read_blocks(self.workspace.path)
         elif route == "/api/block-overview":
             result = catalog.block_overview(q.get("block", ""))
         elif route == "/api/explorer":
