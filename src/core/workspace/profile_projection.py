@@ -18,14 +18,18 @@ def projection_for(workspace, db, lots, stage, profile):
     with progress_operation('Workspace | preview profile', total=len(plans)) as progress:
         pages = 0
         for lot, key in plans:
-            originals, parsed = workspace._baseline(db, lot, key)
-            sources = list(enabled_sources(workspace._sources(db, lot, key), profile))
-            with compact_progress():
-                result = compose(originals, parsed, sources, profile, build_report=False)
-            projected = project_document(lot, originals[0], result['documents'][0], result['decisions'],
-                                         sources, include_parsed=False, rows_only=True)
+            projected = project_preview_document(workspace,db,lot,key,profile)
             db.executemany('INSERT INTO preview_projection VALUES (?,?,?,?,?,?,?,?)', projected['rows'])
             pages += len(projected['rows'])
             progress.advance()
         progress.finish(details=f'lotti={len(lots)} | documenti={len(plans)} | pagine={pages} | output=SQLite TEMP')
     return 'preview_projection'
+
+
+def project_preview_document(workspace,db,lot,key,profile,sources=None):
+    originals, parsed = workspace._baseline(db, lot, key)
+    sources = list(enabled_sources(workspace._sources(db, lot, key), profile)) if sources is None else sources
+    with compact_progress():
+        result = compose(originals, parsed, sources, profile, build_report=False)
+    return project_document(lot, originals[0], result['documents'][0], result['decisions'],
+                            sources, include_parsed=False, rows_only=True)

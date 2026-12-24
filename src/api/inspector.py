@@ -673,6 +673,8 @@ class InspectorService:
         self.pdf_cache = RemotePDFCache(catalog.root / "sources", legacy_root=state_dir / ".pdf-cache")
         from core.workspace.search_collections import SearchCollections
         self.search_collections = SearchCollections()
+        from core.workspace.profile_preview_cache import ProfilePreviewCache
+        self.profile_previews=ProfilePreviewCache(state_dir / ".profile-previews")
         self.thumbnails = ThumbnailCache(state_dir / ".thumbnail-cache")
 
     def get(self, route, q):
@@ -698,7 +700,12 @@ class InspectorService:
                         verified=verify_search(db,search,revision)
                         self.search_collections.cache_verified(search['id'],revision,verified['valid'],verified['stale'],verified['missing'])
                         search=dict(search,verified=verified)
-                    result=cluster_query(db,lots,q,revision,membership_path(),block,search=search)
+                    from core.workspace.composition import Profile
+                    profile=profile_from_query(q) if q.get('stage','effective')=='effective' else Profile()
+                    preview=self.profile_previews.attach(self.workspace,db,lots,revision,profile)
+                    if preview and preview['status']=='pending':return Reply(status=202,body={'preview_status':'pending',**preview})
+                    if preview and preview['status']=='failed':return error_reply(409,'Profile preview unavailable')
+                    result=cluster_query(db,lots,q,revision,membership_path(),block,search=search,preview=preview)
                 return Reply(body=result)
             except (ValueError,TypeError,KeyError,OSError):
                 return error_reply(409,'Cluster scope or membership changed; refresh')

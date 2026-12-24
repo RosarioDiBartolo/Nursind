@@ -46,7 +46,7 @@ def identity_rechecks(db,lots,metadata,revision):
     return [lot for lot in lots if lot in changed]
 
 
-def cluster_query(db,lots,q,revision,sidecar,block,search=None):
+def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     grouping=q.get('group_by') or ''
     if grouping not in ('','cluster','employee','document','category','lot','year','month'):raise ValueError('Invalid collection grouping')
     sort=q.get('sort','employee')
@@ -55,7 +55,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
     offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
     cluster_enabled=block=='Blocco 1'
     metadata,membership,groups=_attach(db,sidecar if cluster_enabled else None,block)
-    generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')+((':search:'+search['id']) if search else '')
+    generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')+((':search:'+search['id']) if search else '')+((':preview:'+preview['key']) if preview else '')
     if search:
         db.execute('CREATE TEMP TABLE search_scope(lot,page_ref,PRIMARY KEY(lot,page_ref))')
         db.executemany('INSERT INTO search_scope VALUES(?,?)',search['verified']['valid'])
@@ -67,7 +67,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
     rechecks=identity_rechecks(db,lots,metadata,revision)
     early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
     selection,args=_selection(lots,employee=q.get('employee',''),name=q.get('name',''),missing_period=q.get('missing_period')=='1',open_only=False,
-                              filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)},stage=stage,preview=False,projection_only=True,cluster_group=early_group,search_scope=bool(search))
+                              filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)},stage=stage,preview=bool(preview),projection_only=True,cluster_group=early_group,search_scope=bool(search))
     # Use the same live projection and membership only as a label. Identity mismatch
     # is not equivalent to noise or lack of a membership record.
     identity="1" if not rechecks else """m.layout_revision=json_extract(p.payload,'$.geometry.layout_revision') AND
@@ -151,14 +151,14 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
         ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
         facets={}
         for row in db.execute(facet_sql,args):facets.setdefault(row['field'],{})[row['value']]=row['pages']
-        return dict(generation=generation,workspace_revision=revision,facets=facets)
+        return dict(generation=generation,workspace_revision=revision,facets=facets,preview=bool(preview))
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
     grouped_view=bool(grouping)
     fields=[piece.rsplit(' AS ',1)[1].strip() for piece in COUNTS.split(',') if ' AS ' in piece]
     # COUNTS includes commas inside coalesce; rsplit yields every alias.
     totals={key:0 for key in fields}
-    result=dict(generation=generation,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
+    result=dict(generation=generation,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
                 cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
     if grouped_view:
         dimension={

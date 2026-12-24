@@ -23,6 +23,8 @@ def public_settings(values):
 
 def profile_from_query(query):
     """Use a single choice for both AI engines on every Workspace read."""
+    if any(key.startswith('profile_') for key in query):
+        query={key.removeprefix('profile_'):value for key,value in query.items() if key.startswith('profile_')}
     values = public_settings(dict(ai=query.get('ai') != '0',
                                   historical_ai=query.get('historical_ai') != '0',
                                   manual=query.get('manual') != '0',
