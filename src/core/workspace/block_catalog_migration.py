@@ -5,7 +5,7 @@ import sqlite3
 
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
-from core.run_manifest import read_manifest,relative_path
+from core.run_manifest import read_manifest,relative_path,declared_entries
 from core.workspace.block_catalog import DDL,stable_id,validate_scope,registered,catalog_active,_revision
 from core.workspace.discovery import discover_lots
 
@@ -24,7 +24,7 @@ def plan(runs):
             if catalog_active(db):
                 existing_blocks={scope:ident for ident,scope in db.execute('SELECT id,scope FROM catalog_blocks')}
                 existing_lots={scope:ident for ident,scope in db.execute('SELECT id,scope FROM catalog_lots')}
-        blocks={};problems=[]
+        blocks={};block_meta={};problems=[]
         for key,root in sorted(discovered.items()):
             scope=key.removesuffix('/artifacts');block=scope.split('/')[0]
             try:
@@ -35,14 +35,31 @@ def plan(runs):
                 if key in managed and Path(managed[key]).resolve()!=root.resolve():raise ValueError('artifact mismatch')
             except (OSError,ValueError):
                 problems.append(dict(lot=key,reason='missing_or_mismatched_declaration'));continue
+            bid=bm.get('id') or existing_blocks.get(block,stable_id('block',block))
+            lid=lm.get('id') or existing_lots.get(scope,stable_id('lot',scope))
+            if existing_blocks.get(block,bid)!=bid or existing_lots.get(scope,lid)!=lid:
+                problems.append(dict(lot=key,reason='explicit_identity_conflict'));continue
             if block not in blocks:
-                blocks[block]=dict(type='block',name=bm['name'],id=existing_blocks.get(block,stable_id('block',block)),scope=block,lots=[])
+                blocks[block]=dict(type='block',name=bm['name'],id=bid,scope=block,lots=[])
+                block_meta[block]=bm
             lot=dict(lm);lot.pop('type')
-            lot.update(id=existing_lots.get(scope,stable_id('lot',scope)),path=relative_path(scope).relative_to(block).as_posix(),scope=scope,workspace_lot=key,managed=key in managed)
+            lot.update(id=lid,path=relative_path(scope).relative_to(block).as_posix(),scope=scope,workspace_lot=key,managed=key in managed)
             blocks[block]['lots'].append(lot)
         for key in sorted(set(managed)-set(discovered)):
             problems.append(dict(lot=key,reason='registered_not_declared'))
-        data=dict(schema=SCHEMA,workspace_revision=rev,blocks=list(blocks.values()),
+        candidates={}
+        for block,b in blocks.items():
+            raw=dict(block_meta[block],id=b['id'])
+            raw['lots']=[{k:v for k,v in l.items() if k not in ('scope','workspace_lot','managed')} for l in b['lots']]
+            try:
+                entries=declared_entries(runs/block,raw)
+                expected={runs/l['scope'] for l in b['lots']}
+                if set(entries)!=expected:raise ValueError('Manifest parity')
+            except ValueError:
+                problems.append(dict(block=block,reason='candidate_parity_failed'))
+                continue
+            candidates[block]=raw
+        data=dict(schema=SCHEMA,workspace_revision=rev,blocks=list(blocks.values()),manifests=candidates,
                   counts=dict(declared=len(discovered),managed=len(managed),problems=len(problems)),problems=problems)
         work.finish(status='partial' if problems else 'success',details=f"declared={len(discovered)} managed={len(managed)} problems={len(problems)}")
     return dict(data,identity=fingerprint(data))

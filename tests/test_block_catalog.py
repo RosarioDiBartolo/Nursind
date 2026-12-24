@@ -62,3 +62,60 @@ def test_stale_plan_and_missing_declaration_refused(tmp_path):
     inventory=plan(runs)
     assert any(p['reason']=='registered_not_declared' for p in inventory['problems'])
     with pytest.raises(ValueError,match='discrepancies'):apply(runs,inventory)
+
+def test_explicit_block_manifest_cutover_without_legacy(tmp_path,monkeypatch):
+    from core.config import load_lot_config
+    from core.run_manifest import discover,select_lots,read_manifest
+    from core.workspace.discovery import discover_lots
+    runs,ws,key=fixture(tmp_path)
+    block=runs/'Block'
+    # Existing block config is unchanged through manifest consolidation.
+    (block/'config.json').write_text(json.dumps({'steps':{'extract_documents':{'extract_workers':2}},'overrides':{'City/2026':{'extract_documents':{'extract_workers':4}}}}))
+    current=load_lot_config(block/'City/2026')
+    original=discover_lots(runs)
+    migration=plan(runs)
+    candidate=migration['manifests']['Block']
+    assert len(candidate['lots'])==2 and all(l.get('id') for l in candidate['lots'])
+    (block/'manifest.json').write_text(json.dumps(candidate))
+    # Stale and missing child manifests cannot alter the explicit declaration.
+    (block/'City/2026/manifest.json').write_text('not json')
+    (block/'Not processed/manifest.json').unlink()
+    def fail(*args):raise AssertionError('Recursive discovery inside explicit block')
+    monkeypatch.setattr('core.run_manifest.children',fail)
+    assert discover(block)=={key.removeprefix('Block/').removesuffix('/artifacts'):original[key],'Not processed':block/'Not processed/artifacts'}
+    assert select_lots(block,'City/2026')=={'City/2026':original[key]}
+    new=load_lot_config(block/'City/2026')
+    assert (current.name,current.paths,current.steps,current.drive_root_id)==(new.name,new.paths,new.steps,new.drive_root_id)
+    assert read_manifest(block/'stray','lot') is None
+    # The full-root discovery can list immediate block dirs, but the explicit
+    # block itself never traverses its children.
+
+
+def test_explicit_manifest_rejects_duplicate_and_nested_lots(tmp_path):
+    from core.run_manifest import discover
+    block=tmp_path/'Block';block.mkdir()
+    raw=dict(type='block',name='Block',id='b',lots=[
+        dict(path='A',id='a',name='A',drive_root_id='x'),
+        dict(path='A/B',id='b2',name='B',drive_root_id='y')])
+    (block/'manifest.json').write_text(json.dumps(raw))
+    with pytest.raises(ValueError,match='Overlapping'):discover(block)
+    raw['lots'][1]['path']='B';raw['lots'][1]['id']='a'
+    (block/'manifest.json').write_text(json.dumps(raw))
+    with pytest.raises(ValueError,match='Invalid'):discover(block)
+
+def test_publish_explicit_manifest_and_rollback_on_error(tmp_path,monkeypatch):
+    from core.workspace.block_manifest_publication import publish_and_activate
+    from core.workspace.block_catalog import read_blocks
+    runs,ws,key=fixture(tmp_path)
+    manifest=runs/'Block/manifest.json';old=manifest.read_bytes()
+    inventory=plan(runs)
+    def fail(*args):raise ValueError('forced activation failure')
+    with monkeypatch.context() as m:
+        m.setattr('core.workspace.block_manifest_publication.apply',fail)
+        with pytest.raises(ValueError,match='forced'):
+            publish_and_activate(runs,inventory,tmp_path/'backup1')
+    assert manifest.read_bytes()==old and read_blocks(ws.path)['source']=='registered_only'
+    publish_and_activate(runs,inventory,tmp_path/'backup2')
+    assert json.loads(manifest.read_text())==inventory['manifests']['Block']
+    assert read_blocks(ws.path)['source']=='explicit'
+    assert (tmp_path/'backup2/0.manifest.json').read_bytes()==old

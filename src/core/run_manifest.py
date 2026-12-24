@@ -21,7 +21,7 @@ def relative_path(value):
     return path
 
 
-def read_manifest(folder, kind=None):
+def _raw_manifest(folder, kind=None):
     path = Path(folder) / MANIFEST
     if not path.is_file():
         return None
@@ -37,6 +37,48 @@ def read_manifest(folder, kind=None):
                                   or not value['drive_root_id'].strip()):
         raise ValueError(f'drive_root_id mancante nel manifest: {path}')
     return value
+
+
+def declared_entries(block, info):
+    """Validate all explicit lot paths once; never discover nested files."""
+    if 'lots' not in info:
+        return None
+    if not isinstance(info['lots'],list) or not isinstance(info.get('id'),str) or not info['id']:
+        raise ValueError(f'Invalid explicit block manifest: {block}')
+    block=Path(block).resolve()
+    entries={}
+    ids=set()
+    for entry in info['lots']:
+        if not isinstance(entry,dict):
+            raise ValueError('Invalid lot declaration')
+        rel=relative_path(entry.get('path',''))
+        path=block/rel
+        ident=entry.get('id')
+        if (path.resolve()!=path or not isinstance(ident,str) or not ident or ident in ids
+                or not isinstance(entry.get('name'),str) or not entry['name'].strip()
+                or not isinstance(entry.get('drive_root_id'),str) or not entry['drive_root_id'].strip()):
+            raise ValueError(f'Invalid explicit lot declaration: {rel}')
+        if any(path==other or path.is_relative_to(other) or other.is_relative_to(path) for other in entries):
+            raise ValueError(f'Overlapping explicit lots: {rel}')
+        ids.add(ident)
+        entries[path]=dict(entry,type='lot')
+    return entries
+
+
+def read_manifest(folder, kind=None):
+    """The central block declaration overrides all historical per-lot files."""
+    folder=Path(folder).resolve()
+    if kind=='block':
+        return _raw_manifest(folder,kind)
+    # Check outer declarations first: obsolete nested manifests cannot override
+    # or even invalidate a migrated block's explicit inventory.
+    for parent in reversed(folder.parents):
+        owner=_raw_manifest(parent)
+        if owner and owner['type']=='block':
+            entries=declared_entries(parent,owner)
+            if entries is not None:
+                return entries.get(folder)
+    return _raw_manifest(folder,kind)
 
 
 def owning_block(folder):
@@ -86,11 +128,16 @@ def discover(run, *, detached=False):
         raise ValueError(f'Run inesistente: {run}')
     found = {}
     def walk(folder, block):
-        info = read_manifest(folder)
+        info = _raw_manifest(folder)
         if info and info['type'] == 'block':
             if block is not None and block != folder:
                 raise ValueError(f'Blocchi annidati non supportati: {folder}')
             block = folder
+            entries=declared_entries(folder,info)
+            if entries is not None:
+                for path,entry in entries.items():
+                    found[path.relative_to(run).as_posix()]=Lot(path,folder,entry).artifacts
+                return
         if info and info['type'] == 'lot':
             lot = Lot(folder, block, info)
             if folder != run:
@@ -112,7 +159,14 @@ def discover(run, *, detached=False):
             walk(child, block)
 
     with progress_operation(f'Ricerca manifest | {run}', quiet=True) as progress:
-        walk(run, owning_block(run))
+        owner=owning_block(run)
+        entries=declared_entries(owner,_raw_manifest(owner)) if owner is not None else None
+        if entries is not None:
+            for path,entry in entries.items():
+                if path!=run and path.is_relative_to(run):
+                    found[path.relative_to(run).as_posix()]=Lot(path,owner,entry).artifacts
+        else:
+            walk(run,owner)
         progress.advance(len(found))
         progress.finish(details=f'lotti={len(found)} | run={run}')
     return dict(sorted(found.items()))
@@ -127,7 +181,7 @@ def children(folder):
 
 def _nested_manifests(folder):
     for child in children(folder):
-        if read_manifest(child) is not None:
+        if _raw_manifest(child) is not None:
             yield child
         else:
             yield from _nested_manifests(child)
