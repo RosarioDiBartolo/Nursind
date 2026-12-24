@@ -33,6 +33,37 @@ def require_local_models():
             raise RuntimeError(f'Offline Extract requires a valid local RapidOCR model: {path.name}')
 
 
+def resolve_collected(cp, store, db, key, inventory):
+    """Read an exact current Collect binding and verify the source bytes."""
+    row = db.execute("""SELECT input_id,result FROM checkpoint_units
+        WHERE lot=? AND step=? AND unit=? AND state='completed'""",
+        (cp.lot, STEP, key.unit)).fetchone()
+    if not row:
+        raise ValueError('collect_missing')
+    item = inventory['included'][key.unit]
+    receipt = json.loads(row[1])
+    result = receipt['result']
+    revision = result['source_revision']
+    if (row[0] != assignment_id(inventory['root_id'], item)
+            or item.get('source_revision') and item['source_revision'] != revision):
+        raise ValueError('source_changed_refresh_scan')
+    digest = result['source_sha256']
+    # A copied workspace can have a different absolute root. Never open the
+    # path in the receipt. Resolve only the bound digest in this workspace.
+    if (not revision or receipt['artifacts'] != [{'artifact': result['pdf'], 'sha256': digest}]
+            or Path(result['pdf']).name != store.path(digest).name
+            or not matches_binding(cp, db, key, result)):
+        raise ValueError('collect_invalid')
+    path = store.resolve(digest)
+    if path is None and not store.path(digest).exists():
+        raise FileNotFoundError()
+    if path is None:
+        raise ValueError('pdf_corrupt')
+    if path.stat().st_size != result['size']:
+        raise ValueError('collect_invalid')
+    return digest, path, revision
+
+
 class OfflineSources:
     def __init__(self, cp, root):
         self.started = monotonic()
@@ -45,33 +76,7 @@ class OfflineSources:
         logger.info('Extract offline | %s | inventario e checkpoint', cp.lot)
 
     def resolve(self, db, key, inventory):
-        row = db.execute("""SELECT input_id,result FROM checkpoint_units
-            WHERE lot=? AND step=? AND unit=? AND state='completed'""",
-            (self.cp.lot, STEP, key.unit)).fetchone()
-        if not row:
-            raise ValueError('collect_missing')
-        item = inventory['included'][key.unit]
-        receipt = json.loads(row[1])
-        result = receipt['result']
-        revision = result['source_revision']
-        if (row[0] != assignment_id(inventory['root_id'], item)
-                or item.get('source_revision') and item['source_revision'] != revision):
-            raise ValueError('source_changed_refresh_scan')
-        digest = result['source_sha256']
-        # A copied workspace can have a different absolute root. Never open the
-        # path in the receipt. Resolve only the bound digest in this workspace.
-        if (not revision or receipt['artifacts'] != [{'artifact': result['pdf'], 'sha256': digest}]
-                or Path(result['pdf']).name != self.store.path(digest).name
-                or not matches_binding(self.cp, db, key, result)):
-            raise ValueError('collect_invalid')
-        path = self.store.resolve(digest)
-        if path is None and not self.store.path(digest).exists():
-            raise FileNotFoundError()
-        if path is None:
-            raise ValueError('pdf_corrupt')
-        if path.stat().st_size != result['size']:
-            raise ValueError('collect_invalid')
-        return digest, path, revision
+        return resolve_collected(self.cp, self.store, db, key, inventory)
 
     def select(self, claims, selected, inventory, monitor):
         # No SQLite writer lock while reading PDF bytes. Never consume a retry

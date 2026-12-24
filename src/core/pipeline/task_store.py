@@ -14,7 +14,7 @@ def artifacts_valid(receipts):
     return all(file_digest(item["artifact"]) == item["sha256"] for item in receipts)
 
 
-def published_artifact_valid(database, artifact):
+def published_artifact_valid(database, artifact, *, allow_relocated=False):
     if not Path(database).is_file():
         return False
     db = None
@@ -22,8 +22,20 @@ def published_artifact_valid(database, artifact):
         db = sqlite3.connect(database)
         row = db.execute("SELECT digest FROM tasks WHERE artifact=? AND state='completed' "
                          "ORDER BY updated DESC LIMIT 1", (str(artifact),)).fetchone()
-        return row is not None and row[0] == file_digest(artifact)
-    except (OSError, sqlite3.Error):
+        digest = file_digest(artifact)
+        if row is not None:
+            return row[0] == digest
+        if not allow_relocated:
+            return False
+        # The journal moved with its lot. Authenticate the same relative
+        # document and digest from an assembled receipt, never read the old path.
+        root = Path(database).resolve().parent.parent
+        relative = Path(artifact).resolve().relative_to(root)
+        suffix = (root.parent.name, root.name, *relative.parts)
+        candidates = db.execute("SELECT artifact FROM tasks WHERE kind='assemble' "
+                                "AND state='completed' AND digest=?", (digest,))
+        return any(old and Path(old).parts[-len(suffix):] == suffix for old, in candidates)
+    except (OSError, ValueError, sqlite3.Error):
         return False
     finally:
         if db is not None:

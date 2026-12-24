@@ -1,12 +1,14 @@
 """S1 adapter for the document coordinator; page OCR remains in its existing DAG."""
 from dataclasses import replace
+from contextlib import closing
 from pathlib import Path
 import json
 from threading import Event
 import logging
+import sqlite3
 
 from core.documents.acquisition import DiskAcquisition
-from core.documents.offline_sources import OfflineSources
+from core.documents.offline_sources import OfflineSources, resolve_collected
 from core.documents.versioning import compatible_document
 from core.pipeline.completion import track_progress
 from core.pipeline.fingerprints import file_digest
@@ -26,7 +28,7 @@ STEP = 'extract_documents'
 PUBLICATION = WorkKey(STEP, '@inventory')
 
 
-def document_receipt(root, file_id, relative, inventory_item=None):
+def document_receipt(root, file_id, relative, inventory_item=None, *, collected=None):
     """Resolve an Extract result only via the authoritative assignment and hash."""
     directory = (Path(root) / 'documents').resolve()
     document = (directory / relative).resolve()
@@ -36,24 +38,37 @@ def document_receipt(root, file_id, relative, inventory_item=None):
     metadata = payload['extraction']
     if payload['source']['file_id'] != file_id or metadata.get('page_errors') or metadata.get('completeness') == 'partial':
         raise ValueError('Incomplete Extract result')
-    if inventory_item and inventory_item.get('source_revision') and inventory_item['source_revision'] != metadata.get('source_revision'):
-        raise ValueError('Extract source revision mismatch')
     digest = metadata.get('source_sha256')
     pdf = source_store(root).resolve(digest)
+    source_revision = metadata.get('source_revision')
+    current_revision = (inventory_item or {}).get('source_revision')
+    if current_revision and current_revision != source_revision:
+        # A current, hash-verified Collect receipt can rebind a byte-identical
+        # PDF without changing the original OCR artifact or its provenance.
+        if collected != (digest, pdf, current_revision) or pdf is None:
+            raise ValueError('Extract source revision mismatch')
+        source_revision = current_revision
     pages = payload['document']['page_count']
     if pdf is None or pages < 1 or len(payload['layout']['pages']) != pages:
         raise ValueError('Missing PDF or incomplete page inventory')
-    return dict(file_id=file_id, source_revision=metadata.get('source_revision'), source_sha256=digest,
+    return dict(file_id=file_id, source_revision=source_revision, source_sha256=digest,
+                artifact_source_revision=metadata.get('source_revision'),
                 doc_json=relative, pages=pages, ocr_version=metadata.get('signature'),
                 ocr_versions=sorted({str(p.get('ocr_provenance',{}).get('implementation_signature'))
                                      for p in metadata.get('pages',[]) if p.get('ocr_provenance')})), [document,pdf]
 
 
 
-def recover_document(root, file_id, relative, item, acquisition):
+def recover_document(root, file_id, relative, item, acquisition, *, collected=None):
     """Recover a published document's PDF independently of OCR runtime/preflight."""
     directory = Path(root) / 'documents'
     doc = {**item, 'file_id':file_id}
+    if collected is not None and item.get('source_revision'):
+        digest, _, revision = collected
+        if item['source_revision'] != revision:
+            raise ValueError('Collect source revision mismatch')
+        payload = compatible_document(directory, relative, doc, source_sha256=digest, indexed=True, allow_relocated=True)
+        return bool(payload and payload['extraction'].get('source_sha256') == digest)
     payload = compatible_document(directory, relative, doc, source_revision=item.get('source_revision'), indexed=True)
     if payload is None and not item.get('source_revision'):
         raw = load_json(str(directory / relative))
@@ -196,10 +211,20 @@ def _extract(config, options, mode, root, lot, ws, cp, monitor, inputs):
                 if not old or not old.outputs or not old.outputs.doc_json:
                     continue
                 try:
+                    collected = None
                     with monitor.processing(key, wait="verifica sorgente"):
-                        reused = recover_document(root,key,old.outputs.doc_json,inventory['included'][key],acq)
+                        # Do not infer sameness from an old revision or from a
+                        # cached file alone: verify the current Collect binding.
+                        try:
+                            with closing(sqlite3.connect(cp.path.as_uri()+'?mode=ro', uri=True)) as db:
+                                collected = resolve_collected(cp,acq.sources,db,by_id[key].key,inventory)
+                        except (OSError,ValueError,TypeError,KeyError):
+                            pass
+                        reused = recover_document(root,key,old.outputs.doc_json,inventory['included'][key],acq,
+                                                  collected=collected)
                     if reused:
-                        result,artifacts=document_receipt(root,key,old.outputs.doc_json,inventory['included'][key])
+                        result,artifacts=document_receipt(root,key,old.outputs.doc_json,inventory['included'][key],
+                                                         collected=collected)
                         cp.confirm(by_id[key],result,artifacts=artifacts)
                         recovered.add(key)
                         monitor.update(pages={"reused": result["pages"]})

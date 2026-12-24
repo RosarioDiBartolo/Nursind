@@ -388,3 +388,13 @@ retain new identities. Ordinary AI review payloads are unchanged; no global
 reprojection or OCR/review rerun is required. Test:
 `tests/test_calendar_source_lineage.py`. Semantic and source compatibility
 checks remain mandatory before activating a derived reading.
+
+Extract Resume can adopt historical OCR after a Drive metadata-only revision
+or a lot-directory relocation. Adoption requires a completed Collect receipt
+for the exact current inventory assignment, matching source SHA-256, unchanged
+document source identity, a complete layout and a matching assembled-artifact
+journal digest (including the same relative document path if relocated).
+The OCR JSON is left byte-identical; the Extract receipt records the current
+source_revision separately from artifact_source_revision. Missing or changed
+bytes and mismatched journal records are not treated as compatible.
+Regression: tests/test_extract_offline.py metadata-only revision and relocation.

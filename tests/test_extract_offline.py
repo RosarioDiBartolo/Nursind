@@ -313,3 +313,59 @@ def test_local_rapidocr_offline_cli(tmp_path, monkeypatch):
     assert state['pages']['ocr'] == state['documents']['new'] == 1
     assert state['downloads'] == state['bytes_transferred'] == 0
     assert snapshot(cfg, key) == expected
+
+def test_metadata_only_revision_rebinds_relocated_ocr_without_inference(tmp_path, cli, monkeypatch):
+    from core.documents import checkpoint_runtime
+    key='same_pdf'
+    data={key:make_pdf(1, rows=4)}
+    calls,versions=remote(monkeypatch,data)
+    cfg=inventory(tmp_path,{key:dict(employee='private',file_name='same.pdf',
+                                    source_revision=revision(dict(id=key,version='1')))})
+    assert collect_pdfs(cfg)['status']=='ok'
+    assert run_checkpoint_extract(cfg)['status']=='ok'
+    root=cfg.paths.pipeline_root
+    before=resolve_document(root,key)
+    image=before['document'].read_bytes()
+    old_rev=before['source_revision']
+    # Model the Blocco 2 -> Blocco 2-input relocation without altering OCR bytes.
+    journal=root/'documents/.tasks/tasks.sqlite'
+    with closing(sqlite3.connect(journal)) as d, d:
+        old_path=str(before['document'])
+        relocated=str(before['document'].parents[3]/'old_block'/root.parent.name/'artifacts'/'documents'/before['document'].relative_to(root/'documents'))
+        assert d.execute("UPDATE tasks SET artifact=? WHERE artifact=? AND kind='assemble'",(relocated,old_path)).rowcount
+    path,lot=location(root)
+    current=read_inventory(root)
+    versions[key]='2'
+    new_rev=revision(dict(id=key,version='2'))
+    current['included'][key]['source_revision']=new_rev
+    with closing(sqlite3.connect(path)) as db,db:
+        publish(db,lot,current)
+        extract_plan(db,lot,current)
+    assert collect_pdfs(cfg)['status']=='ok'
+    monkeypatch.setattr(checkpoint_runtime,'run_extraction',lambda *a,**k:pytest.fail('Unnecessary OCR on identical PDF'))
+    result=run_checkpoint_extract(cfg)
+    assert result['status']=='ok' and result['stats']['ocr_pages_executed']==0
+    after=resolve_document(root,key)
+    assert after['source_revision']==new_rev and after['artifact_source_revision']==old_rev
+    assert after['document'].read_bytes()==image
+    assert after['source_sha256']==before['source_sha256']
+
+def test_relocated_receipt_is_not_a_blanket_artifact_integrity_bypass(tmp_path):
+    from core.pipeline.task_store import TaskStore, published_artifact_valid
+    root=tmp_path/'new'/'artifacts'/'documents'
+    doc=root/'docs'/'card.json'
+    doc.parent.mkdir(parents=True)
+    doc.write_bytes(b'old proven bytes')
+    db=root/'.tasks'/'tasks.sqlite'
+    journal=TaskStore(db)
+    old=tmp_path/'old'/'artifacts'/'documents'/'docs'/'card.json'
+    with journal.db:
+        journal.db.execute("INSERT INTO tasks(task_id,kind,dependencies,inputs,state,artifact,digest,updated) VALUES(?,?,?,?,?,?,?,?)",
+                           ('id','assemble','[]','{}','completed',str(old),file_digest(doc),0))
+    journal.db.close()
+    assert not published_artifact_valid(db,doc)
+    assert published_artifact_valid(db,doc,allow_relocated=True)
+    other=doc.with_name('other.json');other.write_bytes(doc.read_bytes())
+    assert not published_artifact_valid(db,other,allow_relocated=True)
+    doc.write_bytes(b'tampered')
+    assert not published_artifact_valid(db,doc,allow_relocated=True)
