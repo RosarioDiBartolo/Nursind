@@ -53,6 +53,8 @@ def test_inspector_cluster_entrypoint_pending(tmp_path,monkeypatch):
     assert groups.status==200 and groups.body['group_total']==4
     pages=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','limit':'1'})
     assert pages.status==200 and pages.body['total']==4 and pages.body['rows'][0]['events']==3
+    focus=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','focus_lot':'Blocco 1/C/artifacts','focus':'d2.json','number':'1','limit':'1'})
+    assert focus.body['position']==1 and focus.body['previous']['doc']=='d3.json' and focus.body['next']['doc']=='d1.json'
     assert service.get('/api/explorer',{'block':'Blocco 2','group_by':'cluster'}).status==409
 
 

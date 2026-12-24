@@ -159,6 +159,14 @@ def cluster_query(db,lots,q,revision,sidecar,block):
         for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY '+ORDERS[sort]+' LIMIT ? OFFSET ?',[*args,limit,offset]):
             value=json.loads(row['payload']);issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
             value.update(lot=row['lot'],ref=row['ref'],cluster_id=row['cluster_id'],similarity=row['similarity'],count=row['issue_count'],issues=[i for i in issues if (source in ('all','review') or i['source']==source) and (not q.get('kind') or i['kind']==q['kind'])]);result['rows'].append(value)
+    if not grouped_view and q.get('focus_lot') and q.get('focus') and q.get('number'):
+        ordered=sql+f""", ordered AS (SELECT lot,doc,number,row_number() OVER page_order-1 AS position,
+           lag(json_object('lot',lot,'doc',doc,'page',number)) OVER page_order AS previous,
+           lead(json_object('lot',lot,'doc',doc,'page',number)) OVER page_order AS next
+           FROM visible WINDOW page_order AS (ORDER BY {ORDERS[sort]}))"""
+        focus=db.execute(ordered+' SELECT position,previous,next FROM ordered WHERE lot=? AND doc=? AND number=?',
+                         [*args,q['focus_lot'],q['focus'],int(q['number'])]).fetchone()
+        result.update(position=focus['position'] if focus else None,previous=json.loads(focus['previous'] or 'null') if focus else None,next=json.loads(focus['next'] or 'null') if focus else None)
     result.update(total=totals['pages'],filtered_summary=totals)
     if review:
         result['kinds']=[r[0] for r in db.execute(sql+" SELECT DISTINCT json_extract(value,'$.kind') FROM visible,json_each(payload,?) WHERE json_extract(value,'$.kind') IS NOT NULL ORDER BY 1",[*args,issue_path])]
