@@ -637,7 +637,7 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
 
 
@@ -876,6 +876,10 @@ class InspectorService:
                             staging.cleanup()
                             raise
                         return Reply(archive=archive,cleanup=staging)
+                    elif route in ('/api/workspace/selection-edit/preview','/api/workspace/selection-edit/apply'):
+                        from core.workspace.selection_edits import edit_selection
+                        applying=route.endswith('/apply')
+                        return Reply(201 if applying else 200,edit_selection(self.workspace,lot,payload['refs'],payload['actions'],expected=payload['revision'],preview_id=payload.get('preview_id'),apply=applying))
                     elif route == '/api/workspace/page-state/bulk':
                         return Reply(201,self.workspace.set_page_states(lot,payload['refs'],payload['state'],payload.get('reason',''),expected=payload['revision']))
                     elif route == '/api/workspace/page-state':
