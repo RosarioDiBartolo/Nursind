@@ -55,3 +55,17 @@ def test_feature_cache_verifies_layout_revision(tmp_path):
     layout['words'][0]['x0']=3;path.write_text(json.dumps(source))
     v,c=collect([r],tmp_path,cache,set())
     assert c['unavailable']==1 and v=={}
+
+def test_membership_sidecar(tmp_path):
+    import sqlite3
+    from core.tools.benchmark_storage import seal
+    from core.tools.document_similarity_membership import build_membership
+    r=dict(id='g1',members=['ref'],count=1,cohesion=.9)
+    seal(tmp_path/'report.json',dict(schema='nursind.document_similarity.v1',workspace_revision=235,layout=dict(groups=[r],clusters=1)))
+    page=dict(lot='lot',page_ref='ref',layout_revision='l',source_digest='s',parser_fingerprint='p',evidence={'centroid_similarity':.9})
+    seal(tmp_path/'page-search.json',dict(schema='nursind.page_search.v1',workspace_revision=235,scope=dict(block='block',lots=['lot']),groups=[dict(id='g1',label='label',pages=[page])]))
+    assert build_membership(tmp_path)==1
+    assert build_membership(tmp_path)==1
+    with sqlite3.connect(tmp_path/'membership.sqlite') as db:
+        assert db.execute('select lot,page_ref,group_id from membership').fetchall()==[('lot','ref','g1')]
+        assert db.execute("select value from metadata where key='workspace_revision'").fetchone()==('235',)

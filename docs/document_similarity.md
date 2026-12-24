@@ -48,3 +48,15 @@ sono le unità di clustering; un documento può appartenere a più gruppi.
 `--json` stampa il report integrale; default e verbose stampano solo
 il riepilogo, con heartbeat su stderr. Ripetendo il comando si riusano
 feature compatibili, ma si ricalcolano clustering e stato Workspace.
+
+Per l'integrazione nativa il CLI genera anche `membership.sqlite` mediante
+pubblicazione atomica da receipt verificati. Si può rigenerare senza altro
+censimento con `--membership-only` sulla stessa cartella. `metadata` conserva
+schema, block, workspace_revision e identità dei due report; `groups` conserva
+id, label, count e coesione del census; `membership` conserva lot, page_ref,
+layout_revision, source_digest, parser_fingerprint, group_id e similarity,
+PK(lot,page_ref) e indice(group_id,lot,page_ref). Chi consuma il sidecar verifica
+l'identità corrente della pagina; i conteggi del report sono storici e NON
+sostituiscono i conteggi Workspace dopo i filtri. Pagine unknown/noise o prive
+di identità verificabile non sono nella membership, quindi rimangono non
+raggruppate. Non si carica il report delle 47k pagine nel frontend.

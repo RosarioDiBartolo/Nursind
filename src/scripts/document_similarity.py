@@ -10,6 +10,7 @@ from core.pipeline.progress import progress_operation
 from core.tools.benchmark_storage import location,seal
 from core.tools.document_similarity_inputs import snapshot,sample_indices,collect
 from core.tools.document_similarity_report import comparable,group_report
+from core.tools.document_similarity_membership import build_membership
 
 
 def main():
@@ -20,12 +21,18 @@ def main():
     p.add_argument('--radius',type=float,default=.36)
     p.add_argument('--min-group',type=int,default=5)
     p.add_argument('--revision',type=int)
+    p.add_argument('--membership-only',action='store_true',help='Rebuild sidecar from checked existing receipts only')
     p.add_argument('--json',action='store_true');p.add_argument('--verbose',action='store_true')
     a=p.parse_args();setup_logging(a.verbose);cv2.setNumThreads(1)
     if a.visual_per_lot<0 or not 0<a.radius<=1 or not 2<=a.min_group<=24:p.error('invalid clustering parameters')
     root=Path(__file__).resolve().parents[2];run=a.run.resolve()
     if run.parent!=root/'runs':p.error('run must be a named block under runs')
     output=location(a.out);output.mkdir(parents=True,exist_ok=True)
+    if a.membership_only:
+        total=build_membership(output)
+        summary=dict(members=total,output=str(output/'membership.sqlite'))
+        print(json.dumps(summary) if a.json else f'Membership | members={total} | output={summary["output"]}')
+        return 0
     db=root/'runs/.workspace.sqlite'
     with progress_operation('Similarity | snapshot') as work:
         rev,records=snapshot(db,run.name)
@@ -44,6 +51,7 @@ def main():
         status='snapshot' if rev==final else 'stale_snapshot',pages=len(records),cache=counts,layout=report,comparison=comparison))
     seal(output/'page-search.json',dict(schema='nursind.page_search.v1',title='Similarità strutturale',scope=dict(block=run.name,lots=sorted({r['lot'] for r in records})),
         workspace_revision=rev,groups=groups))
+    build_membership(output)
     print(json.dumps(result,ensure_ascii=True) if a.json else f'Similarity | pages={len(records)} clusters={report["clusters"]} noise={report["noise"]} unknown={report["unknown"]} common_sample={comparison["common"]} revision={rev}/{final} | {output}')
     return 0 if rev==final else 2
 
