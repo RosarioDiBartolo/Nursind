@@ -59,7 +59,7 @@ def document_receipt(root, file_id, relative, inventory_item=None, *, collected=
 
 
 
-def recover_document(root, file_id, relative, item, acquisition, *, collected=None):
+def recover_document(root, file_id, relative, item, acquisition, *, collected=None, verify_legacy=None):
     """Recover a published document's PDF independently of OCR runtime/preflight."""
     directory = Path(root) / 'documents'
     doc = {**item, 'file_id':file_id}
@@ -67,7 +67,8 @@ def recover_document(root, file_id, relative, item, acquisition, *, collected=No
         digest, _, revision = collected
         if item['source_revision'] != revision:
             raise ValueError('Collect source revision mismatch')
-        payload = compatible_document(directory, relative, doc, source_sha256=digest, indexed=True, allow_relocated=True)
+        payload = compatible_document(directory, relative, doc, source_sha256=digest, indexed=True, allow_relocated=True,
+                                      verify_legacy=verify_legacy)
         return bool(payload and payload['extraction'].get('source_sha256') == digest)
     payload = compatible_document(directory, relative, doc, source_revision=item.get('source_revision'), indexed=True)
     if payload is None and not item.get('source_revision'):
@@ -202,6 +203,8 @@ def _extract(config, options, mode, root, lot, ws, cp, monitor, inputs):
     if not inputs:
         monitor.phase_changed("recupero sorgenti")
     recovered=set()
+    from core.documents.legacy_parser_receipt import legacy_parser_validator
+    verify_legacy = legacy_parser_validator(root)
     acq=DiskAcquisition(Path(options.out)/'.tasks/sources',None,Event(),out=options.out)
     try:
         if not inputs and not (options.reprocess_included or options.reprocess_pages or options.reprocess_excluded):
@@ -221,7 +224,7 @@ def _extract(config, options, mode, root, lot, ws, cp, monitor, inputs):
                         except (OSError,ValueError,TypeError,KeyError):
                             pass
                         reused = recover_document(root,key,old.outputs.doc_json,inventory['included'][key],acq,
-                                                  collected=collected)
+                                                  collected=collected, verify_legacy=verify_legacy)
                     if reused:
                         result,artifacts=document_receipt(root,key,old.outputs.doc_json,inventory['included'][key],
                                                          collected=collected)

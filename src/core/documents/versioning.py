@@ -63,7 +63,8 @@ def document_signature(doc):
                         if key not in {"existing_doc_json", "_force", "_indexed", "_reprocess_pages", "_resume_refresh"}})
 
 
-def compatible_document(out, relative, doc, *, source_sha256=None, source_revision=None, indexed=False, allow_relocated=False):
+def compatible_document(out, relative, doc, *, source_sha256=None, source_revision=None, indexed=False, allow_relocated=False,
+                        verify_legacy=None):
     """Reuse the artifact contract, not the OCR implementation fingerprint.
 
     Pre-journal indexed documents have no verifiable source digest; retain their
@@ -94,7 +95,8 @@ def compatible_document(out, relative, doc, *, source_sha256=None, source_revisi
             relocated = bool(allow_relocated and source_sha256 and metadata.get("source_sha256") == source_sha256)
             if not published_artifact_valid(Path(out) / ".tasks/tasks.sqlite", Path(out) / relative,
                                             allow_relocated=relocated):
-                return None
+                if not (relocated and indexed and verify_legacy and verify_legacy(relative, payload)):
+                    return None
         elif not indexed:
             return None
         if source_sha256 is not None and metadata.get("source_sha256"):

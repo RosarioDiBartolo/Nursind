@@ -369,3 +369,56 @@ def test_relocated_receipt_is_not_a_blanket_artifact_integrity_bypass(tmp_path):
     assert not published_artifact_valid(db,other,allow_relocated=True)
     doc.write_bytes(b'tampered')
     assert not published_artifact_valid(db,doc,allow_relocated=True)
+
+
+def test_sealed_parser_receipt_adopts_legacy_ocr_without_dag(tmp_path, cli, monkeypatch):
+    from core.documents import checkpoint_runtime
+    from core.documents.legacy_parser_receipt import legacy_parser_validator
+    from core.drive.text_extraction_csv import load_text_extraction_rows
+    from core.events.extraction.source_context import resolve_source_context
+    from core.pipeline.fingerprints import fingerprint
+    from core.semantic.source import seal_source
+    from core.semantic.publication import parser_input_digests
+
+    key = 'legacy_pdf'
+    calls, versions = remote(monkeypatch, {key: make_pdf(1, rows=4)})
+    cfg = inventory(tmp_path, {key: dict(employee='private', file_name='same.pdf',
+                                         source_revision=revision(dict(id=key, version='1')))})
+    assert collect_pdfs(cfg)['status'] == 'ok'
+    assert run_checkpoint_extract(cfg)['status'] == 'ok'
+    root = cfg.paths.pipeline_root
+    before = resolve_document(root, key)
+    payload = json.loads(before['document'].read_bytes())
+    row = load_text_extraction_rows(root/'documents')[key]
+    context = resolve_source_context(row, payload, input_dir=str(root/'documents'))
+    context.pop('source_employee_id')
+    prior = dict(status='incomplete', document_fingerprints={
+        context['source_doc_json']: fingerprint([context, payload])})
+    work = root/'events'
+    work.mkdir(exist_ok=True)
+    for name in ('events.csv', 'pages.csv', 'page_evidence.jsonl'):
+        (work/name).write_text('fixture', encoding='utf-8')
+    (work/'run_manifest.json').write_text(json.dumps(prior), encoding='utf-8')
+    info = dict(generation='a'*64, parser_revision=fingerprint(parser_input_digests(work)),
+                document_hashes={context['source_doc_json']: 'b'*64})
+    (root/'parsed/generations'/info['generation']).mkdir(parents=True)
+    (root/'parsed/run_manifest.json').write_text(json.dumps(info), encoding='utf-8')
+    seal_source(root, info, work)
+    verify = legacy_parser_validator(root)
+    assert verify(row['doc_json'], payload)
+    assert not verify(row['doc_json'], {**payload, 'document': {**payload['document'], 'full_text': 'changed'}})
+    assert not verify('docs/another.json', payload)
+    with closing(sqlite3.connect(root/'documents/.tasks/tasks.sqlite')) as db, db:
+        db.execute("DELETE FROM tasks WHERE kind='assemble'")
+    path, lot = location(root)
+    current = read_inventory(root)
+    versions[key] = '2'
+    new_rev = revision(dict(id=key, version='2'))
+    current['included'][key]['source_revision'] = new_rev
+    with closing(sqlite3.connect(path)) as db, db:
+        publish(db, lot, current)
+        extract_plan(db, lot, current)
+    assert collect_pdfs(cfg)['status'] == 'ok'
+    monkeypatch.setattr(checkpoint_runtime, 'run_extraction', lambda *a, **k: pytest.fail('Unnecessary OCR'))
+    assert run_checkpoint_extract(cfg)['stats']['ocr_pages_executed'] == 0
+    assert resolve_document(root, key)['source_revision'] == new_rev
