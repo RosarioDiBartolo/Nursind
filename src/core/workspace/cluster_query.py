@@ -45,7 +45,7 @@ def identity_rechecks(db,lots,metadata,revision):
     return [lot for lot in lots if lot in changed]
 
 
-def cluster_query(db,lots,q,revision,sidecar,block):
+def cluster_query(db,lots,q,revision,sidecar,block,search=None):
     grouping=q.get('group_by') or ''
     if grouping not in ('','cluster','employee','document','category','lot'):raise ValueError('Invalid collection grouping')
     sort=q.get('sort','employee')
@@ -54,7 +54,10 @@ def cluster_query(db,lots,q,revision,sidecar,block):
     offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
     cluster_enabled=block=='Blocco 1'
     metadata,membership,groups=_attach(db,sidecar if cluster_enabled else None,block)
-    generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')
+    generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')+((':search:'+search['id']) if search else '')
+    if search:
+        db.execute('CREATE TEMP TABLE search_scope(lot,page_ref,PRIMARY KEY(lot,page_ref))')
+        db.executemany('INSERT INTO search_scope VALUES(?,?)',search['verified']['valid'])
     if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
     db.create_function('casefold',1,str.casefold,deterministic=True)
     filter_keys={'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
@@ -62,7 +65,7 @@ def cluster_query(db,lots,q,revision,sidecar,block):
     rechecks=identity_rechecks(db,lots,metadata,revision)
     early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
     selection,args=_selection(lots,employee=q.get('employee',''),name=q.get('name',''),missing_period=q.get('missing_period')=='1',open_only=False,
-                              filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)},stage=stage,preview=False,projection_only=True,cluster_group=early_group)
+                              filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)},stage=stage,preview=False,projection_only=True,cluster_group=early_group,search_scope=bool(search))
     # Use the same live projection and membership only as a label. Identity mismatch
     # is not equivalent to noise or lack of a membership record.
     identity="1" if not rechecks else """m.layout_revision=json_extract(p.payload,'$.geometry.layout_revision') AND
@@ -178,6 +181,7 @@ def cluster_query(db,lots,q,revision,sidecar,block):
                          [*args,q['focus_lot'],q['focus'],int(q['number'])]).fetchone()
         result.update(position=focus['position'] if focus else None,previous=json.loads(focus['previous'] or 'null') if focus else None,next=json.loads(focus['next'] or 'null') if focus else None)
     result.update(total=totals['pages'],filtered_summary=totals)
+    if search:result['search_scope']=dict(id=search['id'],title=search['title'],source_revision=search['source_revision'],imported=len(search['rows']),verified=len(search['verified']['valid']),stale=search['verified']['stale'],missing=search['verified']['missing'])
     if review:
         result['kinds']=[r[0] for r in db.execute(sql+" SELECT DISTINCT json_extract(value,'$.kind') FROM visible,json_each(payload,?) WHERE json_extract(value,'$.kind') IS NOT NULL ORDER BY 1",[*args,issue_path])]
     return result

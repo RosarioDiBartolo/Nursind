@@ -44,7 +44,7 @@ MULTIVALUED = {
 }
 
 
-def _selection(lots, *, employee, name, missing_period, open_only, filters, stage, preview, projection_only=False, cluster_group=None):
+def _selection(lots, *, employee, name, missing_period, open_only, filters, stage, preview, projection_only=False, cluster_group=None, search_scope=False):
     if stage not in ("parsed", "effective"):
         raise ValueError("Invalid page layer")
     clauses = [
@@ -77,6 +77,9 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
         if not projection_only: raise ValueError('Cluster group requires projection scope')
         joined = 'clusters.membership cm JOIN '+joined+' ON cm.lot=q.lot AND cm.page_ref=q.ref AND cm.group_id=?'
         args.insert(0,cluster_group)
+    if search_scope:
+        if not projection_only: raise ValueError('Search scope requires projection')
+        joined += ' JOIN temp.search_scope ss ON ss.lot=q.lot AND ss.page_ref=q.ref'
     return f"""
         WITH scoped AS (
             SELECT {identity_fields},

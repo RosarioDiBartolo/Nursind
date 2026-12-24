@@ -69,3 +69,26 @@ def test_source_only_revision_journal_avoids_identity_rescan():
         assert identity_rechecks(db,['A','B'],meta,236)==[]
         assert identity_rechecks(db,['A','B'],meta,237)==['B']
         assert identity_rechecks(db,['A','B'],meta,238)==['A','B']
+
+
+def test_imported_search_scope_paginates_and_excludes_stale_or_missing(tmp_path):
+    from types import SimpleNamespace
+    from api.inspector import InspectorService
+    db_path=tmp_path/'.workspace.sqlite'
+    with sqlite3.connect(db_path) as db:
+        fixture(db);db.executescript("create table metadata(key,value);insert into metadata values('schema',1);insert into metadata values('revision',236);alter table lots add column artifacts;update lots set id=id||'/artifacts';update pages set lot=lot||'/artifacts';update documents set lot=lot||'/artifacts';update explorer_projection set lot=lot||'/artifacts';")
+    catalog=SimpleNamespace(root=tmp_path,lots={f'Blocco 1/{x}/artifacts':tmp_path for x in 'ABC'})
+    service=InspectorService(catalog,tmp_path/'state')
+    route='/api/workspace/search-collection'
+    started=service.post(route,dict(action='start',block='Blocco 1',title='test',total=3,workspace_revision=235))
+    assert started.status==201
+    key=started.body['id']
+    rows=[dict(lot=f'Blocco 1/{lot}/artifacts',page_ref=ref,layout_revision='layout',source_digest='source',parser_fingerprint='parser') for lot,ref in [('A','p0'),('C','p2'),('B','missing')]]
+    assert service.post(route,dict(action='append',id=key,rows=rows)).body['received']==3
+    assert service.post(route,dict(action='append',id=key,rows=rows)).body['received']==3
+    assert service.post(route,dict(action='finish',id=key)).status==200
+    q=dict(block='Blocco 1',collection='1',search_id=key,limit='1')
+    result=service.get('/api/explorer',q)
+    assert result.status==200 and result.body['total']==1 and result.body['rows'][0]['ref']=='p0'
+    info=result.body['search_scope'];assert (info['verified'],info['stale'],info['missing'])==(1,1,1)
+    grouped=service.get('/api/explorer',dict(q,group_by='lot'));assert grouped.body['total']==1 and grouped.body['group_total']==1

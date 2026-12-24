@@ -637,8 +637,8 @@ class Reply:
 
 
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
-    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
-REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge"}
+    "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/search-collection", "/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
+REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
 
 
 def error_reply(status, message):
@@ -671,6 +671,8 @@ class InspectorService:
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
         self.pdf_cache = RemotePDFCache(catalog.root / "sources", legacy_root=state_dir / ".pdf-cache")
+        from core.workspace.search_collections import SearchCollections
+        self.search_collections = SearchCollections()
         self.thumbnails = ThumbnailCache(state_dir / ".thumbnail-cache")
 
     def get(self, route, q):
@@ -688,7 +690,15 @@ class InspectorService:
                 lots=[item['workspace_lot'] for item in selected['lots'] if item['managed'] and (not q.get('lot') or item['workspace_lot']==q['lot'])]
                 with self.workspace.transaction() as db:
                     lots=[lot for lot in lots if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone()]
-                    result=cluster_query(db,lots,q,self.workspace._revision(db),membership_path(),block)
+                    revision=self.workspace._revision(db)
+                    search=None
+                    if q.get('search_id'):
+                        from core.workspace.search_collections import verify_search
+                        search=self.search_collections.read(q['search_id'],block)
+                        verified=verify_search(db,search,revision)
+                        self.search_collections.cache_verified(search['id'],revision,verified['valid'],verified['stale'],verified['missing'])
+                        search=dict(search,verified=verified)
+                    result=cluster_query(db,lots,q,revision,membership_path(),block,search=search)
                 return Reply(body=result)
             except (ValueError,TypeError,KeyError,OSError):
                 return error_reply(409,'Cluster scope or membership changed; refresh')
@@ -837,6 +847,16 @@ class InspectorService:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid payload")
             catalog = self.catalog
+            if route=='/api/workspace/search-collection':
+                action=payload.get('action')
+                if action=='start':
+                    from core.workspace.block_catalog import read_blocks
+                    block=next((b for b in read_blocks(self.workspace.path)['blocks'] if b['scope']==payload.get('block')),None)
+                    if block is None:raise ValueError('Search block unavailable')
+                    return Reply(201,self.search_collections.start(payload,[l['workspace_lot'] for l in block['lots'] if l['managed']]))
+                if action=='append':return Reply(body=self.search_collections.append(payload.get('id'),payload.get('rows')))
+                if action=='finish':return Reply(body=self.search_collections.finish(payload.get('id')))
+                raise ValueError('Invalid search collection operation')
             if route == '/api/delivery/generate':
                 from core.workspace.delivery_cli import select_groups, execute
                 block=delivery_block(catalog,payload.get('block'))
