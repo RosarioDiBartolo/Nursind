@@ -46,6 +46,15 @@ def identity_rechecks(db,lots,metadata,revision):
     return [lot for lot in lots if lot in changed]
 
 
+def category_values(q):
+    """Explicit category choices are OR-ed; legacy single category is valid."""
+    if q.get('page_kinds'):
+        values=json.loads(q['page_kinds'])
+        if not isinstance(values,list) or any(not isinstance(value,str) or not value for value in values):raise ValueError('Invalid categories')
+        return list(dict.fromkeys(values))
+    return [q['page_kind']] if q.get('page_kind') else []
+
+
 def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     grouping=q.get('group_by') or ''
     if grouping not in ('','cluster','employee','document','category','lot','year','month'):raise ValueError('Invalid collection grouping')
@@ -61,8 +70,9 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         db.executemany('INSERT INTO search_scope VALUES(?,?)',search['verified']['valid'])
     if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
     db.create_function('casefold',1,str.casefold,deterministic=True)
-    filter_keys={'delivery_state':'delivery_state','state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
+    filter_keys={'delivery_state':'delivery_state','state':'functional_state','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
     if q.get('delivery_state') and q['delivery_state'] not in STATES:raise ValueError('Invalid delivery state')
+    categories=category_values(q)
     current=bool(metadata and int(metadata['workspace_revision'])==revision)
     rechecks=identity_rechecks(db,lots,metadata,revision)
     early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
@@ -134,31 +144,32 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     if source not in ('all','review'):issue_conditions.append("json_extract(value,'$.source')=?");issue_args.append(source)
     if q.get('kind'):issue_conditions.append("json_extract(value,'$.kind')=?");issue_args.append(q['kind'])
     count="(SELECT coalesce(sum(json_extract(value,'$.count')),0) FROM json_each(payload,?)"+(' WHERE '+' AND '.join(issue_conditions) if issue_conditions else '')+")"
-    sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), visible AS (SELECT * FROM counted WHERE "
+    sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), visible_all AS (SELECT * FROM counted WHERE "
     args.extend([issue_path,*issue_args]);minimum=max(0,int(q.get('min',0)))
     if review and stage=='effective' and manual!='closed':minimum=max(1,minimum)
     if review and stage=='parsed' and q.get('kind'):minimum=max(1,minimum)
     if minimum:add('issue_count>=?',minimum)
     sql+=(' AND '.join(conditions) if conditions else '1')+')';args.extend(more)
+    sql+=', visible AS (SELECT * FROM visible_all'+(' WHERE page_kind IN ('+','.join('?' for _ in categories)+')' if categories else '')+')';args.extend(categories)
     if q.get('facets')=='1':
         facet_sql=sql+""" , facet_values AS (
             SELECT 'state' AS field,state AS value,lot,ref FROM visible
             UNION ALL SELECT 'delivery_state',delivery_state,lot,ref FROM visible
-            UNION ALL SELECT 'category',page_kind,lot,ref FROM visible
+            UNION ALL SELECT 'category',page_kind,lot,ref FROM visible_all
             UNION ALL SELECT 'cluster',cluster_id,lot,ref FROM visible
             UNION ALL SELECT 'year',substr(json_extract(calendar.value,'$.period'),1,4),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
             UNION ALL SELECT 'month',substr(json_extract(calendar.value,'$.period'),6,2),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
         ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
         facets={}
         for row in db.execute(facet_sql,args):facets.setdefault(row['field'],{})[row['value']]=row['pages']
-        return dict(generation=generation,workspace_revision=revision,facets=facets,preview=bool(preview))
+        return dict(generation=generation,workspace_revision=revision,facets=facets,preview=bool(preview),category_multi=True)
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
     grouped_view=bool(grouping)
     fields=[piece.rsplit(' AS ',1)[1].strip() for piece in COUNTS.split(',') if ' AS ' in piece]
     # COUNTS includes commas inside coalesce; rsplit yields every alias.
     totals={key:0 for key in fields}
-    result=dict(generation=generation,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
+    result=dict(generation=generation,category_multi=True,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
                 cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
     if grouped_view:
         dimension={
@@ -182,7 +193,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
                     FROM group_nav_rows WINDOW group_order AS (ORDER BY pages DESC,key))"""
             found=db.execute(nav+' SELECT position,total,previous,next FROM ordered_groups WHERE key=?',(*args,q['focus_group'])).fetchone()
             navigation=dict(position=found['position'],total=found['total'],previous=json.loads(found['previous'] or 'null'),next=json.loads(found['next'] or 'null')) if found else None
-            return dict(generation=generation,workspace_revision=revision,preview=bool(preview),group_navigation=navigation)
+            return dict(generation=generation,workspace_revision=revision,preview=bool(preview),category_multi=True,group_navigation=navigation)
         cohesion='g.cohesion' if grouping=='cluster' else 'NULL'
         aggregate=sql+f""", group_rows AS (SELECT {key_expr} AS key, {label_expr} AS label,
             {COUNTS},count(DISTINCT v.lot) AS lots,avg(v.similarity) AS mean_similarity,{cohesion} AS historical_cohesion,
@@ -199,7 +210,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],'delivery_review_pages':row['delivery_review_pages'],
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
-        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','page_kinds','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
         result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())

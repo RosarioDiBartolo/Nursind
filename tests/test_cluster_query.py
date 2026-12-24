@@ -146,3 +146,25 @@ def test_all_seven_group_dimensions_in_cyclic_orders(tmp_path):
             assert {g['key']:g['pages'] for g in result['groups']}==dict(Counter(r[dim] for r in active)),(order,dim)
             path.append([dim,expected[0][dim]]);active=[r for r in active if r[dim]==expected[0][dim]]
         selected=run({'group_path':json.dumps(path)});assert selected['total']==1 and selected['rows'][0]['ref']=='p0'
+
+
+def test_category_disjunctive_facets_and_multi_or_and_other_filters():
+    lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C']
+    def run(q):
+        with sqlite3.connect(':memory:',uri=True) as db:
+            fixture(db)
+            for i,category in enumerate(('attendance','cover','summary','attendance')):
+                payload=json.loads(db.execute('SELECT payload FROM explorer_projection WHERE ref=?',(f'p{i}',)).fetchone()[0]);payload['page_kind']=category;db.execute('UPDATE explorer_projection SET payload=? WHERE ref=?',(json.dumps(payload),f'p{i}'))
+            return cluster_query(db,lots,q,236,None,'Blocco 1')
+    one=run({'page_kind':'attendance','facets':'1'});assert one['category_multi'] is True
+    assert one['facets']['category']=={'attendance':2,'cover':1,'summary':1}
+    assert sum(one['facets']['state'].values())==2
+    multi={'page_kinds':json.dumps(['attendance','cover']),'page_kind':'attendance'}
+    assert run(multi)['total']==3
+    assert run({**multi,'collection_lot':'Blocco 1/B'})['total']==2
+    assert run({**multi,'year':'2026'})['total']==2
+    assert run({**multi,'year':'2026','facets':'1'})['facets']['category']=={'attendance':1,'cover':1}
+    grouped=run({**multi,'group_by':'category'});assert {g['key']:g['pages'] for g in grouped['groups']}=={'attendance':2,'cover':1}
+    assert run({**multi,'group_path':json.dumps([['category','summary']])})['total']==0
+    assert run({**multi,'group_path':json.dumps([['category','cover']])})['total']==1
+    assert run({'page_kinds':'[]'})['total']==4
