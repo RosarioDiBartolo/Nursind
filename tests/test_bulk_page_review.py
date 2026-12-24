@@ -1,3 +1,4 @@
+from conftest import detached_fixture_catalog
 import fitz
 import pytest
 
@@ -70,7 +71,7 @@ def test_thumbnail_route_requires_auth_and_never_uses_public_cache(tmp_path):
     (folder/'card.json').write_text(json.dumps(payload),encoding='utf-8')
     origin='https://explorer.example.org'
     security=SecuritySettings((origin,), 'https://team.cloudflareaccess.com','aud')
-    with TestClient(create_app(tmp_path,tmp_path/'state',security,
+    with TestClient(create_app(tmp_path,tmp_path/'state',security,catalog=detached_fixture_catalog(tmp_path),
                     verifier=lambda token: token=='valid')) as client:
         params=dict(lot='lot',doc='card.json',page=1,width=320)
         assert client.get('/api/thumbnail',params=params).status_code==401

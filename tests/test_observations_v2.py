@@ -1,4 +1,5 @@
 import csv
+from conftest import detached_fixture_catalog
 import json
 from copy import deepcopy
 
@@ -293,7 +294,7 @@ def test_http_operator_resolution_and_revocation(tmp_path,monkeypatch,caplog):
         merges.append(base)
         return merge(base)
     monkeypatch.setattr(server,'merge_integrations',explicit_merge)
-    catalog=server.Catalog(tmp_path)
+    catalog=detached_fixture_catalog(tmp_path)
     lot=next(iter(catalog.lots))
     annotation_type=server.AnnotationStore
     monkeypatch.setattr(server,'AnnotationStore',lambda _:annotation_type(tmp_path/'annotations.json'))

@@ -76,15 +76,18 @@ def apply(runs,expected):
         db.execute('pragma foreign_keys=on');db.execute('BEGIN IMMEDIATE')
         if _revision(db)!=actual['workspace_revision']:raise ValueError('Workspace revision changed')
         for sql in DDL:db.execute(sql)
-        # One-time activation, idempotent on an unchanged inventory.
+        # Add new declarations, but never remove or rekey historical lots.
         if catalog_active(db):
             existing=set(db.execute('select id,scope from catalog_lots'))
             desired={(l['id'],l['scope']) for b in actual['blocks'] for l in b['lots']}
-            if existing!=desired:raise ValueError('Catalog already active; explicit update migration required')
+            existing_blocks=set(db.execute('select id,scope from catalog_blocks'))
+            desired_blocks={(b['id'],b['scope']) for b in actual['blocks']}
+            if not existing<=desired or not existing_blocks<=desired_blocks:
+                raise ValueError('Catalog removal or rekey requires explicit migration')
         for b in actual['blocks']:
-            db.execute('insert or ignore into catalog_blocks values(?,?,?)',(b['id'],b['scope'],b['name']))
+            db.execute('insert into catalog_blocks values(?,?,?) on conflict(id) do update set name=excluded.name',(b['id'],b['scope'],b['name']))
             for l in b['lots']:
-                db.execute('insert or ignore into catalog_lots values(?,?,?,?,?)',(l['id'],b['id'],l['scope'],l['name'],l['workspace_lot']))
+                db.execute('insert into catalog_lots values(?,?,?,?,?) on conflict(id) do update set name=excluded.name',(l['id'],b['id'],l['scope'],l['name'],l['workspace_lot']))
         db.execute("insert or replace into catalog_state values ('inventory',?)",(actual['identity'],))
         db.commit()
     return actual

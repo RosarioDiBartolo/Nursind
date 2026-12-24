@@ -62,4 +62,6 @@ def build_demo(root: Path):
             writer.set_manifest({"run_id": "demo", "parser_version": "1", "code_fingerprint": "demo"})
         publish_parsed(lot)
         merge_integrations(lot)
+        from core.workspace.store import Workspace
+        Workspace(root/'.workspace.sqlite').import_lot('DEMO/SINTETICO',lot)
         progress.finish(details="lotti=1 | documenti=1 | pagine=1")

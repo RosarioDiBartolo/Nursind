@@ -1,5 +1,6 @@
 """Fill-only page periods, durable deferred publication, and AI recovery."""
 from copy import deepcopy
+from conftest import detached_fixture_catalog
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_periods_accumulate_without_changing_published_effective(tmp_path):
     assert save(root, doc, info)['saved']
     with pytest.raises(ValueError,match='manual_period_already_entered'):
         save(root,doc,info,period='2020-12')
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     detail = catalog.explore(dict(lot='lot',stage='effective',doc='card.json',page='1'),catalog.revision('lot'))
     assert detail['pending_periods'] == 1
     assert detail['manual_period']['pending'] and not detail['manual_period']['eligible']

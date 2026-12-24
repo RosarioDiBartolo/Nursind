@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from conftest import detached_fixture_catalog
 import pytest
 
 from api.security import SecuritySettings
@@ -59,7 +60,7 @@ def test_review_and_merge_use_canonical_pipeline(tmp_path):
     info = merge_integrations(root)
     doc = next(read_documents(root, "effective"))
     page = doc["pages"][0]
-    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings()),
+    with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings(),catalog=detached_fixture_catalog(tmp_path)),
                     base_url="http://localhost") as client:
         payload = {"lot": "lot", "document_id": doc["document_id"],
                    "page_ref": page["page_ref"], "generation": info["generation"], "checked": True}
@@ -104,16 +105,18 @@ def test_pdf_bytes_and_range_are_private(tmp_path):
 
     folder = tmp_path / "lot" / "documents" / "docs"
     folder.mkdir(parents=True)
-    data = b"%PDF-1.4\nsynthetic test source\n"
-    pdf = tmp_path / "source.pdf"
-    pdf.write_bytes(data)
+    import fitz
+    pdf=tmp_path/"source.pdf"
+    with fitz.open() as document:
+        document.new_page();document.save(pdf)
+    data=pdf.read_bytes()
     payload = {"source": {"local": True, "drive_path": str(pdf)},
                "document": {"page_count": 1},
                "extraction": {"source_sha256": sha256(data).hexdigest()}}
     (folder / "card.json").write_text(json.dumps(payload), encoding="utf-8")
     origin = "https://explorer.example.org"
     security = SecuritySettings((origin,), "https://team.cloudflareaccess.com", "aud")
-    with TestClient(create_app(tmp_path, tmp_path / "state", security,
+    with TestClient(create_app(tmp_path, tmp_path / "state", security,catalog=detached_fixture_catalog(tmp_path),
                                verifier=lambda token: token == "valid")) as client:
         params = {"lot": "lot", "doc": "card.json"}
         assert client.get("/api/pdf", params=params).status_code == 401
@@ -125,6 +128,7 @@ def test_pdf_bytes_and_range_are_private(tmp_path):
         result = client.get("/api/pdf", params=params, headers=dict(headers, Range="bytes=0-7"))
         assert result.status_code == 206 and result.content == data[:8]
         assert "Content-Range" in result.headers["access-control-expose-headers"]
+        (tmp_path/"sources"/(sha256(data).hexdigest()+".pdf")).write_bytes(b"changed")
         pdf.write_bytes(b"%PDF-1.4\nchanged")
         assert client.get("/api/pdf", params=params, headers=headers).status_code == 409
 
@@ -143,8 +147,10 @@ def test_workspace_pdf_remains_available_during_pending_parse(tmp_path, caplog, 
     root = tmp_path / 'lot'
     publish(root)
     source = tmp_path / 'source.pdf'
-    data = b'%PDF-1.4\nsynthetic source\n'
-    source.write_bytes(data)
+    import fitz
+    with fitz.open() as document:
+        document.new_page();document.save(source)
+    data=source.read_bytes()
     card = root / 'documents/docs/card.json'
     payload = json.loads(card.read_text())
     payload['source'] = {'local': True, 'drive_path': str(source)}
@@ -158,11 +164,13 @@ def test_workspace_pdf_remains_available_during_pending_parse(tmp_path, caplog, 
     caplog.set_level('INFO')
     monkeypatch.setattr(inspector, 'progress_operation', lambda *args, **kwargs:
                         progress_operation(*args, interval=.01, **kwargs))
-    digest = inspector.file_digest
+    from core.documents import pdf_sources
+    from core.tools.inspector_pdf import SourcePDFError
+    digest = pdf_sources.file_digest
     def slow_digest(path):
         sleep(.05)
         return digest(path)
-    monkeypatch.setattr(inspector, 'file_digest', slow_digest)
+    monkeypatch.setattr(pdf_sources, 'file_digest', slow_digest)
     service = inspector.InspectorService(inspector.Catalog(tmp_path), tmp_path / 'state')
     params = {'lot': 'lot', 'doc': 'card.json'}
     assert service.get('/api/pdf', params).pdf.read_bytes() == data
@@ -175,11 +183,12 @@ def test_workspace_pdf_remains_available_during_pending_parse(tmp_path, caplog, 
         service.get('/api/pdf', dict(params, doc='unregistered.json'))
     changed_payload = dict(payload, extraction={'source_sha256': '0' * 64})
     card.write_text(json.dumps(changed_payload))
-    with pytest.raises(inspector.SourcePDFError, match='source_pdf_hash_mismatch'):
+    with pytest.raises(SourcePDFError, match='source_pdf_hash_mismatch'):
         service.get('/api/pdf', params)
     card.write_text(json.dumps(payload))
+    (tmp_path/'sources'/(sha256(data).hexdigest()+'.pdf')).write_bytes(b'changed')
     source.write_bytes(b'%PDF-1.4\nchanged')
-    with pytest.raises(inspector.SourcePDFError, match='source_pdf_hash_mismatch'):
+    with pytest.raises(SourcePDFError, match='source_pdf_hash_mismatch'):
         service.get('/api/pdf', params)
     assert pending_path(root).is_file()
 

@@ -1,5 +1,6 @@
 """Live inspector reloads published outputs without restarting its catalog."""
 import csv
+from conftest import detached_fixture_catalog
 import json
 
 import pytest
@@ -38,7 +39,7 @@ def test_catalog_refreshes_all_artifacts(tmp_path):
     (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
         layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
     publish(base, "old", "08:00")
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     old_revision = catalog.revision("lot")
     old = catalog.page("lot", "doc.json", 1)
     assert old["diagnostic"]["decision"] == "old"
@@ -65,7 +66,7 @@ def test_catalog_marks_legacy_and_obsolete(tmp_path):
     (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
         layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
     publish(base, "old", "08:00")
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     assert catalog.page("lot", "doc.json", 1)["parser_provenance"]["status"] == "legacy"
     current = server.current_parser()
     manifest = dict(current, run_id="run1", parser_fingerprint="fp", status="complete")
@@ -88,7 +89,7 @@ def test_validation_issues_with_and_without_coordinates(tmp_path):
         "issues": [{"kind": "unmatched_daily_row", "text": "01 LU", "bbox": [1, 1, 20, 4], "reason": "unmatched_daily_rows"},
                    {"kind": "output_event_validation", "event_id": "e1", "reason": "unsupported_output_event", "bbox": None}]}}
     (base / "events/page_evidence.jsonl").write_text(json.dumps(evidence)+"\n", encoding="utf-8")
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     page = catalog.page("lot", "doc.json", 1)
     assert page["validation_available"]
     assert [issue["kind"] for issue in page["validation_issues"]] == ["unmatched_rows", "unsupported_events"]
@@ -110,7 +111,7 @@ def test_uncertain_signals_keep_identity_and_fallback_geometry(tmp_path):
         dict(text="U1?:00", line_id="l1", bbox=[10, 2, 20, 5]),
         dict(text="E09:00", line_id="missing", bbox=None)])
     (base / "events/page_evidence.jsonl").write_text(json.dumps(evidence)+"\n", encoding="utf-8")
-    page = server.Catalog(tmp_path).page("lot", "doc.json", 1)
+    page = detached_fixture_catalog(tmp_path).page("lot", "doc.json", 1)
     first, second, third = page["ambiguities"]
     assert first["bbox"] == [1, 2, 40, 5]
     assert first["detail"]["bbox"] is None
@@ -130,7 +131,7 @@ def test_http_logging_and_error_diagnostics(tmp_path, caplog, monkeypatch):
     (docs / "doc.json").write_text(json.dumps(dict(source={}, document=dict(page_count=1),
         layout=dict(pages=[dict(page_no=1, width=100, height=100)]))), encoding="utf-8")
     publish(base, "parsed", "08:00")
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     with TestClient(create_app(tmp_path, tmp_path / "state", catalog=catalog), base_url="http://localhost") as client:
         def request(path):
             route = path.split("?", 1)[0]
@@ -184,7 +185,7 @@ def test_catalog_uses_adopted_semantic_projections_without_events(tmp_path):
     info = publish_parsed(base)
     adopt_existing(base)
     merge_integrations(base)
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     before = catalog.page("lot", "card.json", 1)
     assert before["semantic"]["parsed"]["generation"] == info["generation"]
     assert before["trace_available"] and before["events"]

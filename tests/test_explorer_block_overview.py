@@ -1,5 +1,6 @@
 """The block dashboard uses operational summary counts, including partial states."""
 from fastapi.testclient import TestClient
+from conftest import detached_fixture_catalog
 from api.server import create_app
 from api.security import SecuritySettings
 
@@ -26,7 +27,7 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     ws=Workspace(tmp_path/'.workspace.sqlite')
     report=import_block(ws,tmp_path,'Block')
     assert report['counts']['imported']==2 and report['counts']['missing_parsed']==1
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     data = catalog.block_overview('Block')
     expected = published_summary(a, info)
     by_name = {r['name']:r for r in data['lots']}
@@ -63,7 +64,7 @@ def test_manual_period_updates_dashboard_immediately(tmp_path):
     doc, _ = setup(root)
     ws=Workspace(tmp_path/'.workspace.sqlite')
     import_block(ws,tmp_path,'Block')
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     before = catalog.block_overview('Block')['lots'][0]
     ws.set_period('Block/A/artifacts',doc['pages'][0]['page_ref'],'2020-11')
     updated = catalog.block_overview('Block')['lots'][0]
@@ -97,7 +98,7 @@ def test_block_and_page_requests_share_one_operational_summary(tmp_path, monkeyp
         return original(root, info)
 
     monkeypatch.setattr(summary_cache, 'published_summary', counted)
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     overview=catalog.block_overview('Block')
     assert overview['lots'][0]['status']=='not_imported'
     assert overview['lots'][0]['counts'] is None

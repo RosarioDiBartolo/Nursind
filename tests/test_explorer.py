@@ -1,5 +1,6 @@
 """Read-only Explorer contracts."""
 import json
+from conftest import detached_fixture_catalog
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,11 +16,11 @@ from core.explorer.storage import DocumentCache
 
 def test_explorer_http_and_refresh(tmp_path):
     from api.security import SecuritySettings
-    catalog = server.Catalog(tmp_path)
     root = tmp_path/'lot'
     publish(root)
     parsed = publish_parsed(root)
     effective = merge_integrations(root)
+    catalog = detached_fixture_catalog(tmp_path)
     catalog.last_scan -= 31
     assert catalog.list_lots() == ["lot"]
     assert catalog.locks['lot'] is not catalog.locks['other']
@@ -118,7 +119,7 @@ def test_detail_returns_only_delivery_evidence(tmp_path):
     payload = setup(root, [event(), event('18:00', 'U', day=None,
                                           bbox=[.5,.1,.7,.125])], resolved=False)
     info, _ = apply_lot(root, payload)
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     detail = catalog.explore(dict(lot='lot', stage='effective', doc='card.json', page='1'),
                              catalog.revision('lot'))
     selection = detail['delivery_selection']
@@ -158,16 +159,16 @@ def test_full_punch_label_and_calendar_are_available_in_both_layers(tmp_path):
     root = tmp_path / 'lot'
     payload = setup(root, [event(), event('18:00', 'U')])
     apply_lot(root, payload)
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     data = catalog.explore(dict(lot='lot', stage='effective', doc='card.json', page='1'),
                            catalog.revision('lot'))
     for stage in ('parsed', 'effective'):
         layer = data['semantic'][stage]
         assert layer['calendar'] == [dict(period='2020-11', sources=['parser'] if stage=='parsed' else
                     ['ai_integration','parser'], explicit=True)]
-        assert any(i['display_label']=='12/11/2020 · 07:30 · Entrata (E)'
+        assert any(i['display_label']=='12/11/2020 Â· 07:30 Â· Entrata (E)'
                    for i in layer['items'] if i['kind']=='semantic_event')
-    assert any(i['display_label']=='12/11/2020 · 18:00 · Uscita (U)'
+    assert any(i['display_label']=='12/11/2020 Â· 18:00 Â· Uscita (U)'
                for i in data['semantic']['effective']['items'])
 
 
@@ -175,7 +176,7 @@ def test_punch_display_preserves_documentary_date_at_24_and_missing_dates():
     from core.semantic.inspection import punch_display_label
     entity = dict(value=dict(event_ts='2020-12-01 00:00:00', event_time_hhmm='24:00',
                              event_kind='U'), anchor={})
-    assert punch_display_label(entity) == '30/11/2020 · 24:00 · Uscita (U)'
+    assert punch_display_label(entity) == '30/11/2020 Â· 24:00 Â· Uscita (U)'
     entity['value']['event_ts'] = None
     assert punch_display_label(entity) is None
 

@@ -115,11 +115,13 @@ def migrate(block, *, apply=False):
         # Preserve the censused metadata and original inventory as an audit artifact,
         # not as a second operational index. The artifact trees are never written.
         audit = block / 'diagnostics' / 'manifest_migration_inventory.json'
-        block_manifest = {'type': 'block', 'name': block.name}
+        from core.workspace.block_catalog import stable_id
+        block_manifest = {'type': 'block', 'name': block.name,'id':stable_id('block',block.name),
+                          'lots':[dict({k:v for k,v in manifests[key].items() if k!='type'},
+                                       id=stable_id('lot',block.name+'/'+key),path=key) for key in sorted(manifests)]}
         if index.get('manifest'):
             block_manifest['census_manifest'] = index['manifest']
         targets = {block / CONFIG: config,
-                   **{paths[key].parent / MANIFEST: value for key, value in manifests.items()},
                    block / MANIFEST: block_manifest, audit: index}
         if any(path.resolve() != path or not path.is_relative_to(block) for path in targets):
             raise ValueError('Destinazione fuori dal blocco o collegamento non consentito')

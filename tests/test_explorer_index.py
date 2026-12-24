@@ -1,5 +1,6 @@
 """Persistent Explorer read model: exact operational selection without canonical scans."""
 import json
+from conftest import detached_fixture_catalog
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ def test_new_catalog_and_detail_never_rebuild_from_canonical_documents(tmp_path,
     monkeypatch.setattr(publication,'read_documents',forbidden)
     monkeypatch.setattr(summary_cache,'published_summary',forbidden)
     index_store._load.cache_clear()
-    catalog = server.Catalog(tmp_path)
+    catalog = detached_fixture_catalog(tmp_path)
     lot='Block/A/artifacts'
     overview=catalog.block_overview('Block')
     assert overview['totals'] is None

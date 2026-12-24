@@ -45,7 +45,7 @@ def test_catalog_activation_preserves_snapshot_and_api(tmp_path,monkeypatch):
     assert after['blocks'][0]['lots'][0]['id']==before['blocks'][0]['lots'][0]['id']
     assert [l['managed'] for l in after['blocks'][0]['lots']]==[True,False]
     def fail(*args):raise AssertionError('Recursive discovery not allowed after activation')
-    monkeypatch.setattr('api.inspector.discover_lots',fail)
+    monkeypatch.setattr('core.workspace.discovery.discover_lots',fail)
     catalog=Catalog(runs)
     with TestClient(create_app(runs,tmp_path/'state',catalog=catalog),base_url='http://localhost') as client:
         response=client.get('/api/blocks')
@@ -119,3 +119,27 @@ def test_publish_explicit_manifest_and_rollback_on_error(tmp_path,monkeypatch):
     assert json.loads(manifest.read_text())==inventory['manifests']['Block']
     assert read_blocks(ws.path)['source']=='explicit'
     assert (tmp_path/'backup2/0.manifest.json').read_bytes()==old
+
+def test_catalog_ignores_unregistered_artifacts_and_refreshes_database(tmp_path):
+    runs=tmp_path/'runs';root=declare_lot(runs/'Block','A')
+    (root/'documents/docs').mkdir(parents=True)
+    catalog=Catalog(runs)
+    assert catalog.list_lots()==[]
+    ws=Workspace(runs/'.workspace.sqlite');ws.initialize()
+    with ws.transaction(write=True) as db:
+        db.execute('insert into lots values (?,?,?,?)',('Block/A/artifacts','{}',str(root),'fixture'))
+    catalog.last_scan-=31
+    assert catalog.list_lots()==['Block/A/artifacts']
+
+def test_catalog_additive_update_does_not_remove_existing(tmp_path):
+    from core.workspace.block_manifest_publication import publish_and_activate
+    runs,ws,key=fixture(tmp_path)
+    publish_and_activate(runs,plan(runs),tmp_path/'backup')
+    manifest=runs/'Block/manifest.json'
+    raw=json.loads(manifest.read_text())
+    raw['lots'].append(dict(path='New',id='new-lot',name='New',drive_root_id='fixture'))
+    manifest.write_text(json.dumps(raw))
+    update=plan(runs);apply(runs,update)
+    assert len(read_blocks(ws.path)['blocks'][0]['lots'])==3
+    raw['lots']=[l for l in raw['lots'] if l['id']!='new-lot'];manifest.write_text(json.dumps(raw))
+    with pytest.raises(ValueError,match='removal or rekey'):apply(runs,plan(runs))

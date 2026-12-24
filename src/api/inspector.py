@@ -18,7 +18,6 @@ from pathlib import Path
 from core.workspace.store import Workspace, ManualDependencyError
 import sqlite3
 from core.pipeline.sqlite_lock import is_busy
-from core.workspace.discovery import discover_lots
 from core.workspace.explorer import explore as explore_workspace, source_document
 from core.workspace.profile_settings import profile_from_query
 from core.explorer.diagnostics import continuation
@@ -110,7 +109,7 @@ def delivery_block(catalog,name):
 
 
 class Catalog:
-    def __init__(self, runs, pdf_root=None):
+    def __init__(self, runs, pdf_root=None, *, fixture_roots=None):
         started = perf_counter()
         root = Path(runs).resolve()
         self.lots = {}
@@ -118,6 +117,7 @@ class Catalog:
         self.locks = defaultdict(RLock)
         self.cache = DocumentCache()
         self.root = root
+        self.fixture_roots = fixture_roots
         self.refresh_lock = RLock()
         self.pdf_names = defaultdict(list)
         if pdf_root:
@@ -129,9 +129,8 @@ class Catalog:
                     (perf_counter() - started) * 1000)
 
     def refresh(self):
-        from core.workspace.block_catalog import explicit_roots
-        roots=explicit_roots(self.root)
-        self.lots = discover_lots(self.root) if roots is None else roots
+        from core.workspace.block_catalog import workspace_roots
+        self.lots = workspace_roots(self.root) if self.fixture_roots is None else dict(self.fixture_roots)
         self.last_scan = perf_counter()
 
     def list_lots(self):

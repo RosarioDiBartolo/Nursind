@@ -37,3 +37,10 @@ def declare_lot(block, lot, root_id='test', **meta):
     (folder / 'manifest.json').write_text(json.dumps({'type': 'lot', 'name': folder.name,
                                                      'drive_root_id': root_id, **meta}))
     return folder / 'artifacts'
+
+
+def detached_fixture_catalog(runs):
+    """Explicit roots for legacy artifact-unit tests; never production discovery."""
+    from api.inspector import Catalog
+    from core.workspace.discovery import discover_lots
+    return Catalog(runs,fixture_roots=discover_lots(runs))

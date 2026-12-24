@@ -58,8 +58,8 @@ def read_blocks(path):
             # Transitional read-only view of imported rows; never discover filesystem
             # here and never call it complete before explicit catalog activation.
             for key in sorted(managed):
-                if not key.endswith('/artifacts'):continue
                 scope=key.removesuffix('/artifacts')
+                if '/' not in scope:continue
                 block=scope.split('/')[0]
                 validate_scope(block,scope)
                 bid=stable_id('block',block)
@@ -69,9 +69,15 @@ def read_blocks(path):
     return dict(schema=SCHEMA,workspace_revision=rev,source=source,blocks=list(blocks.values()))
 
 
-def explicit_roots(runs):
-    runs=Path(runs).resolve();catalog=read_blocks(runs/'.workspace.sqlite')
-    if catalog['source']!='explicit':return None
+def workspace_roots(runs):
+    runs=Path(runs).resolve();path=runs/'.workspace.sqlite';catalog=read_blocks(path)
+    if catalog['source']=='uninitialized':return {}
+    if catalog['source']=='registered_only':
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            roots={k:Path(v).resolve() for k,v in registered(db).items()}
+        if any(not p.is_relative_to(runs) for p in roots.values()):
+            raise ValueError('Registered artifact path escapes runs')
+        return roots
     roots={}
     for b in catalog['blocks']:
         for lot in b['lots']:
