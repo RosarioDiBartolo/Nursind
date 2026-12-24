@@ -1,0 +1,63 @@
+import json
+import sqlite3
+from core.workspace.cluster_query import cluster_query,SCHEMA
+
+
+def fixture(db):
+    db.row_factory=sqlite3.Row
+    db.executescript('''create table pages(lot,ref,doc,number,ordinal,employee,filename,payload);
+    create table documents(lot,id,payload); create table lots(id,manifest);
+    create table explorer_projection(lot,ref,stage,ready,open_gaps,ai_missing,period_eligible,payload);''')
+    for i,lot in enumerate(('Blocco 1/A','Blocco 1/B','Blocco 1/C','Blocco 1/B')):
+        ref=f'p{i}';doc=f'd{i}';page={'geometry':{'layout_revision':'layout'},'page_record':{'source_digest':'source'}}
+        if i==2:page['geometry']['layout_revision']='changed'
+        db.execute('insert into pages values(?,?,?,?,?,?,?,?)',(lot,ref,doc,1,1,'X',doc,json.dumps(page)))
+        db.execute('insert into documents values(?,?,?)',(lot,doc,'{}'))
+        if i!=3:db.execute('insert into lots values(?,?)',(lot,json.dumps({'parser':{'parser_fingerprint':'parser'}})))
+        payload={'doc':doc+'.json','page':1,'name':doc,'employee':'X','state':'READY' if i==0 else 'REVIEW_REQUIRED','events':i,'issues':[],'operational_issues':[]}
+        db.execute('insert into explorer_projection values(?,?,?,?,?,?,?,?)',(lot,ref,'effective',i,0,0,0,json.dumps(payload)))
+    db.commit()
+
+
+def test_cluster_cross_lot_live_counts_and_stale(tmp_path):
+    side=tmp_path/'membership.sqlite'
+    with sqlite3.connect(side) as s:
+        s.executescript('create table metadata(key,value);create table groups(id,label,cohesion);create table membership(lot,page_ref,layout_revision,source_digest,parser_fingerprint,group_id,similarity);')
+        s.executemany('insert into metadata values(?,?)',[('schema',SCHEMA),('block','Blocco 1'),('report_identity','frozen'),('workspace_revision','235')]);s.execute('insert into groups values(?,?,?)',('g','Group',.9))
+        s.executemany('insert into membership values(?,?,?,?,?,?,?)',[(f'Blocco 1/{lot}',f'p{i}','layout','source','parser','g',.9) for i,lot in enumerate('ABC')])
+    lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C'];query={'group_by':'cluster'}
+    with sqlite3.connect(':memory:',uri=True) as db:
+        fixture(db);r=cluster_query(db,lots,query,236,side,'Blocco 1');assert r['total']==4
+        assert r['cluster_status']=='historical';assert {g['key']:g['pages'] for g in r['groups']}=={'g':2,'@stale':1,'@ungrouped':1}
+        assert r['groups'][0]['representative']['lot'] in lots
+        db.execute('detach database clusters')
+        p=cluster_query(db,lots,{'cluster_id':'g','limit':1,'name':'d1'},236,side,'Blocco 1');assert p['total']==1 and p['rows'][0]['lot']=='Blocco 1/B'
+    with sqlite3.connect(':memory:',uri=True) as db:
+        fixture(db);r=cluster_query(db,lots,query,236,tmp_path/'missing.sqlite','Blocco 1');assert r['cluster_status']=='pending' and r['groups'][0]['pages']==4
+
+
+def test_inspector_cluster_entrypoint_pending(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from api.inspector import InspectorService
+    import core.workspace.cluster_query as clusters
+    db_path=tmp_path/'.workspace.sqlite'
+    with sqlite3.connect(db_path) as db:
+        fixture(db);db.executescript("create table metadata(key,value);insert into metadata values('schema',1);insert into metadata values('revision',236);")
+    monkeypatch.setattr(clusters,'membership_path',lambda:tmp_path/'not-published.sqlite')
+    catalog=SimpleNamespace(root=tmp_path,lots={f'Blocco 1/{x}':tmp_path for x in 'ABC'})
+    service=InspectorService(catalog,tmp_path/'state')
+    reply=service.get('/api/explorer',{'block':'Blocco 1','group_by':'cluster','limit':'1'})
+    assert reply.status==200 and reply.body['groups'][0]['label']=='Non raggruppate'
+    assert reply.body['total']==4
+    assert service.get('/api/explorer',{'block':'Blocco 2','group_by':'cluster'}).status==409
+
+
+def test_source_only_revision_journal_avoids_identity_rescan():
+    from core.workspace.cluster_query import identity_rechecks
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE changes(revision INTEGER,action TEXT,lot TEXT)')
+        db.executemany('INSERT INTO changes VALUES(?,?,?)',[(236,'review','A'),(237,'sync_parsed','B')])
+        meta={'workspace_revision':'235'}
+        assert identity_rechecks(db,['A','B'],meta,236)==[]
+        assert identity_rechecks(db,['A','B'],meta,237)==['B']
+        assert identity_rechecks(db,['A','B'],meta,238)==['A','B']

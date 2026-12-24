@@ -44,7 +44,7 @@ MULTIVALUED = {
 }
 
 
-def _selection(lots, *, employee, name, missing_period, open_only, filters, stage, preview):
+def _selection(lots, *, employee, name, missing_period, open_only, filters, stage, preview, projection_only=False, cluster_group=None):
     if stage not in ("parsed", "effective"):
         raise ValueError("Invalid page layer")
     clauses = [
@@ -70,17 +70,24 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
         args.extend(values)
     placeholders = ",".join("?" for _ in lots)
     projection = 'preview_projection' if preview else 'explorer_projection'
+    identity_fields = ("q.lot,q.ref,json_extract(q.payload,'$.doc') AS doc, json_extract(q.payload,'$.page') AS number, json_extract(q.payload,'$.page') AS ordinal, json_extract(q.payload,'$.employee') AS employee, json_extract(q.payload,'$.name') AS filename" if projection_only else 'p.lot,p.ref,p.doc,p.number,p.ordinal,p.employee,p.filename')
+    joined = f'{projection} q' if projection_only else f'pages p JOIN {projection} q ON p.lot=q.lot AND p.ref=q.ref'
+    lot_field = 'q.lot' if projection_only else 'p.lot'
+    if cluster_group is not None:
+        if not projection_only: raise ValueError('Cluster group requires projection scope')
+        joined = 'clusters.membership cm JOIN '+joined+' ON cm.lot=q.lot AND cm.page_ref=q.ref AND cm.group_id=?'
+        args.insert(0,cluster_group)
     return f"""
         WITH scoped AS (
-            SELECT p.lot, p.ref, p.doc, p.number, p.ordinal, p.employee, p.filename,
+            SELECT {identity_fields},
                    q.ready, q.open_gaps, q.ai_missing, q.period_eligible, q.payload,
                    json_extract(q.payload,'$.employee_id') AS employee_id,
                    json_extract(q.payload,'$.state') AS state,
                    coalesce(json_extract(q.payload,'$.page_kind'),'unknown') AS page_kind,
                    json_extract(q.payload,'$.review_status') AS review_status,
                    coalesce(json_extract(q.payload,'$.delivery_gap'),0) AS delivery_gap
-            FROM pages p JOIN {projection} q ON p.lot=q.lot AND p.ref=q.ref
-            WHERE q.stage=? AND p.lot IN ({placeholders})
+            FROM {joined}
+            WHERE q.stage=? AND {lot_field} IN ({placeholders})
         ), filtered AS (SELECT s.* FROM scoped s WHERE {" AND ".join(clauses)})
     """, args
 

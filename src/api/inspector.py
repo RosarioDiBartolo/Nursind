@@ -676,6 +676,18 @@ class InspectorService:
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
+        if route == '/api/explorer' and (q.get('group_by')=='cluster' or q.get('cluster_id')):
+            from core.workspace.cluster_query import cluster_query, membership_path
+            try:
+                block=q.get('block') or str(q.get('lot','')).split('/')[0]
+                if block!='Blocco 1': raise ValueError('Cluster unavailable for block')
+                lots=[lot for lot in catalog.lots if lot.startswith(block+'/') and (not q.get('lot') or lot==q['lot'])]
+                with self.workspace.transaction() as db:
+                    lots=[lot for lot in lots if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone()]
+                    result=cluster_query(db,lots,q,self.workspace._revision(db),membership_path(),block)
+                return Reply(body=result)
+            except (ValueError,TypeError,KeyError,OSError):
+                return error_reply(409,'Cluster scope or membership changed; refresh')
         if route in ("/api/explorer", "/api/revision", "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail"):
             if q.get("lot") not in catalog.lots:
                 return error_reply(404, "Artifact unavailable")

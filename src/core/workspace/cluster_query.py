@@ -1,0 +1,146 @@
+"""Read-only paginated cluster views over live Workspace identities."""
+import json
+import sqlite3
+from pathlib import Path
+from core.workspace.page_query import _selection, COUNTS
+from core.workspace.strategy_projection import STRATEGIES
+
+SCHEMA='nursind.document_similarity_membership.v1'
+UNGROUPED='@ungrouped'; STALE='@stale'
+
+
+def membership_path():
+    return Path(__file__).resolve().parents[3]/'benchmarks'/'document-similarity-blocco1'/'membership.sqlite'
+
+
+def _attach(db,path,block):
+    if path.is_file():
+        db.execute('ATTACH DATABASE ? AS clusters',(path.resolve().as_uri()+'?mode=ro',))
+        metadata=dict(db.execute('SELECT key,value FROM clusters.metadata'))
+        if metadata.get('schema')!=SCHEMA or metadata.get('block')!=block:
+            raise ValueError('Cluster membership schema or scope mismatch')
+        return metadata,'clusters.membership','clusters.groups'
+    db.execute('CREATE TEMP TABLE empty_membership(lot,page_ref,layout_revision,source_digest,parser_fingerprint,group_id,similarity)')
+    db.execute('CREATE TEMP TABLE empty_groups(id,label,cohesion)')
+    return {},'empty_membership','empty_groups'
+
+
+def identity_rechecks(db,lots,metadata,revision):
+    """Immutable Parsed identity is unaffected by known source-only revisions.
+
+    If the change journal cannot establish complete history, revalidate all
+    lots. Any unrecognised action is conservatively considered an identity change.
+    """
+    if not metadata: return []
+    base=int(metadata['workspace_revision'])
+    if base==revision: return []
+    if base>revision: return list(lots)
+    source_only={'stage_ai','import_ai','set_period','delete_manual_source','edit_manual_source','revoke','activate','review','classify_page','profile','event','row_date'}
+    try:
+        changes=list(db.execute('SELECT revision,action,lot FROM changes WHERE revision>? AND revision<=? ORDER BY revision',(base,revision)))
+    except sqlite3.OperationalError:return list(lots)
+    if len(changes)!=revision-base or any(r[0]!=base+i+1 for i,r in enumerate(changes)):return list(lots)
+    changed={r[2] for r in changes if r[1] not in source_only}
+    if not all(changed):return list(lots)
+    return [lot for lot in lots if lot in changed]
+
+
+def cluster_query(db,lots,q,revision,sidecar,block):
+    if not lots: raise ValueError('Empty cluster scope')
+    stage=q.get('stage','effective'); review=q.get('view')=='to-review'; source=q.get('source','all')
+    offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
+    metadata,membership,groups=_attach(db,sidecar,block)
+    generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')
+    if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
+    db.create_function('casefold',1,str.casefold,deterministic=True)
+    filter_keys={'state':'functional_state','page_kind':'page_kind','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
+    current=bool(metadata and int(metadata['workspace_revision'])==revision)
+    rechecks=identity_rechecks(db,lots,metadata,revision)
+    early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
+    selection,args=_selection(lots,employee=q.get('employee',''),name=q.get('name',''),missing_period=q.get('missing_period')=='1',open_only=False,
+                              filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)},stage=stage,preview=False,projection_only=True,cluster_group=early_group)
+    # Use the same live projection and membership only as a label. Identity mismatch
+    # is not equivalent to noise or lack of a membership record.
+    identity="1" if not rechecks else """m.layout_revision=json_extract(p.payload,'$.geometry.layout_revision') AND
+        m.source_digest=coalesce(nullif(json_extract(p.payload,'$.page_record.source_digest'),''),nullif(json_extract(p.payload,'$.source_digest'),''),json_extract(d.payload,'$.source_digest')) AND
+        m.parser_fingerprint=json_extract(l.manifest,'$.parser.parser_fingerprint') AND coalesce(json_extract(p.payload,'$.page_record.source_mismatch'),0)=0"""
+    # The source snapshot revision is the transactional identity guarantee.
+    # Avoid reading massive source JSON if the exact snapshot still applies.
+    identity_joins=''
+    if rechecks:
+        placeholders=','.join('?' for _ in rechecks)
+        identity=f'(f.lot NOT IN ({placeholders}) OR ({identity}))'
+        identity_joins=f'LEFT JOIN pages p ON p.lot=f.lot AND p.ref=f.ref AND f.lot IN ({placeholders}) LEFT JOIN documents d ON d.lot=p.lot AND d.id=p.doc LEFT JOIN lots l ON l.id=p.lot'
+        args.extend([*rechecks,*rechecks,*rechecks])
+    if not metadata: identity='0'
+    sql=selection+f""", clustered AS (
+        SELECT f.*, CASE WHEN m.page_ref IS NULL THEN '{UNGROUPED}' WHEN ({identity}) THEN m.group_id ELSE '{STALE}' END AS cluster_id,
+        CASE WHEN ({identity}) THEN m.similarity ELSE NULL END AS similarity
+        FROM filtered f {identity_joins}
+        LEFT JOIN {membership} m ON m.lot=f.lot AND m.page_ref=f.ref
+    )"""
+    conditions=[];more=[]
+    def add(clause,*values):conditions.append(clause);more.extend(values)
+    if q.get('cluster_id'):add('cluster_id=?',q['cluster_id'])
+    if q.get('employee_unassigned')=='1':add("coalesce(employee_id,'')=''")
+    if q.get('filter_doc'):add("json_extract(payload,'$.doc')=?",q['filter_doc'].removeprefix('docs/'))
+    manual=q.get('manual','all')
+    if manual=='closed':add("json_extract(payload,'$.manual_reviewed')=1")
+    if manual=='open':add("(coalesce(json_extract(payload,'$.manual_reviewed'),0)=0 OR coalesce(json_extract(payload,'$.manual_remaining'),0)>0 OR json_array_length(payload,'$.operational_issues')>0)")
+    if review and stage=='parsed' and manual!='closed':add("state='REVIEW_REQUIRED'")
+    if q.get('zero')=='1':add("coalesce(json_extract(payload,'$.events'),0)=0")
+    strategy=q.get('strategy')
+    if strategy:
+        if strategy=='any':add("EXISTS (SELECT 1 FROM json_each(payload,'$.strategy_counts') WHERE value>0)")
+        elif strategy in STRATEGIES:add("coalesce(json_extract(payload,?),0)>0",'$.strategy_counts.'+strategy)
+        else:raise ValueError('Unknown strategy')
+    # Issue count filters follow Explorer source semantics; review means effective
+    # operational issue projection (not a new review policy).
+    issue_path='$.operational_issues' if source=='review' and stage=='effective' else '$.issues'
+    issue_conditions=[];issue_args=[]
+    if source not in ('all','review'):issue_conditions.append("json_extract(value,'$.source')=?");issue_args.append(source)
+    if q.get('kind'):issue_conditions.append("json_extract(value,'$.kind')=?");issue_args.append(q['kind'])
+    count="(SELECT coalesce(sum(json_extract(value,'$.count')),0) FROM json_each(payload,?)"+(' WHERE '+' AND '.join(issue_conditions) if issue_conditions else '')+")"
+    sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), visible AS (SELECT * FROM counted WHERE "
+    args.extend([issue_path,*issue_args]);minimum=max(0,int(q.get('min',0)))
+    if review and stage=='effective' and manual!='closed':minimum=max(1,minimum)
+    if review and stage=='parsed' and q.get('kind'):minimum=max(1,minimum)
+    if minimum:add('issue_count>=?',minimum)
+    sql+=(' AND '.join(conditions) if conditions else '1')+')';args.extend(more)
+    # Aggregate each group once, then use SQL window totals. This keeps only
+    # the requested group page in Python and avoids multiple scans of 47k rows.
+    grouping=q.get('group_by')=='cluster'
+    fields=[piece.rsplit(' AS ',1)[1].strip() for piece in COUNTS.split(',') if ' AS ' in piece]
+    # COUNTS includes commas inside coalesce; rsplit yields every alias.
+    totals={key:0 for key in fields}
+    result=dict(generation=generation,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
+                cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
+    if grouping:
+        grouped=f" FROM visible v LEFT JOIN {groups} g ON g.id=v.cluster_id GROUP BY v.cluster_id"
+        aggregate=sql+f""", group_rows AS (SELECT v.cluster_id AS key, CASE v.cluster_id WHEN '{UNGROUPED}' THEN 'Non raggruppate' WHEN '{STALE}' THEN 'Identità obsolete' ELSE coalesce(g.label,v.cluster_id) END AS label,
+            {COUNTS},count(DISTINCT v.lot) AS lots,avg(v.similarity) AS mean_similarity,g.cohesion AS historical_cohesion,
+            max(CASE WHEN v.similarity IS NOT NULL THEN printf('%018.15f',v.similarity)||json_object('lot',v.lot,'ref',v.ref,'doc',json_extract(v.payload,'$.doc'),'page',json_extract(v.payload,'$.page')) END) AS representative_key {grouped})"""
+        windows=','.join(f'sum({key}) over() AS total_{key}' for key in fields)
+        fetched=[dict(row) for row in db.execute(aggregate+f'SELECT *,count(*) over() AS group_total,{windows} FROM group_rows ORDER BY pages DESC,key LIMIT ? OFFSET ?',[*args,limit,offset])]
+        if fetched:
+            totals={key:fetched[0]['total_'+key] for key in fields};result['group_total']=fetched[0]['group_total']
+        elif offset:
+            count=db.execute(aggregate+'SELECT count(*) FROM group_rows',args).fetchone()[0]
+            result['group_total']=count
+            totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
+        else:result['group_total']=0
+        result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],
+                           'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
+        # For an unfiltered query the visible pages are the full scope.
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min')) or manual!='all' or review
+        result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
+    else:
+        totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
+        result['summary']=totals
+        for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY employee,filename,doc,ordinal,lot,ref LIMIT ? OFFSET ?',[*args,limit,offset]):
+            value=json.loads(row['payload']);issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
+            value.update(lot=row['lot'],ref=row['ref'],cluster_id=row['cluster_id'],similarity=row['similarity'],count=row['issue_count'],issues=[i for i in issues if (source in ('all','review') or i['source']==source) and (not q.get('kind') or i['kind']==q['kind'])]);result['rows'].append(value)
+    result.update(total=totals['pages'],filtered_summary=totals)
+    if review:
+        result['kinds']=[r[0] for r in db.execute(sql+" SELECT DISTINCT json_extract(value,'$.kind') FROM visible,json_each(payload,?) WHERE json_extract(value,'$.kind') IS NOT NULL ORDER BY 1",[*args,issue_path])]
+    return result
