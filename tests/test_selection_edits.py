@@ -62,3 +62,17 @@ def test_atomic_inspector_routes(tmp_path):
     payload['preview_id']=preview.body['preview_id'];applied=service.post('/api/workspace/selection-edit/apply',payload)
     assert applied.status==201 and applied.body['applied'] and applied.body['revision']==rev+2
     assert service.post('/api/workspace/selection-edit/apply',payload).status==409
+
+
+def test_duplicate_refs_across_lots_only_selected_lot_mutated(tmp_path):
+    ws=Workspace(tmp_path/'ws.sqlite');refs=[]
+    for key in ('A','B'):
+        root=tmp_path/key;doc,_=setup(root);ws.import_lot(key,root);refs.append(doc['pages'][0]['page_ref'])
+    assert refs[0]==refs[1]
+    rev=ws.status('A')['revision'];before=ws.sources('A');actions=[{'kind':'classification','state':'PARTIAL'}]
+    preview=edit_selection(ws,'B',[refs[1]],actions,expected=rev)
+    assert ws.sources('A')==before and ws.status('A')['revision']==rev
+    with pytest.raises(ValueError):edit_selection(ws,'A',[refs[0]],actions,expected=rev,preview_id=preview['preview_id'],apply=True)
+    applied=edit_selection(ws,'B',[refs[1]],actions,expected=rev,preview_id=preview['preview_id'],apply=True)
+    assert applied['applied'] and ws.sources('A')==before
+    with pytest.raises(ValueError,match='Workspace changed'):edit_selection(ws,'B',[refs[1]],actions,expected=rev,preview_id=preview['preview_id'],apply=True)
