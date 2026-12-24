@@ -9,6 +9,7 @@ from queue import Queue
 from core.documents.acquisition import DiskAcquisition, SourceChanged
 from core.documents.collection.plan import STEP, History, confirm, pending
 from core.documents.pdf_sources import source_store
+from core.documents.retained_sources import retained_digest
 from core.drive import auth_service
 from core.drive.index_downloads import resolve_index_pdf_source
 from core.pipeline.completion import completed_with_progress
@@ -31,7 +32,7 @@ def failure(exc):
         return 'transient_download', True
     if isinstance(exc, FileNotFoundError):
         return 'source_missing', False
-    if str(exc) in ('source_pdf_hash_mismatch', 'source_not_valid_pdf', 'invalid_history', 'credentials_unavailable'):
+    if str(exc) in ('source_pdf_hash_mismatch', 'source_not_valid_pdf', 'invalid_history', 'credentials_unavailable', 'retained_pdf_missing', 'invalid_retained_source'):
         return str(exc), False
     return 'acquisition_failed', False
 
@@ -52,7 +53,10 @@ class Transfers:
             signal("retry", None)
         key = doc['file_id']
         _, archive, member = resolve_index_pdf_source(key)
-        expected = self.history.expected(doc, binding, historical)
+        retained = retained_digest(doc)
+        expected = retained or self.history.expected(doc, binding, historical)
+        if retained and not self.store.resolve(retained):
+            raise ValueError('retained_pdf_missing')
         if not (doc.get('local') or key.startswith('local::') or (expected and self.store.resolve(expected))):
             with waiting("lock autenticazione"), self.lock:
                 if not self.authenticated:

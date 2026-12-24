@@ -9,6 +9,7 @@ from core.drive.scan.config import exclude_terms_normalized
 from core.drive.scan.inventory import (extract_plan, identity, initialize, location, publish,
                                        read_inventory, snapshot)
 from core.drive.io_json import write_json
+from core.documents.retained_sources import read_retained, include_retained
 from core.pipeline.checkpoint_modes import ExecutionMode
 from core.pipeline.checkpoint_plan import WorkKey, WorkUnit, register_plan, invalidate
 from core.pipeline.completion import completed_with_progress
@@ -43,7 +44,8 @@ def run_checkpoint_scan(config, verbose=False, *, mode=ExecutionMode.RESUME):
     path, lot = location(root)
     settings = config.step('scan')
     terms = settings.get('exclude_terms', exclude_terms_normalized)
-    config_id = fingerprint(terms)
+    retained = read_retained(root, config.drive_root_id)
+    config_id = fingerprint([terms, retained]) if retained else fingerprint(terms)
     ws = Workspace(path)
     with ws.checkpoints(lot, recover_steps=('scan', 'scan_folder')) as cp:
         with cp.transaction() as db:
@@ -68,7 +70,7 @@ def run_checkpoint_scan(config, verbose=False, *, mode=ExecutionMode.RESUME):
                           tuple(plan[:2]) != (config.drive_root_id,config_id))
         # Adopt a positively reported legacy census on Resume without network.
         if (need_discovery and mode != ExecutionMode.REFRESH and previous and previous['complete']
-                and previous['root_id']==config.drive_root_id and previous['report'].get('employee_failed')==0 and plan is None):
+                and previous['root_id']==config.drive_root_id and previous['report'].get('employee_failed')==0 and plan is None and not retained):
             cp.register_plan([_unit(ROOT, config.drive_root_id,config_id)],replace_step='scan')
             claims=cp.claim('scan')
             with cp.transaction() as db:
@@ -143,11 +145,14 @@ def run_checkpoint_scan(config, verbose=False, *, mode=ExecutionMode.RESUME):
         if failed or len(rows)!=len(folders):
             logger.warning('Scan incomplete | folders=%s pending=%s; previous inventory retained',len(folders),failed)
             return {'status':'warning','stats':{'failed':failed,'folders':len(folders)}}
-        data=_report(config.drive_root_id,[json.loads(row[1])['result'] for row in rows])
+        data=include_retained(_report(config.drive_root_id,[json.loads(row[1])['result'] for row in rows]),retained)
         root_claim=cp.claim('scan')[0]
         with cp.transaction() as db:
             publish(db,lot,data)
             extract_plan(db,lot,data)
             cp.confirm(root_claim,{'identity':identity(data)},db=db)
         write_json(str(config.paths.scan_report),data['report'])
-        return {'status':'ok','stats':{'folders':len(folders),'included':len(data['included']),'filtered':len(data['filtered'])}}
+        stats = dict(folders=len(folders), included=len(data['included']), filtered=len(data['filtered']))
+        if retained:
+            stats['retained_local'] = data['report']['retained_local_total']
+        return {'status':'ok','stats':stats}

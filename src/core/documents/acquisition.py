@@ -14,6 +14,7 @@ from core.pipeline.fingerprints import file_digest, fingerprint
 from core.pipeline.task_signals import waiting
 from core.documents.versioning import compatible_document
 from core.documents.pdf_sources import PDFSources, source_store
+from core.documents.retained_sources import retained_digest
 
 
 @contextmanager
@@ -154,6 +155,13 @@ class DiskAcquisition:
         file_id = doc['file_id']
         local = doc.get('local') or file_id.startswith('local::')
         _, archive, _ = resolve_index_pdf_source(file_id)
+        if digest := retained_digest(doc):
+            if expected and expected != digest:
+                raise ValueError('source_pdf_hash_mismatch')
+            path = self.sources.resolve(digest)
+            if path is None:
+                raise ValueError('retained_pdf_missing')
+            return digest, path, doc['source_revision'], True
         if expected and (path := self.sources.resolve(expected)):
             return expected, path, doc.get('source_revision') or expected, True
         if local:
@@ -191,6 +199,11 @@ class DiskAcquisition:
         file_id = doc['file_id']
         local = doc.get('local') or file_id.startswith('local::')
         _, archive, member = resolve_index_pdf_source(file_id)
+        if collected is None and (retained := retained_digest(doc)):
+            path = self.sources.resolve(retained)
+            if path is None:
+                raise ValueError('retained_pdf_missing')
+            collected = (retained, path, doc['source_revision'])
         if collected is not None:
             source_hash, destination, revision = collected
         else:

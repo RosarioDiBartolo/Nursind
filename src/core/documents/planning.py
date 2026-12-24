@@ -77,6 +77,8 @@ def collect_docs(
         )
         if revision := doc_attr(doc, "source_revision"):
             docs[-1]["source_revision"] = revision
+            if doc_attr(doc, "reason") == "retained_local_source":
+                docs[-1]["reason"] = "retained_local_source"
 
     if limit > 0:
         docs = docs[:limit]

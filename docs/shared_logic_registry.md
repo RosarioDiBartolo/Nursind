@@ -398,3 +398,12 @@ The OCR JSON is left byte-identical; the Extract receipt records the current
 source_revision separately from artifact_source_revision. Missing or changed
 bytes and mismatched journal records are not treated as compatible.
 Regression: tests/test_extract_offline.py metadata-only revision and relocation.
+
+A lot may explicitly retain an otherwise absent Drive PDF with the operator-
+approved scan/retained-local-sources.json registry (schema
+nursind.retained_local_sources.v1). The retained entry keeps the original file
+identity and is bound to the exact local PDF SHA-256 using retained:<sha256>.
+Scan reports it separately, live included/filtered entries take precedence,
+and Collect/Extract never call Drive to recover a missing retained object.
+The existing OCR receipt can be rebound without modifying its bytes.
+Regression: tests/test_retained_sources.py.

@@ -211,7 +211,8 @@ def _run_extraction(
             if collected is not None and options.ocr.engine == 'rapidocr':
                 from core.documents.offline_sources import require_local_models
                 require_local_models()
-        needs_drive = collected is None and any(not bool(doc.get("local")) for doc in docs)
+        from core.documents.retained_sources import retained_digest
+        needs_drive = collected is None and any(not doc.get("local") and not retained_digest(doc) for doc in docs)
         if needs_drive:
             if creds is None:
                 if not auto_load_creds:
