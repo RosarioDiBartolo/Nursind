@@ -22,6 +22,9 @@ from core.tools.inspector_pdf import SourcePDFError
 
 logger = logging.getLogger(__name__)
 MAX_BODY = 1024 * 1024
+# Only manual selection edits support large canonical page sets. Paid review,
+# ZIP and every other endpoint retain the original one MiB transport guard.
+MAX_SELECTION_BODY = 32 * 1024 * 1024
 
 
 def render(reply: Reply):
@@ -140,12 +143,13 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
         try:
             if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
                 return render(error_reply(415, "JSON required"))
+            max_body = MAX_SELECTION_BODY if route in ("/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply") else MAX_BODY
             length = request.headers.get("content-length")
-            if length is not None and not 0 < int(length) <= MAX_BODY:
+            if length is not None and not 0 < int(length) <= max_body:
                 return render(error_reply(413, "Request too large"))
             body = bytearray()
             async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_BODY:
+                if len(body) + len(chunk) > max_body:
                     return render(error_reply(413, "Request too large"))
                 body.extend(chunk)
             payload = json.loads(body)

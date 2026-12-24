@@ -864,6 +864,22 @@ class InspectorService:
                 if action=='append':return Reply(body=self.search_collections.append(payload.get('id'),payload.get('rows')))
                 if action=='finish':return Reply(body=self.search_collections.finish(payload.get('id')))
                 raise ValueError('Invalid search collection operation')
+            if route in ('/api/workspace/selection-edit/preview','/api/workspace/selection-edit/apply'):
+                from core.workspace.selection_edits import edit_selection, edit_selection_pages, canonical_pages, SelectionRejected
+                applying=route.endswith('/apply');kwargs=dict(expected=payload.get('revision'),preview_id=payload.get('preview_id'),apply=applying)
+                try:
+                    if 'pages' in payload:
+                        if 'lot' in payload or 'refs' in payload:raise ValueError('Ambiguous selection contract')
+                        pairs=canonical_pages(payload['pages'])
+                        if any(lot not in catalog.lots for lot,_ in pairs):raise ValueError('Unknown lot in selection')
+                        result=edit_selection_pages(self.workspace,payload['pages'],payload['actions'],**kwargs)
+                    else:
+                        lot=payload['lot']
+                        if lot not in catalog.lots:raise ValueError('Unknown lot')
+                        result=edit_selection(self.workspace,lot,payload['refs'],payload['actions'],**kwargs)
+                except SelectionRejected as exc:
+                    return Reply(409,dict(detail='selection_rejected',lot=exc.lot,ref=exc.ref,reason=exc.reason))
+                return Reply(201 if applying else 200,result)
             if route == '/api/delivery/generate':
                 from core.workspace.delivery_cli import select_groups, execute
                 block=delivery_block(catalog,payload.get('block'))
@@ -903,10 +919,6 @@ class InspectorService:
                             staging.cleanup()
                             raise
                         return Reply(archive=archive,cleanup=staging)
-                    elif route in ('/api/workspace/selection-edit/preview','/api/workspace/selection-edit/apply'):
-                        from core.workspace.selection_edits import edit_selection
-                        applying=route.endswith('/apply')
-                        return Reply(201 if applying else 200,edit_selection(self.workspace,lot,payload['refs'],payload['actions'],expected=payload['revision'],preview_id=payload.get('preview_id'),apply=applying))
                     elif route == '/api/workspace/page-state/bulk':
                         return Reply(201,self.workspace.set_page_states(lot,payload['refs'],payload['state'],payload.get('reason',''),expected=payload['revision']))
                     elif route == '/api/workspace/page-state':
