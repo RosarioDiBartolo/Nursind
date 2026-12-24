@@ -46,6 +46,12 @@ def test_thumbnail_cache_is_content_bound(tmp_path):
     assert first==cache.get(payload,source,None,1,160)
     assert cache.get(payload,source,None,2,160)!=first
     assert len(list(cache.root.glob('*.png')))==2
+    for size in (640,800,2048):
+        image=cache.get(payload,source,None,1,size)
+        pix=fitz.Pixmap(image)
+        assert max(pix.width,pix.height)==size
+        assert image==cache.get(payload,source,None,1,size)
+    assert len(list(cache.root.glob('*.png')))==5
     with pytest.raises(SourcePDFError):
         cache.get(payload,source,None,3,160)
     with pytest.raises(SourcePDFError):

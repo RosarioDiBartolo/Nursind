@@ -37,7 +37,7 @@ from core.integration.ai_review_state import INPUT as AI_INPUT
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id
-from core.tools.inspector_thumbnail import ThumbnailCache
+from core.tools.inspector_thumbnail import ThumbnailCache, THUMBNAIL_WIDTHS
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
@@ -805,7 +805,7 @@ class InspectorService:
         elif route == "/api/thumbnail":
             try:
                 number, width = int(q.get("page","")), int(q.get("width","320"))
-                if number < 1 or width not in (160,320,640,1280):
+                if number < 1 or width not in THUMBNAIL_WIDTHS:
                     raise ValueError()
             except ValueError:
                 return error_reply(400,"Invalid thumbnail dimensions")

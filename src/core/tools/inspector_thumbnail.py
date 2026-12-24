@@ -8,6 +8,8 @@ from core.pipeline.fingerprints import file_digest, fingerprint
 from core.drive.fs_utils import atomic_output
 from core.tools.inspector_pdf import SourcePDFError, remote_pdf_id
 
+THUMBNAIL_WIDTHS=(160,320,640,800,1280,2048)
+
 
 @lru_cache(maxsize=256)
 def _digest(path, size, mtime_ns, ctime_ns):
@@ -38,7 +40,7 @@ class ThumbnailCache:
             self.total_bytes-=size
 
     def get(self, payload, local, remote, page, width):
-        if type(page) is not int or page<1 or width not in (160,320,640,1280):
+        if type(page) is not int or page<1 or width not in THUMBNAIL_WIDTHS:
             raise SourcePDFError('invalid_thumbnail',400)
         expected=payload.get('extraction',{}).get('source_sha256')
         if local is not None:
