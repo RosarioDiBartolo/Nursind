@@ -42,13 +42,17 @@ def test_inspector_cluster_entrypoint_pending(tmp_path,monkeypatch):
     import core.workspace.cluster_query as clusters
     db_path=tmp_path/'.workspace.sqlite'
     with sqlite3.connect(db_path) as db:
-        fixture(db);db.executescript("create table metadata(key,value);insert into metadata values('schema',1);insert into metadata values('revision',236);")
+        fixture(db);db.executescript("create table metadata(key,value);insert into metadata values('schema',1);insert into metadata values('revision',236);alter table lots add column artifacts;update lots set id=id||'/artifacts';update pages set lot=lot||'/artifacts';update documents set lot=lot||'/artifacts';update explorer_projection set lot=lot||'/artifacts';")
     monkeypatch.setattr(clusters,'membership_path',lambda:tmp_path/'not-published.sqlite')
     catalog=SimpleNamespace(root=tmp_path,lots={f'Blocco 1/{x}':tmp_path for x in 'ABC'})
     service=InspectorService(catalog,tmp_path/'state')
     reply=service.get('/api/explorer',{'block':'Blocco 1','group_by':'cluster','limit':'1'})
     assert reply.status==200 and reply.body['groups'][0]['label']=='Non raggruppate'
     assert reply.body['total']==4
+    groups=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','group_by':'document'})
+    assert groups.status==200 and groups.body['group_total']==4
+    pages=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','limit':'1'})
+    assert pages.status==200 and pages.body['total']==4 and pages.body['rows'][0]['events']==3
     assert service.get('/api/explorer',{'block':'Blocco 2','group_by':'cluster'}).status==409
 
 

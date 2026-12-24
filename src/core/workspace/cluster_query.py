@@ -1,8 +1,8 @@
-"""Read-only paginated cluster views over live Workspace identities."""
+"""Read-only paginated collections over live Workspace projections."""
 import json
 import sqlite3
 from pathlib import Path
-from core.workspace.page_query import _selection, COUNTS
+from core.workspace.page_query import _selection, COUNTS, ORDERS
 from core.workspace.strategy_projection import STRATEGIES
 
 SCHEMA='nursind.document_similarity_membership.v1'
@@ -14,7 +14,7 @@ def membership_path():
 
 
 def _attach(db,path,block):
-    if path.is_file():
+    if path is not None and path.is_file():
         db.execute('ATTACH DATABASE ? AS clusters',(path.resolve().as_uri()+'?mode=ro',))
         metadata=dict(db.execute('SELECT key,value FROM clusters.metadata'))
         if metadata.get('schema')!=SCHEMA or metadata.get('block')!=block:
@@ -46,10 +46,14 @@ def identity_rechecks(db,lots,metadata,revision):
 
 
 def cluster_query(db,lots,q,revision,sidecar,block):
-    if not lots: raise ValueError('Empty cluster scope')
+    grouping=q.get('group_by') or ''
+    if grouping not in ('','cluster','employee','document','category','lot'):raise ValueError('Invalid collection grouping')
+    sort=q.get('sort','employee')
+    if sort not in ORDERS:raise ValueError('Invalid collection ordering')
     stage=q.get('stage','effective'); review=q.get('view')=='to-review'; source=q.get('source','all')
     offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
-    metadata,membership,groups=_attach(db,sidecar,block)
+    cluster_enabled=block=='Blocco 1'
+    metadata,membership,groups=_attach(db,sidecar if cluster_enabled else None,block)
     generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')
     if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
     db.create_function('casefold',1,str.casefold,deterministic=True)
@@ -82,6 +86,12 @@ def cluster_query(db,lots,q,revision,sidecar,block):
     conditions=[];more=[]
     def add(clause,*values):conditions.append(clause);more.extend(values)
     if q.get('cluster_id'):add('cluster_id=?',q['cluster_id'])
+    if q.get('collection_lot'):add('lot=?',q['collection_lot'])
+    if q.get('year') or q.get('month'):
+        year=q.get('year','');month=q.get('month','')
+        if year and (not year.isdigit() or not 2010<=int(year)<=9999):raise ValueError('Invalid year')
+        if month and month not in tuple(f'{i:02d}' for i in range(1,13)):raise ValueError('Invalid month')
+        add("EXISTS (SELECT 1 FROM json_each(payload,'$.calendar') WHERE (?='' OR substr(json_extract(value,'$.period'),1,4)=?) AND (?='' OR substr(json_extract(value,'$.period'),6,2)=?))",year,year,month,month)
     if q.get('employee_unassigned')=='1':add("coalesce(employee_id,'')=''")
     if q.get('filter_doc'):add("json_extract(payload,'$.doc')=?",q['filter_doc'].removeprefix('docs/'))
     manual=q.get('manual','all')
@@ -109,16 +119,25 @@ def cluster_query(db,lots,q,revision,sidecar,block):
     sql+=(' AND '.join(conditions) if conditions else '1')+')';args.extend(more)
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
-    grouping=q.get('group_by')=='cluster'
+    grouped_view=bool(grouping)
     fields=[piece.rsplit(' AS ',1)[1].strip() for piece in COUNTS.split(',') if ' AS ' in piece]
     # COUNTS includes commas inside coalesce; rsplit yields every alias.
     totals={key:0 for key in fields}
     result=dict(generation=generation,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
                 cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
-    if grouping:
-        grouped=f" FROM visible v LEFT JOIN {groups} g ON g.id=v.cluster_id GROUP BY v.cluster_id"
-        aggregate=sql+f""", group_rows AS (SELECT v.cluster_id AS key, CASE v.cluster_id WHEN '{UNGROUPED}' THEN 'Non raggruppate' WHEN '{STALE}' THEN 'Identità obsolete' ELSE coalesce(g.label,v.cluster_id) END AS label,
-            {COUNTS},count(DISTINCT v.lot) AS lots,avg(v.similarity) AS mean_similarity,g.cohesion AS historical_cohesion,
+    if grouped_view:
+        dimension={
+            'cluster':('v.cluster_id',f"CASE v.cluster_id WHEN '{UNGROUPED}' THEN 'Non raggruppate' WHEN '{STALE}' THEN 'Identità obsolete' ELSE coalesce(g.label,v.cluster_id) END"),
+            'employee':("coalesce(nullif(v.employee_id,''),'@unassigned')","coalesce(nullif(max(v.employee),''),'Dipendente non identificato')"),
+            'document':("json_array(v.lot,v.doc)","max(v.filename)"),
+            'category':('v.page_kind','v.page_kind'),
+            'lot':('v.lot','v.lot'),
+        }[grouping]
+        key_expr,label_expr=dimension
+        grouped=f' FROM visible v LEFT JOIN {groups} g ON g.id=v.cluster_id GROUP BY {key_expr}'
+        cohesion='g.cohesion' if grouping=='cluster' else 'NULL'
+        aggregate=sql+f""", group_rows AS (SELECT {key_expr} AS key, {label_expr} AS label,
+            {COUNTS},count(DISTINCT v.lot) AS lots,avg(v.similarity) AS mean_similarity,{cohesion} AS historical_cohesion,
             max(CASE WHEN v.similarity IS NOT NULL THEN printf('%018.15f',v.similarity)||json_object('lot',v.lot,'ref',v.ref,'doc',json_extract(v.payload,'$.doc'),'page',json_extract(v.payload,'$.page')) END) AS representative_key {grouped})"""
         windows=','.join(f'sum({key}) over() AS total_{key}' for key in fields)
         fetched=[dict(row) for row in db.execute(aggregate+f'SELECT *,count(*) over() AS group_total,{windows} FROM group_rows ORDER BY pages DESC,key LIMIT ? OFFSET ?',[*args,limit,offset])]
@@ -132,12 +151,12 @@ def cluster_query(db,lots,q,revision,sidecar,block):
         result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
-        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min')) or manual!='all' or review
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month')) or manual!='all' or review
         result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
         result['summary']=totals
-        for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY employee,filename,doc,ordinal,lot,ref LIMIT ? OFFSET ?',[*args,limit,offset]):
+        for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY '+ORDERS[sort]+' LIMIT ? OFFSET ?',[*args,limit,offset]):
             value=json.loads(row['payload']);issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
             value.update(lot=row['lot'],ref=row['ref'],cluster_id=row['cluster_id'],similarity=row['similarity'],count=row['issue_count'],issues=[i for i in issues if (source in ('all','review') or i['source']==source) and (not q.get('kind') or i['kind']==q['kind'])]);result['rows'].append(value)
     result.update(total=totals['pages'],filtered_summary=totals)
