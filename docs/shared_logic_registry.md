@@ -374,3 +374,17 @@ M5 comparison: `tools/benchmark_quality.py` attributes only unambiguous labelled
 event errors, while `benchmark_comparison.py` aggregates layout/parser verdicts,
 residual gaps, and explicitly scoped timing results. Existing immutable
 experiment receipts are not modified; comparison identity includes the metric version.
+
+
+Verified calendar-only AI derivations use
+`integration/calendar_source_lineage.py`. The current payload carries the
+exact immutable predecessor in `metadata.verified_calendar_lineage`;
+Workspace admission requires the predecessor source ID and payload to be
+recorded for the same lot and page. Only missing event day/date may be filled.
+Unchanged normalized readings retain their predecessor observation identities
+through direct AI materialization, preserving matching event IDs and accepted
+manual revisions when their entity is otherwise unchanged. Changed readings
+retain new identities. Ordinary AI review payloads are unchanged; no global
+reprojection or OCR/review rerun is required. Test:
+`tests/test_calendar_source_lineage.py`. Semantic and source compatibility
+checks remain mandatory before activating a derived reading.

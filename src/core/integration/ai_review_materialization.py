@@ -13,6 +13,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.semantic.models import event_pairing_status
 from core.semantic.ai_quality import reassess
 from core.integration.ai_review_state import ALGORITHM
+from core.integration.calendar_source_lineage import KEY, retain_observation_identity
 
 
 def validate_review(payload, views, *, historical=False):
@@ -27,6 +28,17 @@ def validate_review(payload, views, *, historical=False):
     report, entries = evaluate_v2(payload, views, [], 'ai_integration')
     if any(code != 'ACCEPTED' and count for code, count in report['counts'].items()):
         raise ValueError('Contratto o identita delle osservazioni AI non validi')
+    # Ordinary readings retain their existing contract and IDs. Only explicitly
+    # derived calendar readings may reuse unchanged predecessor observations.
+    derived = {p['page_ref']: p for p in payload['pages']
+               if isinstance(p.get('metadata'), dict) and KEY in p['metadata']}
+    if derived:
+        grouped = defaultdict(list)
+        for entry in entries:
+            grouped[entry['page_ref']].append(entry)
+        entries = [entry for ref, rows in grouped.items() for entry in (
+            retain_observation_identity(rows, derived[ref], payload['source'], views)
+            if ref in derived else rows)]
     return entries
 
 

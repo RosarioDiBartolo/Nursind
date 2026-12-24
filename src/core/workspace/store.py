@@ -17,6 +17,7 @@ from core.pipeline.task_store import run_lease
 from core.integration.ai_review_state import INPUT, review_lock
 from core.integration.manual_period import prepare_period, history_entries
 from core.integration.ai_review_materialization import validate_review
+from core.integration.calendar_source_lineage import predecessor
 from core.integration.service import canonical_views
 from core.integration.revision_values import event_attributes
 from core.semantic.manual_gap_review import load_reviews
@@ -568,6 +569,12 @@ class Workspace:
         ids = []
         for page in payload['pages']:
             ref = page['page_ref']
+            lineage = predecessor(page, payload['source'])
+            if lineage:
+                prior = db.execute("SELECT payload FROM sources WHERE id=? AND lot=? AND ref=? AND kind='ai'",
+                                   (lineage['source_id'], lot, ref)).fetchone()
+                if lineage['lot'] != lot or not prior or json.loads(prior[0]) != lineage['previous']:
+                    raise ValueError('Calendar predecessor is not a recorded source of this page')
             existing = db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? AND kind='ai' AND active=1",(lot,ref)).fetchone()
             ids.append(self._add_source(db,lot,ref,'ai','ai',
                         dict(schema=payload['schema'],source=payload['source'],pages=[page]),active=activate and not existing))
