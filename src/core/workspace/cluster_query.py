@@ -117,6 +117,16 @@ def cluster_query(db,lots,q,revision,sidecar,block):
     if review and stage=='parsed' and q.get('kind'):minimum=max(1,minimum)
     if minimum:add('issue_count>=?',minimum)
     sql+=(' AND '.join(conditions) if conditions else '1')+')';args.extend(more)
+    if q.get('facets')=='1':
+        facet_sql=sql+""" , facet_values AS (
+            SELECT 'state' AS field,state AS value,lot,ref FROM visible
+            UNION ALL SELECT 'category',page_kind,lot,ref FROM visible
+            UNION ALL SELECT 'year',substr(json_extract(calendar.value,'$.period'),1,4),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
+            UNION ALL SELECT 'month',substr(json_extract(calendar.value,'$.period'),6,2),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
+        ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
+        facets={}
+        for row in db.execute(facet_sql,args):facets.setdefault(row['field'],{})[row['value']]=row['pages']
+        return dict(generation=generation,workspace_revision=revision,facets=facets)
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
     grouped_view=bool(grouping)

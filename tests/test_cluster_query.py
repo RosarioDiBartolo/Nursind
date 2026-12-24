@@ -14,7 +14,7 @@ def fixture(db):
         db.execute('insert into pages values(?,?,?,?,?,?,?,?)',(lot,ref,doc,1,1,'X',doc,json.dumps(page)))
         db.execute('insert into documents values(?,?,?)',(lot,doc,'{}'))
         if i!=3:db.execute('insert into lots values(?,?)',(lot,json.dumps({'parser':{'parser_fingerprint':'parser'}})))
-        payload={'doc':doc+'.json','page':1,'name':doc,'employee':'X','state':'READY' if i==0 else 'REVIEW_REQUIRED','events':i,'issues':[],'operational_issues':[]}
+        payload={'doc':doc+'.json','page':1,'name':doc,'employee':'X','state':'READY' if i==0 else 'REVIEW_REQUIRED','events':i,'calendar':[{'period':'2026-03'}] if i<2 else [],'issues':[],'operational_issues':[]}
         db.execute('insert into explorer_projection values(?,?,?,?,?,?,?,?)',(lot,ref,'effective',i,0,0,0,json.dumps(payload)))
     db.commit()
 
@@ -54,6 +54,8 @@ def test_inspector_cluster_entrypoint_pending(tmp_path,monkeypatch):
     pages=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','limit':'1'})
     assert pages.status==200 and pages.body['total']==4 and pages.body['rows'][0]['events']==3
     focus=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','sort':'events','focus_lot':'Blocco 1/C/artifacts','focus':'d2.json','number':'1','limit':'1'})
+    facets=service.get('/api/explorer',{'block':'Blocco 1','collection':'1','facets':'1'})
+    assert facets.body['facets']['year']['2026']==2 and facets.body['facets']['month']['03']==2
     assert focus.body['position']==1 and focus.body['previous']['doc']=='d3.json' and focus.body['next']['doc']=='d1.json'
     assert service.get('/api/explorer',{'block':'Blocco 2','group_by':'cluster'}).status==409
 
