@@ -92,3 +92,17 @@ def test_imported_search_scope_paginates_and_excludes_stale_or_missing(tmp_path)
     assert result.status==200 and result.body['total']==1 and result.body['rows'][0]['ref']=='p0'
     info=result.body['search_scope'];assert (info['verified'],info['stale'],info['missing'])==(1,1,1)
     grouped=service.get('/api/explorer',dict(q,group_by='lot'));assert grouped.body['total']==1 and grouped.body['group_total']==1
+
+
+def test_group_path_three_dimensions_and_unknown_period():
+    lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C']
+    def run(q):
+        with sqlite3.connect(':memory:',uri=True) as db:
+            fixture(db)
+            return cluster_query(db,lots,q,236,None,'Blocco 1')
+    assert {g['key']:g['pages'] for g in run({'group_by':'year'})['groups']}=={'2026':2,'@unknown':2}
+    path=[['year','2026'],['month','03'],['lot','Blocco 1/A']]
+    result=run({'group_path':json.dumps(path)})
+    assert result['total']==1 and result['rows'][0]['ref']=='p0'
+    assert run({'group_path':json.dumps(path),'year':'2025'})['total']==0
+    assert run({'source':'review'})['total']==0

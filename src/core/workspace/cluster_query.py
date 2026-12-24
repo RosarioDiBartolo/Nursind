@@ -47,10 +47,10 @@ def identity_rechecks(db,lots,metadata,revision):
 
 def cluster_query(db,lots,q,revision,sidecar,block,search=None):
     grouping=q.get('group_by') or ''
-    if grouping not in ('','cluster','employee','document','category','lot'):raise ValueError('Invalid collection grouping')
+    if grouping not in ('','cluster','employee','document','category','lot','year','month'):raise ValueError('Invalid collection grouping')
     sort=q.get('sort','employee')
     if sort not in ORDERS:raise ValueError('Invalid collection ordering')
-    stage=q.get('stage','effective'); review=q.get('view')=='to-review'; source=q.get('source','all')
+    stage=q.get('stage','effective'); source=q.get('source','all'); review=q.get('view')=='to-review' or source=='review'
     offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
     cluster_enabled=block=='Blocco 1'
     metadata,membership,groups=_attach(db,sidecar if cluster_enabled else None,block)
@@ -86,8 +86,26 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
         FROM filtered f {identity_joins}
         LEFT JOIN {membership} m ON m.lot=f.lot AND m.page_ref=f.ref
     )"""
+    def period_dimension(part, alias=''):
+        value=f"substr(json_extract(value,'$.period'),{1 if part=='year' else 6},{4 if part=='year' else 2})"
+        return f"(SELECT CASE count(DISTINCT nullif({value},'')) WHEN 0 THEN '@unknown' WHEN 1 THEN min(nullif({value},'')) ELSE '@multiple' END FROM json_each({alias}payload,'$.calendar'))"
+
     conditions=[];more=[]
     def add(clause,*values):conditions.append(clause);more.extend(values)
+    if q.get('group_path'):
+        path=json.loads(q['group_path'])
+        if not isinstance(path,list) or len(path)>7:raise ValueError('Invalid group path')
+        used=set()
+        for entry in path:
+            if not isinstance(entry,list) or len(entry)!=2 or not all(isinstance(x,str) for x in entry):raise ValueError('Invalid group path')
+            dim,key=entry
+            if dim in used or dim==grouping:raise ValueError('Duplicate group dimension')
+            used.add(dim)
+            if dim=='document':add("json_array(lot,doc)=?",key)
+            elif dim=='employee':add("coalesce(nullif(employee_id,''),'@unassigned')=?",key)
+            elif dim in ('cluster','category','lot'):add({'cluster':'cluster_id=?','category':'page_kind=?','lot':'lot=?'}[dim],key)
+            elif dim in ('year','month'):add(period_dimension(dim)+'=?',key)
+            else:raise ValueError('Invalid group dimension')
     if q.get('cluster_id'):add('cluster_id=?',q['cluster_id'])
     if q.get('collection_lot'):add('lot=?',q['collection_lot'])
     if q.get('year') or q.get('month'):
@@ -145,6 +163,8 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
             'document':("json_array(v.lot,v.doc)","max(v.filename)"),
             'category':('v.page_kind','v.page_kind'),
             'lot':('v.lot','v.lot'),
+            'year':(period_dimension('year','v.'),period_dimension('year','v.')),
+            'month':(period_dimension('month','v.'),period_dimension('month','v.')),
         }[grouping]
         key_expr,label_expr=dimension
         grouped=f' FROM visible v LEFT JOIN {groups} g ON g.id=v.cluster_id GROUP BY {key_expr}'
@@ -164,7 +184,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None):
         result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
-        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month')) or manual!='all' or review
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','page_kind','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
         result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
