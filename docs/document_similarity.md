@@ -60,3 +60,30 @@ l'identità corrente della pagina; i conteggi del report sono storici e NON
 sostituiscono i conteggi Workspace dopo i filtri. Pagine unknown/noise o prive
 di identità verificabile non sono nella membership, quindi rimangono non
 raggruppate. Non si carica il report delle 47k pagine nel frontend.
+
+## C1, Blocco 1, revisione 235 (24 dicembre 2026)
+
+Census reale completato senza modificare la revisione: 47.740 pagine,
+46.132 layout validi, 42.862 pagine in 129 cluster (89,8%),
+3.270 noise, 1.608 unknown. 22 gruppi cross-lotto, 795 documenti misti
+su 9.151 con feature (13 documenti senza feature). Coesione mediana
+0,9747, ponderata 0,943. Il gruppo maggiore ha 11.341 pagine in due
+lotti: i gruppi ampi non sono necessariamente singoli tipi documentali.
+Snapshot 99,7s, feature 472,2s, clustering 5s, sidecar 1,2s.
+Confronto sul campione comune 92/312 (29,5%; l'altra parte
+non aveva tutte le evidenze): visual 5 cluster / 41 noise, layout
+3 cluster / 48 noise, hybrid 5 cluster / 42 noise. Non è possibile
+dichiarare un metodo superiore senza campione visuale più ampio e
+ground truth; il layout è scelto per copertura e costo, non per
+precisione dimostrata.
+
+Verifica: 12/12 identità di gruppi grandi/piccoli combaciano con
+Workspace rev235; sidecar integrity_check ok, 42.862 membership e
+129 gruppi. Montaggio anonimo di 25 griglie di feature (5 gruppi ×
+5 rappresentanti) mostra somiglianza strutturale visibile, ma un
+gruppo comprende solo una banda superiore: potrebbe essere pagine
+di copertina o input incompleto, non automaticamente una categoria.
+Nessuna verifica semantica/manuale esaustiva delle famiglie.
+Artefatti nel folder ignorato `benchmarks/document-similarity-blocco1`:
+`report.json`, `page-search.json`, `membership.sqlite`,
+`run-marker.json`, `anonymous-layout-sample.png`.
