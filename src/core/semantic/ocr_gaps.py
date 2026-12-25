@@ -15,6 +15,14 @@ def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRE
     linked = {i for c in candidates for i in c.get('word_indices', ())}
     linked.update(c['page_word_index'] for c in candidates if c.get('page_word_index') is not None)
     clock_indices = {i for c in evidence.get('punches', ()) for i in c.get('word_indices', ())}
+    clock_indices.update(c['page_word_index'] for c in evidence.get('punches', ())
+                         if c.get('page_word_index') is not None)
+    ambiguous = {c['page_word_index']: c for c in evidence.get('uncertain', ())
+                 if c.get('reason') == 'ambiguous_ocr_clock_token' and c.get('page_word_index') is not None}
+    contextual = {c['page_word_index']: c for c in evidence.get('attendance_tokens', ())
+                  if c.get('page_word_index') is not None
+                  and c['page_word_index'] not in date_indices}
+    emitted_ambiguous = set()
     for word in words:
         token = word.get('text', '')
         reasons = []
@@ -24,7 +32,13 @@ def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRE
         corroboration = word.get('ocr_recovery') or {}
         if relevant and not is_date_part and not DATE.search(token) and (CLOCK.search(token) or word['word_index'] in clock_indices):
             score = max(score, corroboration.get('clock_confidence', 0))
-        if (relevant and (CLOCK.search(token) or DATE.search(token) or is_date_part
+        if word['word_index'] in ambiguous or word['word_index'] in contextual:
+            item = ambiguous.get(word['word_index']) or contextual[word['word_index']]
+            if 0 <= score < confidence_threshold:
+                yield {**item, 'reason': 'low_confidence_attendance_token', 'confidence': word['confidence']}
+                emitted_ambiguous.add(word['word_index'])
+        if (word['word_index'] not in ambiguous and word['word_index'] not in contextual
+                and relevant and (CLOCK.search(token) or DATE.search(token) or is_date_part
                           or word['word_index'] in clock_indices)
                 and 0 <= score < confidence_threshold):
             reasons.append('low_confidence_date_or_clock')
@@ -41,8 +55,11 @@ def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRE
         for row in evidence.get('rows', ()):
             if row.get('status') == 'unresolved' and not row.get('absence_evidence'):
                 yield {**row, 'reason':'ocr_unmatched_daily_row'}
-    if words and evidence.get('uncertain'):
-        for item in evidence['uncertain']:
+    for item in evidence.get('uncertain', ()):
+        if item.get('reason') == 'ambiguous_ocr_clock_token':
+            if item.get('page_word_index') not in emitted_ambiguous:
+                yield item
+        elif words:
             yield {**item, 'reason':'uncertain_clock_signals'}
 
 

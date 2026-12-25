@@ -6,7 +6,7 @@ from pathlib import Path
 
 from core.drive.io_json import load_json
 from core.pipeline.fingerprints import fingerprint
-from core.documents.ocr_recovery_policy import explicit_clock
+from core.documents.ocr_recovery_policy import explicit_clock, glyph_clock
 from core.documents.ocr_structure import clock_value
 
 SCHEMA = 'nursind.ocr_recovery.approved.v1'
@@ -33,8 +33,17 @@ def load_approved(root, lot):
     return dict(docs)
 
 
-def replacement(original, proposed):
+def replacement(original, proposed, *, visual_change=False):
     """Change only the clock component; retain printed annotation and format."""
+    # Malformed compact OCR can be repaired only after explicit visual approval,
+    # and only to its uniquely normalized, same-direction glyph hypothesis.
+    glyph = glyph_clock(original)
+    if glyph:
+        value = explicit_clock(proposed, exact=True)
+        if not visual_change or value != glyph:
+            raise ValueError('Malformed recovery requires matching visual approval')
+        direction, h, m, _ = value
+        return direction + f'{h:02}:{m:02}'
     match = _EXPLICIT.match(original)
     if match:
         value = explicit_clock(proposed, exact=True)
@@ -77,7 +86,7 @@ def apply_overlay(payload, entries, *, source_doc=None):
             old = w['text']; proposed=item['proposed']
             # Independently supplied visual checks gate changed values. Concordant reads never change text.
             if item['kind']=='visual_change':
-                new = replacement(old, proposed)
+                new = replacement(old, proposed, visual_change=True)
                 changed[w['word_index']] = (old, new)
                 w['text'] = new
             else:

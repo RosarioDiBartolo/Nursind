@@ -17,7 +17,7 @@ from core.integration.ai_review_state import ALGORITHM
 from core.pipeline.fingerprints import fingerprint, code_digest
 from core.workspace.period_recovery import derive_period_recovery
 from core.workspace.calendar_recovery import recover_calendar, STRATEGY as CALENDAR_STRATEGY
-from core.workspace.manual_evidence import OBSERVATION, GAP, ROW, apply_observations, apply_confirmations, apply_row_dates
+from core.workspace.manual_evidence import OBSERVATION, GAP, ROW, apply_observations, apply_confirmations, apply_row_dates, apply_clock_candidate_resolutions
 from core.workspace.missing_row_evidence import CANDIDATE, RESOLUTION, replay_missing_rows, finalize_missing_rows
 
 POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
@@ -145,6 +145,7 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
                 confirmed=apply_confirmations(page,[i for i in evidence[ref] if i['operation']==GAP]+attached)
                 page['entity_revisions'].extend(confirmed)
                 report['workspace_revisions'].extend(confirmed)
+                apply_clock_candidate_resolutions(page,applied)
                 finalize_missing_rows(page)
                 from core.semantic.page_state import refresh_state
                 refresh_state(page,decisions=decisions_by_page[ref])

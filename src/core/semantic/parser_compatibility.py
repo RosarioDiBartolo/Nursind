@@ -66,7 +66,25 @@ def _d9_target(layout):
     return False
 
 
-SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target}
+def _uncertain_ocr_target(layout):
+    """Conservative superset of every new contextual/clock OCR gap."""
+    from core.events.extraction.ocr_token_evidence import malformed_reading
+    words,lines=layout.get('words'),layout.get('lines')
+    if not isinstance(words,list) or not words or not isinstance(lines,list) or not lines:return True
+    if any(not isinstance(item,dict) or not isinstance(item.get('text'),str) or not item['text'].strip() for item in words+lines):return True
+    try:
+        width,height=float(layout['width']),float(layout['height'])
+        if any(not (0<=float(w['x0'])<float(w['x1'])<=width and 0<=float(w['y0'])<float(w['y1'])<=height) for w in words):return True
+    except (KeyError,TypeError,ValueError):return True
+    for w in words:
+        conf=w.get('confidence')
+        if conf is not None and (not isinstance(conf,(int,float)) or not 0<=conf<=100 or conf<65):return True
+        if malformed_reading(w['text']):return True
+    return False
+
+
+SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
+             'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target}
 
 
 def valid_run(run):

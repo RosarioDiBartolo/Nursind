@@ -21,6 +21,7 @@ from .page_relevance import (accounting_continuation, accounting_document,
     administrative_form, native_layout, header_print_timestamp)
 from .empty_page_evidence import empty_punch_region
 from .table_geometry import infer_punch_grid
+from .ocr_token_evidence import accounting_slot, unresolved_tokens
 
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])[:.,][0-5]\d$|^24[:.,]00$")
 DATE = re.compile(r"^\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b")
@@ -125,6 +126,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     lines = layout.get("lines") or []
     rows, punches, uncertain, labels = [], [], [], []
     geometry_issues = []
+    pending_tokens, attendance_tokens = [], []
     columns = ()
     column_bands = ()
     header_geometry = None
@@ -309,6 +311,15 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             token = str(word.get("text") or "")
             clock_data = clocks.get(i)
             if clock_data is None and i not in explicit_by_word:
+                box = bbox(word)
+                if (daily and box and i not in used_clock_words and word.get("word_index") is not None
+                        and len(token.strip()) >= 2 and not re.fullmatch(r"[|!_.\-]+", token.strip())
+                        and not accounting_box(box, accounting_region) and not accounting_slot(box, columns)):
+                    item = dict(line_id=lid, line_no=view.line_no, word_index=i,
+                                page_word_index=word["word_index"], word_indices=[word["word_index"]],
+                                text=token, context=raw, bbox=box, confidence=word.get("confidence"))
+                    bands = (*column_bands, *((punch_region,) if punch_region else ()))
+                    pending_tokens.append((item, bands))
                 continue
             clock, box, token, clock_indices = clock_data or (None, bbox(word), token, [])
             clock_signals += 1
@@ -391,6 +402,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                           char_start=event.match_start, char_end=event.match_end,
                                           context=raw, bbox=None, status="unresolved",
                                           reason="incompatible_source_anchor"))
+    for item in unresolved_tokens(pending_tokens, punches, uncertain):
+        if item["kind"] == "ambiguous_clock_token":
+            uncertain.append(item)
+        else:
+            attendance_tokens.append(item)
     meta = extraction_meta or {}
     native = meta.get("method") == "native" or meta.get("has_text_layer") is True
     # Positive exclusion is separate from zero-row routing. A payroll or
@@ -441,7 +457,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
-                uncertain=uncertain, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,
+                uncertain=uncertain, attendance_tokens=attendance_tokens, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,
                 inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
                 signals={"administrative_terms": admin, "attendance_terms": attendance,
                          "prose_lines": prose_lines, "clock_signals": clock_signals,

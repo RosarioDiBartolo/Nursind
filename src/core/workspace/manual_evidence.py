@@ -78,7 +78,7 @@ def apply_observations(page,items,decisions,view):
 def gap_payload(page,gap_id,reason):
     if not isinstance(reason,str) or not reason.strip() or len(reason)>4000:raise ValueError('Explicit manual reason required')
     gap=next((g for g in page['gaps'] if g['gap_id']==gap_id),None)
-    if (not gap or gap.get('type')!='ocr_quality' or gap.get('reason')!='low_confidence_date_or_clock'
+    if (not gap or gap.get('type')!='ocr_quality' or gap.get('reason') not in ('low_confidence_date_or_clock','low_confidence_attendance_token')
             or gap['status']!='OPEN' or not gap.get('reviewable') or not gap.get('anchor',{}).get('word_indices')
             or not str((gap.get('ocr_evidence') or {}).get('text','')).strip()):
         raise ValueError('Only a visible low-confidence OCR reading can be confirmed')
@@ -154,3 +154,42 @@ def apply_row_dates(page,items,view):
         page['entities']=list(entities.values());changed.update({ident:item['revision_id'] for ident in updated})
         applied.append({**_status(item),'effective_entity_id':target['id'],'dependent_entity_ids':updated})
     return applied,changed
+
+
+def clock_candidate_payload(page,gap_id,changes,reason):
+    """Explicit visual reconstruction of an unrepresented ambiguous token."""
+    gap=next((g for g in page['gaps'] if g['gap_id']==gap_id),None)
+    if (not gap or gap.get('type')!='unresolved_event' or gap.get('reason')!='ambiguous_ocr_clock_token'
+            or gap['status']!='OPEN' or not gap.get('anchor',{}).get('word_indices') or not gap['anchor'].get('boxes')):
+        raise ValueError('Select an anchored ambiguous punch candidate')
+    row=gap.get('parent_id')
+    validate_changes(changes)
+    if (not all(changes.get(k) for k in ('date','time','direction')) or changes.get('row_id')!=row
+            or not any(e['id']==row and e['type']=='daily_row' for e in page['entities'])
+            or not any(e['type']=='date' and e['parent_id']==row and e['value'].get('date')==changes['date'] for e in page['entities'])):
+        raise ValueError('Verified date and explicit daily row association required')
+    return dict(gap_id=gap_id,identity=_gap_identity(gap),row_id=row,reason=reason.strip())
+
+
+def apply_clock_candidate_resolutions(page, revisions):
+    """Close only the token-specific semantic and OCR gaps after a verified event exists."""
+    entities={e['id']:e for e in page['entities'] if not e.get('excluded')}
+    for item in revisions:
+        proof=item.get('clock_candidate_resolution')
+        if not proof or item.get('status')!='active':continue
+        gap=next((g for g in page['gaps'] if g['gap_id']==proof['gap_id']),None)
+        event=entities.get(item.get('effective_entity_id'))
+        if not gap or not event or _gap_identity(gap)!=proof['identity'] or item['source_digest']!=page['integration_context']['page'].get('source_digest'):
+            continue
+        attrs=event_attributes(event); row=proof['row_id']
+        if (event_pairing_status(event)!='READY' or event['parent_id']!=row or
+                not any(e['type']=='date' and e['parent_id']==row and e['value'].get('date')==attrs['date'] for e in entities.values())):continue
+        event['anchor']=deepcopy(gap['anchor'])
+        event['anchor']['method']='manual_confirmed_token'
+        gap.update(status='RESOLVED',resolved_by=[event['id']],resolution_origin='manual_integration',resolution_method='manual_clock_candidate')
+        words=set(gap['anchor']['word_indices'])
+        for sibling in page['gaps']:
+            anchor=sibling.get('anchor') or {}
+            if (sibling.get('type')=='ocr_quality' and sibling.get('reason') in ('low_confidence_attendance_token','ambiguous_ocr_clock_token')
+                    and anchor.get('layout_revision')==gap['anchor'].get('layout_revision') and set(anchor.get('word_indices',[]))==words):
+                sibling.update(status='RESOLVED',resolved_by=[event['id']],resolution_origin='manual_integration',resolution_method='manual_clock_candidate')

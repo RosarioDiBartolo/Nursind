@@ -1037,11 +1037,12 @@ class Workspace:
             target=next((e for e in page['entities'] if e['id']==target_id and e['type']=='event' and not e.get('excluded')),None)
             if action!='CREATE' and target is None:
                 raise ValueError('Target unavailable')
-            confirmation=None
+            confirmation=None;clock_candidate=None
             if gap_id:
-                from core.workspace.manual_evidence import correction_gap_payload
-                if action!='UPDATE':raise ValueError('OCR correction requires a selected entity')
-                confirmation=correction_gap_payload(page,gap_id,target,reason)
+                from core.workspace.manual_evidence import correction_gap_payload,clock_candidate_payload
+                if action=='CREATE':clock_candidate=clock_candidate_payload(page,gap_id,changes,reason)
+                elif action=='UPDATE':confirmation=correction_gap_payload(page,gap_id,target,reason)
+                else:raise ValueError('OCR correction requires a selected entity')
             # A single current manual correction is editable in place.
             # Older chained histories must be edited explicitly or reset.
             if target is not None:
@@ -1063,6 +1064,7 @@ class Workspace:
                 action=action,changes=changes or {},reason=reason.strip(),accepted_at=utc_now(),
                 target_id=target_id,expected_entity=fingerprint(target) if target else None)
             if confirmation:item['gap_confirmation']=confirmation
+            if clock_candidate:item['clock_candidate_resolution']=clock_candidate
             item['revision_id']=fingerprint([item,self._revision(db)])
             ident=self._add_source(db,lot,ref,'history','manual',item)
             after=self._compose(db,lot,doc=doc)
@@ -1157,6 +1159,9 @@ class Workspace:
 
     @staticmethod
     def _check_attached_confirmation(page,item):
+        proof=item.get('clock_candidate_resolution')
+        if proof and not any(g['gap_id']==proof['gap_id'] and g['status']=='RESOLVED' for g in page['gaps']):
+            raise ValueError('Clock candidate evidence not resolved')
         if not item.get('gap_confirmation'):return
         confirmation=next((r for r in page.get('entity_revisions',[]) if r.get('parent_revision')==item['revision_id']),None)
         if not confirmation or confirmation['status']!='active':raise ValueError('OCR gap evidence changed; refresh Explorer')

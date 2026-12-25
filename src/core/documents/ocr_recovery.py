@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from core.documents.checkpoint_runtime import resolve_document, STEP
-from core.documents.ocr_recovery_policy import candidates, decision
+from core.documents.ocr_recovery_policy import RECOVERY_REASONS, candidates, decision
 from core.documents.ocr_recovery_reader import CellReader
 from core.drive.io_json import load_json, write_json
 from core.drive.scan.inventory import location
@@ -15,6 +15,7 @@ from core.pipeline.progress import progress_operation
 from core.pipeline.task_store import run_lease
 
 SCHEMA = 'nursind.ocr_recovery.shadow.v1'
+TOKEN_POOL_SCHEMA = 'nursind.ocr_recovery.tokens.v1'
 
 
 def policy_identity():
@@ -58,10 +59,33 @@ def _checkpoint(out, identity):
     return path, None
 
 
-def _recover(page, layout, selected, reader, identity, max_cells):
+def _token_pool(out, identity):
+    # The source/layout/policy identity is immutable; selection bounds and
+    # reason filters affect reporting only, not whether a token was read.
+    base = {k:v for k,v in identity.items() if k not in ('max_cells', 'reason')}
+    path = out/'tokens'/(fingerprint(base)+'.json')
+    try:
+        payload = load_json(str(path))
+        checksum = payload.pop('checksum', None)
+        if (checksum == fingerprint(payload) and payload['schema'] == TOKEN_POOL_SCHEMA
+                and payload['identity'] == base and isinstance(payload['tokens'], dict)):
+            return path, base, payload['tokens']
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return path, base, {}
+
+
+def _recover(page, layout, selected, reader, identity, max_cells, *, pool=None):
     records = []
     failed = False
+    pool = pool if pool is not None else {}
+    reused_cells = 0
     for candidate in selected[:max_cells]:
+        token_id = fingerprint(candidate)
+        if token_id in pool:
+            records.append(pool[token_id])
+            reused_cells += 1
+            continue
         try:
             readings = reader(page, layout, candidate['bbox'])
             outcome = decision(candidate, readings)
@@ -70,10 +94,62 @@ def _recover(page, layout, selected, reader, identity, max_cells):
         except Exception as exc:
             failed = True
             readings, outcome = [], {'status': 'failed', 'error': type(exc).__name__}
-        records.append(dict(candidate, readings=readings, **outcome))
+        record = dict(candidate, readings=readings, **outcome)
+        records.append(record)
+        if outcome['status'] != 'failed':
+            pool[token_id] = record
     result = dict(schema=SCHEMA, identity=identity, status='failed' if failed else 'complete',
-                  deferred=max(0, len(selected)-max_cells), results=records)
+                  deferred=max(0, len(selected)-max_cells), reused_cells=reused_cells, results=records)
     return {**result, 'checksum': fingerprint(result)}
+
+
+def _select_receipt(root, file_id, receipt, reason):
+    base = (root/'documents').resolve()
+    document = (base/receipt['doc_json']).resolve()
+    if not document.is_relative_to(base):
+        raise ValueError('unsafe_document_reference')
+    payload = load_json(str(document))
+    if payload['source']['file_id'] != file_id or payload['extraction']['source_sha256'] != receipt['source_sha256']:
+        raise ValueError('receipt_source_mismatch')
+    metadata = {p['page_no']:p for p in payload['extraction']['pages']}
+    selected = [(layout, [c for c in candidates(layout) if reason is None or c['reason'] == reason])
+                for layout in payload['layout']['pages']
+                if metadata.get(layout['page_no'], {}).get('method') == 'ocr']
+    return selected
+
+
+def plan_lot(root, *, reason=None):
+    """Count candidates from stored Extract receipts without opening PDFs or writing checkpoints."""
+    root = Path(root).resolve()
+    if reason is not None and reason not in RECOVERY_REASONS:
+        raise ValueError('Unknown recovery reason')
+    lot, receipts, pending, inventory_complete = _receipts(root)
+    stats = Counter(dict(documents_completed=len(receipts), extract_pending=pending,
+                         documents_scanned=0, ocr_pages=0, candidate_pages=0, candidate_tokens=0, failed_documents=0))
+    reasons, priorities = Counter(), Counter()
+    errors = []
+    with progress_operation(f'OCR recovery plan | {lot}', total=len(receipts)) as progress:
+        for file_id, receipt in receipts.items():
+            try:
+                selected = _select_receipt(root, file_id, receipt, reason)
+                stats['ocr_pages'] += len(selected)
+                for _, words in selected:
+                    if words:
+                        stats['candidate_pages'] += 1
+                        stats['candidate_tokens'] += len(words)
+                        reasons.update(w['reason'] for w in words)
+                        priorities.update(str(w['priority']) for w in words)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                stats['failed_documents'] += 1
+                errors.append(dict(file_id=file_id,error=type(exc).__name__))
+            finally:
+                stats['documents_scanned'] += 1
+                progress.advance()
+        status = 'warning' if errors or pending or not inventory_complete else 'ok'
+        progress.finish(status='partial' if status!='ok' else 'success', details=f'candidati={stats["candidate_tokens"]}')
+    return dict(schema='nursind.ocr_recovery.plan.v1', lot=lot, shadow=True, reason=reason,
+                extract_inventory_complete=inventory_complete, stats=dict(stats), reasons=dict(reasons),
+                priorities=dict(priorities), status=status, errors=errors)
 
 
 def recover_lot(root, *, limit=None, max_cells=32, reason=None, reader=None):
@@ -82,12 +158,13 @@ def recover_lot(root, *, limit=None, max_cells=32, reason=None, reader=None):
     root = Path(root).resolve()
     if (limit is not None and limit < 1) or max_cells < 1:
         raise ValueError('Positive recovery bounds required')
-    if reason not in (None, 'invalid_clock', 'low_confidence'):
+    if reason is not None and reason not in RECOVERY_REASONS:
         raise ValueError('Unknown recovery reason')
     out = root / 'ocr_recovery'
     reader = reader if reader is not None else CellReader()
     stats = Counter(dict(documents_scanned=0, extract_pending=0, ocr_pages=0, candidate_pages=0, reused_pages=0,
-                         new_pages=0, deferred_pages=0, failed_pages=0, deferred_cells=0, failed_documents=0))
+                         new_pages=0, deferred_pages=0, failed_pages=0, deferred_cells=0, failed_documents=0,
+                         reused_cells=0, new_cells=0))
     references = []
     errors = []
     policy = policy_identity()
@@ -98,17 +175,7 @@ def recover_lot(root, *, limit=None, max_cells=32, reason=None, reader=None):
         progress.phase(f'OCR recovery shadow | {lot} | documenti verificabili', total=len(receipts))
         for file_id, receipt in receipts.items():
             try:
-                base = (root/'documents').resolve()
-                document = (base/receipt['doc_json']).resolve()
-                if not document.is_relative_to(base):
-                    raise ValueError('unsafe_document_reference')
-                payload = load_json(str(document))
-                if payload['source']['file_id'] != file_id or payload['extraction']['source_sha256'] != receipt['source_sha256']:
-                    raise ValueError('receipt_source_mismatch')
-                metadata = {p['page_no']:p for p in payload['extraction']['pages']}
-                selected = [(layout, [c for c in candidates(layout) if reason is None or c['reason'] == reason])
-                            for layout in payload['layout']['pages']
-                            if metadata.get(layout['page_no'], {}).get('method') == 'ocr']
+                selected = _select_receipt(root, file_id, receipt, reason)
                 stats['ocr_pages'] += len(selected)
                 selected = [(layout, words) for layout, words in selected if words]
                 stats['candidate_pages'] += len(selected)
@@ -124,6 +191,7 @@ def recover_lot(root, *, limit=None, max_cells=32, reason=None, reader=None):
                         if cached is not None:
                             stats['reused_pages'] += 1
                             result = cached
+                            stats['reused_cells'] += len(result['results'])
                         elif limit is not None and stats['new_pages'] >= limit:
                             stats['deferred_pages'] += 1
                             continue
@@ -134,7 +202,13 @@ def recover_lot(root, *, limit=None, max_cells=32, reason=None, reader=None):
                                     raise ValueError('receipt_changed_during_recovery')
                                 pdf = pymupdf.open(verified['pdf'])
                             progress.set_activity(f'lettura celle | nuove={stats["new_pages"]} riusate={stats["reused_pages"]}')
-                            result = _recover(pdf[layout['page_no']-1], layout, words, reader, identity, max_cells)
+                            pool_path, pool_identity, pool = _token_pool(out, identity)
+                            result = _recover(pdf[layout['page_no']-1], layout, words, reader, identity, max_cells, pool=pool)
+                            pool_payload = dict(schema=TOKEN_POOL_SCHEMA, identity=pool_identity, tokens=pool)
+                            pool_path.parent.mkdir(parents=True, exist_ok=True)
+                            write_json(str(pool_path), {**pool_payload, 'checksum': fingerprint(pool_payload)})
+                            stats['reused_cells'] += result['reused_cells']
+                            stats['new_cells'] += len(result['results']) - result['reused_cells']
                             path.parent.mkdir(parents=True, exist_ok=True)
                             write_json(str(path), result)
                             stats['new_pages'] += 1

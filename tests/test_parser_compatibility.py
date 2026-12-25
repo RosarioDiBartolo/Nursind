@@ -69,3 +69,16 @@ def test_cli_dry_run_does_not_modify_bundle(tmp_path):
                           capture_output=True,text=True,check=True)
     assert json.loads(result.stdout)['parse']==['doc.json#p2']
     assert bundle.read_bytes()==before
+
+
+def test_uncertain_ocr_impact_is_broader_than_recognized_clocks():
+    from core.semantic.parser_compatibility import SELECTORS
+    selector=SELECTORS['d11_uncertain_ocr_tokens.v1']
+    def layout(text,confidence):
+        return {'width':100,'height':100,'words':[{'text':text,'confidence':confidence,'x0':2,'y0':2,'x1':10,'y1':10}], 'lines':[{'text':text}]}
+    assert selector(layout('|el955',92))
+    assert selector(layout('other',45))
+    assert selector(layout('E07:30',64))
+    assert not selector(layout('E07:30',98))
+    assert not selector(layout('native',None))
+    assert selector({})

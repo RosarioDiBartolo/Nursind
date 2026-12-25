@@ -1,5 +1,6 @@
 """The known evidence-editor upgrade reuses only sealed unaffected documents."""
 import json
+import pytest
 from core.workspace import projection_compatibility as compatibility
 from core.workspace.store import Workspace
 from test_manual_period import setup
@@ -45,8 +46,9 @@ def test_manual_document_recomposed_even_with_exact_old_checkpoint(tmp_path,monk
     assert projection_snapshot(ws)==before
 
 
-def test_missing_row_release_reuses_unchanged_manual_document(tmp_path,monkeypatch):
-    monkeypatch.setattr(compatibility,'ROW_TARGET',compatibility.POLICY)
+@pytest.mark.parametrize('target', ['ROW_TARGET','TOKEN_TARGET'])
+def test_missing_row_release_reuses_unchanged_manual_document(tmp_path,monkeypatch,target):
+    monkeypatch.setattr(compatibility,target,compatibility.POLICY)
     assert compatibility.ROW_PREVIOUS==compatibility.TARGET
     root=tmp_path/'lot'; doc,_=setup(root,has_period=True,pages=2)
     ws=Workspace(tmp_path/'ws.sqlite');ws.import_lot('lot',root)

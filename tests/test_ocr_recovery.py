@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
@@ -22,7 +21,7 @@ def reading(text, score=.98):
 def test_recovery_prioritizes_invalid_even_at_high_confidence():
     layout = {'words': [word('E14:05'), word('U2401',99,1), word('08:15'), word('U24:00',99), word('E0655',99)]}
     result = candidates(layout)
-    assert [(r['original'],r['reason']) for r in result] == [('U2401','invalid_clock'),('E14:05','low_confidence')]
+    assert [(r['original'],r['reason']) for r in result] == [('U2401','invalid_clock'),('E14:05','low_confidence'),('08:15','low_confidence')]
     assert explicit_clock('U24:00')[3] and explicit_clock('E2500')[3] is False
     assert explicit_clock('E14433') is None
 
@@ -79,6 +78,9 @@ def test_resume_preserves_extract_and_recomputes_changed_layout(tmp_path, monkey
     def reader(*args):
         calls.append(True)
         return [reading('E0655'),reading('E06:55')]
+    plan=recovery.plan_lot(root)
+    assert plan['stats']['candidate_tokens']==1 and plan['stats']['candidate_pages']==1
+    assert not (root/'ocr_recovery').exists() and not calls
     one=recovery.recover_lot(root,reader=reader)
     two=recovery.recover_lot(root,reader=reader)
     assert one['stats']['suggested_invalid_repair']==1 and two['stats']['reused_pages']==1
@@ -88,13 +90,13 @@ def test_resume_preserves_extract_and_recomputes_changed_layout(tmp_path, monkey
     broken = json.loads(cached.read_text()); broken['results'][0]['proposed']='E00:00'
     cached.write_text(json.dumps(broken))
     rebuilt = recovery.recover_lot(root,reader=reader)
-    assert rebuilt['stats']['new_pages']==1 and len(calls)==2
+    assert rebuilt['stats']['new_pages']==1 and rebuilt['stats']['reused_cells']==1 and len(calls)==1
     filtered = recovery.recover_lot(root,reader=reader,reason='low_confidence')
-    assert filtered['stats']['candidate_pages']==0 and len(calls)==2
+    assert filtered['stats']['candidate_pages']==0 and len(calls)==1
     payload['layout']['pages'][0]['words'][0]['confidence']=43
     document.write_text(json.dumps(payload))
     three=recovery.recover_lot(root,reader=reader)
-    assert three['stats']['new_pages']==1 and len(calls)==3
+    assert three['stats']['new_pages']==1 and len(calls)==2
     assert one['page_checkpoints']!=three['page_checkpoints']
 
 
@@ -121,3 +123,58 @@ def test_unpublished_extract_inventory_is_not_reported_complete(tmp_path,monkeyp
     monkeypatch.setattr(recovery,'_receipts',lambda root:('lot',{},0,False))
     result=recovery.recover_lot(tmp_path/'artifacts',reader=lambda *args:None)
     assert result['status']=='warning' and not result['extract_inventory_complete']
+
+
+
+def test_candidates_relevant_malformed_and_generic_tokens_with_exclusion():
+    layout={'words':[word('|el955',46.8,1), word('|EO801',80,2), word('Totale',44,3),
+                     word('2026',37,4), word('normal',99,5), word('unknown',None,6),
+                     {**word('broken',33,7),'x1':10}, word('low',float('nan'),8)]}
+    result=candidates(layout, exclude_word_indices={2})
+    assert [(r['word_index'], r['reason'], r['candidate_scope']) for r in result] == [
+        (1,'ambiguous_clock','ambiguous_explicit_clock'), (4,'low_confidence','temporal_or_numeric_token'),
+        (3,'low_confidence','other_text')]
+    assert result[0]['original']=='|el955' and result[0]['bbox']==[10,10,32,18]
+    assert candidates(layout)[1]['word_index']==2
+
+
+@pytest.mark.parametrize('original,reads,status', [
+    ('|el955',['E1955','E19:55'],'suggested_ambiguous_repair'),
+    ('|EO801',['E0801','U08:01'],'unresolved'),
+    ('|el955',['E19:55','E19:56'],'unresolved'),
+    ('Totale',['Totale','Totale'],'same_reading'),
+    ('202G',['2026','2026'],'review_changed_text'),
+    ('08:15',['08:16','08:16'],'review_changed_valid'),
+    ('bad',['E19:55','E1955'],'unresolved'),
+])
+def test_expanded_decisions_are_non_mutating(original, reads, status):
+    candidate={'original':original}
+    assert decision(candidate,[reading(x) for x in reads])['status']==status
+    assert candidate=={'original':original}
+
+
+
+def test_larger_budgets_and_reason_changes_reuse_independent_token_checkpoint(tmp_path, monkeypatch):
+    root=tmp_path/'artifacts'; directory=root/'documents'/'docs'; directory.mkdir(parents=True)
+    pdf=tmp_path/'source.pdf'
+    with pymupdf.open() as doc:
+        doc.new_page(width=100,height=100);doc.save(pdf)
+    digest=file_digest(pdf)
+    payload={'source':{'file_id':'f'},'extraction':{'source_sha256':digest,'pages':[{'method':'ocr','page_no':1}]},
+             'layout':{'pages':[{'page_no':1,'width':100,'height':100,'words':[
+                 word('E0685',42,1), word('|el955',44,2), word('Totale',40,3)]}]}}
+    (directory/'test.json').write_text(json.dumps(payload))
+    redirect={'source_sha256':digest,'doc_json':'docs/test.json','pdf':pdf}
+    monkeypatch.setattr(recovery,'_receipts',lambda root:('lot',{'f':redirect},0,True))
+    monkeypatch.setattr(recovery,'resolve_document',lambda *args:redirect)
+    calls=[]
+    def reader(*args):
+        calls.append(True)
+        return [reading('E0655'),reading('E06:55')]
+    first=recovery.recover_lot(root,max_cells=1,reader=reader)
+    second=recovery.recover_lot(root,max_cells=3,reader=reader)
+    filtered=recovery.recover_lot(root,max_cells=2,reason='ambiguous_clock',reader=reader)
+    assert first['stats']['deferred_cells']==2 and first['stats']['new_cells']==1
+    assert second['stats']['deferred_cells']==0 and second['stats']['reused_cells']==1
+    assert second['stats']['new_cells']==2 and filtered['stats']['new_cells']==0
+    assert filtered['stats']['reused_cells']==1 and len(calls)==3
