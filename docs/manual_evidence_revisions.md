@@ -13,3 +13,16 @@ The Explorer uses the same Workspace transaction and composition engine for manu
 ## Periods and limitations
 
 Existing manually entered page periods are editable through **Integrazioni manuali → Modifica**. The existing documentary recovery rules recompute candidates derived from that exact period, preserving independent readings and rejecting conflicts. Parser-produced legacy period/date records do not reliably carry an explicit period-to-date dependency; a null raw date alone can also mean a malformed printed date. A global replacement of that period could therefore rewrite independently printed dates or unrelated AI/manual observations. Correct such dates row by row using the date entity editor; do not infer a blanket new month. An explicit dependency graph for all existing parser-derived periods would be a separate feature.
+
+## Upgrade of existing Workspace projections
+
+The evidence-editor release changes the composition/projection policy. A 409
+on an old Workspace means its disposable projections need refreshing, not that
+the AI or Parsed source is lost. For the explicitly verified predecessor policy
+on this checkout, `workspace refresh` advances only document checkpoints whose
+Parsed hash and ordered active source IDs still exactly match, and which have
+no active manual or post-AI sources. The added coverage counter is optional
+with default zero for such cached projections. Documents with manual evidence,
+unknown policy or mismatched checkpoints are recomposed normally. The upgrade
+is atomic per lot; existing source records and PDFs are untouched. A future
+unrecognized policy or `--force` performs a normal rebuild.

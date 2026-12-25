@@ -352,7 +352,12 @@ class Workspace:
         started=perf_counter()
         parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
         hashes=parsed['document_hashes']
+        from core.workspace.projection_compatibility import advance_compatible_documents
+        with progress_operation('Workspace | verifica compatibilita proiezioni') as compatibility:
+            compatible=0 if force else advance_compatible_documents(db,lot,hashes)
+            compatibility.finish(details=f'documenti compatibili={compatible}')
         old,plan,stats=self._document_plan(db,lot,hashes,force=force)
+        stats['reused_compatible']=compatible
         timings=Counter(read=0.0,composition=0.0,projection=0.0,sqlite=0.0)
         gaps=Counter()
         original_map={d['document_id']:d for d in originals or []}
