@@ -9,7 +9,7 @@ from core.semantic.models import SpatialAnchor, entity_id
 from core.integration.observation_matching import refine_position
 from dataclasses import asdict
 
-ATTRIBUTES = {'time','direction','date','position'}
+ATTRIBUTES = {'time','direction','date','position','row_id'}
 RANK = {'parser':0,'ai_integration':1,'manual_integration':2}
 
 
@@ -29,6 +29,8 @@ def validate_changes(changes):
     if 'time' in changes: clock(changes['time'])
     if 'direction' in changes and changes['direction'] not in (None,'E','U'):
         raise ValueError('Direzione non valida')
+    if 'row_id' in changes and changes['row_id'] is not None and (not isinstance(changes['row_id'],str) or not changes['row_id']):
+        raise ValueError('Riga non valida')
     if changes.get('date') is not None:
         value=changes['date']
         if not isinstance(value,str) or len(value)!=10 or date.fromisoformat(value).isoformat()!=value:
@@ -48,10 +50,11 @@ def revise_event(entity, revision, view):
     result=deepcopy(entity); previous=event_attributes(entity)
     result.setdefault('base_value',deepcopy(entity['value']))
     changes=revision.get('changes',{})
+    if 'row_id' in changes:previous['row_id']=entity['value'].get('daily_row_id')
     attrs={**previous,**changes}
     provenance=result.setdefault('attribute_provenance',{
         k:{'origin':entity['provenance']['origin'] if previous[k] is not None else 'unknown', 'base_provenance':entity['provenance']}
-        for k in ATTRIBUTES})
+        for k in previous})
     for key,value in changes.items():
         provenance[key]={'origin':revision.get('attribute_sources',{}).get(key,{}).get('origin',revision['source_origin']),'revision_id':revision['revision_id'],
                          'observation_ids':revision.get('observation_ids',[]),
@@ -65,6 +68,8 @@ def revise_event(entity, revision, view):
     value['dow']=calendar_dow(date.fromisoformat(value['event_ts'][:10])) if value['event_ts'] else None
     if 'date' in changes and attrs['date'] != previous['date']:
         result['parent_id']=entity['page_ref']; value['daily_row_id']=None
+    if 'row_id' in changes:
+        result['parent_id']=attrs['row_id'] or entity['page_ref'];value['daily_row_id']=attrs['row_id']
     value['extraction_status']='RESOLVED' if attrs['time'] and attrs['direction'] else 'UNRESOLVED'
     value['pairing_status']=('UNRESOLVED_EXTRACTION' if value['extraction_status']!='RESOLVED' else
                              'READY' if value['event_ts'] else 'UNRESOLVED_DATE')

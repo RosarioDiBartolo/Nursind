@@ -87,3 +87,45 @@ def test_inconsistent_reading_order_is_not_a_calendar_proof():
             event(3,'16:00','E','2020-11-12',.4),
             event(4,'09:00','U','2020-11-11',.5)]
     assert infer(rows) == {}
+
+
+def test_year_boundary_unique_overnight_and_ambiguous_dates():
+    rows = [event(1,'22:00','E','2025-12-31',.2),
+            event(2,'06:00','U',None,.3),
+            event(3,'08:00','E','2026-01-01',.4)]
+    assert infer(rows)[2][0] == '2026-01-01'
+    rows[0]['time']='05:00'
+    assert infer(rows) == {}  # Both years could contain 06:00.
+    rows[0]['time']='22:00'
+    rows[1]['time']='24:00'
+    assert infer(rows) == {}
+
+
+def test_excludes_non_movement_rotated_and_overlapping_evidence():
+    rows = [event(1,'08:00','E','2025-12-03',.2),
+            event(2,'14:00','U',None,.3),
+            event(3,'16:00','E','2025-12-03',.4)]
+    current = page(2)
+    original = dict(status='ok')
+    current['page_record']['parser_id']='column_punches'
+    assert adjacent_dates(current,rows,original,None,None,{}, {}) == {}
+    current['page_record']['parser_id']='movement_list'
+    current['geometry']['rotation_ccw']=90
+    assert adjacent_dates(current,rows,original,None,None,{}, {}) == {}
+    current['geometry']={}
+    rows[1]['bbox']=[.3,.205,.4,.32]
+    assert adjacent_dates(current,rows,original,None,None,{}, {}) == {}
+    rows[1]['bbox']=[.3,.3,.4,.31]
+    rows[2]['date']='2025-12-05'
+    assert adjacent_dates(current,rows,original,None,None,{}, {}) == {}
+
+
+def test_does_not_duplicate_neighbor_observation_or_override_known_day():
+    rows = [event(1,'08:00','E','2025-12-03',.2),
+            event(2,'14:00','U',None,.3),
+            event(3,'16:00','E','2025-12-03',.4)]
+    assert infer(rows)[2][0] == '2025-12-03'
+    duplicate = [event(4,'14:00','U','2025-12-03',.03)]
+    assert infer(rows,following=page(3),after=duplicate) == {}
+    rows[1]['day']=3
+    assert infer(rows) == {}

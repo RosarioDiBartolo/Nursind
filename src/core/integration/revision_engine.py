@@ -16,8 +16,13 @@ def revision_sources(views, history):
     for item in history:
         if not is_entity_revision(item): continue
         view=views.get(item['page_ref'])
+        # A manually accepted Workspace revision is bound to the exact PDF
+        # and expected entity, not just to a parser generation. A changed
+        # entity conflicts during replay; unchanged entities can retain their
+        # manual correction after a parser-only revision.
         valid=bool(view and item.get('source_digest') and not view['page'].get('source_mismatch') and
-                   item['revision']==view['revision'] and item.get('source_digest')==view['page'].get('source_digest'))
+                   (item['revision']==view['revision'] or item.get('workspace_after_ai') and item['source_origin']=='manual_integration')
+                   and item.get('source_digest')==view['page'].get('source_digest'))
         result.append({**item,'status':'active' if valid else 'stale',
                        'conflict_reasons':[] if valid else ['REVISION_STALE']})
     return result
@@ -54,10 +59,18 @@ def apply_revisions(page, entries, observations, view):
             elif fingerprint(target)!=item.get('expected_entity'): reason='ENTITY_CHANGED'
         if not reason and action=='UPDATE':
             attributes=event_attributes(target)
+            attributes['row_id']=target['value'].get('daily_row_id')
             for key,value in item['changes'].items():
                 prior=target.get('attribute_provenance',{}).get(key,{'origin':target['provenance']['origin']})
                 if RANK.get(prior['origin'],0)>RANK[item['source_origin']] and attributes[key]!=value:
                     reason='AUTHORITY_CONFLICT'; break
+        if not reason and 'row_id' in item.get('changes',{}):
+            row_id=item['changes']['row_id']
+            row=entities.get(row_id)
+            if row_id is not None:
+                full=item['changes'].get('date',event_attributes(target)['date'] if target else None)
+                dates={e['value'].get('date') for e in entities.values() if e['type']=='date' and e['parent_id']==row_id and e['value'].get('date')}
+                if not row or row['type']!='daily_row' or (dates and full not in dates):reason='ROW_ASSOCIATION_CONFLICT'
         if reason:
             item.update(status='conflicting',conflict_reasons=[reason]); continue
         if action=='CREATE': changed=create_event(item,page,view)
@@ -73,7 +86,7 @@ def apply_revisions(page, entries, observations, view):
             (e['value'].get('event_ts'),e['value'].get('event_kind'))==(stamp,direction)
             for e in entities.values()):
             item.update(status='conflicting',conflict_reasons=['DUPLICATE_EVENT']); continue
-        if action=='CREATE' or action=='UPDATE' and 'date' in item['changes']:
+        if 'row_id' not in item['changes'] and (action=='CREATE' or action=='UPDATE' and 'date' in item['changes']):
             full=changed['value'].get('date')
             rows={e['parent_id'] for e in entities.values() if e['type']=='date' and e['value'].get('date')==full}
             if full and len(rows)==1:

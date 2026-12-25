@@ -10,7 +10,7 @@ COUNTS = ('pages', 'reviewed_pages', 'complete_review_pages', 'incomplete_review
           'unreviewed_pages', 'pages_with_observations', 'pages_with_unrecovered', 'effective_ready',
           'observed_ai', 'represented', 'not_recovered', 'unique_complete',
           'duplicate_complete_observations', 'represented_unique',
-          'represented_inferred_direction', 'represented_manual_override')
+          'represented_inferred_direction', 'represented_manual_override', 'dismissed_manual_observations')
 
 
 def _key(attrs):
@@ -51,6 +51,12 @@ def page_coverage(page, decisions=()):
             continue
         item = normalize_observation(raw_item)
         counts['observed_ai'] += 1
+        disposition=page.get('manual_ai_dispositions',{}).get(str(index))
+        if disposition and (disposition['action']=='REJECT' or any(disposition.get('entity_id') in ids for ids in ready.values())):
+            counts['represented']+=1
+            counts['represented_manual_override']+=1
+            counts['dismissed_manual_observations']+=disposition['action']=='REJECT'
+            continue
         if str(index) in page.get('manual_ai_overrides',{}):
             # A human explicitly disposed of the observation via a revision
             # of its represented entity. Original AI input remains immutable.
@@ -112,7 +118,7 @@ def aggregate(rows):
     reasons, missing, methods = Counter(), Counter(), Counter()
     for row in rows:
         for field in COUNTS:
-            counts[field] += row[field]
+            counts[field] += row.get(field,0)
         reasons.update(row['not_recovered_reasons'])
         missing.update(row['missing_attributes'])
         methods.update(row['complete_date_methods'])

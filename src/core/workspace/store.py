@@ -762,7 +762,7 @@ class Workspace:
         self._record(db,'edit_manual_source',lot,ident,{'ref':source['ref'],'previous_id':source['id']})
         return ident
 
-    def _edit_manual_event_source(self, db, lot, ref, doc, source, changes, reason, before):
+    def _edit_manual_event_source(self, db, lot, ref, doc, source, changes, reason, before, gap_confirmation=None):
         from core.integration.revision_values import validate_changes
         from core.events.extraction.versioning import utc_now
         item=source['payload']
@@ -781,12 +781,14 @@ class Workspace:
                 raise ValueError('Complete punch required')
         status=self._dependency_status(db,lot,doc,before)
         replacement={**item,'changes':values,'reason':reason.strip(),'accepted_at':utc_now()}
+        if gap_confirmation:replacement['gap_confirmation']=gap_confirmation
         self._replace_manual_payload(db,lot,source,replacement)
         after=self._compose(db,lot,doc=doc)
         applied=next((i for i in self._page(after,ref).get('entity_revisions',[])
                       if i['revision_id']==item['revision_id']),None)
         if not applied or applied['status']!='active':
             raise ValueError('Manual revision rejected')
+        self._check_attached_confirmation(self._page(after,ref),replacement)
         self._check_manual_dependencies(status,self._dependency_status(db,lot,doc,after),set())
         self._project(db,lot,after)
         return self._page_result(db,lot,ref,after)
@@ -808,6 +810,20 @@ class Workspace:
             doc=self._doc(db,lot,ref)
             before=self._compose(db,lot,doc=doc)
             item=source['payload']
+            from core.workspace.manual_evidence import OBSERVATION,ROW,validate_observation
+            if item.get('operation') in (OBSERVATION,ROW):
+                reason=changes.get('reason',item.get('reason',''))
+                if item['operation']==OBSERVATION:
+                    if set(changes)-{'attributes','reason'}:raise ValueError('Invalid observation edit')
+                    values={**item['changes'],**changes.get('attributes',{})}
+                    validate_observation(item['action'],values,reason)
+                else:
+                    from core.integration.revision_values import validate_changes
+                    if set(changes)-{'date','reason'}:raise ValueError('Invalid row date edit')
+                    values={'date':changes.get('date',item['changes']['date'])};validate_changes(values)
+                    if not values['date'] or not isinstance(reason,str) or not reason.strip() or len(reason)>4000:raise ValueError('Explicit manual date and reason required')
+                replacement={**item,'changes':values,'reason':reason.strip(),'accepted_at':utc_now()}
+                return self._save_evidence(db,lot,ref,doc,before,replacement,source)
             if item.get('operation')=='ENTITY_REVISION':
                 if set(changes)-{'attributes','reason'}:
                     raise ValueError('Invalid event edit')
@@ -993,7 +1009,7 @@ class Workspace:
             db.execute('INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(lot,name) DO UPDATE SET payload=excluded.payload',(lot,name,dump(profile)))
             return dict(revision=self._record(db,'profile',lot,detail={'name':name}),profile=profile)
 
-    def edit_event(self, lot, ref, action, changes=None, target_id=None, reason='', *, expected=None):
+    def edit_event(self, lot, ref, action, changes=None, target_id=None, reason='', *, expected=None, gap_id=None):
         """Apply a human revision to the current composed entity, not its source."""
         from core.integration.revision_values import validate_changes
         from core.integration.revision_engine import OPERATION
@@ -1016,17 +1032,23 @@ class Workspace:
             target=next((e for e in page['entities'] if e['id']==target_id and e['type']=='event' and not e.get('excluded')),None)
             if action!='CREATE' and target is None:
                 raise ValueError('Target unavailable')
+            confirmation=None
+            if gap_id:
+                from core.workspace.manual_evidence import correction_gap_payload
+                if action!='UPDATE':raise ValueError('OCR correction requires a selected entity')
+                confirmation=correction_gap_payload(page,gap_id,target,reason)
             # A single current manual correction is editable in place.
             # Older chained histories must be edited explicitly or reset.
             if target is not None:
                 applied_ids={i['revision_id'] for i in page.get('entity_revisions',[])
                              if i.get('effective_entity_id')==target_id and i['status'] in ('active','superseded')}
                 existing=[s for s in self._page_sources(db,lot,ref) if s['active'] and s['origin']=='manual'
-                          and s['payload'].get('revision_id') in applied_ids and s['payload'].get('workspace_after_ai')]
+                          and s['payload'].get('revision_id') in applied_ids and s['payload'].get('workspace_after_ai')
+                          and s['payload'].get('operation')==OPERATION]
                 if len(existing)==1:
                     source=existing[0]
                     if action=='UPDATE' and source['payload']['action'] in ('CREATE','UPDATE'):
-                        return self._edit_manual_event_source(db,lot,ref,doc,source,changes,reason,before)
+                        return self._edit_manual_event_source(db,lot,ref,doc,source,changes,reason,before,confirmation)
                     if action=='DELETE' and source['payload']['action']=='CREATE':
                         return self._delete_manual_in_transaction(db,lot,ref,doc,[source],before)
                 elif len(existing)>1 and action=='UPDATE':
@@ -1035,15 +1057,104 @@ class Workspace:
                 page_ref=ref,revision=view['revision'],source_digest=view['page']['source_digest'],
                 action=action,changes=changes or {},reason=reason.strip(),accepted_at=utc_now(),
                 target_id=target_id,expected_entity=fingerprint(target) if target else None)
+            if confirmation:item['gap_confirmation']=confirmation
             item['revision_id']=fingerprint([item,self._revision(db)])
             ident=self._add_source(db,lot,ref,'history','manual',item)
             after=self._compose(db,lot,doc=doc)
             applied=next(r for r in after['report']['workspace_revisions'] if r['revision_id']==item['revision_id'])
             if applied['status']!='active':
                 raise ValueError('Manual revision rejected: '+str(applied.get('conflict_reasons')))
+            self._check_attached_confirmation(self._page(after,ref),item)
             self._project(db,lot,after)
             self._record(db,'event_revision',lot,ident)
             return self._page_result(db,lot,ref,after)
+
+    def edit_observation(self, lot, ref, observation_id, action, changes=None, reason='', *, expected=None):
+        """Correct or reject an individual immutable AI observation."""
+        from core.workspace.manual_evidence import OBSERVATION, validate_observation
+        from core.events.extraction.versioning import utc_now
+        validate_observation(action,changes,reason)
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
+            page=self._page(before,ref); view=page['integration_context']
+            if view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                raise ValueError('Source not verified')
+            if not isinstance(observation_id,str) or not any(d.get('observation_id')==observation_id and d['page_ref']==ref for d in before['decisions']):
+                raise ValueError('Observation unavailable or changed')
+            existing=[s for s in self._page_sources(db,lot,ref) if s['active'] and s['origin']=='manual'
+                      and s['payload'].get('operation')==OBSERVATION and s['payload'].get('observation_id')==observation_id]
+            if len(existing)>1:raise ValueError('Conflicting manual observation decisions')
+            item=dict(operation=OBSERVATION,source_origin='manual_integration',workspace_after_ai=True,
+                observation_id=observation_id,page_ref=ref,revision=view['revision'],source_digest=view['page']['source_digest'],
+                action=action,changes=changes or {},reason=reason.strip(),accepted_at=utc_now())
+            item['revision_id']=existing[0]['payload']['revision_id'] if existing else fingerprint([item,self._revision(db)])
+            return self._save_evidence(db,lot,ref,doc,before,item,existing[0] if existing else None)
+
+    def confirm_gap(self, lot, ref, gap_id, reason='', *, expected=None):
+        """Confirm just the selected visible OCR token; do not close its page."""
+        from core.workspace.manual_evidence import GAP,gap_payload
+        from core.events.extraction.versioning import utc_now
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
+            page=self._page(before,ref);view=page['integration_context']
+            if view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                raise ValueError('Source not verified')
+            values=gap_payload(page,gap_id,reason)
+            item=dict(operation=GAP,source_origin='manual_integration',workspace_after_ai=True,page_ref=ref,
+                revision=view['revision'],source_digest=view['page']['source_digest'],accepted_at=utc_now(),**values)
+            item['revision_id']=fingerprint([item,self._revision(db)])
+            return self._save_evidence(db,lot,ref,doc,before,item)
+
+    def correct_row_date(self,lot,ref,target_id,day,reason='',*,expected=None,gap_id=None):
+        """Correct a selected date entity and its bound events in one transaction."""
+        from core.workspace.manual_evidence import ROW
+        from core.integration.revision_values import validate_changes
+        from core.events.extraction.versioning import utc_now
+        validate_changes({'date':day})
+        if not day or not isinstance(reason,str) or not reason.strip() or len(reason)>4000:
+            raise ValueError('Explicit manual date and reason required')
+        doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
+        with self.transaction(write=True,interactive=True) as db:
+            self._check_edit_snapshot(db,lot,ref,doc,snapshot_revision)
+            page=self._page(before,ref);view=page['integration_context']
+            target=next((e for e in page['entities'] if e['id']==target_id and e['type']=='date'),None)
+            if not target or view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
+                raise ValueError('Unverified row date entity')
+            existing=[s for s in self._page_sources(db,lot,ref) if s['active'] and s['origin']=='manual'
+                      and s['payload'].get('operation')==ROW and s['payload'].get('target_id')==target_id]
+            if len(existing)>1:raise ValueError('Conflicting row date corrections')
+            item=dict(operation=ROW,source_origin='manual_integration',workspace_after_ai=True,page_ref=ref,
+                revision=view['revision'],source_digest=view['page']['source_digest'],target_id=target_id,
+                expected_entity=existing[0]['payload']['expected_entity'] if existing else fingerprint(target),
+                changes={'date':day},reason=reason.strip(),accepted_at=utc_now())
+            if existing and existing[0]['payload'].get('gap_confirmation'):item['gap_confirmation']=existing[0]['payload']['gap_confirmation']
+            if gap_id:
+                from core.workspace.manual_evidence import correction_gap_payload
+                item['gap_confirmation']=correction_gap_payload(page,gap_id,target,reason)
+            item['revision_id']=existing[0]['payload']['revision_id'] if existing else fingerprint([item,self._revision(db)])
+            return self._save_evidence(db,lot,ref,doc,before,item,existing[0] if existing else None)
+
+    def _save_evidence(self,db,lot,ref,doc,before,item,existing=None):
+        status=self._dependency_status(db,lot,doc,before)
+        if existing:ident=self._replace_manual_payload(db,lot,existing,item)
+        else:ident=self._add_source(db,lot,ref,'history','manual',item)
+        after=self._compose(db,lot,doc=doc)
+        applied=next((r for r in self._page(after,ref).get('entity_revisions',[]) if r['revision_id']==item['revision_id']),None)
+        if not applied or applied['status']!='active':
+            raise ValueError('Manual evidence conflict: '+str((applied or {}).get('conflict_reasons')))
+        self._check_attached_confirmation(self._page(after,ref),item)
+        self._check_manual_dependencies(status,self._dependency_status(db,lot,doc,after),set())
+        self._project(db,lot,after)
+        self._record(db,'manual_evidence',lot,ident)
+        return self._page_result(db,lot,ref,after)
+
+    @staticmethod
+    def _check_attached_confirmation(page,item):
+        if not item.get('gap_confirmation'):return
+        confirmation=next((r for r in page.get('entity_revisions',[]) if r.get('parent_revision')==item['revision_id']),None)
+        if not confirmation or confirmation['status']!='active':raise ValueError('OCR gap evidence changed; refresh Explorer')
 
     def set_row_date(self, lot, ref, target, day, *, expected=None):
         from core.integration.validation import prepare

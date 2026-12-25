@@ -26,6 +26,10 @@ def reviewed_gaps(page):
 
 
 def apply_gap(gap, review, *, acknowledge_ai=False):
+    # Individually confirmed OCR evidence belongs to a separate manual source,
+    # not the page-wide review toggle. Composition replays it from the base.
+    if gap.get('manual_confirmation_revision'):
+        return gap
     base = original_gap(gap)
     if base.get('type') == 'ai_review' and not acknowledge_ai:
         return base

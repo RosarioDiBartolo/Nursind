@@ -139,3 +139,16 @@ alter the review queue, reporting, pairing or delivery.
 A leading undated exit in a movement list can show a link to the previous page
 of the same document. This is a review suggestion only. No date or punch is
 inserted by that suggestion.
+
+### Orientamento delle pagine
+
+Griglia, anteprima, lente e Inspector mostrano per impostazione predefinita
+l'orientamento registrato dall'estrazione OCR. Se e' diverso dall'originale,
+il controllo Originale/OCR permette il confronto. `/api/thumbnail` accetta
+`orientation=ocr` (default) o `orientation=original` e restituisce
+`X-OCR-Rotation-CCW`: un valore di 0, 90, 180, 270 oppure `unknown`.
+La rotazione relativa e' applicata dopo l'orientamento PDF nativo; con
+metadati non disponibili si mostra l'originale senza asserire la qualita'
+dell'orientamento. Le coordinate operative rimangono nello spazio OCR anche
+quando l'overlay e' visualizzato sull'immagine originale. Nessun PDF o
+risultato OCR viene modificato da un cambio di visualizzazione.

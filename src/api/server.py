@@ -169,5 +169,5 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
     app.add_middleware(CORSMiddleware, allow_origins=list(security.origins),
         allow_credentials=True, allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Range"],
-        expose_headers=["X-Published-Generation", "Content-Length", "Content-Range", "Accept-Ranges"])
+        expose_headers=["X-Published-Generation", "X-OCR-Rotation-CCW", "Content-Length", "Content-Range", "Accept-Ranges"])
     return app

@@ -17,10 +17,12 @@ from core.integration.ai_review_state import ALGORITHM
 from core.pipeline.fingerprints import fingerprint, code_digest
 from core.workspace.period_recovery import derive_period_recovery
 from core.workspace.calendar_recovery import recover_calendar, STRATEGY as CALENDAR_STRATEGY
+from core.workspace.manual_evidence import OBSERVATION, GAP, ROW, apply_observations, apply_confirmations, apply_row_dates
 
 POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
                       code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py'),
                                    Path(__file__).with_name('calendar_recovery.py'),
+                                   Path(__file__).with_name('manual_evidence.py'),
                                    Path(__file__).with_name('period_diagnostics.py'),
                                    Path(__file__).parent.parent/'events/extraction/attendance_period.py',
                                    Path(__file__).parent.parent/'semantic/page_classification.py'])])
@@ -104,6 +106,9 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     if corrections:
         views=canonical_views(documents)
         by_page=defaultdict(list)
+        evidence=defaultdict(list)
+        for item in corrections:
+            if item.get('operation') in (OBSERVATION,GAP,ROW):evidence[item['page_ref']].append(item)
         for item in revision_sources(views,corrections):
             by_page[item['page_ref']].append(item)
         decisions_by_page=defaultdict(list)
@@ -112,19 +117,31 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
         for doc in docs:
             for index,page in enumerate(doc['pages']):
                 ref=page['page_ref']
-                if ref not in by_page:
+                if ref not in by_page and ref not in evidence:
                     continue
                 prior=page.get('entity_revisions',[])
+                observed=apply_observations(page,[i for i in evidence[ref] if i['operation']==OBSERVATION],decisions_by_page[ref],views[ref])
+                row_dates,row_changed=apply_row_dates(page,[i for i in evidence[ref] if i['operation']==ROW],views[ref])
                 page, applied=apply_revisions(page,by_page[ref],[],views[ref])
-                page['entity_revisions']=prior+applied
+                page['entity_revisions']=prior+observed+row_dates+applied
                 doc['pages'][index]=page
-                report.setdefault('workspace_revisions',[]).extend(applied)
+                report.setdefault('workspace_revisions',[]).extend(observed+row_dates+applied)
                 changed={r['effective_entity_id']:r for r in applied if r['status']=='active' and
                          r.get('effective_entity_id') and (r['action']=='DELETE' or {'date','time','direction'} & r.get('changes',{}).keys())}
                 # Keep original readings; explicitly record human dispositions.
                 page['manual_ai_overrides']={str(d['input_index']):changed[d['entity_id']]['revision_id']
                     for d in decisions_by_page[ref] if d.get('entity_id') in changed and d.get('input_index') is not None}
+                page['manual_ai_overrides'].update({str(d['input_index']):row_changed[d['entity_id']]
+                    for d in decisions_by_page[ref] if d.get('entity_id') in row_changed and d.get('input_index') is not None})
                 reassess(page,decisions_by_page[ref])
+                attached=[{**i,**i['gap_confirmation'],'operation':GAP,'from_correction':True,
+                           'parent_revision':i['revision_id'],'revision_id':fingerprint([i['revision_id'],'gap-confirmation'])}
+                          for i in observed+row_dates+applied if i['status']=='active' and i.get('gap_confirmation')]
+                confirmed=apply_confirmations(page,[i for i in evidence[ref] if i['operation']==GAP]+attached)
+                page['entity_revisions'].extend(confirmed)
+                report['workspace_revisions'].extend(confirmed)
+                from core.semantic.page_state import refresh_state
+                refresh_state(page,decisions=decisions_by_page[ref])
                 page['page_record']['events_extracted']=sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
     def finalize(page):
         review=reviews.get(page['page_ref'])

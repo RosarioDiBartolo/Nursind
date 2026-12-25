@@ -35,6 +35,8 @@ def reassess(page, decisions):
     revisions = {r['effective_entity_id']:r for r in page.get('entity_revisions', [])
                  if r['status']=='active' and r.get('effective_entity_id') in ready
                  and {'time','direction','date'}.intersection(r.get('changes', {}))}
+    revisions.update({ident:r for r in page.get('entity_revisions',[]) if r['status']=='active'
+                      for ident in r.get('dependent_entity_ids',[]) if ident in ready})
     eligible = accepted | revisions.keys()
     protected = {d.get('entity_id') for d in decisions
                  if d['action'] == 'protected' and d.get('association') == 'exact'}
@@ -79,7 +81,9 @@ def reassess(page, decisions):
     covered = {g.get('integration_target') for g in gaps if g['gap_id'] in done}
     # Exact protected observations leave existing evidence intact. They never
     # supply a proof. A protected disagreement or exclusion still blocks closure.
-    blocked = (any(d['action'] not in ACCEPTED and not (
+    dispositions=page.get('manual_ai_dispositions',{})
+    handled={index for index,d in dispositions.items() if d['action']=='REJECT' or d.get('entity_id') in ready}
+    blocked = (any(d['action'] not in ACCEPTED and str(d.get('input_index')) not in handled and not (
                    d['action']=='protected' and d.get('association')=='exact' and d.get('entity_id') in ready)
                    for d in decisions) or quality.get('state_conflict')
                or any(r['status']=='conflicting' for r in page.get('entity_revisions', []))

@@ -37,7 +37,8 @@ from core.integration.ai_review_state import INPUT as AI_INPUT
 from core.pipeline.progress import progress_operation
 from core.tools.inspector_annotations import AnnotationStore
 from core.tools.inspector_pdf import RemotePDFCache, remote_pdf_id
-from core.tools.inspector_thumbnail import ThumbnailCache, THUMBNAIL_WIDTHS
+from core.tools.inspector_thumbnail import (ThumbnailCache, THUMBNAIL_WIDTHS,
+                                          THUMBNAIL_ORIENTATIONS, extraction_rotation)
 from core.semantic.inspection import available_generations, page_projection
 from core.integration.page_revisions import submit_page_revision
 from core.integration.entity_revisions import submit_entity_revision
@@ -639,6 +640,8 @@ class Reply:
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
     "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/search-collection", "/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
+POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation"}
+REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation"}
 
 
 def error_reply(status, message):
@@ -816,6 +819,9 @@ class InspectorService:
                     raise ValueError()
             except ValueError:
                 return error_reply(400,"Invalid thumbnail dimensions")
+            orientation=q.get('orientation','ocr')
+            if orientation not in THUMBNAIL_ORIENTATIONS:
+                return error_reply(400,'Invalid thumbnail orientation')
             lot = q['lot']
             if self.workspace.has_lot(lot):
                 try:
@@ -826,7 +832,9 @@ class InspectorService:
                 payload, _ = catalog.consistent(lot, lambda version:
                     catalog.payload(lot, q['doc'], version))
             path = self.pdf_cache.get(payload)
-            return Reply(image=self.thumbnails.get(payload, path, None, number, width))
+            rotation=extraction_rotation(payload,number)
+            return Reply(image=self.thumbnails.get(payload,path,None,number,width,orientation),
+                         headers={'X-OCR-Rotation-CCW':str(rotation) if rotation is not None else 'unknown'})
         elif route == "/api/pdf":
             lot = q['lot']
             with progress_operation(f'Explorer | PDF | lotto={lot_id(lot)}', total=1) as progress:
@@ -943,9 +951,17 @@ class InspectorService:
                             publish=route.endswith('/delivery')))
                     elif route == '/api/workspace/event':
                         result = self.workspace.edit_event(lot,payload['ref'],payload['action'],payload.get('changes'),
-                            payload.get('target_id'),payload.get('reason',''),expected=payload['revision'])
+                            payload.get('target_id'),payload.get('reason',''),expected=payload['revision'],gap_id=payload.get('gap_id'))
+                    elif route == '/api/workspace/observation':
+                        result = self.workspace.edit_observation(lot,payload['ref'],payload['observation_id'],payload['action'],
+                            payload.get('changes'),payload.get('reason',''),expected=payload['revision'])
+                    elif route == '/api/workspace/gap-confirmation':
+                        result = self.workspace.confirm_gap(lot,payload['ref'],payload['gap_id'],payload.get('reason',''),expected=payload['revision'])
                     elif route == '/api/workspace/row-date':
-                        result = self.workspace.set_row_date(lot,payload['ref'],payload['target'],payload['date'],expected=payload['revision'])
+                        if payload.get('target_id'):
+                            result = self.workspace.correct_row_date(lot,payload['ref'],payload['target_id'],payload['date'],payload.get('reason',''),expected=payload['revision'],gap_id=payload.get('gap_id'))
+                        else:
+                            result = self.workspace.set_row_date(lot,payload['ref'],payload['target'],payload['date'],expected=payload['revision'])
                     elif route == '/api/workspace/profile':
                         return Reply(201,self.workspace.save_profile(lot,payload['name'],payload['profile'],expected=payload['revision']))
                     else:
