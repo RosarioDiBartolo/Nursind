@@ -106,6 +106,8 @@ def classify_gaps(page, *, reviewed=None):
                 result[key] = ('EXPECTED_DATE', 'low', None)
             else:
                 result[key] = ('UNRESOLVED_DATE', 'high', None)
+        elif gap['type'] == 'missing_daily_row':
+            result[key] = ('MISSING_DAILY_ROW', 'high', None)
         elif gap['type'] in {'ocr_quality','technical_blocker','revision_conflict','historical_conflict','incomplete_event','ai_review','manual_review'}:
             result[key] = (gap['type'].upper(), 'high', None)
         else:

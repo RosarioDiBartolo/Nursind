@@ -1161,6 +1161,14 @@ class Workspace:
         confirmation=next((r for r in page.get('entity_revisions',[]) if r.get('parent_revision')==item['revision_id']),None)
         if not confirmation or confirmation['status']!='active':raise ValueError('OCR gap evidence changed; refresh Explorer')
 
+    def scan_missing_rows(self, lot, ref, *, expected=None, recover=False, dry_run=False):
+        from core.workspace.missing_row_store import scan
+        return scan(self,lot,ref,expected=expected,recover=recover,dry_run=dry_run)
+
+    def resolve_missing_row(self, lot, ref, gap_id, action, date=None, events=None, reason='', bbox=None, *, expected=None):
+        from core.workspace.missing_row_store import resolve
+        return resolve(self,lot,ref,gap_id,action,date,events,reason,bbox,expected=expected)
+
     def set_row_date(self, lot, ref, target, day, *, expected=None):
         from core.integration.validation import prepare
         from core.integration.service import reconcile

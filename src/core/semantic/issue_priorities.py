@@ -2,7 +2,7 @@
 
 LEVELS = ('critical', 'high', 'medium', 'low')
 GAP_LEVELS = {
-    'MISSING_EVENT': 'critical',
+    'MISSING_EVENT': 'critical', 'MISSING_DAILY_ROW': 'high',
     'DATE_CONFLICT': 'high', 'EVENT_CONFLICT': 'high',
     'DIRECTION_CONFLICT': 'high', 'AMBIGUOUS_EVENT': 'high',
     'UNRESOLVED_DATE': 'high', 'UNRESOLVED_PERIOD': 'high',

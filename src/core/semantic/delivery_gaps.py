@@ -83,6 +83,12 @@ def page_selection(page, opened, reviewed=None, coverage=None):
             counts.pop('critical', None)
         if state == 'REVIEW_REQUIRED' and not counts:
             counts['review_pending'] = 1
+    # A missing row is an independent structural obligation, even after an
+    # AI or page-level review. Only an explicit row disposition can settle it.
+    missing_rows=[g['gap_id'] for g in state_page['gaps'] if g['type']=='missing_daily_row' and g['status'] in ('OPEN','CONFLICTING')]
+    if missing_rows:
+        gap_ids.extend(i for i in missing_rows if i not in gap_ids)
+        counts['review_pending']=1
     if classification(page) and not counts:
         counts['review_pending'] = 1
     return dict(counts=dict(counts), gap_ids=gap_ids, unrecovered=coverage['unrecovered'],

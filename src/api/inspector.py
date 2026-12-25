@@ -640,8 +640,8 @@ class Reply:
 POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
     "/api/entity-revisions", "/api/merge", "/api/manual-gap-review", "/api/manual-period", "/api/workspace/period", "/api/workspace/source", "/api/workspace/manual-source", "/api/workspace/review", "/api/workspace/page-state", "/api/workspace/page-state/bulk", "/api/workspace/search-collection", "/api/workspace/selection-edit/preview", "/api/workspace/selection-edit/apply", "/api/workspace/review-preview", "/api/workspace/review-prepare", "/api/workspace/profile", "/api/workspace/event", "/api/workspace/row-date", "/api/workspace/delivery", "/api/workspace/counts", "/api/delivery/generate"))
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
-POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation"}
-REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation"}
+POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
+REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
 
 
 def error_reply(status, message):
@@ -957,6 +957,9 @@ class InspectorService:
                             payload.get('changes'),payload.get('reason',''),expected=payload['revision'])
                     elif route == '/api/workspace/gap-confirmation':
                         result = self.workspace.confirm_gap(lot,payload['ref'],payload['gap_id'],payload.get('reason',''),expected=payload['revision'])
+                    elif route == '/api/workspace/missing-row':
+                        result = self.workspace.resolve_missing_row(lot,payload['ref'],payload['gap_id'],payload['action'],
+                            payload.get('date'),payload.get('events'),payload.get('reason',''),payload.get('bbox'),expected=payload['revision'])
                     elif route == '/api/workspace/row-date':
                         if payload.get('target_id'):
                             result = self.workspace.correct_row_date(lot,payload['ref'],payload['target_id'],payload['date'],payload.get('reason',''),expected=payload['revision'],gap_id=payload.get('gap_id'))

@@ -18,11 +18,14 @@ from core.pipeline.fingerprints import fingerprint, code_digest
 from core.workspace.period_recovery import derive_period_recovery
 from core.workspace.calendar_recovery import recover_calendar, STRATEGY as CALENDAR_STRATEGY
 from core.workspace.manual_evidence import OBSERVATION, GAP, ROW, apply_observations, apply_confirmations, apply_row_dates
+from core.workspace.missing_row_evidence import CANDIDATE, RESOLUTION, replay_missing_rows, finalize_missing_rows
 
 POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
                       code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py'),
                                    Path(__file__).with_name('calendar_recovery.py'),
                                    Path(__file__).with_name('manual_evidence.py'),
+                                   Path(__file__).with_name('missing_row_evidence.py'),
+                                   Path(__file__).with_name('missing_row_detection.py'),
                                    Path(__file__).with_name('period_diagnostics.py'),
                                    Path(__file__).parent.parent/'events/extraction/attendance_period.py',
                                    Path(__file__).parent.parent/'semantic/page_classification.py'])])
@@ -93,7 +96,7 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     docs, report, _, _, _ = merge_documents(deepcopy(documents), history, parsed=parsed,
                                           baseline=baseline,defer_diagnostics=True,defer_report=not build_report)
     if profile.period_recovery:
-        integrated = {row['ref'] for row in sources}
+        integrated = {row['ref'] for row in sources if row['payload'].get('operation') not in (CANDIDATE,RESOLUTION)}
         docs = [dict(doc, pages=[p if p['page_ref'] in integrated else recover_calendar(p)
                                 for p in doc['pages']]) for doc in docs]
     decisions = []
@@ -105,10 +108,11 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     # Replay them after AI, never mutate an observation or source record.
     if corrections:
         views=canonical_views(documents)
+        originals={p['page_ref']:p for d in documents for p in d['pages']}
         by_page=defaultdict(list)
         evidence=defaultdict(list)
         for item in corrections:
-            if item.get('operation') in (OBSERVATION,GAP,ROW):evidence[item['page_ref']].append(item)
+            if item.get('operation') in (OBSERVATION,GAP,ROW,CANDIDATE,RESOLUTION):evidence[item['page_ref']].append(item)
         for item in revision_sources(views,corrections):
             by_page[item['page_ref']].append(item)
         decisions_by_page=defaultdict(list)
@@ -120,12 +124,13 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
                 if ref not in by_page and ref not in evidence:
                     continue
                 prior=page.get('entity_revisions',[])
+                missing_rows=replay_missing_rows(page,[i for i in evidence[ref] if i['operation'] in (CANDIDATE,RESOLUTION)],originals[ref])
                 observed=apply_observations(page,[i for i in evidence[ref] if i['operation']==OBSERVATION],decisions_by_page[ref],views[ref])
                 row_dates,row_changed=apply_row_dates(page,[i for i in evidence[ref] if i['operation']==ROW],views[ref])
                 page, applied=apply_revisions(page,by_page[ref],[],views[ref])
-                page['entity_revisions']=prior+observed+row_dates+applied
+                page['entity_revisions']=prior+missing_rows+observed+row_dates+applied
                 doc['pages'][index]=page
-                report.setdefault('workspace_revisions',[]).extend(observed+row_dates+applied)
+                report.setdefault('workspace_revisions',[]).extend(missing_rows+observed+row_dates+applied)
                 changed={r['effective_entity_id']:r for r in applied if r['status']=='active' and
                          r.get('effective_entity_id') and (r['action']=='DELETE' or {'date','time','direction'} & r.get('changes',{}).keys())}
                 # Keep original readings; explicitly record human dispositions.
@@ -140,6 +145,7 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
                 confirmed=apply_confirmations(page,[i for i in evidence[ref] if i['operation']==GAP]+attached)
                 page['entity_revisions'].extend(confirmed)
                 report['workspace_revisions'].extend(confirmed)
+                finalize_missing_rows(page)
                 from core.semantic.page_state import refresh_state
                 refresh_state(page,decisions=decisions_by_page[ref])
                 page['page_record']['events_extracted']=sum(e['type']=='event' and not e.get('excluded') for e in page['entities'])
