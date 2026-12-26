@@ -100,7 +100,7 @@ def verify_scope_manifest(info):
             or info['generation']!=fingerprint([SCHEMA,scope['predecessor_generation'],info['parser_revision'],info['document_hashes']])):
         raise ValueError('Corrupt scoped parser manifest')
     for key,proof in scope['documents'].items():
-        if proof.get('contract')=='nursind.page_reprocess.promotion.v1':
+        if proof.get('contract') in {'nursind.page_reprocess.promotion.v1','nursind.page_reprocess.geometry_rebind.v1'}:
             from core.workspace.derived_page_admission import verify_manifest_receipt
             verify_manifest_receipt(key,proof)
 
