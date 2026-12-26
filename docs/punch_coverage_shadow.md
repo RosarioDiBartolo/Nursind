@@ -216,3 +216,108 @@ selezionati, non stime di precisione o completezza dei blocchi. Le undici
 omissioni individuali non ancora localizzate rimangono un criterio aperto
 M1/M2. Nessun nuovo evento, nessuna nuova lettura OCR, nessuna modifica
 operativa.
+
+## M2, recupero adattivo shadow e budget
+
+`nursind.punch_recovery.shadow.v1`, policy `m2.shadow.3`. Il piano
+richiede il report M1.1 congelato, la stessa revisione Workspace e il
+layout con fingerprint identico alla revisione dichiarata. Verifica gli
+ID di pagina, struttura, evidenze, obbligazioni e i loro riferimenti.
+Un piano modificato o un frame incoerente viene rifiutato. Nessun campo
+Parsed o Effective viene modificato; il risultato non consente di
+chiudere obbligazioni, pubblicare o inventare date/eventi.
+
+```powershell
+$env:PYTHONPATH='src'; .venv/Scripts/python.exe -B -m core.punch_coverage.recovery_cli --sample runs/diagnostics/adaptive-coverage-20261226/regression-gold-v1.json --baseline runs/diagnostics/coverage-shadow-m1/regression-m11-lane-final.json --out runs/diagnostics/coverage-shadow-m1/m2-new-plan.json
+```
+
+Aggiungere `--layout-replay` per eseguire le strategie di geometria
+congelata senza OCR. `--cell-checkpoint` consente di riusare i risultati
+storici esatti (checksum, identita' sorgente, pagina, versione reader,
+fingerprint layout, token e bbox verificati). Il CLI non espone neanche un
+flag per nuova OCR: l'API shadow `execute_plan` puo' usare il `CellReader`
+locale solo con `allow_reread=True`, budget e verifica dei byte PDF e
+raster M1. Il runner M3 dovra' coordinare quando attivarlo. Per i risultati
+storici di rotazione:
+
+```powershell
+$env:PYTHONPATH='src'; .venv/Scripts/python.exe -B -m core.punch_coverage.recovery_cli --sample runs/diagnostics/adaptive-coverage-20261226/no-rows-audit/manifest.json --rotation-pilot runs/diagnostics/adaptive-coverage-20261226/no-rows-audit/rotation-ocr-pilot --out runs/diagnostics/coverage-shadow-m1/m2-rotation-replay-new.json
+```
+
+Strategie ordinate e motivazioni esplicite:
+
+1. `REUSE_LAYOUT`: recupera le evidenze gia' esistenti in obbligazioni
+   aperte o conflittuali, con stato/riferimenti/stesso frame. Una lettura
+   senza giorno resta lessicale; non si genera un evento.
+2. `REORIENT_LAYOUT`: solo se zero righe a uno stadio e forte quota di
+   parole verticali (>=90%) piu' indizi indipendenti di timbratura/header.
+   Trasforma il layout in entrambe le ipotesi 90/270, ricalcola structure
+   ed evidenze, confronta ancore e clock. Non confonde verticalita' con
+   verso di rotazione; l'ipotesi preferita resta da verificare visivamente.
+   Nessuna ROI sul frame originale finche' la rotazione non e' verificata.
+3. `REREAD_ROI`: solo regioni con obbligazione, ruolo pertinente, raster
+   verificato e box cell-sized. Dopo il primo test sulla regressione si
+   includono anche token incerti con confidenza nota <65 in punch_zone
+   quando structure e' timecard_like. La policy di sviluppo scarta regioni
+   microscopiche sotto 6,4 x 2,8 pt (soglie glifi M1 16x7 px a 180 DPI),
+   celle oltre 200 x 36 pt / 3200 pt2 e box a ridosso del bordo. Priorita'
+   a token malformati/dubbi localizzati, poi regioni, piccoli crop prima
+   di quelli grandi a parita' di classe. I duplicati identici sono uniti.
+   Le due letture raw 300 DPI e contrast 450 DPI del medesimo reader
+   devono concordare su un E/U+orario esplicito, score >=0,85; la proposta
+   non ha data o giorno inventati. Due riletture correlate non sono gold.
+
+`HOLD_LIMITATION` richiede prova visiva esterna esplicita, limitazione
+legata a identita' della pagina sorgente/layout (taglio fisico, giorno non
+stampato, sorgente illeggibile), non l'assenza di un token OCR. Il CLI
+accetta `--limitation-manifest` con `revision`, `records` costituiti da
+`identity_id`, `source_digest`, `layout_revision`, `page_no`,
+`reason`, `proof_digest` SHA256, `proof_file` relativo alla directory del
+manifest; il file deve esistere sotto runs/diagnostics e avere SHA corretto.
+Nessuna richiesta viene eseguita per i casi HOLD_LIMITATION. Il proof_file
+permette di verificare a posteriori il giudizio visivo; non certifica
+automaticamente il contenuto. Senza prova si mantiene HOLD_REVIEW o
+proposta parziale; mai NON_ATTENDANCE implicita.
+
+Budget per pagina: 8 attempt, 4 celle OCR massime (due invocazioni
+recognizer per cella), 600.000 pixel di costo di ammissione conservativo
+compresi pad e DPI, 60s controllati **tra** gli attempt, non timeout
+interruttivo del recognizer. I costi non sono globali al job (M3).
+La geometria effettiva del PDF deve stare sotto il limite ammesso.
+I budget esauriti, attempt mancanti, fallimenti e proposte senza nuovo
+supporto sono distinti; nessun tentativo pianificato e' esecuzione.
+`Request` e `RecoveryAttempt` contengono digest immutabili, metodo, costo,
+identita' sorgente/layout/bbox/verifica del reader, confronto before/after
+con gli stessi digest degli eventi operativi, zero obbligazioni chiuse.
+Il riuso per crop non dipende dagli ID delle obbligazioni, ma vincola
+sorgente/pagina/layout/box/struttura strumento/versione. La cache raw e'
+immutabile con checksum e pubblicazione esclusiva; un file corrotto non
+viene sovrascritto o riutilizzato. Non omette o ritenta la lettura in
+modo automatico. I confronti layout-only dipendono anche dal report M1.
+
+### Replay e limiti di accettazione (rev. 966, nessuna nuova OCR)
+
+| Prova | Risultato |
+|---|---|
+| Regressione 16 pagine, policy 1 (prima di sviluppo su gold bbox) | 10 reuse, 19 ROI, 0/11 gold box selezionati |
+| Policy 2, dopo analisi gold (sviluppo) | 26 ROI, ancora nessuna localizzazione al cap |
+| Policy 3, minimo geometrico | 10 reuse, 26 ROI, 78 micro-crop scartati, 7 troppo ampi, 81 oltre cap, 1 bordo; 0/11 gold box coperti >=50% e 0/11 IoU>=.5 |
+| Replay reale 2 checkpoint B2 completati | 7 ROI identiche riusate, 5 proposte con due letture concordi, 2 irrisolte; 0 nuove celle/0 eventi |
+| 3 pagine G050, replay OCR ruotato storico | 99/104 eventi visivi presenti nella lettura lessicale, parser 0 before/0 after, 99,46 s OCR storici (0 nuovi) |
+| 18 pagine mirate senza righe | 6 HOLD_LIMITATION (0 tentativi), 6 HOLD_REVIEW, 6 piani; 6 reuse candidate, 3 remap ambigui e 12 ROI rinviate: nessuna nuova OCR |
+| 45 pagine/gruppi disgiunti | 2 HOLD_LIMITATION, 24 HOLD_REVIEW, 19 piani, 13 remap proposti, 18 ROI proposte; nessuna lettura aggiuntiva |
+
+I report locali `m2-regression-plan-v{1,2,3}.json`,
+`m2-rotation-historical-v1.json`, `m2-historical-cell-pilot-v3.json`,
+`m2-no-rows-{targeted,disjoint}-v3.json` sono sotto
+`runs/diagnostics/coverage-shadow-m1/`. La verifica gold bbox e' a valle del
+piano, non in input al planner; le policy 2 e 3 sono sviluppo dopo la
+prima verifica e non costituiscono generalizzazione su quel gold.
+I risultati supportano il riuso e il controllo del costo, non dimostrano
+la localizzazione delle undici omissioni. Le bande larghe rimangono
+indeterminate; aumentare il budget a caso non e' una soluzione. Il
+recupero selettivo richiede localizzazione indipendente piu' precisa o
+prova di leggibilita' in regione verificata, e resta HOLD in assenza di
+prova. La pipeline operativa non deve attivare questo modulo prima del
+replay e del controllo di compatibilita' M3/M4, inclusa la conservazione
+delle fonti AI/manuali e dei precedenti eventi validi.
