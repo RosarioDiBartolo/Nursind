@@ -98,44 +98,48 @@ def run(config, steps=None, verbose=False, *, resume=False, mode=None, offline=F
                     outcomes.append({'step': name, 'action': action, 'reason': reason})
                     if action == 'reuse':
                         stage.finish(details=f"riuso verificato | {reason}")
-                        pipeline.advance()
-                        continue
-                    options = {'offline': True} if offline else {}
-                    report = (CHECKPOINT_ACTIONS[name](config, verbose, mode=mode, **options) if migrated
-                              else actions[name](config,verbose))
-                    if migrated and (not isinstance(report, dict) or report.get('status') not in
-                                     {'ok', 'warning', 'interrupted'}):
-                        raise ValueError(f'Migrated stage {name} must return explicit status')
-                    if isinstance(report, dict) and (migrated or isinstance(report.get('stats'), dict)):
-                        stats = report.get('stats', {})
-                        counts = {k:v for k,v in stats.items() if isinstance(v, int)}
-                        outcomes[-1]["status"] = report.get("status", "ok")
-                        if "progress" in report:
-                            outcomes[-1]["progress"] = report["progress"]
-                        if name == "collect_pdfs":
-                            outcomes[-1]["collection"] = report
-                        if name == "extract_documents":
-                            outcomes[-1]["stats"] = {k: counts[k] for k in (
-                                "queued", "succeeded", "failed", "skipped_included", "pages_executed",
-                                "pages_reused", "documents_reused", "available", "blocked", "pending",
-                                "ocr_pages_executed", "reused") if k in counts}
-                            if offline:
-                                outcomes[-1]["blocked_reasons"] = report["blocked_reasons"]
-                            if "outputs" in report:
-                                outcomes[-1]["report"] = report["outputs"]["report_json"]
-                            if ocr_recovery and report.get('status') == 'ok':
-                                try:
-                                    from core.documents.ocr_recovery import recover_lot
-                                    recovered = recover_lot(config.paths.pipeline_root)
-                                    outcomes[-1]['ocr_recovery'] = {k: recovered[k] for k in ('status', 'report', 'stats')}
-                                except Exception as exc:
-                                    # Shadow evidence must never invalidate a successful Extract or block Parse.
-                                    logger.warning('OCR recovery shadow failed: %s', type(exc).__name__)
-                                    outcomes[-1]['ocr_recovery'] = {'status': 'warning', 'error': type(exc).__name__}
+                    else:
+                        options = {'offline': True} if offline else {}
+                        report = (CHECKPOINT_ACTIONS[name](config, verbose, mode=mode, **options) if migrated
+                                  else actions[name](config,verbose))
+                        if migrated and (not isinstance(report, dict) or report.get('status') not in
+                                         {'ok', 'warning', 'interrupted'}):
+                            raise ValueError(f'Migrated stage {name} must return explicit status')
+                        if isinstance(report, dict) and (migrated or isinstance(report.get('stats'), dict)):
+                            stats = report.get('stats', {})
+                            counts = {k:v for k,v in stats.items() if isinstance(v, int)}
+                            outcomes[-1]["status"] = report.get("status", "ok")
+                            if "progress" in report:
+                                outcomes[-1]["progress"] = report["progress"]
+                            if name == "collect_pdfs":
+                                outcomes[-1]["collection"] = report
+                            if name == "extract_documents":
+                                outcomes[-1]["stats"] = {k: counts[k] for k in (
+                                    "queued", "succeeded", "failed", "skipped_included", "pages_executed",
+                                    "pages_reused", "documents_reused", "available", "blocked", "pending",
+                                    "ocr_pages_executed", "reused") if k in counts}
+                                if offline:
+                                    outcomes[-1]["blocked_reasons"] = report["blocked_reasons"]
+                                if "outputs" in report:
+                                    outcomes[-1]["report"] = report["outputs"]["report_json"]
 
-                        stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
-                                     details=f"contatori={counts}")
+                            stage.finish(status='partial' if stats.get('files_error') or report.get("status") in {"warning", "interrupted"} else None,
+                                         details=f"contatori={counts}")
+                    if (name == 'extract_documents' and ocr_recovery
+                            and (action == 'reuse' or outcomes[-1].get('status') == 'ok')):
+                        # Both verified reuse and a successful checkpoint execution share this hook.
+                        # recover_lot owns its separate lease, exact-input checkpoints and per-page cell budget.
+                        try:
+                            from core.documents.ocr_recovery import recover_lot
+                            recovered = recover_lot(config.paths.pipeline_root)
+                            outcomes[-1]['ocr_recovery'] = {k: recovered[k] for k in ('status', 'report', 'stats')}
+                        except Exception as exc:
+                            # Shadow evidence must never invalidate a successful Extract or block Parse.
+                            logger.warning('OCR recovery shadow failed: %s', type(exc).__name__)
+                            outcomes[-1]['ocr_recovery'] = {'status': 'warning', 'error': type(exc).__name__}
                 pipeline.advance()
+                if action == 'reuse':
+                    continue
                 if outcomes[-1].get("status") == "interrupted" or (
                         migrated and outcomes[-1].get("status") != "ok"):
                     if name == 'scan' and 'collect_pdfs' in selected:
