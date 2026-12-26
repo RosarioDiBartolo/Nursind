@@ -502,3 +502,5 @@ quattro stati, revisione 965 STALE per entrambi i bundle, 0 cambiamenti
 canonici. Le sei HOLD_LIMITATION hanno zero tentativi. Report locale
 `runs/diagnostics/coverage-shadow-m1/m4-final-verification.json`.
 55 test mirati M1/M2/M3/M4 superati, Ruff e diff check OK; nessun avvio OCR.
+
+M5 e protocollo di rollout: [punch_coverage_m5_rollout.md](punch_coverage_m5_rollout.md).
