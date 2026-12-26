@@ -1,5 +1,6 @@
 """D12.1: recovery hook is shared by verified Extract outcomes, never by failures."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
@@ -97,6 +98,7 @@ def test_reuse_then_resume_real_recovery_checkpoint_is_shadow_only(tmp_path, mon
 
 
 def test_cli_flag_and_dry_run(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'src/scripts'))
     from scripts import run_pipeline
     seen = []
     def run_lots(args, execute, **kwargs):
