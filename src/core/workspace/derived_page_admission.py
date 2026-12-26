@@ -112,6 +112,9 @@ def verify_manifest_receipt(key, proof):
 def verify_derived_receipts(root, info):
     """Verify sidecars against the active manifest, including both layout hashes."""
     for key,proof in info.get('scoped_parser',{}).get('documents',{}).items():
+        if proof.get('contract')=='nursind.page_reprocess.geometry_rebind.v1':
+            from core.workspace.derived_geometry_rebind import verify_rebind_sidecar
+            verify_manifest_receipt(key,proof);verify_rebind_sidecar(root,proof);continue
         if proof.get('contract')!=CONTRACT:
             continue
         verify_manifest_receipt(key,proof)
