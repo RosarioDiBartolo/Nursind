@@ -374,7 +374,7 @@ def choose_patch(declarations, prior, current):
     return deepcopy(patch), None
 
 
-def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_dir):
+def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_dir, allow_mixed_hold=False):
     """Return page dispositions. Fail closed for any unverifiable document."""
     refs = [p.get('page_ref') for p in (doc or {}).get('pages', [])]
     def fallback(reason):
@@ -418,9 +418,15 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
             ref, record = page['page_ref'], page['page_record']
             number = int(record['page_no']); layout = by_no[number]
             origin = record.get('parser_run', {})
-            if (ref != f'{key}#p{number}' or not origin.get('run_id')
-                    or origin.get('parser_version') != prior['parser_version']
-                    or origin.get('parser_fingerprint') != prior['parser_fingerprint']):
+            mixed = (origin.get('parser_version') != prior['parser_version']
+                     or origin.get('parser_fingerprint') != prior['parser_fingerprint'])
+            # v2 only: an explicit, byte-exact HOLD may preserve a different
+            # historical origin, never claim it compatible. The authoritative
+            # document digest and layout/input receipt have already been checked.
+            mixed_held = (allow_mixed_hold is True and mixed and ref in holds
+                          and isinstance(origin.get('parser_version'),str) and bool(origin['parser_version'])
+                          and _is_digest(origin.get('parser_fingerprint')) and bool(origin.get('run_id')))
+            if (ref != f'{key}#p{number}' or not origin.get('run_id') or (mixed and not mixed_held)):
                 return fallback('unknown_or_mixed_page_origin')
             if page['diagnostics']['layout_revision'] != fingerprint(layout):
                 return fallback('layout_revision_mismatch')
@@ -443,7 +449,7 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                     return fallback('addition_page_proof_changed')
             if ref in holds:
                 proof = holds[ref]
-                if (not reason or proof['layout_revision'] != page['diagnostics']['layout_revision']
+                if ((not reason and not mixed_held) or proof['layout_revision'] != page['diagnostics']['layout_revision']
                         or proof['page_digest'] != fingerprint(page)):
                     return fallback('hold_page_proof_changed')
                 deferred.append(ref)

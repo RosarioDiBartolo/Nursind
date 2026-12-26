@@ -92,6 +92,9 @@ def verify_scope_manifest(info):
     if (scope.get('schema')!=SCHEMA or not scope.get('documents')
             or any(info['document_hashes'].get(key)!=proof['digest'] or not valid_run(proof['run'])
                    or not proof['parse'] or set(proof['parse']) & set(proof['reuse'])
+                   or (proof.get('contract')=='nursind.scoped_parser_patch.v2' and
+                       (not isinstance(proof.get('hold'),list) or set(proof['hold']) & (set(proof['parse'])|set(proof['reuse']))
+                        or not isinstance(proof.get('proof_digest'),str) or len(proof['proof_digest'])!=64))
                    for key,proof in scope['documents'].items())
             or info['parser_revision']!=fingerprint([scope['predecessor_parser_revision'],scope])
             or info['generation']!=fingerprint([SCHEMA,scope['predecessor_generation'],info['parser_revision'],info['document_hashes']])):
