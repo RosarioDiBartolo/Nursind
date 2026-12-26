@@ -10,9 +10,11 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 from contextlib import closing
 from pathlib import Path
 from threading import RLock,Thread
+from time import sleep
 
 from core.documents.checkpoint_runtime import resolve_document
 from core.events.extraction.ocr_recovery_overlay import load_approved
@@ -37,11 +39,22 @@ def require(ok,reason):
 
 
 def _durable(path,payload):
-    path=Path(path);tmp=path.with_suffix(path.suffix+'.tmp')
-    require(not tmp.exists(),'apply_staging_file_exists')
-    with tmp.open('xb') as f:f.write(payload);f.flush();os.fsync(f.fileno())
-    os.replace(tmp,path)
-    with path.open('r+b') as f:os.fsync(f.fileno())
+    path=Path(path)
+    fd,name=tempfile.mkstemp(prefix=path.name+'.',suffix='.tmp',dir=path.parent)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(payload);f.flush();os.fsync(f.fileno())
+        # Polling Explorer may briefly hold the old Windows status file open.
+        # Retry only sharing/access denial, never skip fsync or validation.
+        for attempt in range(10):
+            try:
+                os.replace(tmp,path);break
+            except PermissionError:
+                if attempt==9:raise
+                sleep(.02*(attempt+1))
+        with path.open('r+b') as f:os.fsync(f.fileno())
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _json(path,value):
@@ -144,19 +157,29 @@ def _commit(manager,folder,proposal,approval,receipt_id,progress):
             require(after['outside']==before['outside'] and set(after['ready'])==set(before['ready'])|added and all(after['ready'][k]==v for k,v in before['ready'].items()) and after['lot_ready']==before['lot_ready']+len(added) and after['block_ready']==before['block_ready']+len(added),'apply_exact_outside_or_READY_changed')
             require(load_approved(root,lot)==recovery and old['extract_inventory']==inventory_token(db,lot) and file_digest(source['document'])==i['raw'] and file_digest(source['pdf'])==i['source'],'apply_inputs_changed')
             v3._write_sidecar(root,seal);v3.verify_derived_receipts(root,info)
-            _json(pending,dict(phase='scoped',old=old,new=info))
             post=dict(schema=SCHEMA,revision=rev+1,new_generation=info['generation'],manifest_sha256=fingerprint(info),before_sha256=fingerprint(receipt),after=after,added=len(added),rebound=len(approval.get('rebind',{})),review_delta=int(after['delivery_review'])-int(before['delivery_review']))
-            # Durable expected poststate precedes the DB commit; verification after
-            # commit checks actual revision/pointer, never treats this as a receipt alone.
+            # Seal the expected post-state BEFORE creating the recovery pointer.
             _json(folder/'expected-post.json',dict(post,checksum=fingerprint(post)))
-        progress('pointer',92);_json(pointer,info);pending.unlink()
-        with ws.transaction() as db:
-            require(ws._revision(db)==rev+1 and active(db,lot)==info and v3.load_json(str(pointer))==info,'apply_committed_state_mismatch')
-            from core.workspace.semantic_geometry import frozen_page_layout
-            detail=ws._read_page(db,lot,ref)
-            require(fingerprint(frozen_page_layout(v3.load_json(str(source['document'])),detail['parsed'],detail['page'],ref,q['page']))==fingerprint(proposal['layout']),'apply_committed_semantic_geometry_unverified')
-        _json(folder/'published.json',dict(post,checksum=fingerprint(post)))
+            _json(pending,dict(phase='page_reprocess_apply',job_id=folder.parent.name,receipt_id=receipt_id,old=old,new=info))
+        progress('pointer',92)
+        # Freeze the global SQLite writer while verifying the committed geometry
+        # and finalizing the pointer and durable publication receipt.
+        with ws.transaction(write=True) as db:
+            require(ws._revision(db)==rev+1 and active(db,lot)==info,'apply_committed_state_mismatch')
+            _verify_geometry(ws,db,lot,ref,proposal,source)
+            _json(pointer,info)
+            require(v3.load_json(str(pointer))==info,'apply_committed_pointer_mismatch')
+            _json(folder/'published.json',dict(post,checksum=fingerprint(post)))
+            pending.unlink()
         return post
+
+
+def _verify_geometry(ws,db,lot,ref,proposal,source):
+    from core.workspace.semantic_geometry import frozen_page_layout
+    i=proposal['identity'];q=i['request']
+    require(q['lot']==lot and q['ref']==ref and file_digest(source['document'])==i['raw'] and file_digest(source['pdf'])==i['source'],'apply_geometry_inputs_changed')
+    detail=ws._read_page(db,lot,ref)
+    require(fingerprint(frozen_page_layout(v3.load_json(str(source['document'])),detail['parsed'],detail['page'],ref,q['page']))==fingerprint(proposal['layout']),'apply_committed_semantic_geometry_unverified')
 
 
 def source_rows_match(db,lot,key,identity):
@@ -174,10 +197,20 @@ class PageReprocessApplies:
 
     def get(self,job,receipt):
         folder=self._folder(job,receipt);path=folder/'status.json';require(path.is_file(),'unknown_apply')
-        data=v3.load_json(str(path))
-        if data['status']=='running' and (job,receipt) not in self.running:
-            return dict(data,status='recovery_required',error='apply_interrupted_verify_journal')
-        return data
+        with self.lock:
+            for attempt in range(10):
+                try:
+                    data=v3.load_json(str(path));break
+                except PermissionError:
+                    if attempt==9:raise
+                    sleep(.02*(attempt+1))
+            if data['status']=='running' and (job,receipt) not in self.running:
+                try:
+                    with run_lease(self.manager.directory/'apply.lock'):
+                        return dict(data,status='recovery_required',publication='unverified',error='apply_interrupted_verify_journal')
+                except RuntimeError:
+                    return data
+            return data
 
     def start(self,request):
         require(set(request)=={'job_id','receipt_id','expected_revision'},'invalid_apply_request')
@@ -189,30 +222,56 @@ class PageReprocessApplies:
                 return self.get(job,receipt)
             require(not self.running and not self.manager.running,'page_reprocess_busy')
             proposal,approval=_read_operator_receipt(self.manager,job,receipt,rev)
-            folder.mkdir(parents=True,exist_ok=False)
+            # Publish the directory only after a durable initial status. A
+            # process crash can leave a private random staging directory, never
+            # the deterministic receipt path unusable without a status.
+            if folder.exists():
+                require(not any(folder.iterdir()),'apply_incomplete_existing_folder_requires_recovery')
+                folder.rmdir()
             state=dict(job_id=job,receipt_id=receipt,status='running',phase='queued',progress=0,publication='pending',summary=None,error=None)
-            _json(folder/'status.json',state);self.running.add((job,receipt));self.manager.running.add('apply:'+job)
-            Thread(target=self._worker,args=(folder,state,proposal,approval),daemon=True).start();return state
+            staging=Path(tempfile.mkdtemp(prefix='.apply-start-',dir=folder.parent))
+            try:
+                _json(staging/'status.json',state)
+                staging.rename(folder)
+            finally:
+                if staging.exists():
+                    (staging/'status.json').unlink(missing_ok=True)
+                    staging.rmdir()
+            self.running.add((job,receipt));self.manager.running.add('apply:'+job)
+            try:
+                Thread(target=self._worker,args=(folder,state,proposal,approval),daemon=True).start()
+            except Exception:
+                self.running.discard((job,receipt));self.manager.running.discard('apply:'+job)
+                _json(folder/'status.json',dict(state,status='failed',phase='stopped',publication='shadow',error='apply_worker_not_started'))
+                raise
+            return state
 
     def _worker(self,folder,state,proposal,approval):
         job,receipt=state['job_id'],state['receipt_id'];q=proposal['identity']['request'];root=self.manager.catalog.lots[q['lot']]
         def progress(phase,pct):
             nonlocal state
-            state=dict(state,phase=phase,progress=pct);_json(folder/'status.json',state)
+            state=dict(state,phase=phase,progress=pct)
+            with self.lock:_json(folder/'status.json',state)
         try:
             with run_lease(self.manager.directory/'apply.lock'):
                 # Check operator receipt again under application lease immediately before CAS.
                 p,a=_read_operator_receipt(self.manager,job,receipt,q['expected_revision']);require(fingerprint(p)==fingerprint(proposal) and fingerprint(a)==fingerprint(approval),'apply_receipt_changed')
                 post=_commit(self.manager,folder,p,a,receipt,progress)
-                _json(folder/'status.json',dict(state,status='published',phase='complete',progress=100,publication='committed',summary={k:post[k] for k in ('revision','added','rebound','review_delta')}))
+            terminal=dict(state,status='published',phase='complete',progress=100,publication='committed',summary={k:post[k] for k in ('revision','added','rebound','review_delta')})
         except Exception as exc:
             # A committed pointer failure must never be shown as an ordinary retry.
             recovery=pending_path(root).exists() or (folder/'expected-post.json').exists()
             code=str(exc) if isinstance(exc,ValueError) and re.fullmatch('[A-Za-z_]+',str(exc)) else type(exc).__name__
-            _json(folder/'status.json',dict(state,status='recovery_required' if recovery else 'failed',phase='stopped',publication='unverified' if recovery else 'shadow',error=code))
+            terminal=dict(state,status='recovery_required' if recovery else 'failed',phase='stopped',publication='unverified' if recovery else 'shadow',error=code)
         finally:
+            # Do not expose a terminal status until the OS lease is released.
+            # If persisting it fails, get() sees the prior running status as
+            # interrupted, and local recovery verifies the journal.
             with self.lock,self.manager.lock:
-                self.running.discard((job,receipt));self.manager.running.discard('apply:'+job)
+                try:
+                    if 'terminal' in locals():_json(folder/'status.json',terminal)
+                finally:
+                    self.running.discard((job,receipt));self.manager.running.discard('apply:'+job)
 
 
 def _preimage(folder):
@@ -243,6 +302,11 @@ def _restore(db,backup,lot,key):
 
 def rollback_local(manager,job,receipt_id):
     """Explicit local rollback, only when no later change has occurred. Not HTTP."""
+    with run_lease(manager.directory/'apply.lock'):
+        return _rollback_local(manager,job,receipt_id)
+
+
+def _rollback_local(manager,job,receipt_id):
     require(isinstance(receipt_id,str) and bool(re.fullmatch('[a-f0-9]{64}',receipt_id)),'apply_invalid_receipt')
     folder=manager._folder(job)/f'apply-{receipt_id}';pre=_preimage(folder);post=_expected(folder)
     require(pre['approval_receipt_id']==receipt_id and post['before_sha256']==fingerprint({k:v for k,v in pre.items() if k!='checksum'}),'apply_rollback_receipt_mismatch')
@@ -253,40 +317,82 @@ def rollback_local(manager,job,receipt_id):
             backup.row_factory=sqlite3.Row;manifest=active(db,lot)
             require(ws._revision(db)==post['revision'] and fingerprint(manifest)==post['manifest_sha256'] and v3.load_json(str(pointer))==manifest,'apply_rollback_cas')
             require(_snapshot(db,lot,key,ref)==post['after'],'apply_rollback_poststate_changed')
+            _json(folder/'status.json',dict(job_id=job,receipt_id=receipt_id,status='running',phase='rollback',progress=0,publication='unverified',summary=None,error=None))
             _restore(db,backup,lot,key);require(_snapshot(db,lot,key,ref)==pre['before'],'apply_rollback_prestate_changed')
             revision=ws._record(db,'protected_page_reprocess_rollback',lot,detail=dict(ref=ref,receipt_id=receipt_id,previous=post['new_generation'],restored=pre['old_generation']))
             _json(pending,dict(phase='page_reprocess_rollback',job_id=job,receipt_id=receipt_id,from_generation=post['new_generation'],to_generation=pre['old_generation'],revision=revision))
-        _durable(pointer,(folder/'parsed-run_manifest.json').read_bytes());pending.unlink()
-    result=dict(job_id=job,receipt_id=receipt_id,status='restored',phase='complete',progress=100,publication='restored',summary={'revision':revision},error=None);_json(folder/'status.json',result);return result
+        result=dict(job_id=job,receipt_id=receipt_id,status='restored',phase='complete',progress=100,publication='restored',summary={'revision':revision},error=None)
+        with ws.transaction(write=True) as db:
+            require(ws._revision(db)==revision and active(db,lot)['generation']==pre['old_generation'],'apply_rollback_committed_cas')
+            _durable(pointer,(folder/'parsed-run_manifest.json').read_bytes())
+            _json(folder/'restored.json',dict(result,checksum=fingerprint(result)))
+            pending.unlink()
+            _json(folder/'status.json',result)
+        return result
 
 
 def recover_local(manager,job,receipt_id):
-    """Recover a pointer only after exact committed pre/post-state verification."""
-    from core.workspace.scoped_parser import recover_scoped
+    """Recover only this exact receipt and verify geometry before publication."""
     require(isinstance(receipt_id,str) and bool(re.fullmatch('[a-f0-9]{64}',receipt_id)),'apply_invalid_receipt')
-    folder=manager._folder(job)/f'apply-{receipt_id}';pre=_preimage(folder);post=_expected(folder);lot,key,ref=pre['lot'],pre['key'],pre['ref'];root=manager.catalog.lots[lot];ws=manager.workspace;pointer=root/'parsed/run_manifest.json';pending=pending_path(root)
-    if pending.exists() and v3.load_json(str(pending)).get('phase')=='page_reprocess_rollback':
-        with _locks(ws,lot,root):
-            journal=v3.load_json(str(pending));require(journal.get('job_id')==job and journal.get('receipt_id')==receipt_id,'apply_rollback_journal_identity')
-            with ws.transaction() as db:
-                current=active(db,lot);revision=ws._revision(db)
-                if current['generation']==pre['old_generation'] and revision==journal['revision']:
-                    require(_snapshot(db,lot,key,ref)==pre['before'],'apply_rollback_recovery_prestate');_durable(pointer,(folder/'parsed-run_manifest.json').read_bytes())
-                elif current['generation']==post['new_generation'] and revision==journal['revision']-1:
-                    require(_snapshot(db,lot,key,ref)==post['after'] and v3.load_json(str(pointer))==current,'apply_rollback_recovery_poststate')
-                else:raise ValueError('apply_rollback_recovery_cas')
-            pending.unlink()
-        return {'status':'rollback_pointer_recovered','revision':revision}
-    if pending.exists():
-        journal=v3.load_json(str(pending))
-        require(journal.get('phase')=='scoped' and journal.get('old',{}).get('generation')==pre['old_generation'] and journal.get('new',{}).get('generation')==post['new_generation'],'apply_publication_journal_identity')
-        recover_scoped(root)
-    with ws.transaction() as db:
-        manifest=active(db,lot);revision=ws._revision(db)
-        if revision==post['revision'] and fingerprint(manifest)==post['manifest_sha256'] and v3.load_json(str(pointer))==manifest:
-            require(_snapshot(db,lot,key,ref)==post['after'],'apply_recovery_poststate')
-            result=dict(job_id=job,receipt_id=receipt_id,status='published',phase='complete',progress=100,publication='committed',summary={k:post[k] for k in ('revision','added','rebound','review_delta')},error=None)
-        elif revision==pre['revision'] and manifest['generation']==pre['old_generation'] and _snapshot(db,lot,key,ref)==pre['before']:
-            result=dict(job_id=job,receipt_id=receipt_id,status='failed',phase='stopped',progress=0,publication='shadow',summary=None,error='apply_interrupted_rolled_back')
-        else:raise ValueError('apply_recovery_cas')
-    _json(folder/'status.json',result);return result
+    folder=manager._folder(job)/f'apply-{receipt_id}'
+    with run_lease(manager.directory/'apply.lock'):
+        if not (folder/'preimage.json').exists():
+            # No durable preimage means SQL admission never began. Do not mark
+            # failed if any evidence of admission is present.
+            require(not (folder/'expected-post.json').exists() and not (folder/'published.json').exists(),'apply_recovery_missing_preimage')
+            result=dict(job_id=job,receipt_id=receipt_id,status='failed',phase='stopped',progress=0,publication='shadow',summary=None,error='apply_interrupted_before_admission')
+            _json(folder/'status.json',result);return result
+        pre=_preimage(folder);post=_expected(folder) if (folder/'expected-post.json').exists() else None
+        require(pre['job_id']==job and pre['approval_receipt_id']==receipt_id,'apply_recovery_receipt_identity')
+        require(post is None or post['before_sha256']==fingerprint({k:v for k,v in pre.items() if k!='checksum'}),'apply_recovery_post_identity')
+        lot,key,ref=pre['lot'],pre['key'],pre['ref'];root=manager.catalog.lots[lot];ws=manager.workspace;pointer=root/'parsed/run_manifest.json';pending=pending_path(root)
+        with _locks(ws,lot,root),ws.transaction(write=True) as db:
+            journal=v3.load_json(str(pending)) if pending.exists() else None
+            manifest=active(db,lot);revision=ws._revision(db);pointed=v3.load_json(str(pointer));old=v3.load_json(str(folder/'parsed-run_manifest.json'))
+            require(old['generation']==pre['old_generation'],'apply_recovery_preimage_manifest')
+            if journal and journal.get('phase')=='page_reprocess_rollback':
+                require(post is not None and journal.get('job_id')==job and journal.get('receipt_id')==receipt_id,'apply_rollback_journal_identity')
+                if manifest['generation']==pre['old_generation'] and revision==journal['revision']:
+                    require(_snapshot(db,lot,key,ref)==pre['before'],'apply_rollback_recovery_prestate')
+                    _durable(pointer,(folder/'parsed-run_manifest.json').read_bytes())
+                    result=dict(job_id=job,receipt_id=receipt_id,status='restored',phase='complete',progress=100,publication='restored',summary={'revision':revision},error=None)
+                    _json(folder/'restored.json',dict(result,checksum=fingerprint(result)))
+                    pending.unlink();_json(folder/'status.json',result);return result
+                require(manifest['generation']==post['new_generation'] and revision==journal['revision']-1 and pointed==manifest and _snapshot(db,lot,key,ref)==post['after'],'apply_rollback_recovery_poststate')
+                # Rollback transaction aborted; continue verification of the
+                # original publication before reporting it published.
+            elif journal:
+                require(journal.get('phase') in ('scoped','page_reprocess_apply') and journal.get('old')==old,'apply_publication_journal_identity')
+                if journal['phase']=='page_reprocess_apply':
+                    require(journal.get('job_id')==job and journal.get('receipt_id')==receipt_id,'apply_publication_journal_identity')
+                # Legacy journals lacked the job identity. Bind their exact
+                # target manifest receipt to this proposal instead.
+                derived=journal.get('new',{}).get('scoped_parser',{}).get('documents',{}).get(key,{}).get('derived_page',{})
+                require(derived.get('proposal_sha256')==pre['proposal_sha256'] and derived.get('ref')==ref,'apply_publication_journal_target')
+                require(post is None or fingerprint(journal['new'])==post['manifest_sha256'],'apply_publication_journal_post')
+            if not journal and (folder/'restored.json').exists():
+                result=v3.load_json(str(folder/'restored.json'))
+                require(fingerprint({k:v for k,v in result.items() if k!='checksum'})==result['checksum'] and result['job_id']==job and result['receipt_id']==receipt_id and result['status']=='restored' and revision==result['summary']['revision'] and manifest==old and pointed==old and _snapshot(db,lot,key,ref)==pre['before'],'apply_restored_receipt_cas')
+                result={k:v for k,v in result.items() if k!='checksum'}
+                _json(folder/'status.json',result);return result
+            if revision==pre['revision'] and manifest==old:
+                require(pointed==old and _snapshot(db,lot,key,ref)==pre['before'],'apply_recovery_prestate')
+                result=dict(job_id=job,receipt_id=receipt_id,status='failed',phase='stopped',progress=0,publication='shadow',summary=None,error='apply_interrupted_rolled_back')
+            elif post is not None and revision==post['revision'] and fingerprint(manifest)==post['manifest_sha256']:
+                require(pointed==manifest or pointed==old,'apply_recovery_pointer_identity')
+                require(_snapshot(db,lot,key,ref)==post['after'],'apply_recovery_poststate')
+                proposal=v3.load_json(str(manager._folder(job)/'proposal.json'))
+                require(proposal['checksum']==pre['proposal_sha256'] and fingerprint({k:v for k,v in proposal.items() if k!='checksum'})==proposal['checksum'],'apply_recovery_proposal_checksum')
+                v3.verify_derived_receipts(root,manifest)
+                for scoped_key in manifest['scoped_parser']['documents']:
+                    doc=ws._baseline(db,lot,scoped_key,parsed=manifest)[0][0]
+                    require(fingerprint(doc)==manifest['document_hashes'][scoped_key],'apply_recovery_scoped_document')
+                previous=ws._parsed_page(db,lot,ref);source=resolve_document(root,previous['page_record']['source_file_id'])
+                _verify_geometry(ws,db,lot,ref,proposal,source)
+                _json(pointer,manifest)
+                require(v3.load_json(str(pointer))==manifest,'apply_recovery_pointer_mismatch')
+                _json(folder/'published.json',post)
+                result=dict(job_id=job,receipt_id=receipt_id,status='published',phase='complete',progress=100,publication='committed',summary={k:post[k] for k in ('revision','added','rebound','review_delta')},error=None)
+            else:raise ValueError('apply_recovery_cas')
+            if journal:pending.unlink()
+            _json(folder/'status.json',result);return result
