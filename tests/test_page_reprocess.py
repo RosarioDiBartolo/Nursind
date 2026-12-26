@@ -204,3 +204,10 @@ def test_exact_approved_recovery_rebound_before_parse_but_drift_holds(tmp_path):
     layout['words'][0]['confidence']=98
     unchanged,applied,hold=jobs.rebind_verified_overlay(payload,[edit],2,'docs/card.json')
     assert unchanged is payload and applied==0 and hold
+
+
+def test_preview_counts_canonical_open_gap_ids():
+    page={'entities': [], 'quality': {'functional_state':'REVIEW_REQUIRED'},
+          'gaps':[{'gap_id':'open','status':'OPEN'},{'gap_id':'closed','status':'MANUAL_CLOSED'}]}
+    assert set(jobs._gaps(page))=={'open'}
+    assert jobs._count(page)=={'ready':0,'gaps':1,'state':'REVIEW_REQUIRED'}
