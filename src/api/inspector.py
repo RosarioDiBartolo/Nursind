@@ -53,7 +53,7 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
-ROUTES = ROUTES | {"/api/workspace/page-reprocess"}
+ROUTES = ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/review", "/api/workspace/page-reprocess/apply"}
 POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess"))
 SLOW_REQUEST_MS = 1000
 
@@ -652,7 +652,7 @@ POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
 POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
 REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
-POST_ROUTES = POST_ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/cancel"}
+POST_ROUTES = POST_ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/cancel", "/api/workspace/page-reprocess/review/approve", "/api/workspace/page-reprocess/apply"}
 
 
 def error_reply(status, message):
@@ -692,11 +692,24 @@ class InspectorService:
         self.thumbnails = ThumbnailCache(state_dir / ".thumbnail-cache")
         from core.workspace.page_reprocess import PageReprocessJobs
         self.page_reprocess = PageReprocessJobs(self.workspace, catalog, state_dir / ".page-reprocess")
+        from core.workspace.page_reprocess_apply import PageReprocessApplies
+        self.page_reprocess_applies = PageReprocessApplies(self.page_reprocess)
 
     def get(self, route, q):
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
+        if route == '/api/workspace/page-reprocess/apply':
+            try:
+                return Reply(body=self.page_reprocess_applies.get(q.get('job_id'),q.get('receipt_id')))
+            except (KeyError,ValueError,OSError):
+                return error_reply(404,'Unknown apply job')
+        if route == '/api/workspace/page-reprocess/review':
+            from core.workspace.page_reprocess_review import build_review
+            try:
+                return Reply(body=build_review(self.page_reprocess,q.get('job_id')))
+            except (KeyError,ValueError,OSError):
+                return error_reply(409,'Review candidate unavailable or stale; rerun preview')
         if route == '/api/workspace/page-reprocess':
             try:
                 return Reply(body=self.page_reprocess.get(q.get('job_id')))
@@ -884,6 +897,17 @@ class InspectorService:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid payload")
             catalog = self.catalog
+            if route == '/api/workspace/page-reprocess/apply':
+                try:
+                    return Reply(202,self.page_reprocess_applies.start(payload))
+                except (KeyError,ValueError,OSError):
+                    return error_reply(409,'Apply receipt missing, stale or not eligible')
+            if route == '/api/workspace/page-reprocess/review/approve':
+                from core.workspace.page_reprocess_review import seal_manual_review
+                try:
+                    return Reply(201,seal_manual_review(self.page_reprocess,payload))
+                except (KeyError,ValueError,OSError):
+                    return error_reply(409,'Review incomplete, stale or ineligible')
             if route == '/api/workspace/page-reprocess':
                 try:
                     return Reply(202,self.page_reprocess.start(payload))

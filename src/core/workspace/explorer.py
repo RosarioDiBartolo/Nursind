@@ -134,7 +134,7 @@ def explore(workspace, catalog, q, box):
         semantic['effective']['event_coverage']=coverage
         semantic['effective']['strategy_counts']=strategy_counts(current)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
-            preview=profile!=Profile(),page_reprocess_supported=(profile==Profile() and stage=='effective'),sources=result['sources'],manual_period=result['period'],
+            preview=profile!=Profile(),page_reprocess_supported=(profile==Profile() and stage=='effective'),page_reprocess_review_supported=(profile==Profile() and stage=='effective'),sources=result['sources'],manual_period=result['period'],
             manual_classification=classification(current),
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,
             comparison=compare_layers(semantic),delivery_comparison=None,
