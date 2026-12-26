@@ -146,7 +146,7 @@ def _events(page):
 
 
 def _gaps(page):
-    return {g['id']: g for g in page['gaps'] if g.get('status')=='OPEN'}
+    return {g['gap_id']: g for g in page['gaps'] if g.get('status')=='OPEN'}
 
 
 def _count(page):
