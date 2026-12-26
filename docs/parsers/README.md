@@ -34,6 +34,8 @@ che un orario venga interpretato come giorno e protegge le variazioni di data.
 La [patch 1.1.9 per giorno/mese e timbrature E/U](short_date_cartellino.md)
 riconosce i cartellini con weekday tra parentesi e protegge i nuovi ID.
 
+La [patch 1.1.11 per weekday e giorno/mese in colonne E/U](weekday_short_date_columns.md) protegge le pagine con un riepilogo contabile ma righe giornaliere effettive.
+
 | Parser | Casi documentali |
 | --- | --- |
 | Cartellino classico | Rilevazione compatta, riepilogo, uscita isolata, riposo, nome strutturato |

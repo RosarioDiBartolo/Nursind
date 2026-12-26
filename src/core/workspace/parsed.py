@@ -41,6 +41,9 @@ def checked_manifest(root, db, lot, info):
         raise ValueError("Parsed publication pending")
     require_complete(db, lot)
     stored = active(db, lot)
+    if stored.get('scoped_parser'):
+        from core.workspace.scoped_parser import verify_scope_manifest
+        verify_scope_manifest(stored)
     if stored.get("storage") != "sqlite" or info["generation"] != stored["generation"]:
         raise ValueError("Stale Parsed revision")
     if stored["extract_inventory"] != inventory_token(db, lot):

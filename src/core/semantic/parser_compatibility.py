@@ -8,6 +8,7 @@ from datetime import datetime
 import re
 from core.pipeline.fingerprints import fingerprint
 from core.events.extraction.versioning import document_fingerprint
+from core.events.extraction.parsers.weekday_short_date import impact_layout as _weekday_short_date_target
 from core.semantic.direct_parse import PreviousDocument, complete, columns
 from core.events.extraction.selective_pages import retained_page
 from core.events.extraction.writers import PAGE_COLUMNS
@@ -127,7 +128,9 @@ SHORT_DATE_SELECTORS = frozenset({
 DATE_SELECTORS = DATE_SELECTORS | (SHORT_DATE_SELECTORS - {"short_date_cartellino.v1"})
 EXTRA_O_SELECTORS = frozenset({"explicit_extra_o.v1", "d11_lecco_continuation_short_date_extra_o.v1"})
 DATE_SELECTORS = DATE_SELECTORS | (EXTRA_O_SELECTORS - {"explicit_extra_o.v1"})
-ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS
+WEEKDAY_SHORT_DATE_SELECTORS = frozenset({"weekday_short_date_columns.v1", "d11_lecco_continuation_short_date_extra_o_weekday.v1"})
+DATE_SELECTORS = DATE_SELECTORS | (WEEKDAY_SHORT_DATE_SELECTORS - {"weekday_short_date_columns.v1"})
+ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS
 PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | ADDITION_SELECTORS
 
 
@@ -224,7 +227,12 @@ def _extra_o_target(layout):
 def _d11_lecco_continuation_short_date_extra_o_target(layout):
     return _d11_lecco_continuation_short_date_target(layout) or _extra_o_target(layout)
 
-SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
+def _d11_lecco_continuation_short_date_extra_o_weekday_target(layout):
+    return _d11_lecco_continuation_short_date_extra_o_target(layout) or _weekday_short_date_target(layout)
+
+
+SELECTORS = {'weekday_short_date_columns.v1': _weekday_short_date_target,
+             'd11_lecco_continuation_short_date_extra_o_weekday.v1': _d11_lecco_continuation_short_date_extra_o_weekday_target, 'd8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
              'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target,
              'lecco_delimited_punches.v1': _delimited_punch_target,
              'd11_lecco_delimited_punches.v1': _d11_lecco_target,

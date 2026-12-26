@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
 from .parsers.column_geometry import inspect_header, punch_bands
+from .parsers.weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
 from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
@@ -151,6 +152,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         lines = [{"text": v.text} for v in views]
     movement = has_movement_record("\n".join(view.text for view in views))
     structural = {id(view): (day,dow,printed) for view,day,dow,printed in daily_rows(views)}
+    weekday_cells = {id(views[i]): value for i,value in weekday_short_dates(views).items()}
     prefix_repairs = extra_o_repairs(views, structural)
     coded_absences = _coded_absences(views, structural)
     summaries = summary_regions(views)
@@ -299,9 +301,24 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     movement_word = positions[0]
         suffix_columns = observed_columns if id(view) in structural else ()
         used_clock_words = set()
+        qualified_indices = set()
+        if id(view) in weekday_cells and observed_columns:
+            for i, word in enumerate(lw):
+                token = str(word.get("text", ""))
+                match = QUALIFIED_CLOCK.fullmatch(token)
+                slot = _observed_slot(word, observed_columns)
+                if match and slot is not None:
+                    used_clock_words.add(i)
+                    qualified_indices.add(i)
+                    uncertain.append(dict(kind="punch_clock_fragment", line_id=lid, line_no=view.line_no,
+                        word_index=i, page_word_index=word.get("word_index"), text=token, context=raw,
+                        time=match[1], direction=observed_columns[slot][1], bbox=bbox(word), status="unresolved",
+                        reason="qualified_punch_semantics_unverified"))
         normalizations = {}
         for group, clock in _clock_groups(view, suffix_columns):
             indices = [i for i,_ in group]
+            if qualified_indices.intersection(indices):
+                continue
             used_clock_words.update(indices)
             repair = _repair_group(group,suffix_columns)
             if repair:
@@ -456,7 +473,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
             and not uncertain and not movement and not column_labels and not geometry_issues):
         family = administrative_form(layout, text, views, meta)
     leading_text = "\n".join(view.text for view in views[:8])
-    exclusion = (family and not rows and not punches and not uncertain and not movement
+    exclusion = (family and not weekday_cells and not rows and not punches and not uncertain and not movement
                  and not any((probable_daily_prefix(view.text)
                               and not (i < 3 and header_print_timestamp(view.text, leading_text)))
                              or explicit_signals(view, 1, "") for i, view in enumerate(views)))
@@ -480,7 +497,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     elif exclusion:
         relevance = "non_attendance"
     elif (labels and any(label["kind"] == "summary" for label in labels)
-          and not rows and not punches and not uncertain
+          and not weekday_cells and not rows and not punches and not uncertain
           and not any(probable_daily_prefix(view.text) or explicit_signals(view, 1, "") for view in views)
           and sum(id(view) in summaries for view in views) >= max(2, len(views) // 2)):
         relevance = "non_attendance"

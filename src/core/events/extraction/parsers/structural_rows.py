@@ -8,6 +8,7 @@ from datetime import date, datetime
 from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_text, coerce_year
 from .common import iter_preferred_lines
 from .short_date_rows import SHORT_DAY, date_rows as short_date_rows
+from .weekday_short_date import date_rows as weekday_short_dates
 
 _SHORT_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s+(L|M|G|V|S|D)(?=\s|[!|]|$)", re.I)
 _LONG_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)(?=[!|:;*])", re.I)
@@ -409,6 +410,7 @@ def daily_rows(lines):
     # physical lines, or concatenate the words in a different reading order.
     anchors = {}
     short_dates = short_date_rows(lines)
+    short_dates.update(weekday_short_dates(lines))
     for i,line in enumerate(lines):
         if id(line) in summaries:
             blocked.add(i)
