@@ -435,7 +435,10 @@ def parse_document_pages(
         if year_month_source == "header_date":
             # A print date is not an attendance period.
             page_year, page_month, year_month_source = None, None, "none"
-        if page_year is None and page_rows_input:
+        weekday_grid = evidence.get("weekday_complete_grid")
+        if weekday_grid:
+            page_year, page_month, year_month_source = weekday_grid["year"], weekday_grid["month"], "weekday_complete_grid"
+        elif page_year is None and page_rows_input:
             recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
             if recovered:
                 page_year, page_month, year_month_source = recovered
@@ -488,6 +491,8 @@ def parse_document_pages(
                         **row_line, "day": parsed_row.day, "dow": parsed_row.dow,
                         "date": row_day.isoformat() if row_day else None,
                         "weekday_mismatch": not valid_weekday,
+                        **({"date_evidence_method": "complete_weekday_calendar_geometry"} if weekday_grid and
+                            weekday_grid["rows"].get(parsed_row.line.line_id) == (row_day.isoformat() if row_day else None) else {}),
                     })
                 if not row_events:
                     rows_without_events += 1
