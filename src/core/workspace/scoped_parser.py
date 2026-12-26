@@ -69,6 +69,41 @@ def _retain_projection_bytes(db, lot, before):
 
 
 
+def scope_history(proof):
+    """Newest to oldest, immutable disjoint page receipts. No relabel."""
+    seen=set()
+    while proof:
+        refs=proof.get('parse',[])
+        if not refs or len(refs)!=len(set(refs)) or seen.intersection(refs):
+            raise ValueError('Overlapping scoped page origins')
+        seen.update(refs)
+        yield proof
+        parent=proof.get('previous_scope')
+        if parent is not None:
+            if (not isinstance(parent,dict) or proof.get('previous_scope_digest')!=fingerprint(parent)
+                    or proof.get('previous_digest')!=parent.get('digest')):
+                raise ValueError('Corrupt scoped predecessor receipt')
+        elif 'previous_scope_digest' in proof:
+            raise ValueError('Missing scoped predecessor receipt')
+        proof=parent
+
+
+def scoped_page_proofs(info,key):
+    return {ref:p for p in scope_history(info.get('scoped_parser',{}).get('documents',{}).get(key))
+            for ref in p['parse']}
+
+
+def append_scope(scope,key,receipt):
+    prior=scope['documents'].get(key)
+    if prior:
+        if set(receipt['parse']).intersection(ref for p in scope_history(prior) for ref in p['parse']):
+            raise ValueError('Target page already has a protected scoped origin')
+        if receipt['previous_digest']!=prior['digest']:
+            raise ValueError('Scoped predecessor document changed')
+        receipt=dict(receipt,previous_scope=deepcopy(prior),previous_scope_digest=fingerprint(prior))
+    scope['documents'][key]=receipt
+
+
 def _scope_manifest(old, request, new_hashes):
     # Never overwrite the old global parser or its historical document inputs.
     scope = deepcopy(old.get('scoped_parser', {'schema': SCHEMA, 'documents': {}, 'base_generation': old['generation']}))
@@ -99,10 +134,16 @@ def verify_scope_manifest(info):
             or info['parser_revision']!=fingerprint([scope['predecessor_parser_revision'],scope])
             or info['generation']!=fingerprint([SCHEMA,scope['predecessor_generation'],info['parser_revision'],info['document_hashes']])):
         raise ValueError('Corrupt scoped parser manifest')
-    for key,proof in scope['documents'].items():
-        if proof.get('contract') in {'nursind.page_reprocess.promotion.v1','nursind.page_reprocess.geometry_rebind.v1'}:
-            from core.workspace.derived_page_admission import verify_manifest_receipt
-            verify_manifest_receipt(key,proof)
+    for key,head in scope['documents'].items():
+        for proof in scope_history(head):
+            if (not valid_run(proof['run']) or set(proof['parse']) & set(proof['reuse'])
+                    or any(ref.rsplit('#p',1)[0]!=key for ref in proof['parse']+proof['reuse']+proof.get('hold',[]))
+                    or set(proof.get('hold',[])) & (set(proof['parse'])|set(proof['reuse']))
+                    or not isinstance(proof['digest'],str)):
+                raise ValueError('Corrupt historical scoped parser proof')
+            if proof.get('contract') in {'nursind.page_reprocess.promotion.v1','nursind.page_reprocess.geometry_rebind.v1'}:
+                from core.workspace.derived_page_admission import verify_manifest_receipt
+                verify_manifest_receipt(key,proof)
 
 
 def _validate_request(old, revision, request, candidates):

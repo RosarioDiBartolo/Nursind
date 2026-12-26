@@ -66,6 +66,13 @@ def _finish(root, work, progress):
 
 def parse_config(config, verbose, *, mode='resume'):
     root = config.paths.pipeline_root
+    # Guard the common entry point even if the Extract inventory index is
+    # temporarily absent. Never fall into legacy full parsing over mixed data.
+    pointer=root/'parsed/run_manifest.json';pending=pending_path(root)
+    if ((pointer.is_file() and load_json(str(pointer)).get('scoped_parser'))
+            or (pending.is_file() and load_json(str(pending)).get('phase') in
+                ('scoped','scoped_rollback','page_reprocess_apply','page_reprocess_rollback'))):
+        raise ValueError('Scoped parser publication: use explicit protected scoped admission or recovery')
     if (root / 'documents/included_documents.index.json').exists():
         from core.semantic.parse_checkpoints import run_parse
         return run_parse(config, mode=mode)
