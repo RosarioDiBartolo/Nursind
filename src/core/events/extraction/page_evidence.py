@@ -13,6 +13,8 @@ from .parsers.column_geometry import inspect_header, punch_bands
 from .parsers.weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
 from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
+from .parsers.weekday_only_grid import prove as weekday_grid_proof
+from .parsers.column_punches import weekday_grid_clock_groups, weekday_grid_slot_support, _grid_slot
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, explicit_clock_prefix, _spatial_text, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
@@ -155,7 +157,10 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     weekday_cells = {id(views[i]): value for i,value in weekday_short_dates(views).items()}
     prefix_repairs = extra_o_repairs(views, structural)
     coded_absences = _coded_absences(views, structural)
-    summaries = summary_regions(views)
+    weekday_grid = weekday_grid_proof(views)
+    inferred_day_lines = {id(views[i]) for i in weekday_grid["rows"]} if weekday_grid else set()
+    grid_left_support = weekday_grid_slot_support(views,inspect_header(views[weekday_grid["header_index"]]).columns,weekday_grid) if weekday_grid else {}
+    summaries = summary_regions(views) - inferred_day_lines
     delimited = scan(views, structural, summaries)
     continuation_parents = {}
     movement_rows = labelled_movement_rows(views)
@@ -315,13 +320,17 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                         time=match[1], direction=observed_columns[slot][1], bbox=bbox(word), status="unresolved",
                         reason="qualified_punch_semantics_unverified"))
         normalizations = {}
-        for group, clock in _clock_groups(view, suffix_columns):
+        clock_groups = (weekday_grid_clock_groups(view, suffix_columns, weekday_grid["pitch"],grid_left_support)
+                        if id(view) in inferred_day_lines else ((g,c,None) for g,c in _clock_groups(view,suffix_columns)))
+        for group, clock, grid_normalization in clock_groups:
             indices = [i for i,_ in group]
             if qualified_indices.intersection(indices):
                 continue
             used_clock_words.update(indices)
             repair = _repair_group(group,suffix_columns)
-            if repair:
+            if grid_normalization:
+                normalizations[max(indices)] = grid_normalization
+            elif repair:
                 normalizations[max(indices)] = repair[1]
             boxes = [bbox(w) for _,w in group]
             if any(box is None for box in boxes):
@@ -330,7 +339,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                    max(b[2] for b in boxes),max(b[3] for b in boxes)]
             clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group),
                                     [w["word_index"] for _, w in group if "word_index" in w])
-        if reading:
+        if reading and id(view) not in inferred_day_lines:
             for punch in reading.punches:
                 i = punch.index
                 word = lw[i]
@@ -345,6 +354,18 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     clocks[i] = (punch.clock, box, token, [word["word_index"]] if "word_index" in word else [])
                     normalizations[i] = punch.normalization
                     repaired_directions[i] = ("E", "U")[punch.slot % 2]
+        if id(view) in inferred_day_lines and suffix_columns and lw:
+            dayword = min(lw,key=lambda w:float(w["x0"]))
+            for i,word in enumerate(lw):
+                token = str(word.get("text", ""))
+                slot = _grid_slot(word, dayword, suffix_columns, weekday_grid["pitch"],grid_left_support)
+                joined_slots = (sum(float(word["x0"]) <= cx <= float(word["x1"]) for cx,direction,_ in suffix_columns if direction)
+                                if abs((float(word["y0"])+float(word["y1"]))/2-(float(dayword["y0"])+float(dayword["y1"]))/2) <= .40*weekday_grid["pitch"] else 0)
+                multi = joined_slots >= 2 and len(re.findall(r"\d",token)) >= 8
+                if i not in used_clock_words and (slot is not None or multi) and re.search(r"\d",token) and len(token.strip())>=2:
+                    uncertain.append(dict(kind="punch_clock_fragment", line_id=lid, line_no=view.line_no,
+                        word_index=i, page_word_index=word.get("word_index"), text=token, context=raw,
+                        bbox=bbox(word), status="unresolved", reason="weekday_grid_merged_clock_cells" if multi else "weekday_grid_unresolved_clock_cell"))
         if suffix_columns:
             for group, reason in unresolved_clock_fragments(view,suffix_columns,used_clock_words):
                 boxes = [bbox(w) for w in group]
@@ -508,6 +529,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
+                **({"weekday_complete_grid": {"year": weekday_grid["year"], "month": weekday_grid["month"],
+                    "rows": {views[i].line_id: value.isoformat() for i,value in weekday_grid["rows"].items()},
+                    "pitch": weekday_grid["pitch"], "method": "complete_weekday_calendar_geometry"}} if weekday_grid else {}),
                 **({"continuation_parents": continuation_parents} if continuation_parents else {}),
                 uncertain=uncertain, attendance_tokens=attendance_tokens, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,
                 inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
@@ -630,6 +654,13 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         state = "EMPTY_VALID"
     else:
         state = "PARTIAL" if events else "UNRECOGNIZED"
+    if evidence.get("weekday_complete_grid"):
+        # Complete positional calendar proof establishes dates, not complete
+        # recognition of printed clocks. The OCR may have omitted a whole cell.
+        # Independent source review can close this page-level uncertainty.
+        if state in {"COMPLETE", "EMPTY_VALID"}:
+            state = "PARTIAL"
+        reasons.append("weekday_grid_content_coverage_unverified")
     if state == "UNRECOGNIZED" and evidence["rows"] and not events and not candidates:
         if not empty_proven:
             reasons.append("absence_not_proven_for_all_daily_rows")

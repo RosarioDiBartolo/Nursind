@@ -9,6 +9,7 @@ import re
 from core.pipeline.fingerprints import fingerprint
 from core.events.extraction.versioning import document_fingerprint
 from core.events.extraction.parsers.weekday_short_date import impact_layout as _weekday_short_date_target
+from core.events.extraction.parsers.weekday_only_grid import impact_layout as _weekday_only_grid_target
 from core.semantic.direct_parse import PreviousDocument, complete, columns
 from core.events.extraction.selective_pages import retained_page
 from core.events.extraction.writers import PAGE_COLUMNS
@@ -130,7 +131,8 @@ EXTRA_O_SELECTORS = frozenset({"explicit_extra_o.v1", "d11_lecco_continuation_sh
 DATE_SELECTORS = DATE_SELECTORS | (EXTRA_O_SELECTORS - {"explicit_extra_o.v1"})
 WEEKDAY_SHORT_DATE_SELECTORS = frozenset({"weekday_short_date_columns.v1", "d11_lecco_continuation_short_date_extra_o_weekday.v1"})
 DATE_SELECTORS = DATE_SELECTORS | (WEEKDAY_SHORT_DATE_SELECTORS - {"weekday_short_date_columns.v1"})
-ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS
+WEEKDAY_ONLY_GRID_SELECTORS = frozenset({"weekday_only_grid.v1", "d11_lecco_continuation_short_date_extra_o_weekday_grid.v1"})
+ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS | WEEKDAY_ONLY_GRID_SELECTORS
 PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | ADDITION_SELECTORS
 
 
@@ -231,7 +233,13 @@ def _d11_lecco_continuation_short_date_extra_o_weekday_target(layout):
     return _d11_lecco_continuation_short_date_extra_o_target(layout) or _weekday_short_date_target(layout)
 
 
-SELECTORS = {'weekday_short_date_columns.v1': _weekday_short_date_target,
+def _d11_lecco_continuation_short_date_extra_o_weekday_grid_target(layout):
+    return _d11_lecco_continuation_short_date_extra_o_weekday_target(layout) or _weekday_only_grid_target(layout)
+
+
+SELECTORS = {'weekday_only_grid.v1': _weekday_only_grid_target,
+             'd11_lecco_continuation_short_date_extra_o_weekday_grid.v1': _d11_lecco_continuation_short_date_extra_o_weekday_grid_target,
+             'weekday_short_date_columns.v1': _weekday_short_date_target,
              'd11_lecco_continuation_short_date_extra_o_weekday.v1': _d11_lecco_continuation_short_date_extra_o_weekday_target, 'd8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
              'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target,
              'lecco_delimited_punches.v1': _delimited_punch_target,
