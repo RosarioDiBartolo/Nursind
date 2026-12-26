@@ -19,7 +19,7 @@ from core.semantic.direct_parse import PreviousDocument, StructuralParseError, c
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.source import parser_lock, pending_path, parser_manifest
 from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage, staging
-from core.semantic.parser_compatibility import PRESERVE_EVENT_SELECTORS, DATE_SELECTORS, SHORT_DATE_SELECTORS, choose_patch, plan_document, CompatibilityPreviousDocument
+from core.semantic.parser_compatibility import PRESERVE_EVENT_SELECTORS, DATE_SELECTORS, ADDITION_SELECTORS, choose_patch, plan_document, CompatibilityPreviousDocument
 from core.events.extraction.source_context import load_manifest_document
 from core.workspace.store import Workspace
 
@@ -177,7 +177,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
             if interrupted and (attempt.get("parser_patch") != patch_attempt):
                 raise ValueError("Parser patch changed during interrupted attempt")
             has_hold_declaration = isinstance(declarations, list) and any(
-                isinstance(d, dict) and ('hold' in d or d.get('selector') in (DATE_SELECTORS | SHORT_DATE_SELECTORS))
+                isinstance(d, dict) and ('hold' in d or d.get('selector') in (DATE_SELECTORS | ADDITION_SELECTORS))
                 for d in declarations)
             hold = patch.get('hold') if patch else None
             old_hold = ((old.get('parser', {}).get('parser_compatibility') or {}).get('patch') or {}).get('hold')

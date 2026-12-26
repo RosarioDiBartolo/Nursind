@@ -125,7 +125,10 @@ SHORT_DATE_SELECTORS = frozenset({
     "d11_lecco_continuation_short_date.v1",
 })
 DATE_SELECTORS = DATE_SELECTORS | (SHORT_DATE_SELECTORS - {"short_date_cartellino.v1"})
-PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | SHORT_DATE_SELECTORS
+EXTRA_O_SELECTORS = frozenset({"explicit_extra_o.v1", "d11_lecco_continuation_short_date_extra_o.v1"})
+DATE_SELECTORS = DATE_SELECTORS | (EXTRA_O_SELECTORS - {"explicit_extra_o.v1"})
+ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS
+PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | ADDITION_SELECTORS
 
 
 def _continuation_day_target(layout):
@@ -207,6 +210,20 @@ def _d11_lecco_target(layout):
     return _uncertain_ocr_target(layout) or _delimited_punch_target(layout)
 
 
+def _extra_o_target(layout):
+    """All raw tokens of the repaired family, including READY and high confidence."""
+    from core.events.extraction.parsers.explicit_punches import _EXTRA_O
+    words = layout.get("words")
+    if not isinstance(words, list) or not words:
+        return True
+    if any(not isinstance(w, dict) or not isinstance(w.get("text"), str) for w in words):
+        return True
+    return any(_EXTRA_O.fullmatch(w["text"]) for w in words)
+
+
+def _d11_lecco_continuation_short_date_extra_o_target(layout):
+    return _d11_lecco_continuation_short_date_target(layout) or _extra_o_target(layout)
+
 SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
              'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target,
              'lecco_delimited_punches.v1': _delimited_punch_target,
@@ -217,7 +234,9 @@ SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v
              'short_date_cartellino.v1': _short_date_target,
              'continuation_short_date.v1': _continuation_short_date_target,
              'lecco_continuation_short_date.v1': _lecco_continuation_short_date_target,
-             'd11_lecco_continuation_short_date.v1': _d11_lecco_continuation_short_date_target}
+             'd11_lecco_continuation_short_date.v1': _d11_lecco_continuation_short_date_target,
+             'explicit_extra_o.v1': _extra_o_target,
+             'd11_lecco_continuation_short_date_extra_o.v1': _d11_lecco_continuation_short_date_extra_o_target}
 
 
 def valid_run(run):
@@ -340,8 +359,8 @@ def choose_patch(declarations, prior, current):
             or ('hold' in patch and (patch['scope'] != 'page' or patch['selector'] not in PRESERVE_EVENT_SELECTORS
                                      or not valid_hold(patch['hold'])
                                      or ('date_changes' in patch['hold'] and patch['selector'] not in DATE_SELECTORS)
-                                     or ('additions' in patch['hold'] and patch['selector'] not in SHORT_DATE_SELECTORS)
-                                     or (patch['selector'] in SHORT_DATE_SELECTORS and patch['hold']['expected_ready_added']>0
+                                     or ('additions' in patch['hold'] and patch['selector'] not in ADDITION_SELECTORS)
+                                     or (patch['selector'] in ADDITION_SELECTORS and patch['hold']['expected_ready_added']>0
                                          and 'additions' not in patch['hold'])))):
         return None, 'invalid_patch_declaration'
     return deepcopy(patch), None

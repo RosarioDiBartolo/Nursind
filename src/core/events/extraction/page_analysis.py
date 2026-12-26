@@ -29,6 +29,7 @@ from .parser_comparison import choose_page_parser
 from .page_checkpoint import PageCheckpoint
 from .parsers.common import document_text, get_layout_pages
 from .parsers.delimited_punches import MARKER
+from .parsers.explicit_punches import EXTRA_O_NORMALIZATION
 
 LOW_COVERAGE_RATIO = 0.6
 
@@ -511,9 +512,14 @@ def parse_document_pages(
                     # Allocate new marker reads after the existing event ordinals
                     # so accepted edits keep pointing at their original entities.
                     legacy_index = 0
-                    marker_index = sum(e.normalization_kind != MARKER for e in row_events)
+                    marker_index = sum(e.normalization_kind not in (MARKER, EXTRA_O_NORMALIZATION)
+                                       for e in row_events)
+                    extra_o_index = sum(e.normalization_kind != EXTRA_O_NORMALIZATION for e in row_events)
                     for event in row_events:
-                        if event.normalization_kind == MARKER:
+                        if event.normalization_kind == EXTRA_O_NORMALIZATION:
+                            event_index = extra_o_index
+                            extra_o_index += 1
+                        elif event.normalization_kind == MARKER:
                             event_index = marker_index
                             marker_index += 1
                         else:

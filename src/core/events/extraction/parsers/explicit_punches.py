@@ -5,10 +5,11 @@ from .base import BaseFormatParser
 from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
 from ..models import ParsedEvent, ParsedRow
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows, summary_regions, _spatial_text
+from .structural_rows import pages, daily_rows, summary_regions, _spatial_text, _observed_day_lane
 from .short_date_rows import SHORT_DAY, PUNCH as SHORT_DATE_PUNCH, CLOCK_TOKEN as SHORT_DATE_CLOCK
 from .column_geometry import inspect_header
 from .column_punches import accounting_event
+from .punch_regions import accounting_box, labelled_region, centered_punch_region
 
 _CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
 _MARKER = r"entrata|uscita|ingresso|[EU]"
@@ -228,6 +229,85 @@ def explicit_signals(line, day, dow):
     return tuple(sorted(events,key=lambda e:(e.source_word_start if e.source_word_start is not None else (e.match_start or 0),
                                                e.match_start or 0)))
 
+# The exact family observed on visually verified Pisa source pages: an OCR
+# letter O immediately following the intact direction and preceding an intact
+# two-digit hour. Do not repair numeric zeroes, missing markers or digit glyphs.
+_EXTRA_O = re.compile(r"(?P<direction>[EU])[oO](?P<clock>0[1-9]:[0-5]\d)")
+EXTRA_O_NORMALIZATION = "ocr_explicit_extra_o_prefix"
+
+
+def extra_o_repairs(lines, daily):
+    """Repair only low-confidence words in a repeatedly observed explicit lane.
+
+    At least two other independently recognized daily lines must support the
+    physical band and retained direction. Peers must themselves be pristine,
+    single-word E/U clocks; no repairs can corroborate other repairs.
+    """
+    lines = list(lines)
+    targets = [(line, i, w, match) for line in lines if id(line) in daily and _observed_day_lane(line)
+               for i, w in enumerate(line.words)
+               if (match := _EXTRA_O.fullmatch(str(w.get("text", ""))))
+               and isinstance(w.get("confidence"), (int, float))
+               and 0 <= w["confidence"] < 65 and _geometry(w)]
+    if not targets:
+        return {}
+    summaries = summary_regions(lines)
+    peers = []
+    signals = {}
+    section = 0
+    sections = {}
+    accounting_regions = {}
+    accounting_region = None
+    for line in lines:
+        header = inspect_header(line)
+        labelled = labelled_region(line) or centered_punch_region(line)
+        if id(line) in summaries or header or labelled:
+            section += 1
+            accounting_region = labelled
+            continue
+        if id(line) not in daily or not _observed_day_lane(line):
+            continue
+        sections[id(line)] = section
+        accounting_regions[id(line)] = accounting_region
+        events = explicit_signals(line, daily[id(line)][0], daily[id(line)][1])
+        signals[id(line)] = events
+        for event in events:
+            i = event.source_word_start
+            if (i is None or i != event.source_word_end or event.source_origin != "layout_explicit"
+                    or not re.fullmatch(r"[EU]0[1-9]:[0-5]\d", str(line.words[i].get("text", "")))):
+                continue
+            box = _geometry(line.words[i])
+            if box and not accounting_box(box, accounting_region):
+                peers.append((section, id(line), event.event_kind, box))
+    repairs = {}
+    for line, i, word, match in targets:
+        if id(line) not in sections:
+            continue
+        if any(event.source_word_start is not None and event.source_word_end is not None
+               and event.source_word_start <= i <= event.source_word_end for event in signals[id(line)]):
+            continue
+        box = _geometry(word)
+        if accounting_box(box, accounting_regions[id(line)]):
+            continue
+        center = (box[0] + box[2]) / 2
+        corroborating = {other for section, other, direction, peer in peers
+                         if section == sections[id(line)] and other != id(line)
+                         and direction == match['direction']
+                         and abs(center - (peer[0] + peer[2]) / 2)
+                         <= max(2, min(box[2] - box[0], peer[2] - peer[0]) * .6)}
+        if len(corroborating) < 2:
+            continue
+        day, dow = daily[id(line)][:2]
+        spans = {j: (start, end) for j, start, end, _ in _line_word_spans(line)}
+        start, end = spans.get(i, (None, None))
+        repairs.setdefault(id(line), []).append(ParsedEvent(
+            line, day, dow, match['direction'], match['clock'], str(word['text']),
+            "explicit_punches:extra_o_prefix", match_start=start, match_end=end,
+            source_origin="layout_explicit", source_word_start=i, source_word_end=i,
+            normalized_from=str(word['text']), normalization_kind=EXTRA_O_NORMALIZATION,
+            **_union_bbox([word])))
+    return repairs
+
 class ExplicitPunchesEngine(BaseFormatParser):
     parser_id = legacy_doc_format = "explicit_punches"
     priority = 10
@@ -240,6 +320,7 @@ class ExplicitPunchesEngine(BaseFormatParser):
         for lines in pages(document):
             daily = {id(line): (day, dow, printed) for line, day, dow, printed in daily_rows(lines)}
             summaries = summary_regions(lines)
+            repairs = extra_o_repairs(lines, daily)
             columns = ()
             for line in lines:
                 if id(line) in summaries:
@@ -252,6 +333,8 @@ class ExplicitPunchesEngine(BaseFormatParser):
                 if id(line) not in daily:
                     continue
                 day, dow, printed = daily[id(line)]
-                events = tuple(e for e in explicit_signals(line, day, dow) if not accounting_event(e, columns))
+                events = tuple(e for e in sorted((*explicit_signals(line, day, dow), *repairs.get(id(line), ())),
+                                key=lambda e: (e.source_word_start if e.source_word_start is not None else (e.match_start or 0), e.match_start or 0))
+                               if not accounting_event(e, columns))
                 rows.append(ParsedRow(day, dow, line, events, printed))
         return tuple(rows)

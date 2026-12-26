@@ -16,7 +16,7 @@ from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, explicit_clock_prefix, _spatial_text, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
-from .parsers.explicit_punches import explicit_signals
+from .parsers.explicit_punches import extra_o_repairs, explicit_signals
 from .parsers.short_date_rows import SHORT_DAY, MALFORMED as MALFORMED_SHORT_DATE_PUNCH
 from .parsers.punch_regions import labelled_region, accounting_box, centered_punch_region, multi_heading_punch_region
 from .page_relevance import (accounting_continuation, accounting_document,
@@ -151,6 +151,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         lines = [{"text": v.text} for v in views]
     movement = has_movement_record("\n".join(view.text for view in views))
     structural = {id(view): (day,dow,printed) for view,day,dow,printed in daily_rows(views)}
+    prefix_repairs = extra_o_repairs(views, structural)
     coded_absences = _coded_absences(views, structural)
     summaries = summary_regions(views)
     delimited = scan(views, structural, summaries)
@@ -234,7 +235,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         explicit_by_word = {}
         # Shared lexical E/U recognition is independent of document routing and
         # row acceptance. It also handles compact E0650 and attached markers.
-        all_signals = explicit_signals(view, day=1, dow="")
+        all_signals = (*explicit_signals(view, day=1, dow=""), *prefix_repairs.get(id(view), ()))
         excluded_signals = tuple(e for e in all_signals if accounting_event(e, columns))
         signals = tuple(e for e in all_signals if not accounting_event(e, columns))
         if movement_rows is not None:
@@ -362,7 +363,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                         char_start=event.match_start, char_end=event.match_end,
                                         text=event.event_raw,time=event.event_time_hhmm,
                                         direction=event.event_kind,bbox=coords if all(v is not None for v in coords) else box,
-                                        source_origin=event.source_origin))
+                                        source_origin=event.source_origin,
+                                        **({"normalized_from": event.normalized_from, "normalization_kind": event.normalization_kind}
+                                           if event.normalization_kind else {})))
                 continue
             # A bare adjacent E/U in reading order is not sufficient: the
             # shared explicit recognizer already validates physical proximity.
