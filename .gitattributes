@@ -1,0 +1,4 @@
+# Preserve tested runtime fingerprint of recovery-bound projection policy.
+src/core/workspace/manual_evidence.py text eol=lf
+src/core/workspace/store.py text eol=lf
+src/core/workspace/projection_compatibility.py text eol=lf
