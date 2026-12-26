@@ -431,3 +431,74 @@ La terza invocazione CLI `--resume` del run storico gia' terminale ha
 restituito il JSON identico byte per byte (`A4C58861...`) e 22 eventi di
 journal invariati, senza ulteriori attempt. Questo e' un test di
 idempotenza reale del percorso CLI (oltre ai test sintetici di crash).
+
+## M4 — bridge Explorer/Workspace a sola lettura (staging, non attivo)
+
+Il contratto `nursind.punch_coverage.explorer_shadow.v1` (`m4.shadow.1`)
+sta in `core.punch_coverage.integration`, separato dai fingerprint del
+motore M1/M2/M3 e da Parsed/Composition/Projection. Un bundle immutabile
+con massimo 64 pagine lega l'identità `(lot,ref)` alla SHA256 del PDF, alla
+revisione/layout effettivi, al parser_run **della pagina** (run ID,
+versione, fingerprint), alla revisione Workspace e ai digest di Parsed
+(incluse entità e gap), Effective, fonti AI/manuali anche inattive e READY.
+La selezione e gli eventi/righe/stato funzionale coincidono con il report
+M1 congelato. Un risultato M3 è opzionale ma deve essere terminale, con
+manifest, baseline, selezione, journal hash-chain e ricevuta terminale
+coerenti; nessuna chiusura o evento ammessi. La build non ricalcola OCR,
+non modifica il PDF, e non può scrivere nel database. I bundle vengono
+salvati esclusivamente in `runs/diagnostics/punch-coverage-explorer/<id>.json`.
+La generazione è content-addressed e non viene sovrascritta; un diverso
+codice bridge o una revisione globale nuova invalida la visualizzazione.
+La scelta di una generazione è esplicita, non cerca l'ultima per data.
+Gli snapshot storici identificano il proprio codice M1/M3, non sono
+presentati come una nuova analisi della pagina.
+
+CLI (PowerShell, un comando per riga):
+
+```powershell
+$env:PYTHONPATH='src'; .venv\Scripts\python.exe -m core.punch_coverage.integration.cli seal --sample <manifest.json> --baseline <m1-report.json> --coordinator-run <m3-workdir/runs/run-id>
+$env:PYTHONPATH='src'; .venv\Scripts\python.exe -m core.punch_coverage.integration.cli get --enabled --generation <id> --revision <workspace-revision> --lot '<lot>' --ref '<page-ref>'
+```
+
+Il modulo staged `api.punch_coverage_shadow.configured_router(runs,
+demo=security.demo)` espone un solo GET:
+`/api/workspace/punch-coverage-shadow?lot=…&ref=…&revision=…`. Va montato
+in `api.server.create_app` **solo dopo approvazione**, sotto l'autenticazione,
+CORS e TrustedHost già presenti (mai come server separato pubblico). Non è
+stato montato nel backend operativo per evitare reload mentre i recuperi sono
+in corso. Default off anche se esiste un bundle, sempre off in demo. Per il
+pilot futuro configurare `NURSIND_PUNCH_COVERAGE_SHADOW=1` e
+`NURSIND_PUNCH_COVERAGE_GENERATION=<id>`, senza parametri di filesystem
+provenienti dal browser. Nessun restart è stato effettuato.
+
+Risposte HTTP no-store: `DISABLED`, `UNAVAILABLE`, `STALE`, `NOT_ANALYZED`,
+`AVAILABLE`. Solo quest'ultima restituisce `coverage_state: SUSPECT |
+INDETERMINATE` e `scope: partial`, stato operativo originale separato,
+limiti, struttura osservata, evidenze, obblighi diagnostici con bbox nel
+frame OCR attestato, `entity_witnesses` (ID diagnostico → ID entità originale
+per stage), `recovery` con HOLD/STOP e riferimenti ai candidati non verificati.
+Mai interpretare un'assenza di evidenza come pagina completa. Se c'è mismatch
+non si restituiscono vecchi bbox/obblighi né si sostituisce READY. Tutte le
+risposte hanno `diagnostic_only=true`, `canonical_changed=false`,
+`events_admitted=0`, `gaps_closed=0`. Il frontend potrà disegnare un pannello
+separato “Copertura sperimentale” solo con stato AVAILABLE, mantenendo i
+controlli di revisione canonici immutati. Non visualizzare un punteggio
+come probabilità di completezza; M2 resta 0/11 al budget sui gold box.
+
+Verifica: il test HTTP con fixture SQLite reale controlla flag off/on,
+405 per mutazioni, preservazione byte-per-byte del DB/PDF/bundle e degli ID
+AI/manuali/parser/READY/gap; revision, parser, layout, PDF, fonti attive,
+READY, Effective e bundle alterati non restituiscono evidenze. Artifacts M1 e
+M3 devono appartenere alla stessa revisione; un M3 PAUSED non può essere
+sigillato come terminale. Nessuna proiezione produttiva, UI o pubblicazione
+è stata modificata. La verifica su Explorer operativo e l'attivazione del
+route e del relativo pannello rimangono a valle del gate e di M2.
+
+Replay effettivo rev966: sigillate 20 pagine in due generazioni, 18 no-row
+(`6ef3cbf7…efdf2b`: 6 HOLD_LIMITATION, 6 HOLD_REVIEW, 6 HOLD_EVIDENCE)
+e 2 storiche B2 (`af3bddb5…4f05a2`: 2 STOP_NO_PROGRESS). L'API staged
+in-process ha verificato HTTP 200/AVAILABLE per un caso di ciascuno dei
+quattro stati, revisione 965 STALE per entrambi i bundle, 0 cambiamenti
+canonici. Le sei HOLD_LIMITATION hanno zero tentativi. Report locale
+`runs/diagnostics/coverage-shadow-m1/m4-final-verification.json`.
+55 test mirati M1/M2/M3/M4 superati, Ruff e diff check OK; nessun avvio OCR.
