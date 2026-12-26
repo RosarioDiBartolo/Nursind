@@ -38,6 +38,17 @@ letture OCR. Il test indipendente su 62 pagine riproduce questi +63;
 le 22 timbrature recuperabili mediante rotazione sono separate, e i
 controlli degradati o tagliati non vengono forzati.
 
+Scansione della famiglia su tutte 72.590 pagine dei due blocchi: 7
+pagine in 2 documenti di Ragusa (Blocco 1), nessuna nel Blocco 2. Le
+altre cinque pagine p10–14 hanno già 205 timbrature READY; il replay
+non protetto sostituirebbe 56 ID su quattro pagine e proporrebbe 63
+nuovi ID non verificati (solo +7 netti). Tutte e cinque restano HOLD
+con digest di origine, inclusa p13 che non cambia. Le due pagine
+validate conservano le 63 nuove timbrature in diagnostica. Report
+`short-date-cartellino-scope-v1.json`, `short-date-cartellino-family-replay-v1.json`
+e `short-date-cartellino-protected-sample-guard-v1.json` sotto il
+percorso diagnostico locale `no-rows-audit`.
+
 D9 selector `short_date_cartellino.v1` (1.1.8→1.1.9); transizioni
 composte `continuation_short_date.v1` (1.1.7),
 `lecco_continuation_short_date.v1` (1.1.6),
