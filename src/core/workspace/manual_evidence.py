@@ -97,6 +97,117 @@ def correction_gap_payload(page,gap_id,target,reason):
     return values
 
 
+
+def _same_box(left,right):
+    return (isinstance(left,(list,tuple)) and isinstance(right,(list,tuple)) and
+            len(left)==len(right)==4 and all(isinstance(a,(int,float)) and isinstance(b,(int,float))
+                and abs(a-b)<1e-8 for a,b in zip(left,right)))
+
+
+def _recovery_evidence(page,gap,binding):
+    # This is intentionally a fail-closed, single-token contract. Admission
+    # supplies an accepted independent proof; replay binds it to live evidence.
+    if not isinstance(binding,dict) or binding.get('schema')!='nursind.ocr_gap_recovery_binding.v1':
+        return False
+    ctx=page.get('integration_context') or {}; source=ctx.get('page') or {}; layout=ctx.get('spatial_context') or {}
+    idx=binding.get('word_index'); rev=binding.get('layout_revision'); anchor=gap.get('anchor') or {}
+    if (source.get('source_mismatch') or not binding.get('source_digest') or
+        source.get('source_digest')!=binding['source_digest'] or page.get('page_ref')!=binding.get('page_ref') or
+        not rev or (page.get('geometry') or {}).get('layout_revision')!=rev or anchor.get('layout_revision')!=rev or
+        tuple(anchor.get('word_indices') or ())!=(idx,) or len(anchor.get('boxes') or [])!=1):
+        return False
+    box=anchor['boxes'][0]
+    words=[w for w in layout.get('words',[]) if w.get('word_index')==idx]
+    if len(words)!=1 or fingerprint(words[0])!=binding.get('word_digest'):return False
+    word=words[0]
+    if not layout.get('width') or not layout.get('height'):return False
+    raw_box=[word['x0'],word['y0'],word['x1'],word['y1']]
+    norm=[raw_box[0]/layout['width'],raw_box[1]/layout['height'],raw_box[2]/layout['width'],raw_box[3]/layout['height']]
+    if not _same_box(box,norm) or not _same_box(box,binding.get('bbox')):return False
+    if (gap.get('ocr_evidence') or {}).get('text')!=word.get('text'):return False
+    entities={e['id']:e for e in page['entities'] if not e.get('excluded')}
+    target=entities.get(binding.get('target_id')); row=entities.get(binding.get('row_id'))
+    if (not target or fingerprint(target)!=binding.get('target_digest') or not row or
+        row.get('type')!='daily_row' or fingerprint(row)!=binding.get('row_digest') or
+        target.get('parent_id')!=row['id'] or idx not in (row.get('anchor') or {}).get('word_indices',[])):
+        return False
+    dates=[d for d in entities.values() if d['type']=='date' and d.get('parent_id')==row['id']]
+    reading=binding.get('reading')
+    if not isinstance(reading,list) or len(reading)!=3 or len(dates)!=1 or dates[0]['value'].get('date')!=reading[0] or dates[0]['value'].get('weekday_mismatch'):
+        return False
+    target_anchor=target.get('anchor') or {}
+    exact_anchor=(tuple(target_anchor.get('word_indices') or ())==(idx,) and target_anchor.get('layout_revision')==rev and
+                  len(target_anchor.get('boxes') or [])==1 and _same_box(target_anchor['boxes'][0],box))
+    # A date can be anchored by separate weekday and day tokens. The
+    # whole date entity remains fingerprint-bound; the confirmed word must
+    # still match its own exact box within that ordered anchor.
+    if target['type']=='date' and target_anchor.get('layout_revision')==rev:
+        indices=target_anchor.get('word_indices') or []; boxes=target_anchor.get('boxes') or []
+        exact_anchor=(len(indices)==len(boxes) and indices.count(idx)==1 and _same_box(boxes[indices.index(idx)],box))
+    proof=binding.get('proof') or {}; kind=proof.get('kind')
+    if kind=='accepted_manual_recovery':
+        import re
+        raw=word.get('text') or ''
+        # A prior clock-only visual proof cannot certify an unrelated suffix
+        # or a packed second clock. Those require separate whole-token review.
+        if (not raw or re.search(r'[-/\s]',raw) or
+            len(re.findall(r'(?<!\d)\d{1,2}:\d{2}(?!\d)',raw))>1):
+            return False
+        parents=[r for r in page.get('entity_revisions',[]) if r.get('revision_id')==proof.get('parent_revision')]
+        if len(parents)!=1:return False
+        parent=parents[0]; vp=parent.get('visual_proof') or {}
+        parent_payload={k:v for k,v in parent.items() if k not in ('status','conflict_reasons','effective_entity_id')}
+        if (not proof.get('parent_lot') or fingerprint(parent_payload)!=proof.get('parent_source_payload_digest') or
+            fingerprint([proof['parent_lot'],binding['page_ref'],'history',parent_payload])!=proof.get('parent_source_id')):
+            return False
+        if (parent.get('status')!='active' or parent.get('effective_entity_id')!=target['id'] or
+            parent.get('source_digest')!=binding['source_digest'] or parent.get('action') not in ('CREATE','UPDATE') or
+            fingerprint(vp)!=proof.get('parent_visual_digest') or vp.get('raw_word_sha')!=binding['word_digest'] or
+            vp.get('layout_revision')!=rev or vp.get('word_index')!=idx or not _same_box(vp.get('visual_bbox'),raw_box)):
+            return False
+        if not exact_anchor and (target_anchor.get('word_indices') or
+                not _same_box((target.get('observed_position') or {}).get('bbox'),box) or
+                not _same_box((parent.get('changes',{}).get('position') or {}).get('bbox'),box)):return False
+    elif kind=='manual_visual_confirmation':
+        if not exact_anchor or not proof.get('ledger_sha256') or not proof.get('image_sha256') or not proof.get('printed'):
+            return False
+    elif kind=='approved_ocr_overlay':
+        overlay=word.get('ocr_recovery') or {}
+        if (not exact_anchor or overlay.get('kind') not in ('visual_change','corroborated') or
+            not overlay.get('review_ref') or fingerprint(overlay)!=proof.get('overlay_digest') or
+            reading[1]!=overlay.get('proposed') or target['type']!='event'):return False
+        # An overlay corrects a clock, not unknown qualifiers or packed tokens.
+        import re
+        if not re.fullmatch(r'[EUeu]?\d{1,2}[:.,]\d{2}',word.get('text','')):return False
+    else:return False
+    events=[e for e in entities.values() if e['type']=='event']
+    if target['type']=='event':
+        if event_pairing_status(target)!='READY' or [event_attributes(target)[k] for k in ('date','time','direction')]!=reading:
+            return False
+        for e in events:
+            if e['id']==target['id']:continue
+            if (idx in (e.get('anchor') or {}).get('word_indices',[]) or
+                _same_box((e.get('observed_position') or {}).get('bbox'),box) or
+                (event_pairing_status(e)=='READY' and [event_attributes(e)[k] for k in ('date','time','direction')]==reading)):
+                return False
+    elif target['type']=='date':
+        if not exact_anchor or target['id']!=dates[0]['id'] or reading[1:]!=[None,None]:return False
+        dependents=[e for e in events if e.get('parent_id')==row['id']]
+        if any(event_pairing_status(e)!='READY' or event_attributes(e)['date']!=reading[0] for e in dependents):
+            return False
+        if {e['id']:fingerprint(e) for e in dependents}!=binding.get('dependent_events'):return False
+    else:return False
+    return True
+
+
+def recovery_gap_payload(page,gap_id,reason,binding):
+    values=gap_payload(page,gap_id,reason)
+    gap=next(g for g in page['gaps'] if g['gap_id']==gap_id)
+    if not _recovery_evidence(page,gap,binding):
+        raise ValueError('Accepted OCR recovery does not prove the current token and derived entity')
+    return {**values,'recovery_binding':deepcopy(binding)}
+
+
 def apply_confirmations(page,items):
     applied=[]
     for item in items:
@@ -105,6 +216,8 @@ def apply_confirmations(page,items):
             or page['integration_context']['page'].get('source_digest')!=item['source_digest']
             or _gap_identity(gap)!=item.get('gap_evidence_identity')):
             applied.append(_status(item,'GAP_EVIDENCE_CHANGED'));continue
+        if 'recovery_binding' in item and not _recovery_evidence(page,gap,item['recovery_binding']):
+            applied.append(_status(item,'OCR_RECOVERY_EVIDENCE_CHANGED'));continue
         if gap['status'] in ('RESOLVED','COVERED','REDUNDANT') and item.get('from_correction'):
             applied.append(_status(item));continue
         if fingerprint(gap)!=item['gap_fingerprint']:
