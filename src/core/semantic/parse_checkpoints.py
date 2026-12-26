@@ -96,6 +96,19 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
     ws = Workspace(path)
     pointer = root / "parsed/run_manifest.json"
     pending = pending_path(root)
+    # Mixed document-scoped publications are intentionally distinct from the
+    # baseline lot checkpoint ledger. Never reuse/relabel them through the
+    # legacy all-document coordinator.
+    if ((pointer.is_file() and load_json(str(pointer)).get('scoped_parser'))
+            or (pending.is_file() and load_json(str(pending)).get('phase') == 'scoped')):
+        raise ValueError('Scoped parser publication: explicit mixed-origin migration required')
+    if ws.path.is_file():
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(ws.path.as_uri()+'?mode=ro', uri=True)) as db:
+            if (db.execute("SELECT 1 FROM sqlite_master WHERE name='lots'").fetchone()
+                    and active(db, lot).get('scoped_parser')):
+                raise ValueError('Scoped parser publication: explicit mixed-origin migration required')
     with progress_operation(f"Parse Documents | {lot}") as progress:
         progress.phase("Verifica baseline e inventario")
         ws.initialize()

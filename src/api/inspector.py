@@ -209,6 +209,9 @@ class Catalog:
         info = self.semantic_generations(lot, version or self.revision(lot))
         if info["parsed"]:
             run = parser_manifest(base, info["parsed"])
+            if scope := info["parsed"].get("scoped_parser"):
+                return {"current": current, "run": run, "status": "mixed",
+                        "scoped_documents": len(scope["documents"])}
             return {"current": current, "run": run,
                     "status": version_status(run, current, has_output=True)}
         if info["status"] == "stale":
