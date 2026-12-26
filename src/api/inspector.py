@@ -19,6 +19,7 @@ from core.workspace.store import Workspace, ManualDependencyError
 import sqlite3
 from core.pipeline.sqlite_lock import is_busy
 from core.workspace.explorer import explore as explore_workspace, source_document
+from core.workspace.semantic_geometry import thumbnail_payload, LAYOUT_SOURCES
 from core.workspace.profile_settings import profile_from_query
 from core.explorer.diagnostics import continuation
 from core.explorer.page_comparison import compare_layers, delivery_comparison
@@ -828,12 +829,16 @@ class InspectorService:
             except ValueError:
                 return error_reply(400,"Invalid thumbnail dimensions")
             orientation=q.get('orientation','ocr')
+            layout_source=q.get('layout_source','semantic')
+            if layout_source not in LAYOUT_SOURCES:
+                return error_reply(400,'Invalid layout source')
             if orientation not in THUMBNAIL_ORIENTATIONS:
                 return error_reply(400,'Invalid thumbnail orientation')
             lot = q['lot']
             if self.workspace.has_lot(lot):
                 try:
                     payload = source_document(self.workspace, catalog, lot, q['doc'])
+                    payload, _ = thumbnail_payload(self.workspace,lot,q['doc'],number,payload,layout_source,orientation)
                 except (KeyError, FileNotFoundError):
                     raise ArtifactUnavailable() from None
             else:

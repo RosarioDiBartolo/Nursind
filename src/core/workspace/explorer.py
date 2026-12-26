@@ -21,6 +21,7 @@ from core.workspace.delivery_state import describe_delivery
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
 from core.semantic.page_classification import is_classification, classification, closed_classification
 from core.tools.inspector_pdf import SourcePDFError
+from core.workspace.semantic_geometry import view_layout
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -103,11 +104,11 @@ def explore(workspace, catalog, q, box):
         _annotate_failure(row, failed)
         row.update(describe_delivery(row,stage))
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
-        layout=next((p for p in payload.get('layout',{}).get('pages',[]) if int(p['page_no'])==row['page']),{})
+        layout,semantic_layout,layout_status=view_layout(payload,result['parsed'],current,ref,row['page'],q.get('layout_source','semantic'))
         info={'generation':ident,'document_hashes':{row['key']:None}}
         def reader(root,name,key,ref,info):
             return result['parsed'] if name=='parsed' else current
-        semantic=page_projection(root,row['key'],ref,layout,
+        semantic=page_projection(root,row['key'],ref,semantic_layout,
             {'status':'workspace','parsed':info,'effective':info},reader=reader,published_only=True)
         for name, page in [('parsed',result['parsed']),('effective',current)]:
             if name=='effective':
@@ -140,7 +141,8 @@ def explore(workspace, catalog, q, box):
             delivery_selection=dict(gap_ids=selected['gap_ids'],unrecovered=list(residual.values()),
                 page_issues=issues,page_priorities={k:page_issue_priority(k) for k in issues}),
             overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w)) for i,w in enumerate(layout.get('words',[]))],
-            width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0),
+            width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0) if layout else None,
+            **layout_status,
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
 
 
