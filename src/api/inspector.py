@@ -53,7 +53,8 @@ from core.events.extraction.versioning import MANIFEST_NAME, current_parser, ver
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
-POLL_ROUTES = frozenset(("/api/revision", "/api/versions"))
+ROUTES = ROUTES | {"/api/workspace/page-reprocess"}
+POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess"))
 SLOW_REQUEST_MS = 1000
 
 
@@ -651,6 +652,7 @@ POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
 POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
 REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
+POST_ROUTES = POST_ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/cancel"}
 
 
 def error_reply(status, message):
@@ -688,11 +690,18 @@ class InspectorService:
         from core.workspace.profile_preview_cache import ProfilePreviewCache
         self.profile_previews=ProfilePreviewCache(state_dir / ".profile-previews")
         self.thumbnails = ThumbnailCache(state_dir / ".thumbnail-cache")
+        from core.workspace.page_reprocess import PageReprocessJobs
+        self.page_reprocess = PageReprocessJobs(self.workspace, catalog, state_dir / ".page-reprocess")
 
     def get(self, route, q):
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
+        if route == '/api/workspace/page-reprocess':
+            try:
+                return Reply(body=self.page_reprocess.get(q.get('job_id')))
+            except (KeyError, ValueError):
+                return error_reply(404, 'Unknown reprocess job')
         if route == '/api/explorer' and (q.get('collection')=='1' or q.get('group_by')=='cluster' or q.get('cluster_id')) and not q.get('page'):
             from core.workspace.cluster_query import cluster_query, membership_path
             try:
@@ -875,6 +884,18 @@ class InspectorService:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid payload")
             catalog = self.catalog
+            if route == '/api/workspace/page-reprocess':
+                try:
+                    return Reply(202,self.page_reprocess.start(payload))
+                except (KeyError, ValueError, OSError):
+                    return error_reply(409,'Page reprocess unavailable or stale; refresh')
+            if route == '/api/workspace/page-reprocess/cancel':
+                if set(payload) != {'job_id'}:
+                    return error_reply(400,'Invalid job cancellation')
+                try:
+                    return Reply(body=self.page_reprocess.cancel(payload['job_id']))
+                except (KeyError, ValueError):
+                    return error_reply(404,'Unknown reprocess job')
             if route=='/api/workspace/search-collection':
                 action=payload.get('action')
                 if action=='start':
