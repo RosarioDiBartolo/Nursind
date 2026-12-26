@@ -19,7 +19,7 @@ from core.semantic.direct_parse import PreviousDocument, StructuralParseError, c
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.source import parser_lock, pending_path, parser_manifest
 from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage, staging
-from core.semantic.parser_compatibility import choose_patch, plan_document, CompatibilityPreviousDocument
+from core.semantic.parser_compatibility import LECCO_SELECTORS, choose_patch, plan_document, CompatibilityPreviousDocument
 from core.events.extraction.source_context import load_manifest_document
 from core.workspace.store import Workspace
 
@@ -176,6 +176,23 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                         return old
             if interrupted and (attempt.get("parser_patch") != patch_attempt):
                 raise ValueError("Parser patch changed during interrupted attempt")
+            has_hold_declaration = isinstance(declarations, list) and any(
+                isinstance(d, dict) and 'hold' in d for d in declarations)
+            hold = patch.get('hold') if patch else None
+            old_hold = ((old.get('parser', {}).get('parser_compatibility') or {}).get('patch') or {}).get('hold')
+            if (has_hold_declaration or old_hold) and not hold:
+                raise ValueError("Protected parser patch unavailable; no fallback allowed")
+            if old_hold and not set(old_hold['pages']).issubset(hold['pages']):
+                raise ValueError("Protected parser pages need an explicit identity migration")
+            if hold:
+                with ws.transaction() as db:
+                    if (ws._revision(db) != hold['workspace_revision']
+                            or active(db, lot)['generation'] != hold['generation']
+                            or recovery):
+                        raise ValueError("Protected parser patch snapshot changed")
+                    refs = {r[0] for r in db.execute("SELECT ref FROM pages WHERE lot=?", (lot,))}
+                    if not set(hold['pages']).issubset(refs):
+                        raise ValueError("Protected parser page missing")
             pending_record = {"phase": "sqlite", "selective": bool(selective), "parser_patch":patch_attempt}
             write_json(str(pending), pending_record)
             cp.register_plan(units, replace_step=STEP)
@@ -237,9 +254,12 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                                     compatibility = plan_document(patch=patch, prior=prior, current=run,
                                         manifest=old, doc=baseline.doc, payload=payload, row=row,
                                         input_dir=str(root / "documents"))
-                                    if compatibility["reuse"]:
-                                        previous = CompatibilityPreviousDocument(baseline.doc, compatibility)
-                                        if compatibility["mode"] == "reuse_document":
+                                    preserve_events = (patch["selector"] in LECCO_SELECTORS
+                                                       and compatibility["reason"] == "declared_patch")
+                                    if compatibility["reuse"] or compatibility.get("hold") or preserve_events:
+                                        previous = CompatibilityPreviousDocument(
+                                            baseline.doc, compatibility, retain_event_evidence=preserve_events)
+                                        if compatibility["mode"] in ("hold_document", "reuse_document"):
                                             with ws.transaction() as tx:
                                                 reuse_document = not tx.execute(
                                                     "SELECT 1 FROM documents WHERE lot=? AND id=?",
@@ -251,6 +271,8 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                                                 doc, digest = baseline.doc, compatibility["input_fingerprint"]
                             except (OSError, KeyError, TypeError, ValueError):
                                 compatibility = {"mode":"full","reason":"invalid_baseline_receipt","audit":[]}
+                        if hold and (not compatibility or compatibility["reason"] != "declared_patch"):
+                            raise StructuralParseError("protected_parser_baseline_unverified")
                         if not reuse_document:
                             doc, digest = parse_one(root,row,run,index,previous,
                                 old["generation"] if previous else None,

@@ -28,6 +28,7 @@ from .parsers import load_parsers
 from .parser_comparison import choose_page_parser
 from .page_checkpoint import PageCheckpoint
 from .parsers.common import document_text, get_layout_pages
+from .parsers.delimited_punches import MARKER
 
 LOW_COVERAGE_RATIO = 0.6
 
@@ -478,12 +479,15 @@ def parse_document_pages(
                 reliable_dow = parsed_row.dow or None
                 valid_weekday = not (row_day is not None and reliable_dow
                                      and calendar_dow(row_day) != reliable_dow)
-                evidence["row_dates"].append({
-                    "line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no,
-                    "day": parsed_row.day, "dow": parsed_row.dow,
-                    "date": row_day.isoformat() if row_day else None,
-                    "weekday_mismatch": not valid_weekday,
-                })
+                row_line = {"line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no}
+                continuation_parent = evidence.get("continuation_parents", {}).get(
+                    parsed_row.line.line_id or parsed_row.line.line_no)
+                if not continuation_parent:
+                    evidence["row_dates"].append({
+                        **row_line, "day": parsed_row.day, "dow": parsed_row.dow,
+                        "date": row_day.isoformat() if row_day else None,
+                        "weekday_mismatch": not valid_weekday,
+                    })
                 if not row_events:
                     rows_without_events += 1
                     line_example = parsed_row.line.text.strip()
@@ -504,7 +508,17 @@ def parse_document_pages(
                 if not valid_weekday:
                     date_mismatches += len(row_events)
                 if (parsed_row.printed_date or has_page_year_month) and valid_weekday:
-                    for event_index, event in enumerate(row_events):
+                    # Allocate new marker reads after the existing event ordinals
+                    # so accepted edits keep pointing at their original entities.
+                    legacy_index = 0
+                    marker_index = sum(e.normalization_kind != MARKER for e in row_events)
+                    for event in row_events:
+                        if event.normalization_kind == MARKER:
+                            event_index = marker_index
+                            marker_index += 1
+                        else:
+                            event_index = legacy_index
+                            legacy_index += 1
                         resolved_year = parsed_row.printed_date.year if parsed_row.printed_date else page_year
                         resolved_month = parsed_row.printed_date.month if parsed_row.printed_date else page_month
                         if resolved_year is None or resolved_month is None:
@@ -538,8 +552,7 @@ def parse_document_pages(
                             continue
                         emitted_for_row += 1
                         event_rows.append(event_row)
-                        evidence["event_row_links"][event_row["event_id"]] = {
-                            "line_id": parsed_row.line.line_id, "line_no": parsed_row.line.line_no}
+                        evidence["event_row_links"][event_row["event_id"]] = continuation_parent or row_line
                         events_extracted += 1
 
                 if emitted_for_row > 0:

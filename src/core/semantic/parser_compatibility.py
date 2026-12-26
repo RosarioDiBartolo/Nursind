@@ -7,7 +7,9 @@ from copy import deepcopy
 import re
 from core.pipeline.fingerprints import fingerprint
 from core.events.extraction.versioning import document_fingerprint
-from core.semantic.direct_parse import PreviousDocument, complete
+from core.semantic.direct_parse import PreviousDocument, complete, columns
+from core.events.extraction.selective_pages import retained_page
+from core.events.extraction.writers import PAGE_COLUMNS
 
 _SCHEMA = 'nursind.parser_patch.v1'
 _HEX = re.compile(r'[a-f0-9]{64}')
@@ -83,8 +85,46 @@ def _uncertain_ocr_target(layout):
     return False
 
 
+def _delimited_punch_target(layout):
+    from core.events.extraction.parsers.delimited_punches import grid_labels, target_pattern, wrapped_shape
+
+    words, lines = layout.get("words"), layout.get("lines")
+    if not isinstance(words, list) or not words or not isinstance(lines, list) or not lines:
+        return True
+    try:
+        width, height = float(layout["width"]), float(layout["height"])
+        if any(not isinstance(w["text"], str) or not
+               (0 <= float(w["x0"]) < float(w["x1"]) <= width
+                and 0 <= float(w["y0"]) < float(w["y1"]) <= height) for w in words):
+            return True
+        indexed = {int(w["word_index"]): w for w in words}
+        if len(indexed) != len(words) or any(not isinstance(line["word_indices"], list) for line in lines):
+            return True
+        ordered = [sorted((indexed[int(i)] for i in line["word_indices"]),
+                          key=lambda w: float(w["x0"])) for line in lines]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return True
+    if not any(grid_labels(row) for row in ordered):
+        return False
+    # Ignore eligibility, geometry and page quality. READY pages with either
+    # candidate shape or a possible new gap must reach the production parser.
+    return (any(target_pattern(w["text"]) for w in words)
+            or any(wrapped_shape(row) for row in ordered))
+
+
+LECCO_SELECTORS = frozenset({"lecco_delimited_punches.v1", "d11_lecco_delimited_punches.v1"})
+
+
+def _d11_lecco_target(layout):
+    # The direct D9 declaration covers both changes against the original
+    # sealed snapshot. It never treats retained 1.1.5 pages as 1.1.6.
+    return _uncertain_ocr_target(layout) or _delimited_punch_target(layout)
+
+
 SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
-             'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target}
+             'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target,
+             'lecco_delimited_punches.v1': _delimited_punch_target,
+             'd11_lecco_delimited_punches.v1': _d11_lecco_target}
 
 
 def valid_run(run):
@@ -96,6 +136,22 @@ def valid_run(run):
                 and run['parser_fingerprint'] == fingerprint([descriptor,run['config']]))
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def valid_hold(hold):
+    """Explicit deferral, never a compatibility claim about the target parser."""
+    if (not isinstance(hold, dict) or set(hold) != {'generation', 'workspace_revision', 'pages', 'expected_ready_added'}
+            or not isinstance(hold['generation'], str) or not hold['generation']
+            or type(hold['workspace_revision']) is not int or hold['workspace_revision'] < 0
+            or type(hold['expected_ready_added']) is not int or hold['expected_ready_added'] < 0
+            or not isinstance(hold['pages'], dict) or not hold['pages']):
+        return False
+    return all(isinstance(ref, str) and '#p' in ref and isinstance(proof, dict)
+               and set(proof) == {'layout_revision', 'page_digest', 'reason'}
+               and proof['reason'] == 'effective_identity_not_migrated'
+               and all(isinstance(proof[k], str) and _HEX.fullmatch(proof[k])
+                       for k in ('layout_revision', 'page_digest'))
+               for ref, proof in hold['pages'].items())
 
 
 def choose_patch(declarations, prior, current):
@@ -114,7 +170,9 @@ def choose_patch(declarations, prior, current):
     if (patch.get('schema') != _SCHEMA or not isinstance(patch.get('id'), str) or not patch['id']
             or not isinstance(patch.get('selector'), str) or patch['selector'] not in SELECTORS
             or patch.get('scope') not in ('page','document')
-            or patch['from'] == patch['to']):
+            or patch['from'] == patch['to']
+            or ('hold' in patch and (patch['scope'] != 'page' or patch['selector'] not in LECCO_SELECTORS
+                                     or not valid_hold(patch['hold'])))):
         return None, 'invalid_patch_declaration'
     return deepcopy(patch), None
 
@@ -123,6 +181,9 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
     """Return page dispositions. Fail closed for any unverifiable document."""
     refs = [p.get('page_ref') for p in (doc or {}).get('pages', [])]
     def fallback(reason):
+        if isinstance(patch, dict) and 'hold' in patch:
+            # Never silently discard a protected transition and reparse instead.
+            return {'mode':'blocked','reason':'hold_unverified:'+reason,'reuse':[], 'parse':[], 'audit':[]}
         return {'mode':'full','reason':reason,'reuse':[], 'parse':refs,'audit':[]}
     accepted, why = choose_patch([patch] if patch else [], prior, current)
     if not accepted:
@@ -145,8 +206,15 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                 or set(by_no) != set(range(1, int(payload['document']['page_count'])+1))
                 or {int(p['page_record']['page_no']) for p in pages} != set(by_no)):
             return fallback('incomplete_page_coverage')
+        protected = accepted.get('hold')
+        if protected and protected['generation'] != manifest['generation']:
+            return fallback('hold_generation_changed')
+        holds = {ref: proof for ref, proof in (protected or {}).get('pages', {}).items()
+                 if ref.rsplit('#p', 1)[0] == key}
+        if not set(holds).issubset(refs):
+            return fallback('hold_page_missing')
         audit = []
-        reuse, targets = [], []
+        reuse, targets, deferred = [], [], []
         for page in pages:
             ref, record = page['page_ref'], page['page_record']
             number = int(record['page_no']); layout = by_no[number]
@@ -164,32 +232,106 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                 reason = 'selector_target_or_unknown'
             else:
                 reason = None
-            if reason:
+            if ref in holds:
+                proof = holds[ref]
+                if (not reason or proof['layout_revision'] != page['diagnostics']['layout_revision']
+                        or proof['page_digest'] != fingerprint(page)):
+                    return fallback('hold_page_proof_changed')
+                deferred.append(ref)
+                decision, audit_reason = 'hold', proof['reason']
+            elif reason:
                 targets.append(ref)
+                decision, audit_reason = 'parse', reason
             else:
                 reuse.append(ref)
+                decision, audit_reason = 'reuse', 'selector_no_match'
             audit.append({'page_ref':ref,'origin_parser_fingerprint':origin['parser_fingerprint'],
                           'origin_run_id':origin['run_id'],'target_parser_fingerprint':current['parser_fingerprint'],
                           'layout_revision':page['diagnostics']['layout_revision'],
-                          'decision':'parse' if reason else 'reuse','reason':reason or 'selector_no_match',
+                          'decision':decision,'reason':audit_reason,
                           'patch_id':accepted['id']})
         if accepted['scope'] == 'document' and targets:
             for item in audit:
                 if item['decision'] == 'reuse':
                     item.update(decision='parse',reason='document_context_dependency')
             targets, reuse = refs, []
-        return {'mode':'partial' if targets and reuse else 'full' if targets else 'reuse_document',
+        return {'mode':'partial' if targets and (reuse or deferred) else 'full' if targets else 'hold_document' if deferred else 'reuse_document',
                 'reason':'declared_patch','reuse':reuse,'parse':targets,'audit':audit,
+                **({'hold': deferred, 'hold_page_proofs': holds} if protected else {}),
                 'input_fingerprint':digest,'previous_document_digest':manifest['document_hashes'][key],
                 'patch_digest':fingerprint(accepted)}
     except (KeyError,TypeError,ValueError,AttributeError):
         return fallback('missing_or_invalid_document_evidence')
 
 
+def retain_unchanged_events(previous, current, offset):
+    """Keep the exact entity expected by a sealed manual correction."""
+    def events(doc):
+        for page in doc["pages"]:
+            for index, entity in enumerate(page["entities"]):
+                if entity["type"] == "event":
+                    yield page, index, entity
+
+    def evidence(entity):
+        value = {k: v for k, v in entity["value"].items() if k != "_semantic_order"}
+        return {**entity, "provenance": None, "value": value}
+
+    old = {event["id"]: event for _, _, event in events(previous)}
+    orders = [event["value"].get("_semantic_order") for event in old.values()]
+    if not orders or any(not isinstance(order, int) or order >> 32 != offset >> 32 for order in orders):
+        return
+    next_order = max(orders) + 1
+    for page, index, event in events(current):
+        original = old.get(event["id"])
+        # JSON canonicalization accepts equivalent in-memory tuple/list anchors.
+        if original and fingerprint(evidence(event)) == fingerprint(evidence(original)):
+            page["entities"][index] = deepcopy(original)
+        else:
+            event["value"]["_semantic_order"] = next_order
+            next_order += 1
+
+
 class CompatibilityPreviousDocument(PreviousDocument):
     """Adapter for the existing verified page-retention path (no fake run IDs)."""
-    def __init__(self, doc, plan):
-        selected = set(plan['reuse'])
+    def __init__(self, doc, plan, *, retain_event_evidence=False):
+        self.hold_proofs = plan.get('hold_page_proofs', {})
+        selected = set(plan['reuse']) | set(plan.get('hold', []))
         filtered = deepcopy(doc)
         filtered['pages'] = [p for p in filtered['pages'] if p['page_ref'] in selected]
         super().__init__(filtered, plan['input_fingerprint'])
+        self.previous_entities = doc if retain_event_evidence else None
+
+    def for_document(self, key, digest):
+        retained, origins = super().for_document(key, digest)
+        if not self.hold_proofs:
+            return retained, origins
+        if digest != self.digest or key != self.doc['document_id']:
+            raise ValueError('Protected page input changed')
+        for page in self.doc['pages']:
+            ref = page['page_ref']
+            if ref not in self.hold_proofs:
+                continue
+            if fingerprint(page) != self.hold_proofs[ref]['page_digest']:
+                raise ValueError('Protected page digest changed')
+            # The normal retention adapter requires COMPLETE; an explicit HOLD
+            # preserves even incomplete published evidence and open parser gaps.
+            if ref not in origins:
+                row = columns(page['page_record'], PAGE_COLUMNS)
+                row['quality_state'] = page['quality'].get('documentary_state', row['quality_state'])
+                review_required = str(row['review_required']).lower() == 'true'
+                record = retained_page(row, dict(page['diagnostics']), page['integration_context']['protected_events'])
+                record['page']['review_required'] = review_required
+                retained[int(row['page_no'])] = record
+                origins[ref] = page['page_record']['parser_run']['run_id']
+                self.kept[ref] = page
+        if not set(self.hold_proofs).issubset(origins):
+            raise ValueError('Protected page not retained')
+        return retained, origins
+
+    def restore(self, doc, order, offset):
+        super().restore(doc, order, offset)
+        if self.previous_entities:
+            retain_unchanged_events(self.previous_entities, doc, offset)
+        actual = {p['page_ref']: fingerprint(p) for p in doc['pages'] if p['page_ref'] in self.hold_proofs}
+        if actual != {ref: proof['page_digest'] for ref, proof in self.hold_proofs.items()}:
+            raise ValueError('Protected page changed during reconstruction')

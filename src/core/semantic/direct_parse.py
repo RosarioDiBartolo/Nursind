@@ -57,6 +57,17 @@ class PreviousDocument:
             self.kept[ref] = page
         return retained, origins
 
+    def restore(self, doc, order, offset):
+        for i, page in enumerate(doc["pages"]):
+            original = self.kept.get(page["page_ref"])
+            if original:
+                original["page_record"]["_semantic_order"] = offset + i
+                for entity in original["entities"]:
+                    if entity["type"] == "event":
+                        value = entity["value"]
+                        value["_semantic_order"] = order[value["event_id"]]
+                doc["pages"][i] = original
+
 
 def parse_one(root, row, run, index, previous=None, namespace=None, recovery=None):
     checkpoints = parser_work(root) / ".page_checkpoints"
@@ -110,14 +121,6 @@ def parse_one(root, row, run, index, previous=None, namespace=None, recovery=Non
     views = catalogue_records(root, run, records, grouped, evidence,
                               **({"document_payload": corrected} if corrected is not None else {}))
     (doc,) = convert_views(views, order, offset)
-    if previous:
-        for i, page in enumerate(doc["pages"]):
-            original = previous.kept.get(page["page_ref"])
-            if original:
-                original["page_record"]["_semantic_order"] = offset + i
-                for entity in original["entities"]:
-                    if entity["type"] == "event":
-                        value = entity["value"]
-                        value["_semantic_order"] = order[value["event_id"]]
-                doc["pages"][i] = original
+    if previous and previous.digest == result["_input_fingerprint"]:
+        previous.restore(doc, order, offset)
     return doc, result["_input_fingerprint"]

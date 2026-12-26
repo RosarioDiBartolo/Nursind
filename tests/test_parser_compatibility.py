@@ -82,3 +82,42 @@ def test_uncertain_ocr_impact_is_broader_than_recognized_clocks():
     assert not selector(layout('E07:30',98))
     assert not selector(layout('native',None))
     assert selector({})
+
+
+def test_explicit_hold_is_not_a_compatibility_claim_and_cannot_fallback(tmp_path):
+    args = fixture(tmp_path)
+    page = args['doc']['pages'][1]
+    page['quality']['documentary_state'] = 'AMBIGUOUS'
+    args['manifest']['document_hashes']['doc.json'] = fingerprint(args['doc'])
+    ref = page['page_ref']
+    args['patch']['selector'] = 'd11_lecco_delimited_punches.v1'
+    args['patch']['hold'] = dict(generation='fixture', workspace_revision=17, expected_ready_added=0,
+        pages={ref: dict(layout_revision=page['diagnostics']['layout_revision'], page_digest=fingerprint(page),
+                         reason='effective_identity_not_migrated')})
+    plan = plan_document(**args)
+    assert plan['hold'] == [ref]
+    assert ref not in plan['parse'] + plan['reuse']
+    verdict = next(i for i in plan['audit'] if i['page_ref'] == ref)
+    assert verdict['decision'] == 'hold' and verdict['origin_run_id'] == 'a'
+    assert CompatibilityPreviousDocument(args['doc'],plan).doc['pages']
+    args['patch']['hold']['pages'][ref]['page_digest'] = '0'*64
+    blocked = plan_document(**args)
+    assert blocked['mode']=='blocked' and blocked['parse']==blocked['reuse']==[]
+    args['patch']['hold']['generation'] = 'other'
+    assert plan_document(**args)['reason']=='hold_unverified:hold_generation_changed'
+
+
+def test_protected_promotion_rejects_identity_and_source_changes():
+    import pytest
+    from core.workspace.parsed import _check_hold_result
+    before = ({('p','e'): ('2024-01-03 14:31','E','14:31')},{('source',)})
+    valid = ({**before[0], ('p','f'): ('2024-01-03 14:34','U','14:34')}, before[1])
+    hold = {'expected_ready_added':1}
+    _check_hold_result(before,valid,hold)
+    for after in [
+        ({('p','changed'): before[0][('p','e')], ('p','f'): valid[0][('p','f')]}, before[1]),
+        ({**valid[0],('p','e'):('2024-01-03 14:32','E','14:32')}, before[1]),
+        (valid[0],set()), (before[0],before[1]),
+    ]:
+        with pytest.raises(ValueError,match='sealed sources or Effective delivery identities'):
+            _check_hold_result(before, after, hold)

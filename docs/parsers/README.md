@@ -25,6 +25,9 @@ Per applicare la modifica a dati già estratti, rieseguire Parse Documents
 rieseguire Extract Documents. Il test sintetico è in
 `tests/test_punch_column_geometry.py`.
 
+La [patch selettiva Lecco](lecco_delimited_punches.md) documenta il recupero
+di marcatori e continuazioni nel layout Ent/Usc con colonne Mens e Calc.
+
 | Parser | Casi documentali |
 | --- | --- |
 | Cartellino classico | Rilevazione compatta, riepilogo, uscita isolata, riposo, nome strutturato |

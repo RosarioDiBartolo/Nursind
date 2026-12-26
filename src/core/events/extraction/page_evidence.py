@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
 from .parsers.column_geometry import inspect_header, punch_bands
+from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, _bbox as line_bbox)
@@ -148,9 +149,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     if not lines:
         lines = [{"text": v.text} for v in views]
     movement = has_movement_record("\n".join(view.text for view in views))
-    structural = {id(view): (day,dow) for view,day,dow,_ in daily_rows(views)}
+    structural = {id(view): (day,dow,printed) for view,day,dow,printed in daily_rows(views)}
     coded_absences = _coded_absences(views, structural)
     summaries = summary_regions(views)
+    delimited = scan(views, structural, summaries)
+    continuation_parents = {}
     movement_rows = labelled_movement_rows(views)
     movement_events = {}
     for row in movement_rows or ():
@@ -275,6 +278,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                                       text=token, bbox=bbox(word), reason="unrecognized_punch_lexeme",
                                       status="unresolved"))
         clocks = {}
+        reading = delimited.get(id(view))
+        repaired_directions = {}
+        if reading and reading.parent:
+            parent = reading.parent[0]
+            continuation_parents[lid or view.line_no] = {"line_id": parent.line_id, "line_no": parent.line_no}
         movement_word = None
         if movement_rows is None and movement and DATE.match(raw):
             match = re.match(r"^\s*\d{1,2}/\d{1,2}/\d{4}\s+(?:ora\s*:\s*)?(\d{1,2}[:.,]\d{2})(?:\s|$)", raw, re.I)
@@ -298,6 +306,21 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                    max(b[2] for b in boxes),max(b[3] for b in boxes)]
             clocks[max(indices)] = (clock, box, " ".join(str(w["text"]) for _,w in group),
                                     [w["word_index"] for _, w in group if "word_index" in w])
+        if reading:
+            for punch in reading.punches:
+                i = punch.index
+                word = lw[i]
+                token, box = word["text"], bbox(word)
+                if punch.reason:
+                    used_clock_words.add(i)
+                    uncertain.append(dict(kind="punch_clock_fragment", line_id=lid, line_no=view.line_no,
+                        word_index=i, page_word_index=word.get("word_index"), text=token,
+                        context=raw, bbox=box, status="unresolved", reason=punch.reason))
+                elif box and (reading.parent or i not in clocks):
+                    used_clock_words.add(i)
+                    clocks[i] = (punch.clock, box, token, [word["word_index"]] if "word_index" in word else [])
+                    normalizations[i] = punch.normalization
+                    repaired_directions[i] = ("E", "U")[punch.slot % 2]
         if suffix_columns:
             for group, reason in unresolved_clock_fragments(view,suffix_columns,used_clock_words):
                 boxes = [bbox(w) for w in group]
@@ -351,6 +374,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 if repaired_slot is not None:
                     kind = suffix_columns[repaired_slot][1]
                     accounting = False
+            if i in repaired_directions:
+                kind = repaired_directions[i]
             evidence = dict(kind="punch_candidate", line_id=lid, line_no=view.line_no, word_index=i,
                             text=token, time=clock, direction=kind, bbox=box)
             evidence.update(page_word_index=word.get("word_index"), word_indices=clock_indices, context=raw)
@@ -457,6 +482,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     else:
         relevance = "unknown"
     return dict(relevance=relevance, rows=rows, punches=punches,
+                **({"continuation_parents": continuation_parents} if continuation_parents else {}),
                 uncertain=uncertain, attendance_tokens=attendance_tokens, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,
                 inferred_tables=infer_punch_grid(headers, rows, layout.get("width")),
                 signals={"administrative_terms": admin, "attendance_terms": attendance,

@@ -6,6 +6,7 @@ from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
 from .column_geometry import inspect_header
 from .punch_columns import parse_time
+from .delimited_punches import scan
 from .structural_rows import pages, daily_rows, summary_regions, daily_table_header
 
 def accounting_event(event, columns):
@@ -171,6 +172,7 @@ class ColumnPunchesEngine(BaseFormatParser):
             columns = ()
             observed_columns = ()
             summaries = summary_regions(lines)
+            delimited = scan(lines, daily, summaries)
             for line in lines:
                 if id(line) in summaries:
                     columns = observed_columns = ()
@@ -182,11 +184,13 @@ class ColumnPunchesEngine(BaseFormatParser):
                     continue
                 if daily_table_header(line.text):
                     observed_columns = ()
-                if id(line) not in daily or not columns:
+                reading = delimited.get(id(line))
+                continuation = reading and reading.parent
+                if (id(line) not in daily and not continuation) or not columns:
                     continue
-                day,dow,printed = daily[id(line)]
+                day,dow,printed = continuation[1:] if continuation else daily[id(line)]
                 slots = defaultdict(list)
-                for group, time in _clock_groups(line, observed_columns):
+                for group, time in (() if continuation else _clock_groups(line, observed_columns)):
                     x0 = min(float(w["x0"]) for _, w in group)
                     x1 = max(float(w["x1"]) for _, w in group)
                     center = (x0 + x1) / 2
@@ -200,6 +204,21 @@ class ColumnPunchesEngine(BaseFormatParser):
                         repaired_slot = _observed_slot(group[0][1],observed_columns,compact_left=True)
                         if repaired_slot is not None:
                             slots[repaired_slot].append((group,time))
+                repairs = {}
+                if reading:
+                    punch_slots = [i for i, (_, direction, _) in enumerate(columns) if direction]
+                    by_slot = defaultdict(list)
+                    for punch in reading.punches:
+                        if not punch.reason:
+                            by_slot[punch_slots[punch.slot]].append(punch)
+                    for slot, candidates in by_slot.items():
+                        # Keep a pre-existing reading and leave competing evidence
+                        # unmatched. A second token cannot choose the same cell.
+                        if len(candidates) != 1 or slots[slot]:
+                            continue
+                        punch = candidates[0]
+                        slots[slot].append(([(punch.index, line.words[punch.index])], punch.clock))
+                        repairs[punch.index] = punch.normalization
                 events = []
                 errors = []
                 counts = defaultdict(int)
@@ -225,10 +244,11 @@ class ColumnPunchesEngine(BaseFormatParser):
                     raw = " ".join(str(w["text"]) for _,w in group)
                     slot_name = ("ent_" if direction=="E" else "usc_") + (str(counts[direction]) if not number else number.replace("i","1").replace("l","1"))
                     normalized = _repair_group(group, observed_columns)
+                    normalization = repairs.get(indices[0]) or (normalized[1] if normalized else None)
                     events.append(ParsedEvent(line, day,dow,direction,time,raw,
                         "column_punches:"+slot_name, source_origin="layout_column",
-                        normalized_from=raw if normalized else None,
-                        normalization_kind=normalized[1] if normalized else None,
+                        normalized_from=raw if normalization else None,
+                        normalization_kind=normalization,
                         source_slot=slot_name, source_word_start=min(indices),source_word_end=max(indices),
                         source_bbox_x0=min(float(w["x0"]) for _,w in group),
                         source_bbox_y0=min(float(w["y0"]) for _,w in group),
