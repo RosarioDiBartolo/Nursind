@@ -156,21 +156,76 @@ def _has_clock(line):
     return bool(_CLOCK.search(text.replace("_","")) or
                 re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",text,re.I))
 
-def _day_column_anchors(lines,boxes,period):
+def _complete_calendar_footer(lines, boxes, found, period, left, height, header_index):
+    """Prove a complete printed monthly day lane before a separate accounting footer.
+
+    This is not a monotone-prefix heuristic: require all actual day cells 1..month-end,
+    regular row geometry, an explicit day/punch header, and independent visual
+    footer heading plus multiple accounting labels. A second attendance table or
+    physical punch after the candidate boundary vetoes the entire repair.
+    """
+    from calendar import monthrange
+    if not all(period) or not re.search(r"\btimbrature\b", _spatial_text(lines[header_index]), re.I):
+        return None
+    last = monthrange(*period)[1]
+    if len(found) <= last or [day for _,day in found[:last]] != list(range(1,last+1)):
+        return None
+    real = found[:last]; tail = found[last:]
+    real_indices = [i for i,_ in real]
+    if real_indices != sorted(real_indices) or not all(i>real_indices[-1] for i,_ in tail):
+        return None
+    pitch = [boxes[b][1]-boxes[a][1] for a,b in zip(real_indices,real_indices[1:])]
+    if not pitch or min(pitch)<=0:
+        return None
+    typical=median(pitch)
+    if max(pitch)>2.5*typical or sum(.55*typical<=x<=1.6*typical for x in pitch)<.8*len(pitch):
+        return None
+    # Every numeric date remains the original printed value. Corroborate the
+    # physical monthly attendance table by explicit E/U clocks on >=3 rows.
+    explicit = re.compile(r"(?<!\w)[EU]\s*(?:[01]?\d|2[0-3])[:.,][0-5]\d", re.I)
+    if sum(bool(explicit.search(_spatial_text(lines[i]))) for i in real_indices)<3:
+        return None
+    first_tail=tail[0][0]
+    # Full or left-clipped footer labels only within a narrow observed boundary.
+    # The clipped alternatives are never accepted alone: require 2 independent
+    # accounting-family rows downstream and no later attendance evidence.
+    marker = re.compile(r"^\s*(?:totali?|riepilogo|otali?|iepilogo)\b",re.I)
+    candidates=[j for j in range(real_indices[-1]+1,first_tail)
+                if boxes[j] and boxes[j][1]>boxes[real_indices[-1]][1]
+                and boxes[j][1]-boxes[real_indices[-1]][1]<=3*typical
+                and boxes[j][0]<=left+height and marker.match(_spatial_text(lines[j]))]
+    if not candidates:
+        return None
+    boundary=min(candidates)
+    accounting=re.compile(r"\b(?:ore riconosciut\w*|saldo mensil\w*|ferie (?:residu\w*|spettant\w*)|dovuto mensil\w*|festivit\w* soppress\w*|giorni lavorati nel mese|res\.annuo)\b",re.I)
+    suffix=[_spatial_text(line) for line in lines[boundary:]]
+    if sum(bool(accounting.search(t)) for t in suffix)<2:
+        return None
+    if any(explicit.search(t) or (re.match(r"^\s*(?:giorn[oi]|gg|data)\b",t,re.I) and daily_table_header(t)) or _DATE_CELL.match(t)
+           or re.search(r"\b(?:cartellino|rilevazione)\b.*\b(?:19|20)\d{2}\b",t,re.I)
+           for t in suffix):
+        return None
+    if any(not accounting.search(_spatial_text(lines[i])) for i,_ in tail):
+        return None
+    return real,set(range(boundary,len(lines)))
+
+
+def _day_column_anchors(lines,boxes,period,*,proven_footer=None):
     """Recognize bare day numbers only in a printed day column with a corroborating sequence."""
     headers = []
-    for line,box in zip(lines,boxes):
+    for header_index,(line,box) in enumerate(zip(lines,boxes)):
         for word in line.words:
             token = re.sub(r"[^a-z]","",str(word.get("text","")).lower())
             if token not in {"giorno","giorni","data","gg"}:
                 continue
             try:
                 headers.append((float(word["x0"]),float(word["x1"]),
-                                float(word["y1"]),max(1.,float(word["y1"])-float(word["y0"]))))
+                                float(word["y1"]),max(1.,float(word["y1"])-float(word["y0"])),header_index))
             except (KeyError,ValueError,TypeError):
                 continue
     proposals = defaultdict(set)
-    for left,right,bottom,height in headers:
+    attendance_headers={h[-1] for h in headers if re.match(r'^\s*(?:giorn[oi]|gg|data)\s+timbrature\b',_spatial_text(lines[h[-1]]),re.I)}
+    for left,right,bottom,height,header_index in headers:
         found = []
         for i,(line,box) in enumerate(zip(lines,boxes)):
             if not box or box[1] < bottom or not line.words:
@@ -192,6 +247,13 @@ def _day_column_anchors(lines,boxes,period):
                 found.append((i,int(raw)))
         found.sort(key=lambda item:boxes[item[0]][1])
         values = [day for _,day in found]
+        if attendance_headers=={header_index} and any(a>=b for a,b in zip(values,values[1:])):
+            bounded=_complete_calendar_footer(lines,boxes,found,period,left,height,header_index)
+            if bounded:
+                found,footer=bounded
+                values=[day for _,day in found]
+                if proven_footer is not None:
+                    proven_footer.update(footer)
         # Distinguish a calendar column from shift numbers and isolated codes.
         if len(set(values)) < 3 or any(a >= b for a,b in zip(values,values[1:])):
             continue
@@ -385,6 +447,9 @@ def daily_rows(lines):
     blocked = set()
     boxes = [_bbox(line) for line in lines]
     summaries = summary_regions(lines)
+    proven_footer=set()
+    day_columns=_day_column_anchors(lines,boxes,period,proven_footer=proven_footer)
+    summaries.update(id(lines[i]) for i in proven_footer)
     # Only independently valid weekday/date pairs corroborate a damaged year.
     # A single conflicting row or a filename cannot establish a correction.
     date_cells = {}
@@ -473,7 +538,7 @@ def daily_rows(lines):
             anchors[i] = candidate
         elif daily_table_header(spatial_text):
             blocked.add(i)
-    for i,header in _day_column_anchors(lines,boxes,period).items():
+    for i,header in day_columns.items():
         if i not in blocked:
             anchors.setdefault(i,header)
 

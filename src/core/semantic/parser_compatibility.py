@@ -6,6 +6,7 @@ Selectors return True when a page must be parsed; unknown evidence is a hit.
 from copy import deepcopy
 from datetime import datetime
 import re
+import math
 from core.pipeline.fingerprints import fingerprint
 from core.events.extraction.versioning import document_fingerprint
 from core.events.extraction.parsers.weekday_short_date import impact_layout as _weekday_short_date_target
@@ -132,7 +133,8 @@ DATE_SELECTORS = DATE_SELECTORS | (EXTRA_O_SELECTORS - {"explicit_extra_o.v1"})
 WEEKDAY_SHORT_DATE_SELECTORS = frozenset({"weekday_short_date_columns.v1", "d11_lecco_continuation_short_date_extra_o_weekday.v1"})
 DATE_SELECTORS = DATE_SELECTORS | (WEEKDAY_SHORT_DATE_SELECTORS - {"weekday_short_date_columns.v1"})
 WEEKDAY_ONLY_GRID_SELECTORS = frozenset({"weekday_only_grid.v1", "d11_lecco_continuation_short_date_extra_o_weekday_grid.v1"})
-ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS | WEEKDAY_ONLY_GRID_SELECTORS
+CALENDAR_FOOTER_SELECTORS = frozenset({"calendar_footer_scope.v1"})
+ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS | WEEKDAY_ONLY_GRID_SELECTORS | CALENDAR_FOOTER_SELECTORS
 PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | ADDITION_SELECTORS
 
 
@@ -237,7 +239,44 @@ def _d11_lecco_continuation_short_date_extra_o_weekday_grid_target(layout):
     return _d11_lecco_continuation_short_date_extra_o_weekday_target(layout) or _weekday_only_grid_target(layout)
 
 
-SELECTORS = {'weekday_only_grid.v1': _weekday_only_grid_target,
+_CALENDAR_FOOTER_DAY=re.compile(r'0?[1-9]|[12]\d|3[01]')
+_CALENDAR_FOOTER_HEADER=re.compile(r'^\s*(?:giorn[oi]|gg|data)\s+timbrature\b',re.I)
+
+def _calendar_footer_target(layout):
+ words,lines=layout.get('words'),layout.get('lines')
+ if not isinstance(words,list) or not words or not isinstance(lines,list) or not lines:return True
+ try:
+  W,H=float(layout['width']),float(layout['height']);idx={int(w['word_index']):w for w in words}
+  if len(idx)!=len(words)or any(not isinstance(w['text'],str) for w in words):return True
+  def clean(w):return w['text'].strip().strip('!|').strip()
+  def numeric(w):return _CALENDAR_FOOTER_DAY.fullmatch(clean(w)) is not None
+  def valid(w):
+   try:return 0<=float(w['x0'])<float(w['x1'])<=W and 0<=float(w['y0'])<float(w['y1'])<=H and math.isfinite(W)and math.isfinite(H)
+   except (ValueError,TypeError,KeyError,OverflowError):return False
+  headers=[];potential=[];all_days=set()
+  for line in lines:
+   if not isinstance(line['text'],str)or not isinstance(line['word_indices'],list):return True
+   ws=[idx[int(i)]for i in line['word_indices']]
+   tokens={w['text'].strip().lower() for w in ws}
+   if tokens.intersection({'giorno','giorni','gg','data'}) and any(re.match(r'^timbrature\b',t) for t in tokens):headers.append(ws)
+   nums=[int(clean(w))for w in ws if numeric(w)]
+   if nums:potential.append(ws);all_days.update(nums)
+  # Lexical impossibility is decisive even if unrelated geometry is unknown.
+  # Full calendar and later tail imply >=29 numeric rows and literal 1..28.
+  if not headers or len(potential)<29 or not set(range(1,29))<=all_days:return False
+  if any(not all(valid(w)for w in ws)for ws in headers+potential):return True
+  has_header=any(_CALENDAR_FOOTER_HEADER.match(' '.join(w['text']for w in sorted(ws,key=lambda w:float(w['x0']))))for ws in headers)
+  days=[]
+  for ws in potential:
+   first=next((w for w in sorted(ws,key=lambda w:float(w['x0'])) if not re.fullmatch(r'[!|]+',w['text'].strip())),None)
+   if first and numeric(first):days.append((min(float(w['y0'])for w in ws),int(clean(first))))
+  days.sort(key=lambda t:t[0]);values=[v for _,v in days]
+  return has_header and set(range(1,29))<=set(values) and len(values)>=29 and any(a>=b for a,b in zip(values,values[1:]))
+ except (KeyError,TypeError,ValueError,OverflowError):return True
+
+
+SELECTORS = {'calendar_footer_scope.v1': _calendar_footer_target,
+             'weekday_only_grid.v1': _weekday_only_grid_target,
              'd11_lecco_continuation_short_date_extra_o_weekday_grid.v1': _d11_lecco_continuation_short_date_extra_o_weekday_grid_target,
              'weekday_short_date_columns.v1': _weekday_short_date_target,
              'd11_lecco_continuation_short_date_extra_o_weekday.v1': _d11_lecco_continuation_short_date_extra_o_weekday_target, 'd8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,

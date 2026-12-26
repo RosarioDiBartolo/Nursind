@@ -1,0 +1,8 @@
+{
+  "schema": "nursind.parser_patch.v1",
+  "id": "calendar-footer-scope-1.1.13",
+  "from": "95d28164ed484857405bd14a018421f71475dd1b62f05d345ad52380534a4505",
+  "to": "2095a3b908d00de29f2a96cedb33143bc6c9052c7db4d1f8833bbf31fdf6ae72",
+  "selector": "calendar_footer_scope.v1",
+  "scope": "page"
+}
