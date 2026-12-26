@@ -74,6 +74,7 @@ def compare(identity, stage, evidence, entities):
             events[eid] = (event_attributes(e), e.get("anchor") or {})
     strong = defaultdict(list)
     weak = defaultdict(list)
+    day_conflicts = defaultdict(list)
     conflicts = defaultdict(list)
     clocks = []
     for item in evidence:
@@ -90,7 +91,14 @@ def compare(identity, stage, evidence, entities):
             location = _anchor(item, anchor, identity.layout_revision)
             if not _agrees(item, attrs):
                 if location == "same":
-                    conflicts[index].append(eid)
+                    if (
+                        item["day"]
+                        and attrs["date"]
+                        and (not item["direction"] or item["direction"] == attrs["direction"])
+                    ):
+                        day_conflicts[index].append(eid)
+                    else:
+                        conflicts[index].append(eid)
             elif location == "same":
                 strong[index].append(eid)
             elif location == "unknown":
@@ -99,11 +107,19 @@ def compare(identity, stage, evidence, entities):
                 conflicts[index].append(eid)
     matched = _assign(strong)
     taken = set(matched.values())
+    day_errors = _assign(
+        {
+            i: [e for e in choices if e not in taken]
+            for i, choices in day_conflicts.items()
+            if i not in matched
+        }
+    )
+    taken.update(day_errors.values())
     possible = _assign(
         {
             i: [e for e in choices if e not in taken]
             for i, choices in weak.items()
-            if i not in matched and not conflicts[i] and not strong[i]
+            if i not in matched and i not in day_errors and not conflicts[i] and not strong[i]
         }
     )
     for i, item in enumerate(clocks):
@@ -111,6 +127,16 @@ def compare(identity, stage, evidence, entities):
         if i in matched:
             yield Obligation(
                 key, stage, "anchored_occurrence", ref, "none", "MATCHED", (matched[i],)
+            )
+        elif i in day_errors:
+            yield Obligation(
+                key,
+                stage,
+                "anchored_day_conflict",
+                ref,
+                "check_row_date",
+                "CONFLICTING",
+                (day_errors[i],),
             )
         elif conflicts[i]:
             yield Obligation(

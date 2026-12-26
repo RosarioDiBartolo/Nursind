@@ -8,7 +8,9 @@ from core.pipeline.fingerprints import fingerprint
 from core.punch_coverage.contract import Obligation
 from core.punch_coverage.inventory import inventory, normalized_words, punch_bands, in_band
 from core.punch_coverage.matching import compare
-from core.punch_coverage.visual import visual_inventory
+from core.punch_coverage.visual import glyph_mask, visual_inventory
+from core.punch_coverage.day_geometry import date_evidence
+from core.punch_coverage.structure import structure, row_check
 
 
 def _document_checks(key, evidence, blank_verified):
@@ -66,10 +68,14 @@ def validate(identity, layout, stages, gray=None, *, blank_verified=False):
     key = identity_record["id"]
     words, invalid = normalized_words(layout, identity)
     bands = punch_bands(words)
-    evidence = [item.record() for item in inventory(words, key, bands)]
+    items, anchor_count = date_evidence(words, list(inventory(words, key, bands)), gray)
+    evidence = [item.record() for item in items]
+    mask = glyph_mask(gray) if gray is not None else None
+    observed = structure(identity, words, items, anchor_count, gray, mask, blank_verified)
+    by_id = {item["id"]: item for item in evidence}
     limits = []
     if gray is not None:
-        for item in visual_inventory(gray, words, key):
+        for item in visual_inventory(gray, words, key, mask):
             if item.kind != "white_raster" and in_band(item.bbox, bands):
                 item = replace(item, role="punch_zone")
             evidence.append(item.record())
@@ -100,11 +106,29 @@ def validate(identity, layout, stages, gray=None, *, blank_verified=False):
         counts = Counter(c["reason"] for c in checks)
         represented = counts["anchored_occurrence"]
         missing = counts["unrepresented_occurrence"]
-        denominator = represented + missing
+        day_errors = counts["anchored_day_conflict"]
+        denominator = represented + missing + day_errors + counts["identity_or_anchor_conflict"]
+        recognized_rows, row_issue = row_check(observed, page, stage)
+        if row_issue:
+            obligations.append(row_issue)
+        day_supported = sum(
+            c["reason"] == "anchored_occurrence" and by_id[c["evidence_ids"][0]]["day"] is not None
+            for c in checks
+        )
         metrics[stage] = dict(
             functional_state=page.get("quality", {}).get("functional_state"),
             events_digest=fingerprint([e for e in page["entities"] if e["type"] == "event"]),
             reasons=dict(counts),
+            recognized_rows=recognized_rows,
+            row_issue=row_issue["reason"] if row_issue else None,
+            anchored_days=dict(
+                consistent=day_supported,
+                unknown=represented - day_supported,
+                conflicting=day_errors,
+            ),
+            day_support_ratio=day_supported / (represented + day_errors)
+            if represented + day_errors
+            else None,
             observed_anchor_ratio=represented / denominator if denominator else None,
             evaluated_occurrences=denominator,
             uncertain=sum(o["status"] in ("INDETERMINATE", "CONFLICTING") for o in checks),
@@ -112,6 +136,7 @@ def validate(identity, layout, stages, gray=None, *, blank_verified=False):
     suspect = any(o["status"] in ("OPEN", "CONFLICTING") for o in obligations)
     return dict(
         identity=identity_record,
+        structure=observed,
         source_digest=identity.source_digest,
         layout_revision=identity.layout_revision,
         scope="partial",

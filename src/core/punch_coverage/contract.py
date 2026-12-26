@@ -6,7 +6,7 @@ from math import isfinite
 from core.pipeline.fingerprints import fingerprint
 
 SCHEMA = "nursind.punch_coverage.v1"
-POLICY = "shadow.1"
+POLICY = "shadow.1.1"
 FRAME = "upright_layout_normalized_top_left"
 Box = tuple[float, float, float, float]
 
@@ -64,8 +64,29 @@ class Evidence(Record):
     direction: str | None = None
     confidence: float | None = None
     date: str | None = None
+    day_basis: str | None = None
+    day_word_indices: tuple[int, ...] = ()
+    day_bbox: Box | None = None
+    next_day_indices: tuple[int, ...] = ()
+    next_day_bbox: Box | None = None
 
     def __post_init__(self):
+        if self.day_bbox is not None:
+            check_box(self.day_bbox)
+        if self.day_basis and (not self.day_word_indices or not self.day_bbox or not self.day):
+            raise ValueError("missing_day_evidence")
+        if self.next_day_bbox is not None:
+            check_box(self.next_day_bbox)
+        if self.day_basis not in (None, "printed_date", "printed_weekday", "bounded_continuation"):
+            raise ValueError("invalid_day_basis")
+        if self.day_basis == "bounded_continuation" and (
+            not self.next_day_indices or not self.next_day_bbox
+        ):
+            raise ValueError("unbounded_day")
+        if self.day_basis != "bounded_continuation" and (
+            self.next_day_indices or self.next_day_bbox
+        ):
+            raise ValueError("unexpected_day_bound")
         if self.bbox is not None:
             check_box(self.bbox)
         if self.direction not in (None, "E", "U") or (
@@ -74,6 +95,25 @@ class Evidence(Record):
             raise ValueError("invalid_attributes")
         if self.confidence is not None and not 0 <= self.confidence <= 100:
             raise ValueError("invalid_confidence")
+
+
+@dataclass(frozen=True)
+class PageStructure(Record):
+    """Page-level observations that do not depend on any extracted entities."""
+
+    identity_id: str
+    signal: str
+    raster: str
+    glyph_bands: int
+    repeated_bands: int
+    day_anchors: int
+    directional_clocks: int
+    absence_labels: int
+    punch_headers: int
+    payroll_labels: int
+    sideways_text_ratio: float | None
+    outside_boxes: int
+    boundary_boxes: int
 
 
 @dataclass(frozen=True)

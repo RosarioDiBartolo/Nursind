@@ -44,7 +44,7 @@ solo analisi testuale parziale. Non vengono usati file di rete o PNG di gold.
 
 ## M0, contratto
 
-`nursind.punch_coverage.v1`, policy `shadow.1`. Identita' e record sono
+`nursind.punch_coverage.v1`, policy `shadow.1.1`. Le policy precedenti restano immutate nei report gia' congelati. Identita' e record sono
 immutabili in memoria e identificati da fingerprint deterministici. Ogni
 report registra il digest dell'implementazione del pacchetto e della selezione.
 Il riferimento di pagina e' il fingerprint di `[lot,ref]`. Le coordinate
@@ -72,7 +72,7 @@ effettivi e digest del raster. Le immagini non vengono salvate.
    compatti, suffissi e token deboli privi di forma temporale. Usa coordinate
    e intestazioni locali per separare timbrature, contabilita' probabile e
    ruolo dubbio. La classificazione resta euristica. Le continuazioni non
-   ereditano automaticamente la data. Una parola malformata non crea un evento.
+   ereditano automaticamente la data (vedere M1.1). Una parola malformata non crea un evento.
 2. Il raster indipendente in scala di grigi usa al massimo 180 DPI e 12 milioni
    di pixel. Le componenti simili a caratteri sono confrontate con le aree
    coperte dalle parole, anche se non ci sono token o righe. Una copertura
@@ -89,7 +89,8 @@ effettivi e digest del raster. Le immagini non vengono salvate.
    associato non copre una seconda occorrenza. Gli eventi incompleti e quelli
    senza supporto sono riportati separatamente.
 4. `observed_anchor_ratio` misura solo le occorrenze ancorate rispetto alla
-   somma di ancorate e non rappresentate con ruolo pertinente. Con denominatore
+   somma di ancorate, non rappresentate con ruolo pertinente e conflitti
+   di ancoraggio/data. Con denominatore
    vuoto vale null. Consultare anche `uncertain`, `reasons` e `limits`.
    Il rapporto non misura la completezza del PDF. La copertura della pagina
    resta parziale. SUSPECT indica almeno un obbligo OPEN o CONFLICTING in
@@ -144,3 +145,74 @@ Nessun evento e' stato recuperato o approvato da M1.
   verificare trasformazioni, sorgente, prova individuale e replay delle fonti
   AI/manuali prima di qualsiasi pubblicazione. Non usare SUSPECT come
   selettore operativo automatico.
+
+## M1.1, data fisica e pagine senza righe riconosciute
+
+- La data non deriva dalle righe o dagli eventi del parser. Le parole con
+  box validi vengono raggruppate per bande fisiche. Un giorno esplicito
+  con giorno della settimana, o una data completa valida, e' evidenza
+  locale; si esclude un token data/weekday con confidence nota <65.
+- Una continuazione puo' ottenere solo il giorno della riga precedente
+  quando e' interposta a due ancore consecutive con weekday coerente,
+  passo di riga ricavato da altre coppie adiacenti, allineamento di almeno
+  due timbrature e prova raster che la corsia data (giorno + weekday) e'
+  vuota. Una corsia con inchiostro, un weekday senza numero, una riga
+  disallineata o raster assente impediscono l'attribuzione. Non si
+  inventano date complete quando sono noti solo giorni. Si conservano
+  `day_basis`, `day_word_indices`, `day_bbox`, `next_day_indices` e
+  `next_day_bbox`; il test di ancoraggio resta a uno a uno. La discordanza
+  con un evento esistente produce `anchored_day_conflict`, non una
+  correzione. `anchored_days` separa consistenti, sconosciuti e conflitti;
+  `day_support_ratio` misura il supporto di giorno, non la correttezza
+  globale della pagina. Un giorno coerente non prova il mese o l'anno.
+- `structure` e' un record immutabile a livello pagina, composto prima
+  del confronto con le entita'. Incluse bande di glifi, bande ricorrenti,
+  ancore di giorno, orari direzionali, intestazioni, indizi stipendiali
+  e bbox fuori cornice. Le obbligazioni di struttura possono riferirsi
+  all'ID di questo record, invece di una singola parola o regione.
+- `timecard_like` con zero righe a uno stadio produce
+  `timecard_without_rows` (OPEN) e propone `check_row_structure`.
+  `payroll_like` richiede la parola cedolino e almeno quattro tipi di
+  etichette stipendiali senza timbrature direzionali e senza calendario
+  ricorrente. E' solo un indizio, come `absence_hint`, `tabular_uncertain`
+  o `indeterminate`; genera una verifica, mai una NON_ATTENDANCE
+  automatica. `documented_blank` richiede prova del PDF sorgente e
+  raster interamente bianco. L'esclusione puntuale vale soltanto se
+  non ci sono token o eventi downstream, e non promuove una pagina.
+- `sideways_text_ratio` misura i box verticali tra parole di almeno
+  quattro caratteri, richiede almeno 20 parole. Non e' una decisione
+  di rotazione. Serve a scegliere recuperi regionali o di pagina, senza
+  fidarsi ciecamente della sola confidence OCR.
+
+Il guardrail della corsia data risponde anche alle pagine rilevate nel
+Blocco 1 dove il margine sinistro fisico e' tagliato: non si assegna una
+numerazione se sono presenti solo weekday. E' necessario un recupero
+indipendente, non la riscrittura automatica dei giorni.
+
+I benchmark M1.1 si eseguono dalla radice con gli stessi parametri, su
+`runs/diagnostics/adaptive-coverage-20261226/regression-gold-v1.json`,
+`holdout-manifest-v1.json` e sui manifest dei campioni senza righe nella
+cartella `runs/diagnostics/coverage-shadow-m1/`. L'ex holdout di 24 pagine
+ha guidato l'affinamento: non e' piu' un test fuori campione. Una nuova
+selezione di 45 pagine senza righe (45 gruppi, una pagina per gruppo,
+20 cartellini, 20 amministrative e 5 incerte) usa il ledger visivo
+indipendente solo a valle del rilevamento, senza riaddestramento.
+# M1.1 benchmark congelato, revisione 966
+
+| Campione | Risultato |
+|---|---|
+| Regressione 16 pagine | 4/4 false READY segnalate; 10/21 orari localizzati, 7 con giorno, 11 non localizzati; 6/12 controlli SUSPECT |
+| Ex holdout 24 pagine, ora sviluppo | 2/2 pagine con errore di data segnalate; 4/4 conflitti giorno in Effective, zero conflitti giorno nei 22 controlli; 5/22 controlli SUSPECT invariati; 6 report parziali per bbox non validi |
+| Campione mirato 18 pagine senza righe | 12/12 cartellini con timecard_without_rows, 0/6 controlli; 3 cedolini payroll_like, 3 riepiloghi ancora indeterminati |
+| Campione disgiunto 45 gruppi | 18/20 cartellini timecard_like; 0/20 amministrative timecard_like, 1/5 incerti timecard_like; nessuna esclusione automatica |
+
+I due cartellini non segnalati come `timecard_like` nel campione disgiunto
+sono rimasti indeterminati con `absence_hint`, due intestazioni di
+orario, zero timbrature direzionali e bbox verticali >98%. Sono una
+priorita' di rotazione da confermare in M2, non una regola tarata dopo il
+campione. Nessun errore di esecuzione sui campioni; report parziali ove
+la geometria del layout e' imperfetta. Le misure sono riferite a campioni
+selezionati, non stime di precisione o completezza dei blocchi. Le undici
+omissioni individuali non ancora localizzate rimangono un criterio aperto
+M1/M2. Nessun nuovo evento, nessuna nuova lettura OCR, nessuna modifica
+operativa.

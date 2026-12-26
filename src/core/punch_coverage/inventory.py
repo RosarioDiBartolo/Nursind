@@ -1,7 +1,6 @@
 """Independent layout inventory. Never use parser rows, classifications or event values."""
 
 from collections import defaultdict
-from datetime import date
 import re
 
 from core.punch_coverage.contract import Evidence, check_box
@@ -16,7 +15,6 @@ PUNCH = re.compile(r"(ent(?:rata)?|usc(?:ita)?|in|out)\d*$")
 ACCOUNTS = re.compile(
     r"(?:tot(?:al[ei])?|saldo|debit[oi]|durata|teoric[oa]|straordinar(?:io|ie)|mensa|pausa|causale|residuo|dovut[oe]|credito)\d*$"
 )
-WEEKDAY = re.compile(r"(lu|ma|me|gi|ve|sa|do)(?:n|r|o|b|m)?\*?", re.I)
 
 
 def normalized_words(layout, identity):
@@ -129,24 +127,6 @@ def _role(box, headers, explicit, marker, previous):
     return ("marker" if marker else "unknown"), None
 
 
-def _date_hint(line):
-    """Use only printed row evidence. Never carry a date across a continuation."""
-    head = [w["text"].strip() for w in line[:3] if w.get("box") and w["box"][0] < 0.27]
-    for t in head:
-        full = DATE.fullmatch(t)
-        if full and len(full[3]) == 4:
-            try:
-                d = date(int(full[3]), int(full[2]), int(full[1]))
-                return d.day, d.isoformat()
-            except ValueError:
-                return None, None
-    if len(head) > 1 and WEEKDAY.fullmatch(head[1]) and head[0].isdecimal() and len(head[0]) <= 2:
-        day = int(head[0])
-        if 1 <= day <= 31:
-            return day, None
-    return None, None
-
-
 def _occurrences(word):
     text = word["text"]
     dates = [m.span() for m in DATE.finditer(text)]
@@ -171,7 +151,6 @@ def inventory(words, identity_id, bands=()):
     headers = _headers(words)
     for line in lines.values():
         line.sort(key=lambda w: (w.get("box") or (2,))[0])
-        day, full_date = _date_hint(line)
         previous = None
         for w in line:
             score = w.get("confidence")
@@ -182,8 +161,6 @@ def inventory(words, identity_id, bands=()):
                 identity_id=identity_id,
                 origin=origin,
                 word_indices=(w["word_index"],),
-                day=day,
-                date=full_date,
                 confidence=score,
             )
             found = False

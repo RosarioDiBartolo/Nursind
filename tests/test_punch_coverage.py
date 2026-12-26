@@ -85,7 +85,7 @@ def test_matching_uses_physical_identity_and_multiplicity():
 
 def test_date_direction_anchor_and_stage_disagreements():
     words = [word(1, "18/10/2025", 0), word(2, "E08:19")]
-    assert reasons(run(words, [event("a", 2)]))["identity_or_anchor_conflict"] == 1
+    assert reasons(run(words, [event("a", 2)]))["anchored_day_conflict"] == 1
     assert (
         reasons(run(words, [event("a", 2, direction="U", day="2025-10-18")]))[
             "identity_or_anchor_conflict"
@@ -318,3 +318,133 @@ def test_cli_shadow_rotation_privacy_no_clobber_and_partial(tmp_path):
         ok=1, failed=1, partial=0
     )
     assert list(map(file_digest, inputs)) == before
+
+
+def _continuation_fixture(*, occupied=False, weak=False, unaligned=False):
+    words = []
+
+    def token(text, x, y, width, confidence=None):
+        data = dict(
+            word_index=len(words) + 1,
+            text=text,
+            line_id=f"row-{y}",
+            x0=x,
+            x1=x + width,
+            y0=y,
+            y1=y + 8,
+        )
+        if confidence is not None:
+            data["confidence"] = confidence
+        words.append(data)
+        return data["word_index"]
+
+    for day, dow, y in (
+        (10, "lu", 20),
+        (11, "ma", 40),
+        (12, "me", 60),
+        (13, "gi", 100),
+        (14, "ve", 120),
+    ):
+        token(str(day), 10, y, 12, 24 if weak and day == 12 else None)
+        token(dow, 25, y, 12)
+        token("E08:00", 90, y, 30)
+        token("U12:00", 155, y, 30)
+    e = token("E14:14", 90, 80, 30)
+    u = token("U15:02", 210 if unaligned else 155, 80, 30)
+    gray = np.full((200, 400), 255, np.uint8)
+    cv2.rectangle(gray, (11, 61), (19, 66), 0, -1)
+    if occupied:
+        cv2.rectangle(gray, (11, 81), (19, 86), 0, -1)
+    entities = [
+        event("e", e, "14:14", "E", "2025-11-14"),
+        event("u", u, "15:02", "U", "2025-11-15"),
+    ]
+    return words, entities, gray
+
+
+def test_day_geometry_bounded_continuation_evidence_and_conflict():
+    words, entities, image = _continuation_fixture()
+    r = run(words, entities, image)
+    assert reasons(r)["anchored_day_conflict"] == 2
+    for e in r["evidence"]:
+        if e["clock"] in {"14:14", "15:02"}:
+            assert e["day"] == 12
+            assert e["day_basis"] == "bounded_continuation"
+            assert e["day_word_indices"] and e["next_day_indices"]
+            assert e["day_bbox"] and e["next_day_bbox"]
+    assert r["metrics"]["effective"]["anchored_days"]["conflicting"] == 2
+    assert r["coverage_status"] == "SUSPECT"
+    # No visual confirmation: never carry a day inferred solely from missing OCR words.
+    no_raster = run(words, entities)
+    assert no_raster["metrics"]["effective"]["anchored_days"]["conflicting"] == 0
+    assert no_raster["metrics"]["effective"]["anchored_days"]["unknown"] == 2
+
+
+@pytest.mark.parametrize("kwargs", [{"occupied": True}, {"weak": True}, {"unaligned": True}])
+def test_continuation_veto_with_unread_ink_or_weak_date_or_unaligned_columns(kwargs):
+    words, entities, image = _continuation_fixture(**kwargs)
+    r = run(words, entities, image)
+    assert all(e["day"] is None for e in r["evidence"] if e["clock"] in {"14:14", "15:02"})
+    assert r["metrics"]["effective"]["anchored_days"]["conflicting"] == 0
+
+
+def test_no_row_structure_preserves_uncertainty_and_references():
+    words = [
+        word(1, "Entrata", 50, 5),
+        word(2, "Uscita", 120, 5),
+        word(3, "E08:19", 50, 50),
+        word(4, "U12:05", 120, 50),
+    ]
+    r = run(words)
+    assert r["structure"]["signal"] == "timecard_like"
+    issue = next(o for o in r["obligations"] if o["reason"] == "timecard_without_rows")
+    assert issue["status"] == "OPEN" and issue["evidence_ids"] == (r["structure"]["id"],)
+    assert r["metrics"]["effective"]["recognized_rows"] == 0
+    assert r["metrics"]["effective"]["row_issue"] == "timecard_without_rows"
+    # Structural evidence references must not break retrospective evaluation.
+    r["identity"]["page_key"] = fingerprint(["L", "sample"])
+    gold = dict(
+        revision=87,
+        records=[
+            dict(
+                lot="L",
+                ref="sample",
+                source_digest="b" * 64,
+                layout_revision="c" * 64,
+                baseline_missing=[],
+                expected=[],
+            )
+        ],
+    )
+    assert (
+        evaluate(dict(revision=87, records=[dict(r, index=1, status="ok")]), gold)["pages_compared"]
+        == 1
+    )
+    p = run(
+        [
+            word(1, "Cedolino"),
+            word(2, "Imponibile", 50, 70),
+            word(3, "Competenze", 115, 70),
+            word(4, "Ritenute", 180, 70),
+        ]
+    )
+    assert p["structure"]["signal"] == "payroll_like"
+    assert p["coverage_status"] == "INDETERMINATE"
+    assert all(o["status"] != "EXCLUDED" for o in p["obligations"])
+    # Footer labels alone, or absent rows and a blank raster with no source proof, never exclude.
+    assert run([word(1, "Riepilogo")])["structure"]["signal"] == "indeterminate"
+    unverified = run([], image=np.full((200, 400), 255, np.uint8))
+    assert unverified["structure"]["signal"] == "unverified_blank"
+    assert unverified["coverage_status"] == "INDETERMINATE"
+
+
+def test_weekday_only_lane_cannot_be_a_continuation():
+    words, entities, image = _continuation_fixture()
+    words.append(dict(word_index=99, text="gi", line_id="row-80", x0=25, x1=37, y0=80, y1=88))
+    r = run(words, entities, image)
+    assert all(e["day"] is None for e in r["evidence"] if e["clock"] in {"14:14", "15:02"})
+    # Missing text in the lane is not absence of ink; this case vetoes even without the weekday token.
+    words.pop()
+    cv2.rectangle(image, (25, 81), (33, 86), 0, -1)
+    r = run(words, entities, image)
+    assert all(e["day"] is None for e in r["evidence"] if e["clock"] in {"14:14", "15:02"})

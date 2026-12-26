@@ -22,11 +22,12 @@ def _score_page(record, reference):
     for o in record["obligations"]:
         if o["status"] != "OPEN":
             continue
-        item = items[o["evidence_ids"][0]]
-        if o["stage"] == "effective" and o["reason"] == "unrepresented_occurrence" and item["bbox"]:
-            occurrences.append(item)
+        if o["stage"] == "effective" and o["reason"] == "unrepresented_occurrence":
+            item = items[o["evidence_ids"][0]]
+            if item["bbox"]:
+                occurrences.append(item)
         if o["stage"] == "document_layout" and o["reason"] == "unrepresented_ink":
-            ink.append(item["id"])
+            ink.append(o["evidence_ids"][0])
     # Prefer fully dated evidence, then printed day, then an undated location.
     occurrences.sort(key=lambda e: (not e["date"], not e["day"], e["id"]))
     missing = reference["baseline_missing"]

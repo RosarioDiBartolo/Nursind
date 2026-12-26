@@ -34,7 +34,7 @@ def render(path, identity):
         )
 
 
-def _glyph_mask(gray):
+def glyph_mask(gray):
     h, w = gray.shape
     ink = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 16
@@ -57,13 +57,14 @@ def _glyph_mask(gray):
     return keep[labels].astype(np.uint8)
 
 
-def visual_inventory(gray, words, identity_id):
+def visual_inventory(gray, words, identity_id, mask=None):
     """Always keep raster and interpretation separate. No inference of unreadable text or absence."""
     h, w = gray.shape
     if gray.min() == 255:
         yield Evidence(identity_id, "raster", "white_raster", "unknown", (0.0, 0.0, 1.0, 1.0))
         return
-    mask = _glyph_mask(gray)
+    if mask is None:
+        mask = glyph_mask(gray)
     explained = np.zeros_like(mask)
     for word in words:
         if word["box"]:
