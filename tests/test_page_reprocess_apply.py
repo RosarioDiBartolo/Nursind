@@ -95,3 +95,69 @@ def test_generic_rollback_refuses_later_manual_edit(tmp_path,monkeypatch):
     updated=f['ws'].edit_event(f['lot'],f['other'],'CREATE',{'date':'2024-06-17','time':'06:13','direction':'E'},reason='PDF')
     with pytest.raises(ValueError,match='rollback_cas'):apply.rollback_local(manager,job,request['receipt_id'])
     assert f['ws'].page(f['lot'],f['other'])==updated
+
+def test_expected_post_failure_precommit_rolls_back_without_pending(tmp_path,monkeypatch):
+    f,manager,job=manager_fixture(tmp_path,monkeypatch);patch_runtime(f,monkeypatch);service=apply.PageReprocessApplies(manager);request=seal(manager,job);write=apply._json
+    def fail(path,payload):
+        if path.name=='expected-post.json':raise OSError('fixture before journal')
+        write(path,payload)
+    monkeypatch.setattr(apply,'_json',fail);service.start(request);result=wait(service,job,request['receipt_id']);assert result['status']=='failed'
+    assert not v3.pending_path(f['root']).exists()
+    monkeypatch.setattr(apply,'_json',write)
+    recovered=apply.recover_local(manager,job,request['receipt_id']);assert recovered['status']=='failed' and recovered['publication']=='shadow'
+    with f['ws'].transaction() as db:assert f['ws']._revision(db)==f['revision']
+
+
+def test_legacy_journal_without_expected_post_recovers_only_exact_old_state(tmp_path,monkeypatch):
+    f,manager,job=manager_fixture(tmp_path,monkeypatch);patch_runtime(f,monkeypatch);service=apply.PageReprocessApplies(manager);request=seal(manager,job);write=apply._json
+    def fail(path,payload):
+        if path==v3.pending_path(f['root']):
+            write(path,dict(phase='scoped',old=payload['old'],new=payload['new']))
+            (service._folder(job,request['receipt_id'])/'expected-post.json').unlink()
+            raise OSError('fixture crash after legacy journal')
+        write(path,payload)
+    monkeypatch.setattr(apply,'_json',fail);service.start(request);result=wait(service,job,request['receipt_id']);assert result['status']=='recovery_required'
+    monkeypatch.setattr(apply,'_json',write)
+    pending=v3.pending_path(f['root']);journal=v3.load_json(str(pending));bad=__import__('copy').deepcopy(journal)
+    bad['new']['scoped_parser']['documents'][f['key']]['derived_page']['proposal_sha256']='f'*64
+    write(pending,bad)
+    with pytest.raises(ValueError,match='journal_target'):apply.recover_local(manager,job,request['receipt_id'])
+    assert pending.exists()
+    write(pending,journal);recovered=apply.recover_local(manager,job,request['receipt_id']);assert recovered['status']=='failed' and not pending.exists()
+    with f['ws'].transaction() as db:assert f['ws']._revision(db)==f['revision']
+
+
+def test_committed_geometry_failure_cannot_be_recovered_as_published_until_verified(tmp_path,monkeypatch):
+    f,manager,job=manager_fixture(tmp_path,monkeypatch);patch_runtime(f,monkeypatch);service=apply.PageReprocessApplies(manager);request=seal(manager,job);verify=apply._verify_geometry
+    def fail(*args):raise ValueError('apply_committed_semantic_geometry_unverified')
+    monkeypatch.setattr(apply,'_verify_geometry',fail);service.start(request);result=wait(service,job,request['receipt_id']);assert result['status']=='recovery_required'
+    pending=v3.pending_path(f['root']);assert pending.exists()
+    with f['ws'].transaction() as db:assert f['ws']._revision(db)==f['revision']+1
+    with pytest.raises(ValueError,match='semantic_geometry_unverified'):apply.recover_local(manager,job,request['receipt_id'])
+    assert pending.exists() and not (service._folder(job,request['receipt_id'])/'published.json').exists()
+    monkeypatch.setattr(apply,'_verify_geometry',verify)
+    assert apply.recover_local(manager,job,request['receipt_id'])['status']=='published' and not pending.exists()
+
+
+def test_initial_status_failure_allows_same_receipt_retry(tmp_path,monkeypatch):
+    f,manager,job=manager_fixture(tmp_path,monkeypatch);patch_runtime(f,monkeypatch);service=apply.PageReprocessApplies(manager);request=seal(manager,job);write=apply._json
+    def fail(path,payload):
+        if path.name=='status.json':raise OSError('fixture status failure')
+        write(path,payload)
+    monkeypatch.setattr(apply,'_json',fail)
+    with pytest.raises(OSError):service.start(request)
+    assert not service._folder(job,request['receipt_id']).exists() and not list(manager._folder(job).glob('.apply-start-*'))
+    monkeypatch.setattr(apply,'_json',write);service.start(request)
+    assert wait(service,job,request['receipt_id'])['status']=='published'
+
+
+def test_rollback_status_failure_recovery_preserves_restored_state(tmp_path,monkeypatch):
+    f,manager,job=manager_fixture(tmp_path,monkeypatch);patch_runtime(f,monkeypatch);service=apply.PageReprocessApplies(manager);request=seal(manager,job);service.start(request);assert wait(service,job,request['receipt_id'])['status']=='published'
+    write=apply._json
+    def fail(path,payload):
+        if path.name=='status.json' and payload['status']=='restored':raise OSError('fixture rollback status interruption')
+        write(path,payload)
+    monkeypatch.setattr(apply,'_json',fail)
+    with pytest.raises(OSError):apply.rollback_local(manager,job,request['receipt_id'])
+    monkeypatch.setattr(apply,'_json',write)
+    result=apply.recover_local(manager,job,request['receipt_id']);assert result['status']=='restored' and result['summary']['revision']==f['revision']+2
