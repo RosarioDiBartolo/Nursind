@@ -159,6 +159,12 @@ def compare(base, candidate, new_effective, ref):
     new = _one(new_effective['documents'][0]['pages'], lambda p: p['page_ref']==ref)
     new_parsed = _one(candidate['pages'], lambda p: p['page_ref']==ref)
     old_items, new_items = _events(old), _events(new)
+    def values(items):
+        # Literal timestamp + direction + clock distinguishes printed 24:00 from
+        # 00:00. Counters preserve physical multiplicity, not merely unique values.
+        return Counter((e['value'].get('event_ts'),e['value'].get('event_kind'),e['value'].get('event_time_hhmm'))
+                       for e in items.values())
+    previous_values, candidate_values = values(old_items), values(new_items)
     missing = sorted(old_items.keys()-new_items.keys())
     added = sorted(new_items.keys()-old_items.keys())
     changed = sorted(k for k in old_items.keys() & new_items.keys() if fingerprint(old_items[k])!=fingerprint(new_items[k]))
@@ -170,6 +176,8 @@ def compare(base, candidate, new_effective, ref):
     same_gaps = fingerprint(_gaps(old))==fingerprint(_gaps(new))
     summary = dict(before=dict(parsed=_count(old_parsed), effective=_count(old)), after=dict(parsed=_count(new_parsed),effective=_count(new)),
         added_ready=len(added), lost_ready=len(missing), changed_ready=len(changed),
+        value_added=sum((candidate_values-previous_values).values()), value_missing=sum((previous_values-candidate_values).values()),
+        value_preserved=sum((previous_values & candidate_values).values()),
         prior_READY_preserved=not missing and not changed, source_rows_preserved=True,
         prior_decisions_preserved=decisions_equal, prior_revisions_preserved=revisions_equal,
         geometry_unchanged=geometry_equal, unresolved_gap_delta=len(_gaps(new))-len(_gaps(old)))

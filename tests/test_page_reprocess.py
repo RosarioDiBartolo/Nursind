@@ -211,3 +211,15 @@ def test_preview_counts_canonical_open_gap_ids():
           'gaps':[{'gap_id':'open','status':'OPEN'},{'gap_id':'closed','status':'MANUAL_CLOSED'}]}
     assert set(jobs._gaps(page))=={'open'}
     assert jobs._count(page)=={'ready':0,'gaps':1,'state':'REVIEW_REQUIRED'}
+
+
+def test_preview_value_multiset_is_not_identity_preservation():
+    def event(ident, ts, direction, clock):
+        return {'id':ident,'type':'event','value':{'event_ts':ts,'event_kind':direction,'event_time_hhmm':clock}}
+    old={'page_ref':'p','geometry':{},'entities':[event('old1','2024-01-02 00:00:00','E','24:00'),event('old2','2024-01-02 00:00:00','E','24:00')], 'gaps':[], 'quality':{'functional_state':'READY'}}
+    new=dict(old,entities=[event('new1','2024-01-02 00:00:00','E','24:00'),event('new2','2024-01-02 00:00:00','E','24:00'),event('new3','2024-01-02 00:00:00','E','00:00')])
+    base={'detail':{'page':old,'parsed':old,'decisions':[]}}
+    status,result=jobs.compare(base,{'pages':[new]},{'documents':[{'pages':[new]}],'decisions':[]},'p')
+    assert status=='hold' and not result['prior_READY_preserved']
+    assert (result['value_preserved'],result['value_added'],result['value_missing'])==(2,1,0)
+    assert (result['lost_ready'],result['added_ready'])==(2,3)
