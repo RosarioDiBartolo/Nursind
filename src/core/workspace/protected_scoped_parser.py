@@ -26,7 +26,7 @@ from core.semantic.source import pending_path
 from core.workspace.parsed import active, inventory_token, _protected_identity_snapshot, _check_hold_result, _verified_date_page
 from core.workspace.projection import build_document, identities
 from core.workspace.scoped_parser import (SCHEMA as MANIFEST_SCHEMA, _full_ready, _locks, _page_projections,
-    _retain_projection_bytes, _unchanged_projection, verify_scope_manifest)
+    _retain_projection_bytes, _unchanged_projection, verify_scope_manifest, append_scope, scoped_page_proofs)
 from core.workspace.store import Workspace, dump
 
 SCHEMA='nursind.scoped_parser_patch.v2'
@@ -72,14 +72,12 @@ def _check_seal(proof, stage, raw, parsed):
 def _scope_manifest(old, request, new_hashes):
     scope=deepcopy(old.get('scoped_parser',{'schema':MANIFEST_SCHEMA,'documents':{},'base_generation':old['generation']}))
     for key,proof in request['documents'].items():
-        if key in scope['documents']:
-            raise ValueError('Document already has a scoped parser origin; migrate explicitly')
-        scope['documents'][key]=dict(previous_generation=old['generation'],previous_digest=proof['previous_digest'],
+        append_scope(scope,key,dict(previous_generation=old['generation'],previous_digest=proof['previous_digest'],
             digest=proof['candidate_digest'],input_fingerprint=proof['input_fingerprint'],run=request['run'],
             patch=request['patch']['id'],parse=proof['parse'],reuse=proof['reuse'],hold=proof['hold'],contract=SCHEMA,
             proof_digest=fingerprint([proof,{r:request['additions'][r] for r in proof['parse'] if r in request['additions']},
                 {r:request['date_changes'][r] for r in proof['parse'] if r in request['date_changes']},
-                {r:request['holds'][r] for r in proof['hold']}]))
+                {r:request['holds'][r] for r in proof['hold']}])))
     scope.update(predecessor_generation=old['generation'],predecessor_parser_revision=old['parser_revision'])
     info=dict(old,document_hashes=new_hashes,scoped_parser=scope)
     info['parser_revision']=fingerprint([old['parser_revision'],scope])
@@ -223,7 +221,13 @@ def _protect_manual_gap_dispositions(before,after):
 
 def _validate_document(ws,db,lot,old,request,patch,doc,rows,recovery,root):
     key=doc['document_id'];proof=request['documents'][key];prior=old['parser'];run=request['run']
-    if key in old.get('scoped_parser',{}).get('documents',{}):raise ValueError('Target already has a scoped parser origin')
+    prior_scopes=scoped_page_proofs(old,key)
+    if prior_scopes:
+        verify_scope_manifest(old)
+        from core.workspace.derived_page_admission import verify_derived_receipts
+        verify_derived_receipts(root,old)
+        if set(prior_scopes)-set(proof['hold']):
+            raise ValueError('Previously scoped pages require explicit exact HOLD')
     original=ws._baseline(db,lot,key,parsed=old)[0][0]
     if (old['document_hashes'][key]!=proof['previous_digest'] or fingerprint(original)!=proof['previous_digest']
             or fingerprint(doc)!=proof['candidate_digest']):raise ValueError('Protected document hash changed')
@@ -347,3 +351,46 @@ def promote_protected_scoped(root,request,candidates):
             if load_approved(root,lot)!=recovery or old['extract_inventory']!=inventory_token(db,lot):raise ValueError('Protected inputs changed during promotion')
             write_json(str(pending),dict(phase='scoped',old=old,new=info))
         write_json(str(pointer),info);pending.unlink();return info
+
+def dry_run_protected_scoped(root,request,candidates):
+    """Read-only exact admission preflight; never stage or promote a lot."""
+    import sqlite3
+    from contextlib import closing
+    root=Path(root).resolve();path,lot=location(root);ws=Workspace(path)
+    pointer=root/'parsed/run_manifest.json';pending=pending_path(root)
+    if pending.exists():raise ValueError('Pending parser publication; recover before dry run')
+    rows={r['file_id']:r for r in verify_inputs(root,check_files=False)};recovery=load_approved(root,lot)
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        db.row_factory=sqlite3.Row;db.execute('BEGIN')
+        old=active(db,lot);revision=ws._revision(db)
+        if load_json(str(pointer))!=old or old['extract_inventory']!=inventory_token(db,lot):raise ValueError('Protected baseline pointer or Extract changed')
+        require_complete(db,lot);ws._require_projection(db,lot)
+        if old['parser'].get('ocr_recovery_revision')!=(fingerprint(recovery) if recovery else None):raise ValueError('Protected overlay generation changed')
+        patch,hold=_validate_request(old,revision,request,candidates)
+        if source_rows_digest(db,lot)!=request['source_digest'] or fingerprint(sorted(_full_ready(db,lot).items()))!=request['ready_digest']:raise ValueError('Protected full source/READY baseline changed')
+        new_hashes=dict(old['document_hashes']);originals={}
+        for key,doc in candidates.items():
+            originals[key]=_validate_document(ws,db,lot,old,request,patch,doc,rows,recovery,root)
+            new_hashes[key]=fingerprint(doc)
+        info=_scope_manifest(old,request,new_hashes)
+        for key,doc in candidates.items():
+            proof=request['documents'][key];previous={p['page_ref']:p for p in originals[key]['pages']}
+            prior=_page_projections(db,lot,previous)
+            projected=build_document(lot,doc,dict(info,document_hashes={key:new_hashes[key]}),ws._sources(db,lot,key));new=_projection_map(projected)
+            for page in doc['pages']:
+                ref=page['page_ref'];seal=proof['projections'][ref]
+                before=_check_seal(seal,'before',prior[ref],previous[ref])
+                if ref in proof['reuse']+proof['hold']:
+                    if not _unchanged_projection(prior[ref],new[ref]):raise ValueError('Protected retained projection changed')
+                    _check_seal(seal,'after',prior[ref],page)
+                else:
+                    after=_check_seal(seal,'after',new[ref],page)
+                    adds=request['additions'].get(ref);dates=request['date_changes'].get(ref)
+                    _event_transition(before['page'],after['page'],(adds or {}).get('events',{}),(dates or {}).get('events',{}),request['run'])
+                    _protect_manual_gap_dispositions(before['page'],after['page'])
+                    for evidence in (adds,dates):
+                        if evidence:_verified_date_page(after['page'],evidence,new=True)
+                    if dates:_verified_date_page(before['page'],dates,new=False)
+                    if fingerprint(before['decisions'])!=fingerprint(after['decisions']) or fingerprint(before['page'].get('entity_revisions',[]))!=fingerprint(after['page'].get('entity_revisions',[])):raise ValueError('Protected integration decisions/revisions changed')
+        if load_approved(root,lot)!=recovery or load_json(str(pointer))!=old or pending.exists():raise ValueError('Protected inputs changed during dry run')
+        return dict(status='DRY_RUN_VERIFIED',generation=info['generation'],revision=revision,scoped_parser=info['scoped_parser'],expected_ready_added=hold['expected_ready_added'],publication='shadow')

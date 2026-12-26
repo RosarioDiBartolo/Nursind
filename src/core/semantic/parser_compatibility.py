@@ -459,6 +459,13 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
         addition_refs = {ref for ref in (protected or {}).get('additions', {}) if ref.rsplit('#p', 1)[0] == key}
         if not set(holds).issubset(refs) or not date_refs.issubset(refs) or not addition_refs.issubset(refs):
             return fallback('hold_page_missing')
+        scoped={}
+        if allow_mixed_hold and manifest.get('scoped_parser'):
+            from core.workspace.scoped_parser import scoped_page_proofs,verify_scope_manifest
+            verify_scope_manifest(manifest)
+            scoped=scoped_page_proofs(manifest,key)
+            if set(scoped)-set(holds):
+                return fallback('prior_scoped_pages_require_hold')
         audit = []
         reuse, targets, deferred = [], [], []
         for page in pages:
@@ -475,8 +482,18 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                           and _is_digest(origin.get('parser_fingerprint')) and bool(origin.get('run_id')))
             if (ref != f'{key}#p{number}' or not origin.get('run_id') or (mixed and not mixed_held)):
                 return fallback('unknown_or_mixed_page_origin')
+            previous_scope=scoped.get(ref)
+            if previous_scope:
+                expected=previous_scope['run']
+                if any(origin.get(k)!=expected.get(k) for k in ('parser_version','parser_fingerprint','run_id')):
+                    return fallback('prior_scoped_page_origin_changed')
             if page['diagnostics']['layout_revision'] != fingerprint(layout):
-                return fallback('layout_revision_mismatch')
+                derived=(previous_scope or {}).get('derived_page',{})
+                if not (ref in holds and derived.get('ref')==ref
+                        and derived.get('old_layout_sha256')==fingerprint(layout)
+                        and derived.get('new_layout_sha256')==page['diagnostics']['layout_revision']
+                        and derived.get('source_sha256')==page['integration_context']['page'].get('source_digest')):
+                    return fallback('layout_revision_mismatch')
             if not complete(page):
                 reason = 'incomplete_page_retried'
             elif (page['diagnostics'].get('uncertain') or page['diagnostics'].get('geometry_issues')
@@ -496,7 +513,7 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                     return fallback('addition_page_proof_changed')
             if ref in holds:
                 proof = holds[ref]
-                if ((not reason and not mixed_held) or proof['layout_revision'] != page['diagnostics']['layout_revision']
+                if ((not reason and not mixed_held and not previous_scope) or proof['layout_revision'] != page['diagnostics']['layout_revision']
                         or proof['page_digest'] != fingerprint(page)):
                     return fallback('hold_page_proof_changed')
                 deferred.append(ref)

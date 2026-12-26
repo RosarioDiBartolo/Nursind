@@ -88,7 +88,7 @@ def build_review(manager,job):
     require(fingerprint(entries)==i['overlay'] and current_parser()==i['parser'],'review_runtime_or_overlay_changed')
     raw_layout=raw_page_layout(raw,number);old_layout=frozen_page_layout(raw,old,old,ref,number);new_layout=p['layout'];require(old_layout is not None and frozen_page_layout(raw,new,new,ref,number)==new_layout,'review_geometry_unverified')
     old_events=v3._events(old);new_events=v3._events(new);eligible=True;reasons=[]
-    if old_layout!=raw_layout or base['sources'] or entries or base['doc']['document_id'] in base['manifest'].get('scoped_parser',{}).get('documents',{}):eligible=False;reasons.append('protected_source_or_prior_scope')
+    if old_layout!=raw_layout or base['sources'] or entries or ref in v3.scoped_page_proofs(base['manifest'],base['doc']['document_id']):eligible=False;reasons.append('protected_source_or_prior_scope')
     if any(event_pairing_status(e)!='READY' for e in list(old_events.values())+list(new_events.values())):eligible=False;reasons.append('nonready_event_requires_migration')
     if old_events and new['gaps']:eligible=False;reasons.append('new_gap_geometry_requires_migration')
     a=Counter(r.literal(e) for e in old_events.values());b=Counter(r.literal(e) for e in new_events.values())

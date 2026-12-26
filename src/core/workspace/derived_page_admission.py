@@ -27,7 +27,7 @@ from core.workspace.projection import build_document, identities
 from core.workspace.protected_scoped_parser import (_decode_projection, _event_transition, _projection_map,
     _protect_manual_gap_dispositions, _replace_in_place, source_rows_digest)
 from core.workspace.scoped_parser import (SCHEMA as MANIFEST_SCHEMA, _full_ready, _locks, _page_projections,
-    _retain_projection_bytes, _unchanged_projection, verify_scope_manifest)
+    _retain_projection_bytes, _unchanged_projection, verify_scope_manifest, append_scope, scoped_page_proofs, scope_history)
 from core.workspace.semantic_geometry import frozen_page_layout, raw_page_layout
 from core.workspace.store import Workspace, dump
 
@@ -111,7 +111,8 @@ def verify_manifest_receipt(key, proof):
 
 def verify_derived_receipts(root, info):
     """Verify sidecars against the active manifest, including both layout hashes."""
-    for key,proof in info.get('scoped_parser',{}).get('documents',{}).items():
+    for key,head in info.get('scoped_parser',{}).get('documents',{}).items():
+      for proof in scope_history(head):
         if proof.get('contract')=='nursind.page_reprocess.geometry_rebind.v1':
             from core.workspace.derived_geometry_rebind import verify_rebind_sidecar
             verify_manifest_receipt(key,proof);verify_rebind_sidecar(root,proof);continue
@@ -129,14 +130,14 @@ def verify_derived_receipts(root, info):
 
 def _manifest(old, candidate, identity, run, seal, original, ref, number):
     key=candidate['document_id'];scope=deepcopy(old.get('scoped_parser',{'schema':MANIFEST_SCHEMA,'documents':{},'base_generation':old['generation']}))
-    _verify(key not in scope['documents'],'derived_existing_scope_requires_migration')
+    _verify(ref not in scoped_page_proofs(old,key),'derived_existing_page_scope_requires_migration')
     proposal,approval=seal['proposal'],seal['approval']
     receipt=dict(ref=ref,number=number,source_sha256=identity['source'],raw_extract_sha256=identity['raw'],
         old_layout_sha256=_page(original,ref)['geometry']['layout_revision'],new_layout_sha256=fingerprint(proposal['layout']),
         sidecar_sha256=seal['checksum'],proposal_sha256=proposal['checksum'],approval_sha256=fingerprint(approval))
-    scope['documents'][key]=dict(previous_generation=old['generation'],previous_digest=fingerprint(original),digest=fingerprint(candidate),
+    append_scope(scope,key,dict(previous_generation=old['generation'],previous_digest=fingerprint(original),digest=fingerprint(candidate),
         input_fingerprint=fingerprint([identity,receipt]),run=run,patch='derived-page-reprocess-v1',parse=[ref],
-        reuse=[p['page_ref'] for p in original['pages'] if p['page_ref']!=ref],contract=CONTRACT,derived_page=receipt,proof_digest=fingerprint(receipt))
+        reuse=[p['page_ref'] for p in original['pages'] if p['page_ref']!=ref],contract=CONTRACT,derived_page=receipt,proof_digest=fingerprint(receipt)))
     scope.update(predecessor_generation=old['generation'],predecessor_parser_revision=old['parser_revision'])
     hashes=dict(old['document_hashes'],**{key:fingerprint(candidate)})
     info=dict(old,document_hashes=hashes,scoped_parser=scope)
@@ -152,6 +153,8 @@ def _validate(ws,db,lot,old,root,seal,source,recovery):
     _verify(request['lot']==lot and request['expected_revision']==ws._revision(db),'derived_stale_revision')
     _verify(ws._doc(db,lot,ref)==key and old['storage']=='sqlite','derived_target_identity')
     _verify(run['parser_fingerprint']==fingerprint([current_parser(),run['config']]) and identity['parser']==current_parser(),'derived_parser_changed')
+    verify_scope_manifest(old);verify_derived_receipts(root,old)
+    _verify(ref not in scoped_page_proofs(old,key),'derived_existing_page_scope_requires_migration')
     original=ws._baseline(db,lot,key,parsed=old)[0][0]
     _verify(fingerprint(original)==identity['parsed']==old['document_hashes'][key], 'derived_old_document_changed')
     _verify(source_rows_digest(db,lot,key)==identity['sources'],'derived_source_rows_changed')

@@ -16,7 +16,7 @@ from core.workspace.store import Workspace, dump
 from test_page_reprocess import fixture, make_layout
 
 
-def prepared(tmp_path, monkeypatch, *, existing=False, target_manual=False):
+def prepared(tmp_path, monkeypatch, *, existing=False, target_manual=False, both_eventless=False):
     root,path,pdf,payload,row,_,_=fixture(tmp_path)
     with pymupdf.open() as p:
         for number in [1,2]:
@@ -31,6 +31,9 @@ def prepared(tmp_path, monkeypatch, *, existing=False, target_manual=False):
         old_layout['words']=old_layout['words'][:4]
         old_layout['lines'][1]['text']='17 Lu';old_layout['lines'][1]['word_indices']=[2,3]
     payload['layout']['pages'][1]=old_layout
+    if both_eventless:
+        sibling=make_layout(1);sibling['words']=sibling['words'][:4];sibling['lines'][1]['text']='17 Lu';sibling['lines'][1]['word_indices']=[2,3]
+        payload['layout']['pages'][0]=sibling
     v3.write_json(str(path),payload);raw=file_digest(path)
     first=new_run(parser_config(5));first['status']='complete'
     old_doc,_=parse_one(root,row,first,0)
@@ -74,7 +77,7 @@ def prepared(tmp_path, monkeypatch, *, existing=False, target_manual=False):
     monkeypatch.setattr(v3,'inventory_token',lambda *a:'inventory');monkeypatch.setattr(v3,'require_complete',lambda *a:None)
     monkeypatch.setattr(v3,'load_approved',lambda *a:{})
     monkeypatch.setattr(v3,'resolve_document',lambda *a:dict(document=path,pdf=pdf,doc_json='docs/card.json',source_sha256=digest))
-    return dict(root=root,path=path,pdf=pdf,digest=digest,raw=raw,payload=payload,ws=ws,lot=lot,ref=ref,other=other,key=key,revision=revision,
+    return dict(row=row,root=root,path=path,pdf=pdf,digest=digest,raw=raw,payload=payload,ws=ws,lot=lot,ref=ref,other=other,key=key,revision=revision,
                 proposal=proposal,approval=approval,pointer=pointer,old=old,sibling_projection=sibling_projection,source_digest=source_digest,all_ready=all_ready)
 
 
@@ -163,3 +166,32 @@ def test_derived_target_manual_event_exact_unchanged(tmp_path,monkeypatch):
         actual=scoped_parser._full_ready(db,f['lot'])
         assert all(actual[k]==v for k,v in f['all_ready'].items()) and len(actual)==len(f['all_ready'])+2
         assert v3.source_rows_digest(db,f['lot'],f['key'])==f['source_digest']
+
+def test_second_derived_page_preserves_first_scope_and_source_history(tmp_path,monkeypatch):
+    f=prepared(tmp_path,monkeypatch,both_eventless=True);ws=f['ws'];lot=f['lot'];key=f['key'];ref=f['other']
+    first=v3.promote_derived_page(f['root'],f['proposal'],f['approval'])
+    with ws.transaction() as db:
+        rev=ws._revision(db);original=ws._baseline(db,lot,key)[0][0];before=ws._read_page(db,lot,ref)['page']
+        sources=ws._sources(db,lot,key);before_ready=scoped_parser._full_ready(db,lot);prior_projection=scoped_parser._page_projections(db,lot,[f['ref']])
+    payload=deepcopy(f['payload']);layout=make_layout(1,'E08:12');payload['layout']['pages'][0]=layout
+    run=new_run(parser_config(5));run['status']='complete'
+    candidate=candidate_document(f['root'],f['row'],payload,original,run,1,tmp_path/'second-checkpoint')
+    projected=build_document(lot,candidate,dict(first,document_hashes={key:fingerprint(candidate)}),sources)
+    effective=v3._decode_projection(v3._projection_map(projected)[ref])[0]['page'];new=v3._page(candidate,ref)
+    identity=dict(request=dict(lot=lot,doc='card.json',ref=ref,page=1,expected_revision=rev),source=f['digest'],raw=f['raw'],parsed=fingerprint(original),sources=f['source_digest'],overlay=fingerprint([]),parser=current_parser())
+    proposal=dict(schema=v3.SHADOW,identity=identity,candidate=candidate,run=run,layout=layout,raw_layout=layout,summary={'regional_recovery':{'unresolved':0}},effective_preview=effective);proposal['checksum']=fingerprint(proposal)
+    additions={}
+    for ident,e in v3._events(new).items():
+        attrs=event_attributes(e);additions[ident]=dict(entity_sha256=fingerprint(e),visual_receipt=fingerprint([attrs,e['anchor']]),source_sha256=f['digest'],layout_sha256=fingerprint(layout),anchor_sha256=fingerprint(e['anchor']),**{k:attrs[k] for k in ('date','time','direction')})
+    approval=dict(proposal_sha256=proposal['checksum'],reviewer='fixture',visual_raster_sha256=v3.visual_raster_digest(f['pdf'],1),events=additions,gaps=dict(parsed=v3._gap_delta(v3._page(original,ref),new),effective=v3._gap_delta(before,effective)))
+    second=v3.promote_derived_page(f['root'],proposal,approval)
+    head=second['scoped_parser']['documents'][key];assert head['previous_scope']==first['scoped_parser']['documents'][key]
+    assert set(scoped_parser.scoped_page_proofs(second,key))=={ref,f['ref']}
+    v3.verify_derived_receipts(f['root'],second)
+    with ws.transaction() as db:
+        assert scoped_parser._page_projections(db,lot,[f['ref']])==prior_projection and v3.source_rows_digest(db,lot,key)==f['source_digest']
+        ready=scoped_parser._full_ready(db,lot);assert len(ready)==len(before_ready)+2 and all(ready[k]==v for k,v in before_ready.items())
+    # Historical sidecar must still verify, even after the second page changed.
+    sidecar=v3._sidecar(f['root'],head['previous_scope']['derived_page']['sidecar_sha256'])
+    tampered=v3.load_json(str(sidecar));tampered['approval']['reviewer']='tampered';v3.write_json(str(sidecar),tampered)
+    with pytest.raises(ValueError):v3.verify_derived_receipts(f['root'],second)
