@@ -23,6 +23,9 @@ ROW_PREVIOUS_PROJECTION = '6c3c7707dfeff20ae2a8384d3be5f1b1cdfc6b0c5bc46dcb6fbb1
 ROW_PREVIOUS = fingerprint([ROW_PREVIOUS_COMPOSITION,ROW_PREVIOUS_PROJECTION])
 ROW_TARGET = '7a12bbc556f1e1767c7991fe6dcf0504ef4641494d4d942853dce4d68ef088ea'
 TOKEN_TARGET = '976e0ad76ab7f42531d9670f22f4da2f0b79be4c07e7ffc2381a74efc8630602'
+RECOVERY_PREVIOUS_COMPOSITION = '875b1bbc13636cc04660caf91a16acf31b53cf99d848c61fcc16fcfe2b351371'
+RECOVERY_PREVIOUS_PROJECTION = '548ef1232c8729d7ae289b010bf5b79c3adbd1acd67c3637879a28bb49f2e006'
+RECOVERY_TARGET = '763a365f3025dc777323370c2cee550a6bbb31d553c45e9f38f5f498f7b8ce5b'
 ROW_OPERATIONS = {'MISSING_ROW_CANDIDATE','MISSING_ROW_RESOLUTION'}
 
 
@@ -35,10 +38,14 @@ def advance_compatible_documents(db, lot, hashes):
     """Only called inside the refresh transaction; never accepts unsealed rows."""
     row = db.execute('SELECT projection_policy FROM lots WHERE id=?', (lot,)).fetchone()
     if row is None:return 0
-    if POLICY in (TARGET,ROW_TARGET,TOKEN_TARGET) and row[0]==PREVIOUS:
+    recovery_only = POLICY==RECOVERY_TARGET and row[0]==TOKEN_TARGET
+    if recovery_only:
+        previous_composition,previous_projection=RECOVERY_PREVIOUS_COMPOSITION,RECOVERY_PREVIOUS_PROJECTION
+        legacy=False
+    elif POLICY in (TARGET,ROW_TARGET,TOKEN_TARGET,RECOVERY_TARGET) and row[0]==PREVIOUS:
         previous_composition,previous_projection=PREVIOUS_COMPOSITION,PREVIOUS_PROJECTION
         legacy=True
-    elif POLICY in (ROW_TARGET,TOKEN_TARGET) and row[0]==ROW_PREVIOUS:
+    elif POLICY in (ROW_TARGET,TOKEN_TARGET,RECOVERY_TARGET) and row[0]==ROW_PREVIOUS:
         previous_composition,previous_projection=ROW_PREVIOUS_COMPOSITION,ROW_PREVIOUS_PROJECTION
         legacy=False
     else:return 0
@@ -46,14 +53,15 @@ def advance_compatible_documents(db, lot, hashes):
         'SELECT doc,composition_key,projection_key FROM document_projection WHERE lot=?', (lot,))}
     active = defaultdict(list)
     excluded = set()
-    for doc, ident, manual, operation, candidate in db.execute('''SELECT p.doc,s.id,
+    for doc, ident, manual, operation, candidate, recovery in db.execute('''SELECT p.doc,s.id,
         s.origin='manual' OR (s.kind='history' AND coalesce(json_extract(s.payload,'$.workspace_after_ai'),0)=1),
         CASE WHEN s.kind='history' THEN json_extract(s.payload,'$.operation') END,
-        json_extract(s.payload,'$.clock_candidate_resolution') IS NOT NULL
+        json_extract(s.payload,'$.clock_candidate_resolution') IS NOT NULL,
+        json_extract(s.payload,'$.recovery_binding') IS NOT NULL
         FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref
         WHERE s.lot=? AND s.active=1 ORDER BY s.rowid''', (lot,)):
         active[doc].append(ident)
-        if (legacy and manual) or operation in ROW_OPERATIONS or candidate:
+        if recovery or (not recovery_only and ((legacy and manual) or operation in ROW_OPERATIONS or candidate)):
             excluded.add(doc)
     updates = []
     for doc, digest in hashes.items():

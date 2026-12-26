@@ -1098,9 +1098,9 @@ class Workspace:
             item['revision_id']=existing[0]['payload']['revision_id'] if existing else fingerprint([item,self._revision(db)])
             return self._save_evidence(db,lot,ref,doc,before,item,existing[0] if existing else None)
 
-    def confirm_gap(self, lot, ref, gap_id, reason='', *, expected=None):
+    def confirm_gap(self, lot, ref, gap_id, reason='', *, expected=None, recovery_binding=None):
         """Confirm just the selected visible OCR token; do not close its page."""
-        from core.workspace.manual_evidence import GAP,gap_payload
+        from core.workspace.manual_evidence import GAP,gap_payload,recovery_gap_payload
         from core.events.extraction.versioning import utc_now
         doc,before,snapshot_revision=self._edit_snapshot(lot,ref,expected)
         with self.transaction(write=True,interactive=True) as db:
@@ -1108,7 +1108,8 @@ class Workspace:
             page=self._page(before,ref);view=page['integration_context']
             if view['page'].get('source_mismatch') or not view['page'].get('source_digest'):
                 raise ValueError('Source not verified')
-            values=gap_payload(page,gap_id,reason)
+            values=(gap_payload(page,gap_id,reason) if recovery_binding is None else
+                    recovery_gap_payload(page,gap_id,reason,recovery_binding))
             item=dict(operation=GAP,source_origin='manual_integration',workspace_after_ai=True,page_ref=ref,
                 revision=view['revision'],source_digest=view['page']['source_digest'],accepted_at=utc_now(),**values)
             item['revision_id']=fingerprint([item,self._revision(db)])
