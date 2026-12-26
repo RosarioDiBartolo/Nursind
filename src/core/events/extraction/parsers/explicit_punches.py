@@ -5,7 +5,8 @@ from .base import BaseFormatParser
 from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
 from ..models import ParsedEvent, ParsedRow
 from .punch_columns import parse_time
-from .structural_rows import pages, daily_rows, summary_regions
+from .structural_rows import pages, daily_rows, summary_regions, _spatial_text
+from .short_date_rows import SHORT_DAY, PUNCH as SHORT_DATE_PUNCH, CLOCK_TOKEN as SHORT_DATE_CLOCK
 from .column_geometry import inspect_header
 from .column_punches import accounting_event
 
@@ -114,8 +115,58 @@ def _geometric_signals(line, day, dow):
             add(clock, kind, [left, right], left[1]["text"]+" "+right[1]["text"], pattern)
     return events,used
 
+def _short_date_signals(line, day, dow):
+    """Strict E/U tokens from a short date row. Never accept a partial match."""
+    result = []
+    if not line.words:
+        day_cell = SHORT_DAY.match(line.text)
+        if not day_cell:
+            return ()
+        for match in re.finditer(r"\S+", line.text[day_cell.end():]):
+            token = match.group()
+            punch = SHORT_DATE_PUNCH.fullmatch(token)
+            if punch:
+                clock = _clock(punch['clock'])
+                start = day_cell.end() + match.start()
+                result.append(ParsedEvent(line, day, dow, punch['direction'].upper(), clock, token,
+                    "explicit_punches:short_date_token", match_start=start, match_end=start+len(token)))
+        return tuple(result)
+    ordered = sorted(((i,w) for i,w in enumerate(line.words) if _geometry(w)), key=lambda item:_geometry(item[1])[0])
+    spans = {i:(start,end) for i,start,end,_ in _line_word_spans(line)}
+    i = 0
+    while i < len(ordered):
+        idx,word = ordered[i]
+        token = str(word['text']).strip()
+        punch = SHORT_DATE_PUNCH.fullmatch(token)
+        members,kind,clock = [(idx,word)],None,None
+        if punch:
+            kind,clock = punch['direction'].upper(),_clock(punch['clock'])
+        elif token.upper() in {'E','U'} and i+1 < len(ordered):
+            following, next_word = ordered[i+1]
+            match = SHORT_DATE_CLOCK.fullmatch(str(next_word['text']).strip())
+            if match and _close(word,next_word):
+                kind,clock = token.upper(),_clock(match['clock'])
+                members.append((following,next_word)); i += 1
+        if clock and kind:
+            indices = [j for j,_ in members]
+            start,end=min(indices),max(indices)
+            # Do not silently include unrelated source words in an anchor.
+            if end-start+1==len(indices):
+                offsets = [spans[j] for j in indices] if all(j in spans for j in indices) else None
+                result.append(ParsedEvent(line,day,dow,kind,clock," ".join(str(w['text']) for _,w in members),
+                    "explicit_punches:short_date_token",source_origin="layout_explicit",
+                    source_word_start=start,source_word_end=end,
+                    match_start=min(a for a,_ in offsets) if offsets else None,
+                    match_end=max(b for _,b in offsets) if offsets else None,
+                    **_union_bbox(w for _,w in members)))
+        i += 1
+    return tuple(sorted(result,key=lambda event:event.source_word_start))
+
+
 def explicit_signals(line, day, dow):
     """Shared lexical/geometry primitive for extraction and independent coverage checks."""
+    if SHORT_DAY.match(line.text) or SHORT_DAY.match(_spatial_text(line)):
+        return _short_date_signals(line, day, dow)
     events,used = _geometric_signals(line,day,dow)
     normalized = re.sub(r"(?<=\d)[.,](?=\d{2}(?!\d))", ":", line.text)
     candidate = replace(line,text=normalized,words=tuple({

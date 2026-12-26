@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_text, coerce_year
 from .common import iter_preferred_lines
+from .short_date_rows import SHORT_DAY, date_rows as short_date_rows
 
 _SHORT_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s+(L|M|G|V|S|D)(?=\s|[!|]|$)", re.I)
 _LONG_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)(?=[!|:;*])", re.I)
@@ -322,7 +323,7 @@ _DAY_PAIR = re.compile(
 def _observed_day_lane(line):
     """Require printed day evidence rather than a damaged single weekday glyph."""
     text = _spatial_text(line)
-    return bool(_DATE_CELL.match(text) or _DAY_PAIR.match(text)
+    return bool(SHORT_DAY.match(text) or _DATE_CELL.match(text) or _DAY_PAIR.match(text)
                 or _DELIMITED_DAY.match(text) or _SHORT_DAY.match(text))
 
 
@@ -407,9 +408,18 @@ def daily_rows(lines):
     # extractor can split the left date cell and the punch block into separate
     # physical lines, or concatenate the words in a different reading order.
     anchors = {}
+    short_dates = short_date_rows(lines)
     for i,line in enumerate(lines):
         if id(line) in summaries:
             blocked.add(i)
+            continue
+        if i in short_dates:
+            value = short_dates[i]
+            if value:
+                printed[i] = value
+                anchors[i] = (value.day, calendar_dow(value))
+            else:
+                blocked.add(i)
             continue
         cell = date_cells.get(i)
         if cell:

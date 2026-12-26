@@ -17,6 +17,7 @@ from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
+from .parsers.short_date_rows import SHORT_DAY, MALFORMED as MALFORMED_SHORT_DATE_PUNCH
 from .parsers.punch_regions import labelled_region, accounting_box, centered_punch_region, multi_heading_punch_region
 from .page_relevance import (accounting_continuation, accounting_document,
     administrative_form, native_layout, header_print_timestamp)
@@ -273,8 +274,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         # even when none of the lexical strategies can normalize it.
         for i, word in enumerate(lw):
             token = str(word.get("text", ""))
-            if ((daily or probable_daily_prefix(raw)) and i not in explicit_by_word and
-                    re.fullmatch(r"[|!]*[EU]\d{1,2}[:.,][\d?OIl]{2}(?:\[\d*\])?", token, re.I)):
+            if (i not in explicit_by_word and
+                    (((SHORT_DAY.match(raw) or SHORT_DAY.match(_spatial_text(view)))
+                      and MALFORMED_SHORT_DATE_PUNCH.fullmatch(token))
+                     or ((daily or probable_daily_prefix(raw)) and
+                         re.fullmatch(r"[|!]*[EU]\d{1,2}[:.,][\d?OIl]{2}(?:\[\d*\])?", token, re.I)))):
                 uncertain.append(dict(kind="explicit_signal", line_id=lid, line_no=view.line_no,
                                       context=raw, word_index=i, page_word_index=word.get("word_index"),
                                       text=token, bbox=bbox(word), reason="unrecognized_punch_lexeme",

@@ -120,7 +120,12 @@ LECCO_SELECTORS = frozenset({
 DATE_SELECTORS = frozenset({
     "continuation_hour_as_day.v1", "lecco_continuation_day.v1", "d11_lecco_continuation_day.v1",
 })
-PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS
+SHORT_DATE_SELECTORS = frozenset({
+    "short_date_cartellino.v1", "continuation_short_date.v1", "lecco_continuation_short_date.v1",
+    "d11_lecco_continuation_short_date.v1",
+})
+DATE_SELECTORS = DATE_SELECTORS | (SHORT_DATE_SELECTORS - {"short_date_cartellino.v1"})
+PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | SHORT_DATE_SELECTORS
 
 
 def _continuation_day_target(layout):
@@ -151,6 +156,43 @@ def _continuation_day_target(layout):
     return False
 
 
+def _short_date_target(layout):
+    """All short day/month parenthesized rows, not just admitted tables."""
+    from core.events.extraction.parsers.short_date_rows import SHORT_DAY
+    words, lines = layout.get("words"), layout.get("lines")
+    if not isinstance(words,list) or not words or not isinstance(lines,list) or not lines:
+        return True
+    try:
+        width,height=float(layout['width']),float(layout['height'])
+        if any(not isinstance(w['text'],str) or not (0<=float(w['x0'])<float(w['x1'])<=width
+                and 0<=float(w['y0'])<float(w['y1'])<=height) for w in words):
+            return True
+        indexed={int(w['word_index']):w for w in words}
+        if len(indexed)!=len(words):
+            return True
+        for line in lines:
+            if SHORT_DAY.match(line['text']):
+                return True
+            ordered=sorted((indexed[int(i)] for i in line['word_indices']), key=lambda w:float(w['x0']))
+            if SHORT_DAY.match(' '.join(w['text'] for w in ordered)):
+                return True
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return True
+    return False
+
+
+def _continuation_short_date_target(layout):
+    return _continuation_day_target(layout) or _short_date_target(layout)
+
+
+def _lecco_continuation_short_date_target(layout):
+    return _delimited_punch_target(layout) or _continuation_short_date_target(layout)
+
+
+def _d11_lecco_continuation_short_date_target(layout):
+    return _uncertain_ocr_target(layout) or _lecco_continuation_short_date_target(layout)
+
+
 def _lecco_continuation_target(layout):
     return _delimited_punch_target(layout) or _continuation_day_target(layout)
 
@@ -171,7 +213,11 @@ SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v
              'd11_lecco_delimited_punches.v1': _d11_lecco_target,
              'continuation_hour_as_day.v1': _continuation_day_target,
              'lecco_continuation_day.v1': _lecco_continuation_target,
-             'd11_lecco_continuation_day.v1': _d11_lecco_continuation_target}
+             'd11_lecco_continuation_day.v1': _d11_lecco_continuation_target,
+             'short_date_cartellino.v1': _short_date_target,
+             'continuation_short_date.v1': _continuation_short_date_target,
+             'lecco_continuation_short_date.v1': _lecco_continuation_short_date_target,
+             'd11_lecco_continuation_short_date.v1': _d11_lecco_continuation_short_date_target}
 
 
 def valid_run(run):
@@ -220,19 +266,52 @@ def _valid_date_changes(changes):
     return True
 
 
+def _valid_additions(additions):
+    if not isinstance(additions,dict) or not additions:
+        return False
+    for ref,page in additions.items():
+        if (not isinstance(ref,str) or '#p' not in ref or not isinstance(page,dict)
+                or set(page)!={'source_digest','layout_revision','events'}
+                or not all(_is_digest(page[k]) for k in ('source_digest','layout_revision'))
+                or not isinstance(page['events'],dict) or not page['events']):
+            return False
+        for ident,proof in page['events'].items():
+            if (not isinstance(ident,str) or not ident.startswith('event:') or not _is_digest(ident[6:])
+                    or not isinstance(proof,dict) or set(proof)!={'new_ts','time','direction','anchor_digest'}
+                    or not _is_digest(proof['anchor_digest']) or proof['direction'] not in ('E','U')
+                    or not isinstance(proof['time'],str)
+                    or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d|24:00',proof['time'])):
+                return False
+            try:
+                stamp=datetime.strptime(proof['new_ts'],'%Y-%m-%d %H:%M:%S')
+                if (stamp.strftime('%Y-%m-%d %H:%M:%S')!=proof['new_ts']
+                        or stamp.strftime('%H:%M')!=proof['time'].replace('24:00','00:00')):
+                    return False
+            except (TypeError,ValueError):
+                return False
+    return True
+
+
 def valid_hold(hold):
     """Explicit deferral and exact approved changes, never unrestricted replacement."""
     required = {'generation', 'workspace_revision', 'pages', 'expected_ready_added'}
     if (not isinstance(hold, dict) or not required <= hold.keys()
-            or set(hold) - required - {'date_changes'}
+            or set(hold) - required - {'date_changes','additions'}
             or not isinstance(hold['generation'], str) or not hold['generation']
             or type(hold['workspace_revision']) is not int or hold['workspace_revision'] < 0
             or type(hold['expected_ready_added']) is not int or hold['expected_ready_added'] < 0
             or not isinstance(hold['pages'], dict)
-            or not hold['pages'] and not hold.get('date_changes')):
+            or not hold['pages'] and not hold.get('date_changes') and hold['expected_ready_added'] == 0):
         return False
     if 'date_changes' in hold and (not _valid_date_changes(hold['date_changes'])
                                   or set(hold['pages']) & set(hold['date_changes'])):
+        return False
+    if 'additions' in hold and (not _valid_additions(hold['additions'])
+            or set(hold['pages']) & set(hold['additions'])
+            or sum(len(p['events']) for p in hold['additions'].values()) != hold['expected_ready_added']):
+        return False
+    if any(set(hold.get('date_changes',{}).get(ref,{}).get('events',{})) & set(p['events'])
+           for ref,p in hold.get('additions',{}).items()):
         return False
     return all(isinstance(ref, str) and '#p' in ref and isinstance(proof, dict)
                and set(proof) == {'layout_revision', 'page_digest', 'reason'}
@@ -260,7 +339,10 @@ def choose_patch(declarations, prior, current):
             or patch['from'] == patch['to']
             or ('hold' in patch and (patch['scope'] != 'page' or patch['selector'] not in PRESERVE_EVENT_SELECTORS
                                      or not valid_hold(patch['hold'])
-                                     or ('date_changes' in patch['hold'] and patch['selector'] not in DATE_SELECTORS)))):
+                                     or ('date_changes' in patch['hold'] and patch['selector'] not in DATE_SELECTORS)
+                                     or ('additions' in patch['hold'] and patch['selector'] not in SHORT_DATE_SELECTORS)
+                                     or (patch['selector'] in SHORT_DATE_SELECTORS and patch['hold']['expected_ready_added']>0
+                                         and 'additions' not in patch['hold'])))):
         return None, 'invalid_patch_declaration'
     return deepcopy(patch), None
 
@@ -300,7 +382,8 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
         holds = {ref: proof for ref, proof in (protected or {}).get('pages', {}).items()
                  if ref.rsplit('#p', 1)[0] == key}
         date_refs = {ref for ref in (protected or {}).get('date_changes', {}) if ref.rsplit('#p', 1)[0] == key}
-        if not set(holds).issubset(refs) or not date_refs.issubset(refs):
+        addition_refs = {ref for ref in (protected or {}).get('additions', {}) if ref.rsplit('#p', 1)[0] == key}
+        if not set(holds).issubset(refs) or not date_refs.issubset(refs) or not addition_refs.issubset(refs):
             return fallback('hold_page_missing')
         audit = []
         reuse, targets, deferred = [], [], []
@@ -326,6 +409,11 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                 if (not reason or date_proof['source_digest'] != page['integration_context']['page'].get('source_digest')
                         or date_proof['layout_revision'] != page['diagnostics']['layout_revision']):
                     return fallback('date_change_page_proof_changed')
+            if ref in addition_refs:
+                addition = protected['additions'][ref]
+                if (not reason or addition['source_digest'] != page['integration_context']['page'].get('source_digest')
+                        or addition['layout_revision'] != page['diagnostics']['layout_revision']):
+                    return fallback('addition_page_proof_changed')
             if ref in holds:
                 proof = holds[ref]
                 if (not reason or proof['layout_revision'] != page['diagnostics']['layout_revision']
