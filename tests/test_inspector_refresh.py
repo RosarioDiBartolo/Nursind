@@ -197,3 +197,19 @@ def test_catalog_uses_adopted_semantic_projections_without_events(tmp_path):
     pending_path(base).write_text('{"phase":"ready"}')
     with pytest.raises(server.PublicationChanged):
         catalog.page("lot", "card.json", 1)
+
+
+def test_scoped_sqlite_revision_does_not_require_legacy_generation(tmp_path):
+    base = tmp_path / "lot"
+    pointer = base / "parsed/run_manifest.json"
+    pointer.parent.mkdir(parents=True)
+    parsed = {"storage": "sqlite", "generation": "a" * 64,
+              "scoped_parser": {"documents": {"one": {}}}}
+    pointer.write_text(json.dumps(parsed), encoding="utf-8")
+    catalog = object.__new__(server.Catalog)
+    catalog.lots = {"lot": base}
+    before = catalog.revision("lot")
+    parsed["generation"] = "b" * 64
+    parsed["scoped_parser"]["documents"]["two"] = {}
+    pointer.write_text(json.dumps(parsed), encoding="utf-8")
+    assert catalog.revision("lot") != before

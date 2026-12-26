@@ -187,11 +187,16 @@ class Catalog:
                  "effective/run_manifest.json", "integration/history.json", AI_INPUT, REVIEWS,
                  "documents/excluded_documents.index.json", "documents/extract_documents_from_index.report.json")]
         paths.extend(index_path(base, stage) for stage in ('parsed', 'effective'))
-        receipt = source_receipt(base, manifest(base, "parsed")) if before is not None else None
-        sealed = receipt is not None and receipt.is_file()
-        if sealed:
+        parsed_info = manifest(base, "parsed") if before is not None else None
+        # Scoped SQLite generations have no legacy filesystem generation or
+        # parser CSV receipt. The pointer and DB-backed manifest are the
+        # authoritative revision; parser_version validates them separately.
+        scoped = bool(parsed_info and parsed_info.get("storage") == "sqlite" and parsed_info.get("scoped_parser"))
+        receipt = source_receipt(base, parsed_info) if parsed_info is not None and not scoped else None
+        sealed = scoped or (receipt is not None and receipt.is_file())
+        if receipt is not None and sealed:
             paths.append(receipt)
-        else:
+        elif not scoped:
             if (base / "events/.publication/pending.json").exists():
                 raise PublicationChanged()
             paths.extend(base / path for path in ("events/pages.csv", "events/events.csv",
