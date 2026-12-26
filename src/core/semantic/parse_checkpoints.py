@@ -19,7 +19,7 @@ from core.semantic.direct_parse import PreviousDocument, StructuralParseError, c
 from core.semantic.input_coverage import verify_inputs
 from core.semantic.source import parser_lock, pending_path, parser_manifest
 from core.workspace.parsed import STEP, active, inventory_token, promote, receipt_document, stage, staging
-from core.semantic.parser_compatibility import LECCO_SELECTORS, choose_patch, plan_document, CompatibilityPreviousDocument
+from core.semantic.parser_compatibility import PRESERVE_EVENT_SELECTORS, DATE_SELECTORS, choose_patch, plan_document, CompatibilityPreviousDocument
 from core.events.extraction.source_context import load_manifest_document
 from core.workspace.store import Workspace
 
@@ -177,12 +177,13 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
             if interrupted and (attempt.get("parser_patch") != patch_attempt):
                 raise ValueError("Parser patch changed during interrupted attempt")
             has_hold_declaration = isinstance(declarations, list) and any(
-                isinstance(d, dict) and 'hold' in d for d in declarations)
+                isinstance(d, dict) and ('hold' in d or d.get('selector') in DATE_SELECTORS)
+                for d in declarations)
             hold = patch.get('hold') if patch else None
             old_hold = ((old.get('parser', {}).get('parser_compatibility') or {}).get('patch') or {}).get('hold')
-            if (has_hold_declaration or old_hold) and not hold:
+            if (has_hold_declaration or (old_hold and old_hold['pages'])) and not hold:
                 raise ValueError("Protected parser patch unavailable; no fallback allowed")
-            if old_hold and not set(old_hold['pages']).issubset(hold['pages']):
+            if old_hold and old_hold['pages'] and not set(old_hold['pages']).issubset(hold['pages']):
                 raise ValueError("Protected parser pages need an explicit identity migration")
             if hold:
                 with ws.transaction() as db:
@@ -191,7 +192,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                             or recovery):
                         raise ValueError("Protected parser patch snapshot changed")
                     refs = {r[0] for r in db.execute("SELECT ref FROM pages WHERE lot=?", (lot,))}
-                    if not set(hold['pages']).issubset(refs):
+                    if not (set(hold['pages']) | set(hold.get('date_changes', {}))).issubset(refs):
                         raise ValueError("Protected parser page missing")
             pending_record = {"phase": "sqlite", "selective": bool(selective), "parser_patch":patch_attempt}
             write_json(str(pending), pending_record)
@@ -254,7 +255,7 @@ def run_parse(config, *, mode=ExecutionMode.RESUME):
                                     compatibility = plan_document(patch=patch, prior=prior, current=run,
                                         manifest=old, doc=baseline.doc, payload=payload, row=row,
                                         input_dir=str(root / "documents"))
-                                    preserve_events = (patch["selector"] in LECCO_SELECTORS
+                                    preserve_events = (patch["selector"] in PRESERVE_EVENT_SELECTORS
                                                        and compatibility["reason"] == "declared_patch")
                                     if compatibility["reuse"] or compatibility.get("hold") or preserve_events:
                                         previous = CompatibilityPreviousDocument(

@@ -73,7 +73,19 @@ def pages(document):
         grouped[line.page_no].append(line)
     return grouped.values()
 
+# E/U are explicit punch markers here, not a damaged weekday suffix.
+# Deliberately recognize a broad lexical clock shape (also invalid times)
+# before any permissive OCR day-header normalization.
+_CLOCK_PREFIX = re.compile(r"^\s*[EU]\s*\(?\s*(?:\d{1,2}[:.,]\d{2}|\d{3,4}(?!\d))", re.I)
+
+
+def explicit_clock_prefix(text):
+    return bool(_CLOCK_PREFIX.match(text))
+
+
 def daily_header(text, period=(None, None)):
+    if explicit_clock_prefix(text):
+        return None
     header = parse_day_header(text) or parse_day_header(text.split("!", 1)[0].split("|", 1)[0])
     if header:
         return header
@@ -235,15 +247,83 @@ _WRAP_TOKEN = r"[EU]\s*(?:(?:[01]?\d|2[0-3])[:.,]?[0-5]\d|24[:.,]?00)(?:\[\d*\]|
 _WRAP_LINE = re.compile(rf"^\s*{_WRAP_TOKEN}(?:\s+{_WRAP_TOKEN})*\s*$", re.I)
 
 
+_WRAP_CLOCK = r"(?:[01]?\d|2[0-3])[:.,][0-5]\d|24[:.,]00"
+_WRAP_WORD = re.compile(
+    rf"[EU]\s*(?:(?:{_WRAP_CLOCK})|\((?:{_WRAP_CLOCK})\)\d{{0,3}}|"
+    rf"(?:[01]?\d|2[0-3])[0-5]\d|2400)(?:\[[\d*]*\]|-[A-Za-z0-9]+|[A-Za-z])*", re.I)
+_WRAP_CLOCK_WORD = re.compile(
+    rf"(?:(?:{_WRAP_CLOCK})|\((?:{_WRAP_CLOCK})\)\d{{0,3}}|(?:[01]?\d|2[0-3])[0-5]\d|2400)"
+    rf"(?:\[[\d*]*\]|-[A-Za-z0-9]+|[A-Za-z])*", re.I)
+_WRAP_ACCESSORY = re.compile(r"(?:[A-Za-z]{1,2}|\d{1,3})")
+
+
+def _wrapped_punch_shape(line):
+    """Recognize only a punch run plus physically adjacent short accessories."""
+    if not explicit_clock_prefix(_spatial_text(line)):
+        return False
+    if not line.words:
+        return bool(_WRAP_LINE.fullmatch(_spatial_text(line)))
+    try:
+        words = sorted(line.words, key=lambda w: float(w["x0"]))
+        i, last = 0, None
+        saw_border = False
+        while i < len(words):
+            w = words[i]
+            raw = str(w["text"]).strip()
+            if re.fullmatch(r"[!|]+", raw) and last is not None:
+                saw_border = True
+                i += 1
+                continue
+            if saw_border:
+                return False
+            if _WRAP_WORD.fullmatch(raw):
+                last = w
+            elif raw.upper() in {"E", "U"} and i + 1 < len(words):
+                following = words[i + 1]
+                gap = float(following["x0"]) - float(w["x1"])
+                height = min(float(w["y1"]) - float(w["y0"]), float(following["y1"]) - float(following["y0"]))
+                if height <= 0 or not -.2 * height <= gap <= 1.5 * height or not _WRAP_CLOCK_WORD.fullmatch(str(following["text"])):
+                    return False
+                last = following
+                i += 1
+            elif last is not None and _WRAP_ACCESSORY.fullmatch(raw):
+                gap = float(w["x0"]) - float(last["x1"])
+                height = float(last["y1"]) - float(last["y0"])
+                if height <= 0 or not -.2 * height <= gap <= 1.0 * height:
+                    return False
+                last = w
+            else:
+                return False
+            i += 1
+        return last is not None
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
 def _explicit_positions(line):
     positions = []
     for word in line.words:
-        if re.match(r"^[EU](?=\d|\s*$)", str(word.get("text", "")), re.I):
+        if re.match(r"^[EU](?=\d|\(|\s*$)", str(word.get("text", "")), re.I):
             try:
                 positions.append(float(word["x0"]))
             except (KeyError, TypeError, ValueError):
                 return []
     return positions
+
+
+_PRINTED_WEEKDAY = (r"lu(?:n(?:ed[ìi])?)?|ma(?:r(?:ted[ìi])?)?|me(?:r(?:coled[ìi])?)?|"
+                    r"gi(?:o(?:ved[ìi])?)?|ve(?:n(?:erd[ìi])?)?|sa(?:b(?:ato)?)?|do(?:m(?:enica)?)?")
+_DAY_PAIR = re.compile(
+    rf"^\s*(?:(?:0?[1-9]|[12]\d|3[01])\s*[!|]?\s*(?:{_PRINTED_WEEKDAY})"
+    rf"|(?:{_PRINTED_WEEKDAY})\.?\s*[*!|]?\s*(?:0?[1-9]|[12]\d|3[01]))"
+    r"(?=\s|[!|:;*]|$)", re.I)
+
+
+def _observed_day_lane(line):
+    """Require printed day evidence rather than a damaged single weekday glyph."""
+    text = _spatial_text(line)
+    return bool(_DATE_CELL.match(text) or _DAY_PAIR.match(text)
+                or _DELIMITED_DAY.match(text) or _SHORT_DAY.match(text))
 
 
 def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
@@ -256,7 +336,8 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
     accepted = set()
     ordered = sorted(anchors)
     for left, right in zip(ordered, ordered[1:]):
-        if right <= left + 1 or anchors[right][0] != anchors[left][0] + 1:
+        if (right <= left + 1 or anchors[right][0] != anchors[left][0] + 1
+                or not _observed_day_lane(lines[left]) or not _observed_day_lane(lines[right])):
             continue
         indices = range(left, right + 1)
         if any(i in blocked or not boxes[i] for i in indices):
@@ -273,9 +354,8 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
         if not columns:
             continue
         for i in range(left + 1, right):
-            text = _spatial_text(lines[i])
             positions = _explicit_positions(lines[i])
-            if (not _WRAP_LINE.fullmatch(text) or not positions
+            if (not _wrapped_punch_shape(lines[i]) or not positions
                     or boxes[i][0] <= max(before[0], after[0])
                     or any(min(abs(x - column) for column in columns) > height for x in positions)):
                 break
@@ -426,11 +506,14 @@ def daily_rows(lines):
         left = [j for j,other in enumerate(boxes) if j!=i and other
                 and other[2] <= box[0] and _same_baseline(box,other)]
         left.sort(key=lambda j:boxes[j][0])
-        candidates = {anchors[j] for j in left if j in anchors}
+        prefixed = explicit_clock_prefix(line.text) or explicit_clock_prefix(_spatial_text(line))
+        candidates = {anchors[j] for j in left if j in anchors
+                      and (not prefixed or _observed_day_lane(lines[j]))}
         if left:
             joined = " ".join(_spatial_text(lines[j]) for j in left)
             combined = daily_header(joined,period)
-            if combined:
+            if combined and (not prefixed or _DAY_PAIR.match(joined) or _DELIMITED_DAY.match(joined)
+                             or _SHORT_DAY.match(joined)):
                 candidates.add(combined)
         days = {day for day,_ in candidates}
         weekdays = {dow for _,dow in candidates if dow}
@@ -499,14 +582,14 @@ def daily_rows(lines):
         explicit = bool(re.search(r"(?<!\w)[EU]\s*[:(-]?\s*\d",line.text,re.I))
         # Explicit-only lines must satisfy the complete run proof. A clock-
         # shaped accounting total after the final day is not a new daily row.
-        explicit_only = bool(_WRAP_LINE.fullmatch(_spatial_text(line)))
+        explicit_only = explicit_clock_prefix(line.text) or explicit_clock_prefix(_spatial_text(line))
         bracketed_day = next_day.get(anchor_index) == previous[0] + 1
         next_anchor = anchors.get(i + 1)
         bracketed_delimiter = (delimited and i == anchor_index + 1
                                and next_anchor and next_anchor[0] == previous[0] + 1
                                and box and last_box and 0 < box[1] - last_box[1]
                                and box[1] < boxes[i + 1][1]) if i + 1 < len(boxes) and boxes[i + 1] else False
-        if ((delimited and (geometric or bracketed_delimiter) and (clocks or explicit))
+        if ((not explicit_only and delimited and (geometric or bracketed_delimiter) and (clocks or explicit))
                 or (geometric and bracketed_day and not explicit_only and (len(clocks)>=2 or explicit))
                 or i in wrapped):
             yield line,*previous,previous_date

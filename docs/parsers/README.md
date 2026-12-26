@@ -28,6 +28,9 @@ rieseguire Extract Documents. Il test sintetico è in
 La [patch selettiva Lecco](lecco_delimited_punches.md) documenta il recupero
 di marcatori e continuazioni nel layout Ent/Usc con colonne Mens e Calc.
 
+La [patch 1.1.8 per continuazioni E/U](continuation_hour_as_day.md) impedisce
+che un orario venga interpretato come giorno e protegge le variazioni di data.
+
 | Parser | Casi documentali |
 | --- | --- |
 | Cartellino classico | Rilevazione compatta, riepilogo, uscita isolata, riposo, nome strutturato |

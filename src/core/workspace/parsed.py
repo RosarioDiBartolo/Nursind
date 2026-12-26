@@ -1,12 +1,13 @@
 """Private document deltas. Only promotion changes the visible Workspace lot."""
 
 import json
+import zlib
 from pathlib import Path
 
 from core.drive.scan.inventory import location
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.completion import track_progress
-from core.semantic.models import validate_document
+from core.semantic.models import validate_document, event_pairing_status
 from core.workspace.store import Workspace, dump
 
 STEP = "parse_documents"
@@ -93,29 +94,62 @@ def receipt_document(ws, db, lot, result):
     return doc
 
 
+def _verified_date_page(page, proof, *, new):
+    if (page['integration_context']['page'].get('source_mismatch')
+            or page['integration_context']['page'].get('source_digest') != proof['source_digest']
+            or page['diagnostics']['layout_revision'] != proof['layout_revision']):
+        raise ValueError('Protected date-change source or layout changed')
+    entities = {e['id']: e for e in page['entities']}
+    for ident, expected in proof['events'].items():
+        e = entities.get(ident)
+        if (e is None or e['type'] != 'event' or e.get('excluded')
+                or e['provenance']['origin'] != 'parser' or event_pairing_status(e) != 'READY'
+                or fingerprint(e['anchor']) != expected['anchor_digest']
+                or e['value']['event_ts'] != expected['new_ts' if new else 'old_ts']
+                or e['value']['event_time_hhmm'] != expected['time']
+                or e['value']['event_kind'] != expected['direction']):
+            raise ValueError('Protected date-change entity proof mismatch')
+
+
+def _effective_date_page(db, lot, ref):
+    row = db.execute('SELECT payload FROM detail_projection WHERE lot=? AND ref=?', (lot, ref)).fetchone()
+    if not row:
+        raise ValueError('Missing protected Effective date-change page')
+    return json.loads(zlib.decompress(row[0]))['page']
+
+
 def _hold_snapshot(ws, db, lot, old, patch, ordered):
     """Check all explicit deferrals and capture the preserved delivery stream."""
     hold = patch['hold']
     if ws._revision(db) != hold['workspace_revision'] or old['generation'] != hold['generation']:
         raise ValueError('Protected parser patch snapshot changed before promotion')
-    seen = set()
+    seen, seen_dates = set(), set()
+    date_proofs = hold.get('date_changes', {})
     for result in ordered:
         decision = result.get('parser_compatibility') or {}
         if decision.get('reason') != 'declared_patch' or decision.get('patch_digest') != fingerprint(patch):
             raise ValueError('Unverified protected parser receipt')
         refs = set(decision.get('hold', []))
-        if not refs:
-            continue
+        date_refs = set(decision['parse']) & date_proofs.keys()
         if seen.intersection(refs) or refs.intersection(decision['parse'] + decision['reuse']):
             raise ValueError('Conflicting protected page disposition')
         if refs != {a['page_ref'] for a in decision['audit'] if a['decision'] == 'hold'}:
             raise ValueError('Missing HOLD audit')
-        doc = receipt_document(ws, db, lot, result)
-        actual = {p['page_ref']: fingerprint(p) for p in doc['pages'] if p['page_ref'] in refs}
-        if actual != {ref: hold['pages'][ref]['page_digest'] for ref in refs}:
-            raise ValueError('Protected page changed before promotion')
+        if seen_dates.intersection(date_refs) or date_refs - {
+                a['page_ref'] for a in decision['audit'] if a['decision'] == 'parse'}:
+            raise ValueError('Missing protected date-change parse audit')
+        if refs or date_refs:
+            doc = receipt_document(ws, db, lot, result)
+            pages = {p['page_ref']: p for p in doc['pages']}
+            actual = {ref: fingerprint(pages[ref]) for ref in refs}
+            if actual != {ref: hold['pages'][ref]['page_digest'] for ref in refs}:
+                raise ValueError('Protected page changed before promotion')
+            for ref in date_refs:
+                _verified_date_page(_effective_date_page(db, lot, ref), date_proofs[ref], new=False)
+                _verified_date_page(pages[ref], date_proofs[ref], new=True)
         seen.update(refs)
-    if seen != set(hold['pages']):
+        seen_dates.update(date_refs)
+    if seen != set(hold['pages']) or seen_dates != set(date_proofs):
         raise ValueError('Incomplete protected page scope')
     return _protected_identity_snapshot(db, lot)
 
@@ -133,7 +167,14 @@ def _protected_identity_snapshot(db, lot):
 def _check_hold_result(before, after, hold):
     ready, sources = before
     revised, revised_sources = after
-    if (revised_sources != sources or any(revised.get(key) != value for key, value in ready.items())
+    expected = dict(ready)
+    for ref, page in hold.get('date_changes', {}).items():
+        for ident, proof in page['events'].items():
+            key = (ref, ident)
+            if ready.get(key) != (proof['old_ts'], proof['direction'], proof['time']):
+                raise ValueError('Protected old date-change identity changed')
+            expected[key] = (proof['new_ts'], proof['direction'], proof['time'])
+    if (revised_sources != sources or any(revised.get(key) != value for key, value in expected.items())
             or len(revised) - len(ready) != hold['expected_ready_added']):
         raise ValueError('Protected parser patch changed sealed sources or Effective delivery identities')
 
@@ -202,6 +243,8 @@ def promote(ws, lot, root, inputs, run):
         ws._replace_parsed(db, lot, old, info, docs)
         if protected is not None:
             _check_hold_result(protected, _protected_identity_snapshot(db, lot), hold)
+            for ref, proof in hold.get('date_changes', {}).items():
+                _verified_date_page(_effective_date_page(db, lot, ref), proof, new=True)
         for table in ("parsed_entities", "parsed_gaps", "pages", "documents"):
             db.execute(f"DELETE FROM {table} WHERE lot=?", (tmp,))
         db.execute("DELETE FROM lots WHERE id=?", (tmp,))

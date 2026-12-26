@@ -60,7 +60,8 @@ def ocr_issues(layout, evidence, *, confidence_threshold=DEFAULT_CONFIDENCE_THRE
             if item.get('page_word_index') not in emitted_ambiguous:
                 yield item
         elif words:
-            yield {**item, 'reason':'uncertain_clock_signals'}
+            yield {**item, 'reason': ('continuation_date_unproven'
+                   if item.get('reason') == 'continuation_date_unproven' else 'uncertain_clock_signals')}
 
 
 def reconcile_ocr_gaps(page, decisions):

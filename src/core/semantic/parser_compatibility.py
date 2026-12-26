@@ -4,6 +4,7 @@ No selector may approve a different input, config, calendar or unknown origin.
 Selectors return True when a page must be parsed; unknown evidence is a hit.
 """
 from copy import deepcopy
+from datetime import datetime
 import re
 from core.pipeline.fingerprints import fingerprint
 from core.events.extraction.versioning import document_fingerprint
@@ -112,7 +113,50 @@ def _delimited_punch_target(layout):
             or any(wrapped_shape(row) for row in ordered))
 
 
-LECCO_SELECTORS = frozenset({"lecco_delimited_punches.v1", "d11_lecco_delimited_punches.v1"})
+LECCO_SELECTORS = frozenset({
+    "lecco_delimited_punches.v1", "d11_lecco_delimited_punches.v1",
+    "lecco_continuation_day.v1", "d11_lecco_continuation_day.v1",
+})
+DATE_SELECTORS = frozenset({
+    "continuation_hour_as_day.v1", "lecco_continuation_day.v1", "d11_lecco_continuation_day.v1",
+})
+PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS
+
+
+def _continuation_day_target(layout):
+    """Conservative superset of every clock-first day decision."""
+    from core.events.extraction.parsers.structural_rows import explicit_clock_prefix
+
+    words, lines = layout.get("words"), layout.get("lines")
+    if not isinstance(words, list) or not words or not isinstance(lines, list) or not lines:
+        return True
+    try:
+        width, height = float(layout["width"]), float(layout["height"])
+        if any(not isinstance(w["text"], str) or not
+               (0 <= float(w["x0"]) < float(w["x1"]) <= width
+                and 0 <= float(w["y0"]) < float(w["y1"]) <= height) for w in words):
+            return True
+        indexed = {int(w["word_index"]): w for w in words}
+        if len(indexed) != len(words) or any(not isinstance(line["word_indices"], list)
+                                             or not isinstance(line["text"], str) for line in lines):
+            return True
+        for line in lines:
+            if explicit_clock_prefix(line["text"]):
+                return True
+            ordered = sorted((indexed[int(i)] for i in line["word_indices"]), key=lambda w:float(w["x0"]))
+            if explicit_clock_prefix(" ".join(w["text"] for w in ordered)):
+                return True
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return True
+    return False
+
+
+def _lecco_continuation_target(layout):
+    return _delimited_punch_target(layout) or _continuation_day_target(layout)
+
+
+def _d11_lecco_continuation_target(layout):
+    return _uncertain_ocr_target(layout) or _lecco_continuation_target(layout)
 
 
 def _d11_lecco_target(layout):
@@ -124,7 +168,10 @@ def _d11_lecco_target(layout):
 SELECTORS = {'d8.5_card_marker_zero.v1': _suffix_target, 'd9_compact_fragments.v1': _d9_target,
              'd11_uncertain_ocr_tokens.v1':_uncertain_ocr_target,
              'lecco_delimited_punches.v1': _delimited_punch_target,
-             'd11_lecco_delimited_punches.v1': _d11_lecco_target}
+             'd11_lecco_delimited_punches.v1': _d11_lecco_target,
+             'continuation_hour_as_day.v1': _continuation_day_target,
+             'lecco_continuation_day.v1': _lecco_continuation_target,
+             'd11_lecco_continuation_day.v1': _d11_lecco_continuation_target}
 
 
 def valid_run(run):
@@ -138,19 +185,59 @@ def valid_run(run):
         return False
 
 
+def _is_digest(value):
+    return isinstance(value, str) and _HEX.fullmatch(value) is not None
+
+
+def _valid_date_changes(changes):
+    """Permit only named, source-bound clock identities with an exact date transition."""
+    if not isinstance(changes, dict) or not changes:
+        return False
+    for ref, page in changes.items():
+        if (not isinstance(ref, str) or '#p' not in ref or not isinstance(page, dict)
+                or set(page) != {'source_digest', 'layout_revision', 'events'}
+                or not all(_is_digest(page[k]) for k in ('source_digest', 'layout_revision'))
+                or not isinstance(page['events'], dict) or not page['events']):
+            return False
+        for ident, proof in page['events'].items():
+            if (not isinstance(ident, str) or not ident.startswith('event:')
+                    or not _is_digest(ident[6:]) or not isinstance(proof, dict)
+                    or set(proof) != {'old_ts', 'new_ts', 'time', 'direction', 'anchor_digest'}
+                    or not _is_digest(proof['anchor_digest']) or proof['direction'] not in ('E', 'U')
+                    or not isinstance(proof['time'], str)
+                    or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d|24:00', proof['time'])):
+                return False
+            try:
+                before, after = [datetime.strptime(proof[k], '%Y-%m-%d %H:%M:%S')
+                                 for k in ('old_ts', 'new_ts')]
+                if (before.date() == after.date() or before.time() != after.time()
+                        or proof['time'].replace('24:00', '00:00') != before.strftime('%H:%M')
+                        or any(proof[k] != dt.strftime('%Y-%m-%d %H:%M:%S')
+                               for k, dt in zip(('old_ts', 'new_ts'), (before, after)))):
+                    return False
+            except (TypeError, ValueError):
+                return False
+    return True
+
+
 def valid_hold(hold):
-    """Explicit deferral, never a compatibility claim about the target parser."""
-    if (not isinstance(hold, dict) or set(hold) != {'generation', 'workspace_revision', 'pages', 'expected_ready_added'}
+    """Explicit deferral and exact approved changes, never unrestricted replacement."""
+    required = {'generation', 'workspace_revision', 'pages', 'expected_ready_added'}
+    if (not isinstance(hold, dict) or not required <= hold.keys()
+            or set(hold) - required - {'date_changes'}
             or not isinstance(hold['generation'], str) or not hold['generation']
             or type(hold['workspace_revision']) is not int or hold['workspace_revision'] < 0
             or type(hold['expected_ready_added']) is not int or hold['expected_ready_added'] < 0
-            or not isinstance(hold['pages'], dict) or not hold['pages']):
+            or not isinstance(hold['pages'], dict)
+            or not hold['pages'] and not hold.get('date_changes')):
+        return False
+    if 'date_changes' in hold and (not _valid_date_changes(hold['date_changes'])
+                                  or set(hold['pages']) & set(hold['date_changes'])):
         return False
     return all(isinstance(ref, str) and '#p' in ref and isinstance(proof, dict)
                and set(proof) == {'layout_revision', 'page_digest', 'reason'}
                and proof['reason'] == 'effective_identity_not_migrated'
-               and all(isinstance(proof[k], str) and _HEX.fullmatch(proof[k])
-                       for k in ('layout_revision', 'page_digest'))
+               and all(_is_digest(proof[k]) for k in ('layout_revision', 'page_digest'))
                for ref, proof in hold['pages'].items())
 
 
@@ -171,8 +258,9 @@ def choose_patch(declarations, prior, current):
             or not isinstance(patch.get('selector'), str) or patch['selector'] not in SELECTORS
             or patch.get('scope') not in ('page','document')
             or patch['from'] == patch['to']
-            or ('hold' in patch and (patch['scope'] != 'page' or patch['selector'] not in LECCO_SELECTORS
-                                     or not valid_hold(patch['hold'])))):
+            or ('hold' in patch and (patch['scope'] != 'page' or patch['selector'] not in PRESERVE_EVENT_SELECTORS
+                                     or not valid_hold(patch['hold'])
+                                     or ('date_changes' in patch['hold'] and patch['selector'] not in DATE_SELECTORS)))):
         return None, 'invalid_patch_declaration'
     return deepcopy(patch), None
 
@@ -211,7 +299,8 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
             return fallback('hold_generation_changed')
         holds = {ref: proof for ref, proof in (protected or {}).get('pages', {}).items()
                  if ref.rsplit('#p', 1)[0] == key}
-        if not set(holds).issubset(refs):
+        date_refs = {ref for ref in (protected or {}).get('date_changes', {}) if ref.rsplit('#p', 1)[0] == key}
+        if not set(holds).issubset(refs) or not date_refs.issubset(refs):
             return fallback('hold_page_missing')
         audit = []
         reuse, targets, deferred = [], [], []
@@ -232,6 +321,11 @@ def plan_document(*, patch, prior, current, manifest, doc, payload, row, input_d
                 reason = 'selector_target_or_unknown'
             else:
                 reason = None
+            if ref in date_refs:
+                date_proof = protected['date_changes'][ref]
+                if (not reason or date_proof['source_digest'] != page['integration_context']['page'].get('source_digest')
+                        or date_proof['layout_revision'] != page['diagnostics']['layout_revision']):
+                    return fallback('date_change_page_proof_changed')
             if ref in holds:
                 proof = holds[ref]
                 if (not reason or proof['layout_revision'] != page['diagnostics']['layout_revision']

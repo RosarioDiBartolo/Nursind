@@ -13,7 +13,7 @@ from .parsers.column_geometry import inspect_header, punch_bands
 from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
-    probable_daily_prefix, daily_table_header, _bbox as line_bbox)
+    probable_daily_prefix, daily_table_header, explicit_clock_prefix, _spatial_text, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
 from .parsers.common import iter_preferred_lines
 from .parsers.explicit_punches import explicit_signals
@@ -247,7 +247,9 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                     direction=event.event_kind, word_index=event.source_word_end,
                     char_start=event.match_start, char_end=event.match_end,
                     bbox=coords if all(v is not None for v in coords) else None,
-                    status="unresolved", reason="unrecognized_daily_row"))
+                    status="unresolved", reason="continuation_date_unproven"
+                    if structural and (explicit_clock_prefix(raw) or explicit_clock_prefix(_spatial_text(view)))
+                    else "unrecognized_daily_row"))
             signals = ()
         for event in signals:
             index = event.source_word_end
