@@ -9,6 +9,7 @@ from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_t
 from .common import iter_preferred_lines
 from .short_date_rows import SHORT_DAY, date_rows as short_date_rows
 from .weekday_short_date import date_rows as weekday_short_dates
+from .weekday_only_grid import prove as weekday_grid_proof
 
 _SHORT_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s+(L|M|G|V|S|D)(?=\s|[!|]|$)", re.I)
 _LONG_DAY = re.compile(r"^\s*(0?[1-9]|[12]\d|3[01])\s*(lu|ma|me|gi|ve|sa|do)(?=[!|:;*])", re.I)
@@ -369,6 +370,12 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
 def daily_rows(lines):
     """Associate printed day evidence with physical lines, preserving their source anchors."""
     lines = list(lines)
+    weekday_grid = weekday_grid_proof(lines)
+    if weekday_grid:
+        # Dates are inferred from the complete calendar, not printed day numerals.
+        for i, value in weekday_grid["rows"].items():
+            yield lines[i], value.day, calendar_dow(value), None
+        return
     titles = [line.text for line in lines[:12]]
     periods = {infer_year_month_from_text(t) for t in titles}
     periods = {p for p in periods if all(p)}

@@ -16,6 +16,7 @@ _RESOLVERS = {
     "monthly_title": monthly_title_year_month,
     "ocr_title_calendar": monthly_title_year_month,
     "workflow_header": workflow_year_month,
+    "weekday_complete_grid": infer_year_month_from_text,
 }
 
 
@@ -41,6 +42,10 @@ def locate_dates(layout, year, month, source, row_dates):
         # Only left-hand date anchors, not dates in comments or totals.
         if words and all(w.get("x0") is not None for w in words):
             words.sort(key=lambda w: float(w["x0"]))
+        if row.get("date_evidence_method") == "complete_weekday_calendar_geometry" and words:
+            daily.append({**_anchor(line,[words[0]]), **row, "raw_date": None,
+                          "corrected": False, "inferred": True})
+            continue
         found = False
         for word in words[:2]:
             match = _DATE.search(str(word.get("text", "")))
