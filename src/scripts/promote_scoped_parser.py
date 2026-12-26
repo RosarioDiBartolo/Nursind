@@ -20,7 +20,10 @@ def main(argv=None):
     else:
         bundle=load_json(str(args.bundle)); base=args.bundle.resolve().parent
         candidates={key:load_json(str(base/path)) for key,path in bundle['candidates'].items()}
-        info=promote_scoped(args.lot,bundle['request'],candidates)
+        request=bundle['request']
+        from core.workspace.protected_scoped_parser import SCHEMA as PROTECTED_SCHEMA, promote_protected_scoped
+        info=(promote_protected_scoped(args.lot,request,candidates) if request.get('schema')==PROTECTED_SCHEMA
+              else promote_scoped(args.lot,request,candidates))
     print(json.dumps({'generation':info['generation'],'scoped_documents':len(info.get('scoped_parser',{}).get('documents',{}))}))
     return 0
 
