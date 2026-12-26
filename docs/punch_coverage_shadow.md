@@ -321,3 +321,113 @@ prova di leggibilita' in regione verificata, e resta HOLD in assenza di
 prova. La pipeline operativa non deve attivare questo modulo prima del
 replay e del controllo di compatibilita' M3/M4, inclusa la conservazione
 delle fonti AI/manuali e dei precedenti eventi validi.
+
+## M3, coordinatore iterativo per pagina (solo shadow)
+
+`nursind.punch_coordinator.shadow.v1`, policy `m3.shadow.1`.
+La pipeline operativa non richiama il coordinatore. Il CLI consente solo
+la riproiezione diagnostica di layout/esiti gia' disponibili, **mai una
+nuova OCR**. Un'eventuale chiamata al reader locale tramite API richiede
+`allow_reread=True` e i relativi budget; i test usano un reader finto.
+
+```powershell
+$env:PYTHONPATH='src'; .venv/Scripts/python.exe -B -m core.punch_coverage.coordinator_cli --sample runs/diagnostics/coverage-shadow-m1/no-rows-m11-sample.json --baseline runs/diagnostics/coverage-shadow-m1/no-rows-m11-lane-final.json --limitation-manifest runs/diagnostics/adaptive-coverage-20261226/no-rows-audit/m2-limitations-targeted.json --workdir runs/diagnostics/coverage-shadow-m1/m3-demo --step-limit 2
+```
+
+Per proseguire usare gli stessi input/budget/workdir, sostituendo
+`--step-limit 2` con `--resume` (o limitare ulteriormente il numero di
+attempt della singola invocazione). `--out` opzionale scrive un nuovo
+report JSON sotto diagnostics, non sostituisce un risultato precedente.
+Si possono passare `--cell-checkpoint` piu' volte: ogni prova storica
+viene verificata con digest e geometria M2, e legata alla manifest M3.
+
+### Identita', journal e ripresa
+
+- L'identita' esatta di un run lega PDF/pagina/layout/M1 record e policy,
+  digest codice M2/M3 e reader, selezione, revisione, baseline, prove di
+  limitazione, checkpoint storici, opzioni e budget. Il CLI confronta
+  anche digest degli eventi Parsed/Effective, stato funzionale e conteggio
+  righe contro lo snapshot Workspace in sola lettura. Pagine non leggibili
+  o input divergenti non vengono scartati per avviare un run piu' piccolo.
+- Il manifest e' immutabile in `<workdir>/runs/<run-id>/manifest.json`.
+  Le decisioni vengono pubblicate atomicamente in `journal/*.json`, con
+  sequenza e hash del predecessore. Un OS lease per workdir impedisce piu'
+  writer concorrenti e si libera al crash del processo. La ripresa valida
+  la catena, le transizioni, piani, ricevute M2 e rivalutazioni. Il normale
+  iteratore applica solo i nuovi eventi al ledger in memoria; ricostruisce
+  tutto dal disco una sola volta al resume. Non legge o scrive checkpoint
+  della pipeline operativa.
+- `ATTEMPT_RUNNING` e' persistito prima dell'esecuzione, inclusa la
+  riserva di eventuale costo OCR. `ATTEMPT_RESULT` salva metodo, prima/dopo,
+  esito, tempo, costo, receipt immutabile M2 e nuova rivalutazione. Una
+  ricevuta gia' completata e valida salta completamente il tentativo nel
+  resume. Se il processo e' caduto dopo il raw cache ma prima del receipt,
+  finalizza dal cache senza ripetere OCR. Se e' caduto prima della prova
+  di una ROI anche solo potenzialmente avviata, conserva la riserva e
+  `HOLD_UNCERTAIN_INTERRUPTED`, mai una nuova lettura cieca. Solo remap e
+  riuso geometrico senza OCR possono riprovare, una volta di default,
+  entro il budget. Un fallimento storico poi recuperato resta nel journal
+  senza classificare come fallita la pagina finale.
+- Il cache raw condiviso e immutabile resta in `<workdir>/cache`; un nuovo
+  run con budget diverso crea una nuova identita' ma puo' riusare i raw
+  identici verificati. Cambi sorgente/layout/versione/reader non possono
+  essere spacciati per resume. Una cache corrotta produce un HOLD, senza
+  cancellarla o sovrascriverla. Il report terminale `final.json` e' unico;
+  se manca dopo l'append terminale, viene ricostruito dal journal. Nessuna
+  ulteriore esecuzione per un run terminale con stessi input.
+
+### Rivalutazione e limiti
+
+Dopo un tentativo si confronta il nuovo indizio con l'evidenza congelata:
+`EXISTING_EVIDENCE`, `CORROBORATED_NO_PROGRESS` per stessa lettura di un
+clock gia' osservato, `NEW_READING_UNVERIFIED` per variante diversa,
+`ROTATION_HYPOTHESIS_UNVERIFIED` per ipotesi di frame. Solo una nuova
+ipotesi univoca aumenta il contatore di **candidati non verificati**, non
+chiude alcun gap o certifica una pagina. I riferimenti agli obblighi e il
+relativo digest restano quelli iniziali. Non si aggiungono date o eventi
+alla proiezione, neppure se due letture coincidono. Le rotazioni ambigue
+non generano nuove ROI su geometria non ancora verificata.
+
+Il coordinatore si arresta per: `HOLD_LIMITATION` (nessun tentativo),
+`HOLD_REVIEW`, `HOLD_EVIDENCE` (prove/candidati non verificati),
+`STOP_NO_PROGRESS` (default 3 tentativi non progressivi su ROI/remap;
+zero disabilita soltanto questo stop), `STOP_BUDGET`, `HOLD_FAILED`,
+`HOLD_UNCERTAIN_INTERRUPTED`. Tutte sono condizioni diagnostiche, non stati
+consegna o recupero. Nessun `READY` viene generato. Budget M2 per pagina
+piu' cap globale M3 (128 attempt, al massimo 8 round/pagina, 16 nuove celle
+locali / 2.400.000 pixel ammessi nell'API, 120s di tentativi; nel CLI zero
+live ROI). La riserva globale e' registrata prima del tentativo e non
+viene dimenticata al crash; `live_roi_cells` misura soltanto le invocazioni
+con receipt, `recovered_cached_live_cells_unknown` segnala quando una ROI
+potenzialmente consumata e' stata ricostruita dal cache in resume. Tempo
+misurato tra i tentativi (inclusa verifica sorgente del tentativo), non
+hard timeout dell'inferenza, non include il tempo di fermo offline.
+Non aumentare budget per far diventare positive riletture non probanti.
+
+### Prove CLI, rev. 966, run M3 finali
+
+| Campione | Diagnostica verificata |
+|---|---|
+| 18 pagine mirate senza righe | pausa dopo 2 tentativi, resume stesso run, 9 tentativi totali distinti (7 ulteriori receipt dopo resume); 6 HOLD_LIMITATION con 0 tentativi, 6 HOLD_REVIEW, 6 HOLD_EVIDENCE |
+| 2 checkpoint storici OCR B2 | pausa dopo 3 tentativi, resume stesso run, 8 distinti totali (5 ulteriori receipt dopo resume), 6 ROI cache: 5 corroborazioni, 1 no_gain; 2 STOP_NO_PROGRESS |
+| Tutti i replay | journal hash-chain verificato, nessun duplicato di request, 0 nuove OCR, 0 eventi, 0 obbligazioni chiuse |
+
+Report `m3-targeted-{pause,complete}-vfinal.json`,
+`m3-historical-{pause,complete}-vfinal.json`, `m3-final-verification.json`
+alla cartella `runs/diagnostics/coverage-shadow-m1/`. Le prove storiche
+precedenti restano congelate; il run finale M3 puo' riutilizzare i raw
+immutabili del suo stesso workdir. 49 test mirati superati, inclusi
+interruzione simulata prima/dopo il cache, fallimento e retry geometrico,
+concorrenza, budget, pausa/resume, corruzione journal/cache, mutazione
+sorgente, prova storica cambiata/impedita, nuova generazione a budget
+differente e final artifact rigenerato. La prova reale non coinvolge
+un'interruzione fisica del PC durante OCR (questo scenario e' testato
+in simulazione); nessuna OCR live e' stata lanciata dal coordinatore.
+Il criterio M2 di localizzazione puntuale delle undici omissioni resta
+aperto (0/11 al budget). M3 verifica orchestrazione e preservazione delle
+prove; non autorizza M4 a pubblicare o considerare risolti i gap. Il test
+produttivo con fonti AI/manuali rimane nel futuro M4/M5.
+La terza invocazione CLI `--resume` del run storico gia' terminale ha
+restituito il JSON identico byte per byte (`A4C58861...`) e 22 eventi di
+journal invariati, senza ulteriori attempt. Questo e' un test di
+idempotenza reale del percorso CLI (oltre ai test sintetici di crash).

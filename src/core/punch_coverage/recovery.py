@@ -447,7 +447,50 @@ def _raster(path, identity, record):
     return gray
 
 
-def execute_plan(plan, record, layout, source, *, cache=None, allow_reread=False, reader=None):
+def _verified_prior(plan, prior_attempts, before):
+    """Resume only immutable receipts from this exact plan, including failed costs."""
+    requests = {r.record()["id"]: r for r in plan.requests}
+    done = set()
+    cells = pixels = elapsed = 0
+    for item in prior_attempts:
+        raw = item["receipt"]
+        receipt = _checked(RecoveryAttempt, raw)
+        request = requests.get(receipt.request_id)
+        if (
+            request is None
+            or receipt.request_id in done
+            or receipt.reuse_key != request.reuse_key
+            or receipt.method != request.strategy
+            or receipt.before_digest != fingerprint(before)
+            or fingerprint(item["before"]) != receipt.before_digest
+            or fingerprint(item["after"]) != receipt.after_digest
+            or fingerprint(item["after"]["observation"]) != receipt.result_digest
+            or item["after"]["obligations_closed"] != 0
+            or item["after"]["operational_event_digests"] != before["event_digests"]
+        ):
+            raise ValueError("stale_attempt_receipt")
+        if set(request.depends_on) - done:
+            raise ValueError("receipt_dependency")
+        if receipt.outcome in ("candidate", "no_gain", "ambiguous"):
+            done.add(receipt.request_id)
+        cells += receipt.live_roi_cells
+        pixels += receipt.live_pixels
+        elapsed += receipt.elapsed_ms
+    return done, cells, pixels, elapsed
+
+
+def execute_plan(
+    plan,
+    record,
+    layout,
+    source,
+    *,
+    cache=None,
+    allow_reread=False,
+    reader=None,
+    selected_request_ids=None,
+    prior_attempts=(),
+):
     """Execute ordered diagnostic requests, with all live rereads explicitly opt-in.
 
     No operational writes. Source identity and cached geometry are verified again.
@@ -473,17 +516,25 @@ def execute_plan(plan, record, layout, source, *, cache=None, allow_reread=False
     cache = cache if cache is not None else AttemptCache()
     start = monotonic()
     used_cells = used_pixels = 0
-    done = set()
     attempts = []
     deferred = []
     gray = None
     before = _observed(record)
+    done, prior_cells, prior_pixels, prior_elapsed = _verified_prior(plan, prior_attempts, before)
+    request_ids = {r.record()["id"] for r in plan.requests}
+    if selected_request_ids is not None and not set(selected_request_ids) <= request_ids:
+        raise ValueError("unknown_request_selection")
     for request in plan.requests:
         rid = request.record()["id"]
+        if rid in done or (selected_request_ids is not None and rid not in selected_request_ids):
+            continue
+        if len(prior_attempts) + len(attempts) >= plan.budget.max_attempts:
+            deferred.append(dict(request_id=rid, reason="attempt_cap"))
+            continue
         if set(request.depends_on) - done:
             deferred.append(dict(request_id=rid, reason="dependency_not_completed"))
             continue
-        if (monotonic() - start) * 1000 >= plan.budget.max_elapsed_ms:
+        if prior_elapsed + (monotonic() - start) * 1000 >= plan.budget.max_elapsed_ms:
             deferred.append(dict(request_id=rid, reason="elapsed_cap"))
             continue
         stamp = monotonic()
@@ -501,8 +552,9 @@ def execute_plan(plan, record, layout, source, *, cache=None, allow_reread=False
                         deferred.append(dict(request_id=rid, reason="live_reread_disabled"))
                         continue
                     if (
-                        used_cells >= plan.budget.max_roi_cells
-                        or used_pixels + request.estimated_pixels > plan.budget.max_roi_pixels
+                        prior_cells + used_cells >= plan.budget.max_roi_cells
+                        or prior_pixels + used_pixels + request.estimated_pixels
+                        > plan.budget.max_roi_pixels
                     ):
                         deferred.append(dict(request_id=rid, reason="roi_cap"))
                         continue
