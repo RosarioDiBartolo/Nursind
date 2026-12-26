@@ -8,6 +8,7 @@ from .column_geometry import inspect_header
 from .punch_columns import parse_time
 from .delimited_punches import scan
 from .structural_rows import pages, daily_rows, summary_regions, daily_table_header
+from .weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
 
 def accounting_event(event, columns):
     if len(columns) < 2 or event.source_bbox_x0 is None or event.source_bbox_x1 is None:
@@ -169,6 +170,7 @@ class ColumnPunchesEngine(BaseFormatParser):
         rows = []
         for lines in pages(document):
             daily = {id(line):(day,dow,printed) for line, day, dow, printed in daily_rows(lines)}
+            weekday_cells = {id(lines[i]) for i in weekday_short_dates(lines)}
             columns = ()
             observed_columns = ()
             summaries = summary_regions(lines)
@@ -191,6 +193,8 @@ class ColumnPunchesEngine(BaseFormatParser):
                 day,dow,printed = continuation[1:] if continuation else daily[id(line)]
                 slots = defaultdict(list)
                 for group, time in (() if continuation else _clock_groups(line, observed_columns)):
+                    if id(line) in weekday_cells and any(QUALIFIED_CLOCK.fullmatch(str(w["text"])) for _,w in group):
+                        continue
                     x0 = min(float(w["x0"]) for _, w in group)
                     x1 = max(float(w["x1"]) for _, w in group)
                     center = (x0 + x1) / 2
