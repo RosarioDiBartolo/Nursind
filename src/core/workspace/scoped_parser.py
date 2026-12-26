@@ -99,6 +99,10 @@ def verify_scope_manifest(info):
             or info['parser_revision']!=fingerprint([scope['predecessor_parser_revision'],scope])
             or info['generation']!=fingerprint([SCHEMA,scope['predecessor_generation'],info['parser_revision'],info['document_hashes']])):
         raise ValueError('Corrupt scoped parser manifest')
+    for key,proof in scope['documents'].items():
+        if proof.get('contract')=='nursind.page_reprocess.promotion.v1':
+            from core.workspace.derived_page_admission import verify_manifest_receipt
+            verify_manifest_receipt(key,proof)
 
 
 def _validate_request(old, revision, request, candidates):
@@ -264,6 +268,8 @@ def recover_scoped(root):
             if stored==journal['old'] and pointed!=stored:
                 raise ValueError('Scoped pointer advanced without committed database')
             if stored==journal['new']:
+                from core.workspace.derived_page_admission import verify_derived_receipts
+                verify_derived_receipts(root,stored)
                 for key in stored['scoped_parser']['documents']:
                     doc=ws._baseline(db,lot,key,parsed=stored)[0][0]
                     if fingerprint(doc)!=stored['document_hashes'][key]:
