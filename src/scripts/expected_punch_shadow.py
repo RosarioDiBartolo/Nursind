@@ -15,8 +15,10 @@ def main():
     parser.add_argument('--out',required=True,type=Path)
     parser.add_argument('--gold',type=Path)
     parser.add_argument('--gold-sha')
+    parser.add_argument('--visual-ledger',type=Path)
+    parser.add_argument('--visual-ledger-sha')
     a=parser.parse_args()
-    result=run(a.workspace,a.selection,a.out,revision=a.expected_revision,gold_path=a.gold,gold_sha=a.gold_sha)
+    result=run(a.workspace,a.selection,a.out,revision=a.expected_revision,gold_path=a.gold,gold_sha=a.gold_sha,visual_ledger=a.visual_ledger,visual_ledger_sha=a.visual_ledger_sha)
     print(json.dumps({k:v for k,v in result.items() if k!='records'},ensure_ascii=False))
     return 0
 
