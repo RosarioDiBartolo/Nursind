@@ -35,3 +35,7 @@ high_malformed schema and exact original task identity, separate continuation
 report references old pilot checkpoints by checksum/file digest. All results
 remain proposals pending independently verified literal and subsequent
 protected scoped/derived-page admission; no event/gap/source modification.
+
+If a later user edit interrupts the continuation, regenerate the current cache and rerun with the new --revision and --rebind-output using the same output directory. This archives the old plan and report; it only accepts a subset of prior exact task IDs, never new or changed tasks. Completed region checkpoint bytes remain untouched and reused.
+
+The initial full-run wrapper policy 9ad8bfc6... has an explicit exact compatibility path for this checkpoint-only extension; original task policy and receipts are unchanged. Any other unknown wrapper policy is rejected. Migration without a revision change requires the exact same cache/tasks/holds/prior receipts.

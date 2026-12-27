@@ -16,6 +16,7 @@ from core.workspace.expected_punch_gaps import snapshot_revision
 
 SCHEMA='nursind.geometry_recovery.high_full.v1'
 MAX_FRESH=146
+LEGACY_FULL_POLICY='9ad8bfc60d0667ca6fc1cd76b09b40cf393b54132c59bb6dfae63097ab8acdfe'
 
 
 def policy():
@@ -177,6 +178,40 @@ def build(workspace,cache,census,triage,triage_sha,pilot,pilot_plan_sha,pilot_re
             blocks=dict(Counter(t['identity']['lot'].split('/')[0] for t in selected))))
     print(f'High full plan: {len(selected)} new / {len(reused)} existing / {len(holds)} HOLD in {monotonic()-start:.1f}s',flush=True)
     return result
+
+
+def install_plan(path,new,*,allow_rebind=False):
+    """Preserve old exact task receipts when only a later revision rebinds."""
+    path=Path(path);verify(new)
+    if not path.exists():write(path,new);return
+    old=verify(json.loads(path.read_bytes()))
+    if old==new:return
+    need(allow_rebind,'different_plan_use_new_output')
+    for key in ('schema','triage_sha256','pilot_plan_sha256','pilot_report_sha256','historical_revision','max_fresh','scope_count'):
+        need(old.get(key)==new.get(key),'rebind_plan_scope_changed')
+    migration=old.get('policy')==LEGACY_FULL_POLICY and new.get('policy')==policy()
+    need(old.get('policy')==new.get('policy') or migration,'rebind_plan_policy_changed')
+    same_revision_migration=(migration and old['workspace_revision']==new['workspace_revision']
+        and old['cache_identity']==new['cache_identity'] and old['tasks']==new['tasks']
+        and old['prior_receipts']==new['prior_receipts'] and old['holds']==new['holds'])
+    need(old['workspace_revision']<new['workspace_revision'] or same_revision_migration,'rebind_plan_revision_not_advanced')
+    previous={t['task_id']:t for t in old['tasks']}
+    # A rebind may remove affected-lot tasks, never introduce a new target or
+    # overwrite an old checkpoint with a different task. All retained IDs exact.
+    need(all(previous.get(t['task_id'])==t for t in new['tasks']),'rebind_plan_new_or_changed_task')
+    old_prior={r['task']['task_id']:r for r in old['prior_receipts']}
+    need(all(old_prior.get(r['task']['task_id'])==r for r in new['prior_receipts']),'rebind_prior_changed')
+    archive=path.parent/'plan-history'/f"{old['workspace_revision']}-{old['checksum']}.json"
+    if archive.exists():need(verify(json.loads(archive.read_bytes()))==old,'rebind_archive_changed')
+    else:write(archive,old)
+    report=path.parent/'report.json'
+    if report.exists():
+        prior_report=verify(json.loads(report.read_bytes()))
+        if prior_report.get('plan_sha256')==old['checksum']:
+            archived_report=archive.with_name(archive.stem+'-report.json')
+            if archived_report.exists():need(verify(json.loads(archived_report.read_bytes()))==prior_report,'rebind_report_archive_changed')
+            else:write(archived_report,prior_report)
+    write(path,new)
 
 
 def execute(workspace,cache,census,triage,triage_sha,pilot,pilot_plan_sha,pilot_report_sha,plan,out,*,reader=None):
