@@ -23,7 +23,7 @@ from core.pipeline.fingerprints import file_digest, fingerprint
 from core.semantic.models import validate_document
 from core.semantic.source import pending_path
 from core.workspace.parsed import active, inventory_token
-from core.workspace.projection import build_document, identities
+from core.workspace.projection import build_document, identities, proof_document
 from core.workspace.protected_scoped_parser import (_decode_projection, _event_transition, _projection_map,
     _protect_manual_gap_dispositions, _replace_in_place, source_rows_digest)
 from core.workspace.scoped_parser import (SCHEMA as MANIFEST_SCHEMA, _full_ready, _locks, _page_projections,
@@ -226,7 +226,7 @@ def _apply(ws,db,lot,old,root,seal,source,recovery):
     _verify(fingerprint(old_detail['decisions'])==fingerprint(new_detail['decisions']) and fingerprint(old_effective.get('entity_revisions',[]))==fingerprint(new_effective.get('entity_revisions',[])),'derived_protected_source_decisions_changed')
     _verify(frozen_page_layout(load_json(str(source['document'])),_page(candidate,ref),new_effective,ref,number)==seal['proposal']['layout'],'derived_effective_geometry_unverified')
     _replace_in_place(db,lot,candidate,{ref})
-    ws._write_projection(db,lot,projected,identities(fingerprint(candidate),sources))
+    ws._write_projection(db,lot,projected,identities(fingerprint(candidate),sources,proof_packets=proof_document(info,key)))
     _retain_projection_bytes(db,lot,retained)
     after_all=_full_ready(db,lot)
     _verify(set(after_all)==set(before_all)|{(ref,e) for e in approval['events']} and all(after_all[k]==v for k,v in before_all.items()),'derived_ready_payload_changed')

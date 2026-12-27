@@ -24,7 +24,7 @@ from core.semantic.models import validate_document, event_pairing_status
 from core.semantic.parser_compatibility import plan_document, choose_patch, valid_hold, PRESERVE_EVENT_SELECTORS
 from core.semantic.source import pending_path
 from core.workspace.parsed import active, inventory_token, _protected_identity_snapshot, _check_hold_result, _verified_date_page
-from core.workspace.projection import build_document, identities
+from core.workspace.projection import build_document, identities, proof_document
 from core.workspace.scoped_parser import (SCHEMA as MANIFEST_SCHEMA, _full_ready, _locks, _page_projections,
     _retain_projection_bytes, _unchanged_projection, verify_scope_manifest, append_scope, scoped_page_proofs)
 from core.workspace.store import Workspace, dump
@@ -317,7 +317,7 @@ def _apply(ws,db,lot,root,old,request,candidates,rows,recovery,patch,hold):
                 if fingerprint(old_detail['page'].get('entity_revisions',[]))!=fingerprint(new_detail['page'].get('entity_revisions',[])):
                     raise ValueError('Protected manual/AI revisions changed')
         _replace_in_place(db,lot,doc,set(proof['parse']))
-        ws._write_projection(db,lot,projected,identities(new_hashes[key],sources))
+        ws._write_projection(db,lot,projected,identities(new_hashes[key],sources,proof_packets=proof_document(info,key)))
         if source_rows_digest(db,lot,key)!=proof['source_rows_digest']:raise ValueError('Protected per-document source order/bytes changed')
     _retain_projection_bytes(db,lot,retained)
     _check_hold_result(before,_protected_identity_snapshot(db,lot),hold)

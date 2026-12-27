@@ -7,7 +7,7 @@ import zlib
 
 from core.explorer.index_projection import project_page
 from core.integration.manual_period import period_status
-from core.pipeline.fingerprints import code_digest, fingerprint
+from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
 from core.pipeline.progress import compact_progress
 from core.semantic.delivery_gaps import POLICY as DELIVERY_POLICY, page_selection
 from core.semantic.event_coverage import page_coverage
@@ -19,29 +19,47 @@ from core.semantic.page_state import PENDING
 from core.workspace.composition import POLICY as COMPOSITION_POLICY, compose
 from core.workspace.period_diagnostics import period_diagnostic
 from core.workspace.strategy_projection import strategy_counts
+from core.workspace.parser_gap_policy_compat import (LEGACY_COMPOSITION, LEGACY_PROJECTION, EXPECTED_COMPOSITION, EXPECTED_BASE_PROJECTION)
 
 CORE = Path(__file__).parent.parent
-PROJECTION_POLICY = fingerprint([DELIVERY_POLICY, code_digest([
+BASE_PROJECTION_POLICY = fingerprint([DELIVERY_POLICY, code_digest([
     __file__, CORE/'explorer/index_projection.py', CORE/'workspace/strategy_projection.py',
     CORE/'semantic/page_calendar.py', CORE/'integration/manual_period.py',
     CORE/'workspace/period_diagnostics.py', CORE/'events/extraction/attendance_period.py'
 ])])
+PROJECTION_POLICY = fingerprint([BASE_PROJECTION_POLICY, file_digest(CORE/'workspace/parser_gap_policy_compat.py')])
 POLICY = fingerprint([COMPOSITION_POLICY, PROJECTION_POLICY])
+LEGACY_POLICY = fingerprint([LEGACY_COMPOSITION,LEGACY_PROJECTION])
+LEGACY_COMPATIBLE = (COMPOSITION_POLICY==EXPECTED_COMPOSITION and BASE_PROJECTION_POLICY==EXPECTED_BASE_PROJECTION)
+
+def compatible_projection_policy(policy):
+    return policy==POLICY or (LEGACY_COMPATIBLE and policy==LEGACY_POLICY)
+
+def proof_document(manifest,key):
+    # Metadata proofs do not establish a new parser run. Retaining a proof
+    # history conservatively selects the new identity even after invalidation.
+    node=manifest.get('scoped_parser',{}).get('documents',{}).get(key)
+    while node:
+        if node.get('contract')=='nursind.parser_gap_proof_metadata.v1':return True
+        node=node.get('previous_scope')
+    return False
 
 
 def dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
-def identities(document_hash, sources):
+def identities(document_hash, sources, *, proof_packets=False):
     """The order of active sources is significant for replay; inactive ones are not."""
-    composition = fingerprint([COMPOSITION_POLICY, document_hash,
+    composition_policy=LEGACY_COMPOSITION if LEGACY_COMPATIBLE and not proof_packets else COMPOSITION_POLICY
+    composition = fingerprint([composition_policy, document_hash,
                                [s['id'] for s in sources if s['active']]])
-    return composition, projection_identity(composition)
+    return composition, projection_identity(composition,proof_packets=proof_packets)
 
 
-def projection_identity(composition):
-    return fingerprint([composition,PROJECTION_POLICY])
+def projection_identity(composition,*,proof_packets=False):
+    policy=LEGACY_PROJECTION if LEGACY_COMPATIBLE and not proof_packets else PROJECTION_POLICY
+    return fingerprint([composition,policy])
 
 
 def page_detail(page, decisions, history, coverage=None):

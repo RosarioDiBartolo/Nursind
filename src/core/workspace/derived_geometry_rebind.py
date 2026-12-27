@@ -23,7 +23,7 @@ from core.semantic.source import pending_path
 from core.drive.scan.inventory import location
 from core.workspace import derived_page_admission as v3
 from core.workspace.parsed import active, inventory_token
-from core.workspace.projection import build_document, identities
+from core.workspace.projection import build_document, identities, proof_document
 from core.workspace.protected_scoped_parser import (_decode_projection, _projection_map, _protect_manual_gap_dispositions,
     _replace_in_place, source_rows_digest)
 from core.workspace.scoped_parser import (SCHEMA as MANIFEST_SCHEMA, _full_ready, _locks, _page_projections,
@@ -225,7 +225,7 @@ def _apply(ws,db,lot,old,root,proposal,approval,source,recovery):
     _protect_manual_gap_dispositions(old_effective,new_effective)
     require(v3._gap_delta(old_effective,new_effective)==approval['gaps']['effective'] and fingerprint(old_detail['decisions'])==fingerprint(new_detail['decisions']) and fingerprint(old_effective.get('entity_revisions',[]))==fingerprint(new_effective.get('entity_revisions',[])),'rebind_effective_gap_or_decision_changed')
     require(frozen_page_layout(raw,target,new_effective,ref,number)==new_layout,'rebind_effective_geometry_unverified')
-    _replace_in_place(db,lot,normalized,{ref});ws._write_projection(db,lot,projected,identities(fingerprint(normalized),[]));_retain_projection_bytes(db,lot,retained)
+    _replace_in_place(db,lot,normalized,{ref});ws._write_projection(db,lot,projected,identities(fingerprint(normalized),[],proof_packets=proof_document(info,key)));_retain_projection_bytes(db,lot,retained)
     after_all=_full_ready(db,lot)
     require(set(after_all)==set(before_all)|{(ref,e) for e in approval['events']} and all(after_all[k]==v for k,v in before_all.items()) and source_rows_digest(db,lot)==sources_digest,'rebind_ready_payload_or_sources_changed')
     require(fingerprint(ws._baseline(db,lot,key,parsed=info)[0][0])==fingerprint(normalized),'rebind_stored_doc_changed')

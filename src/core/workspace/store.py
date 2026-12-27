@@ -28,7 +28,7 @@ from core.workspace.composition import Profile, compose, describe_profile, enabl
 from core.workspace.profile_settings import SETTINGS, public_settings
 from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
-from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail
+from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail, compatible_projection_policy, proof_document
 from core.workspace.projection_schema import upgrade_page_projection
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
@@ -132,7 +132,7 @@ class Workspace:
             return dict(managed=False)
         with self.transaction() as db:
             row = db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
-            return dict(managed=bool(row),revision=self._revision(db),projection_current=bool(row and row[0]==POLICY))
+            return dict(managed=bool(row),revision=self._revision(db),projection_current=bool(row and compatible_projection_policy(row[0])))
 
     def _add_source(self, db, lot, ref, kind, origin, payload, *, active=True):
         ident = fingerprint([lot,ref,kind,payload])
@@ -297,12 +297,13 @@ class Workspace:
             sources=self._sources(db,lot,key)
             local=[d for p in doc['pages'] for d in decisions[p['page_ref']]]
             old=db.execute('SELECT composition_key,projection_key FROM document_projection WHERE lot=? AND doc=?',(lot,key)).fetchone()
-            include_parsed=not old or old[1]!=projection_identity(old[0])
+            proof_packets=proof_document(parsed,key)
+            include_parsed=not old or old[1]!=projection_identity(old[0],proof_packets=proof_packets)
             # A current parsed list projection is immutable on manual edits;
             # don't decode the same original document again just to skip it.
             original=self._baseline(db,lot,key,parsed=parsed)[0][0] if include_parsed else None
             self._write_projection(db,lot,project_document(lot,original,doc,local,sources,include_parsed=include_parsed),
-                                   identities(parsed['document_hashes'][key],sources))
+                                   identities(parsed['document_hashes'][key],sources,proof_packets=proof_packets))
 
     def _cached_document(self, db, lot, original):
         """Reuse only when the caller has verified the composition fingerprint."""
@@ -329,10 +330,11 @@ class Workspace:
         for r in db.execute('SELECT p.doc,s.id FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref '
                             'WHERE s.lot=? AND s.active=1 ORDER BY s.rowid',(lot,)):
             active[r['doc']].append(dict(id=r['id'],active=True))
+        parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
         plan=[]
         stats=Counter(documents=len(hashes),recomposed=0,reprojected=0,reused=0)
         for key,digest in sorted(hashes.items()):
-            keys=identities(digest,active[key])
+            keys=identities(digest,active[key],proof_packets=proof_document(parsed,key))
             if not force and old.get(key)==keys:
                 stats['reused']+=1
                 continue
@@ -370,7 +372,7 @@ class Workspace:
             cached=(self._cached_document(db,lot,original) if not force and key in old and old[key][0]==keys[0] else None)
             timings['read']+=perf_counter()-t
             stats['reprojected' if cached is not None else 'recomposed']+=1
-            include_parsed=force or key not in old or old[key][1]!=projection_identity(old[key][0])
+            include_parsed=force or key not in old or old[key][1]!=projection_identity(old[key][0],proof_packets=proof_document(parsed,key))
             return lot,original,dict(parsed,document_hashes={key:hashes[key]}),sources,cached,include_parsed
         def publish(result,keys,progress):
             for name,value in result['timings'].items():
@@ -437,7 +439,7 @@ class Workspace:
         row = db.execute('SELECT projection_policy FROM lots WHERE id=?',(lot,)).fetchone()
         if not row:
             raise KeyError('Lot not imported')
-        if row[0]!=POLICY:
+        if not compatible_projection_policy(row[0]):
             raise ValueError('Composition policy changed; run workspace refresh')
 
     def refresh(self, lot, *, workers=1, force=False, executor=None):

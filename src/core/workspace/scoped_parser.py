@@ -24,10 +24,23 @@ from core.semantic.models import validate_document
 from core.semantic.parser_compatibility import plan_document, choose_patch, ADDITION_SELECTORS, valid_hold, valid_run
 from core.semantic.source import parser_lock, pending_path
 from core.workspace.parsed import active, inventory_token, _protected_identity_snapshot, _check_hold_result, _verified_date_page
-from core.workspace.projection import build_document, identities
+from core.workspace.projection import build_document, identities, proof_document
 from core.workspace.store import Workspace, dump
 
 SCHEMA = 'nursind.scoped_parser_patch.v1'
+METADATA_CONTRACT='nursind.parser_gap_proof_metadata.v1'
+
+def metadata_scope(proof):
+    return proof.get('contract')==METADATA_CONTRACT
+
+def verify_metadata_scope(key,proof):
+    refs=proof.get('metadata_proofs');reuse=proof.get('reuse');prior=proof.get('previous_scope')
+    if (proof.get('parse')!=[] or proof.get('hold')!=[] or not isinstance(refs,dict) or not refs or not isinstance(reuse,list) or len(reuse)!=len(set(reuse)) or not set(refs)<=set(reuse)
+            or not all(isinstance(v,str) and len(v)==64 for v in refs.values()) or not isinstance(proof.get('proof_digest'),str) or len(proof['proof_digest'])!=64 or not prior
+            or any(r.rsplit('#p',1)[0]!=key for r in reuse)):
+        raise ValueError('Corrupt metadata-only parser gap proof scope')
+    earlier={ref for p in scope_history(prior) for ref in p['parse']}
+    if set(refs)-earlier:raise ValueError('Metadata proof requires protected prior parser origin')
 
 
 def _full_ready(db, lot):
@@ -74,7 +87,7 @@ def scope_history(proof):
     seen=set()
     while proof:
         refs=proof.get('parse',[])
-        if not refs or len(refs)!=len(set(refs)) or seen.intersection(refs):
+        if (not refs and not metadata_scope(proof)) or len(refs)!=len(set(refs)) or seen.intersection(refs):
             raise ValueError('Overlapping scoped page origins')
         seen.update(refs)
         yield proof
@@ -126,7 +139,7 @@ def verify_scope_manifest(info):
         return
     if (scope.get('schema')!=SCHEMA or not scope.get('documents')
             or any(info['document_hashes'].get(key)!=proof['digest'] or not valid_run(proof['run'])
-                   or not proof['parse'] or set(proof['parse']) & set(proof['reuse'])
+                   or (not proof['parse'] and not metadata_scope(proof)) or set(proof['parse']) & set(proof['reuse'])
                    or (proof.get('contract')=='nursind.scoped_parser_patch.v2' and
                        (not isinstance(proof.get('hold'),list) or set(proof['hold']) & (set(proof['parse'])|set(proof['reuse']))
                         or not isinstance(proof.get('proof_digest'),str) or len(proof['proof_digest'])!=64))
@@ -141,6 +154,8 @@ def verify_scope_manifest(info):
                     or set(proof.get('hold',[])) & (set(proof['parse'])|set(proof['reuse']))
                     or not isinstance(proof['digest'],str)):
                 raise ValueError('Corrupt historical scoped parser proof')
+            if metadata_scope(proof):
+                verify_metadata_scope(key,proof)
             if proof.get('contract') in {'nursind.page_reprocess.promotion.v1','nursind.page_reprocess.geometry_rebind.v1'}:
                 from core.workspace.derived_page_admission import verify_manifest_receipt
                 verify_manifest_receipt(key,proof)
@@ -242,7 +257,7 @@ def _apply(ws, db, lot, root, old, request, candidates, rows, recovery, hold):
         db.execute('DELETE FROM documents WHERE lot=? AND id=?',(lot,key))
         ws._insert_baseline(db,lot,[doc])
         projected=build_document(lot,doc,dict(info,document_hashes={key:new_hashes[key]}),[])
-        ws._write_projection(db,lot,projected,identities(new_hashes[key],[]))
+        ws._write_projection(db,lot,projected,identities(new_hashes[key],[],proof_packets=proof_document(info,key)))
     after=_protected_identity_snapshot(db,lot)
     _check_hold_result(before,after,hold)
     revised=_full_ready(db,lot)

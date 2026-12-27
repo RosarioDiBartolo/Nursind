@@ -9,7 +9,7 @@ from collections import Counter
 import json
 
 from core.workspace.discovery import discover_lots
-from core.workspace.projection import POLICY
+from core.workspace.projection import POLICY,compatible_projection_policy
 from core.pipeline.progress import progress_operation
 from core.semantic.source import pending_path
 from core.semantic.publication import manifest
@@ -54,7 +54,7 @@ def plan_lots(workspace,runs,block=None,lot=None,*,action='update',force=False):
         if row:
             with workspace.transaction() as db:
                 metrics=workspace.projection_status(db,key,stored['document_hashes'])
-        stale=bool(row and (row['projection_policy']!=POLICY or metrics['composition_pending'] or metrics['projection_pending']))
+        stale=bool(row and (not compatible_projection_policy(row['projection_policy']) or metrics['composition_pending'] or metrics['projection_pending']))
         parsed_state=(error or ('missing' if current is None else 'new' if stored and
                      stored['generation']!=current['generation'] else 'current'))
         if action=='import':

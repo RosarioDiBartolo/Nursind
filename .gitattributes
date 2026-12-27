@@ -1,4 +1,18 @@
 # Preserve tested runtime fingerprint of recovery-bound projection policy.
 src/core/workspace/manual_evidence.py text eol=lf
-src/core/workspace/store.py text eol=lf
+src/core/workspace/store.py -text
 src/core/workspace/projection_compatibility.py text eol=lf
+
+# Preserve exact tested parser-gap proof release bytes and policy identities.
+src/core/workspace/composition.py -text
+src/core/workspace/projection.py -text
+src/core/workspace/migrate.py -text
+src/core/workspace/protected_scoped_parser.py -text
+src/core/workspace/scoped_parser.py -text
+src/core/workspace/derived_page_admission.py -text
+src/core/workspace/derived_geometry_rebind.py -text
+src/core/workspace/parser_gap_proofs.py -text
+src/core/workspace/parser_gap_policy_compat.py -text
+src/core/workspace/parser_gap_admission.py -text
+tests/test_parser_gap_proofs.py -text
+tests/test_parser_gap_metadata_admission.py -text
