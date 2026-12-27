@@ -79,6 +79,31 @@ def verify_file(path,root):
     return normalized
 
 
+def verified_child_receipts(receipts,runs_root):
+    """Re-open actual general raw files; never trust a normalized self-claim.
+
+    The current adapter policy must match the receipt's producer before
+    regenerating its derived atomic request. A mismatch is an explicit HOLD.
+    """
+    result={};expected_policy=general.policy()
+    for value in receipts:
+        if not value.get('trace'):continue
+        rid=value['receipt_sha256'];path=Path(value['receipt_file'])
+        try:
+            need(path.resolve().is_relative_to((Path(runs_root)/'diagnostics').resolve()),'child_path_scope')
+            raw=path.read_bytes();need(len(raw)<=MAX_PAYLOAD,'child_raw_size')
+            need(hashlib.sha256(raw).hexdigest()==value['file_sha256']==file_digest(path),'child_raw_file_changed')
+            receipt=json.loads(raw);need(receipt.get('policy')==expected_policy,'child_raw_policy_changed')
+            checked=general.receipt_view(receipt,path)
+            need(stable_receipt(checked)==stable_receipt(value),'child_raw_normalized_changed')
+            result[rid]=receipt
+        except (ValueError,TypeError,KeyError,OSError) as exc:
+            # Presence of a rejected proof deliberately prevents falling back
+            # to legacy binding or treating the old trace as authoritative.
+            result[rid]={'schema':'INVALID_CHILD_RECEIPT','reason':str(exc)}
+    return result
+
+
 def discover(runs_root,block,job_id):
     result=defaultdict(list);counts=Counter();invalid=[];seen={}
     for path in receipt_files(runs_root,block):
@@ -163,7 +188,7 @@ def hold_result(reason):
     value['output_digest']=fingerprint(value);return value
 
 
-def replay_page(workspace,analysis_db,ledger,job,lot,ref,receipts,policy_sha,manifest_cache):
+def replay_page(workspace,analysis_db,ledger,job,lot,ref,receipts,policy_sha,manifest_cache,runs_root):
     with snapshot(analysis_db) as base_db:
         row=base_db.execute('SELECT * FROM pages WHERE job_id=? AND lot=? AND ref=?',(job['job_id'],lot,ref)).fetchone()
         if not row or not row['iteration_count']:return {'disposition':'DEFER_UNANALYZED_PAGE'}
@@ -193,7 +218,7 @@ def replay_page(workspace,analysis_db,ledger,job,lot,ref,receipts,policy_sha,man
                     result['output_digest']=fingerprint({k:v for k,v in result.items() if k!='output_digest'})
                 else:
                     use_prior=prior_result if prior_result and prior_result.get('identity') and prior_result.get('status')=='REANALYZED_EVIDENCE_ONLY' else None
-                    result=semantic.reanalyze_iteration(trace,valid,current_page=current,current_identity=identity,prior_iteration=prior,verified_receipt_digests=trust,previous_reanalysis=use_prior,previous_reanalysis_sha256=previous['output_digest'] if use_prior else None)
+                    result=semantic.reanalyze_iteration(trace,valid,current_page=current,current_identity=identity,prior_iteration=prior,verified_receipt_digests=trust,previous_reanalysis=use_prior,previous_reanalysis_sha256=previous['output_digest'] if use_prior else None,verified_child_receipts=verified_child_receipts(valid,runs_root))
     need(result.get('publication')=='none' and result.get('canonical_changes')==0 and result.get('coverage_complete')is False,'invalid_reanalysis_contract')
     need(fingerprint({k:v for k,v in result.items() if k!='output_digest'})==result['output_digest'],'invalid_reanalysis_output_digest')
     return dict(disposition='RESULT',identity=identity,result=result,base_output_digest=first[0],stimulus_digest=stimulus,observed_revision=revision,previous_result_id=previous['result_id'] if previous else None,previous_output_digest=previous['output_digest'] if previous else None,receipt_witnesses=witnesses)
@@ -208,14 +233,14 @@ def execute(workspace,runs_root,block,*,job_id=None,max_pages=1000,max_seconds=1
         found=db.execute('SELECT * FROM jobs WHERE job_id=? AND block=?',(job_id,block)).fetchone() if job_id else latest(db,block)
         need(found is not None,'analysis_job_missing');job=dict(found)
     with snapshot(workspace) as live:revision=Workspace._revision(live)
-    receipts,discovery,invalid=discover(runs_root,block,job['job_id']);pd=policy();started=monotonic();run_id=uuid4().hex;counts=Counter();decisions=Counter();transitions=Counter();samples=[];manifest_cache={}
+    receipts,discovery,invalid=discover(runs_root,block,job['job_id']);pd=policy();started=monotonic();run_id=uuid4().hex;counts=Counter();decisions=Counter();transitions=Counter();samples=[];manifest_cache={};decision_reasons=Counter()
     context=nullcontext() if dry_run else run_lease(home/'reanalysis.lock')
     with context,closing(read_db(target) if dry_run and target.exists() else initialize(target) if not dry_run else sqlite3.connect(':memory:')) as ledger:
         if dry_run and not target.exists():ledger=None
         if not dry_run:
             with ledger:ledger.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)',(run_id,job['job_id'],block,pd,now(),now(),'RUNNING','{}'))
         def finish(status):
-            summary=dict(schema=SCHEMA,run_id=run_id,base_job_id=job['job_id'],block=block,snapshot_revision=revision,policy_sha=pd,status=status,receipt_pages=len(receipts),discovery=dict(discovery),invalid_receipts=invalid,counts=dict(counts),decisions=dict(decisions),gap_transitions=dict(transitions),samples=samples,seconds=round(monotonic()-started,3),publication='none',canonical_changes=0,coverage_complete=False,dry_run=dry_run)
+            summary=dict(schema=SCHEMA,run_id=run_id,base_job_id=job['job_id'],block=block,snapshot_revision=revision,policy_sha=pd,status=status,receipt_pages=len(receipts),discovery=dict(discovery),invalid_receipts=invalid,counts=dict(counts),decisions=dict(decisions),decision_reasons=dict(decision_reasons),gap_transitions=dict(transitions),samples=samples,seconds=round(monotonic()-started,3),publication='none',canonical_changes=0,coverage_complete=False,dry_run=dry_run)
             if not dry_run:
                 with ledger:ledger.execute('UPDATE runs SET status=?,updated=?,summary_json=? WHERE run_id=?',(status,now(),dump(summary),run_id))
             if progress_fn:progress_fn(summary)
@@ -224,7 +249,7 @@ def execute(workspace,runs_root,block,*,job_id=None,max_pages=1000,max_seconds=1
         try:
             for (lot,ref),items in sorted(receipts.items()):
                 if processed>=max_pages or monotonic()-started>=max_seconds:status='PAUSED_BUDGET';break
-                try:record=replay_page(workspace,analysis_db,ledger,job,lot,ref,items,pd,manifest_cache)
+                try:record=replay_page(workspace,analysis_db,ledger,job,lot,ref,items,pd,manifest_cache,runs_root)
                 except (ValueError,KeyError,TypeError,sqlite3.Error) as exc:
                     counts['HOLD_INVALID_PRIOR_EVIDENCE']+=1
                     if len(samples)<20:samples.append(dict(lot=lot,ref=ref,status='HOLD_INVALID_PRIOR_EVIDENCE',reason=type(exc).__name__))
@@ -233,7 +258,7 @@ def execute(workspace,runs_root,block,*,job_id=None,max_pages=1000,max_seconds=1
                 if record['disposition']!='RESULT':continue
                 processed+=1
                 value=record['result'];identity=record['identity'];counts[value['status']]+=1
-                decisions.update(d['status']for d in value['receipt_decisions']);transitions.update(d['proposed_transition']for d in value.get('gap_transition_rollup',[]))
+                decisions.update(d['status']for d in value['receipt_decisions']);decision_reasons.update(str(d.get('reason')or 'unspecified')for d in value['receipt_decisions']);transitions.update(d['proposed_transition']for d in value.get('gap_transition_rollup',[]))
                 if len(samples)<20:samples.append(dict(lot=lot,ref=ref,status=value['status'],output_digest=value['output_digest'],stop_reasons=value['stop_reasons'],decision_counts=dict(Counter(d['status']for d in value['receipt_decisions']))))
                 if not dry_run:
                     result_id=fingerprint([job['job_id'],lot,ref,record['stimulus_digest']])

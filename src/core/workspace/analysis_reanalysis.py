@@ -120,7 +120,86 @@ def _search_authorizes_region(search,bbox):
     return _inside(bbox,_box(search.get('search_bbox'))) or any(_same(_box(r),bbox) for r in known)
 
 
-def _bind_receipt(receipt,base,prior,trace,requests,candidates,searches,geom):
+def _bind_general_child(raw,receipt,base,prior,trace,requests,candidates,searches,geom,current,bbox,words):
+    """Re-derive exactly one atom from the sealed original trace, never expand a ROI.
+
+    The raw receipt is passed only by the caller that verified the immutable file
+    SHA and current adapter policy; here its seal and semantic identity are checked again.
+    Derived atoms remain diagnostic, not independently attested occurrences.
+    """
+    from core.workspace.analysis_request_recovery import SCHEMA as RAW_SCHEMA, atomic_requests, make_identity, intersection, box
+    _need(isinstance(raw,dict) and raw.get('schema')==RAW_SCHEMA and raw.get('publication')=='none','child_raw_schema')
+    _need(fingerprint({k:v for k,v in raw.items() if k!='checksum'})==raw.get('checksum')==receipt.get('receipt_sha256'),'child_raw_seal')
+    ri=raw['identity'];lineage=raw['trace']
+    _need(lineage==receipt.get('trace') and lineage.get('job_id')==prior['job_id'] and lineage.get('iteration')==prior['iteration'] and lineage.get('output_digest')==prior['output_digest'],'child_prior_iteration')
+    _need(not lineage.get('related_request_sha256'),'child_merged_request_unproven')
+    _need(ri.get('lot')==base['lot'] and ri.get('ref')==base['ref'] and all(ri.get(k)==base[k] for k in ('source_digest','layout_revision','page_sha','predecessor')),'child_predecessor')
+    _need(raw.get('evidence')==receipt.get('evidence') and raw.get('status')==receipt.get('status') and raw.get('expected_gaps')==receipt.get('expected_gaps'),'child_raw_normalized_mismatch')
+    _need(ri.get('bbox')==receipt['region'].get('bbox') and ri.get('bbox_normalized')==bbox and ri.get('word_indices')==words and ri.get('page_no')==receipt['region'].get('page_no') and ri.get('roi_id')==receipt['region'].get('task_id'),'child_raw_region')
+    groups={'searches':[trace['searches']],'candidates':trace['candidates'],'gaps':trace['gaps'],'recovery_request':prior.get('recovery_requests',[])}
+    identities={k:base[k] for k in ('source_digest','layout_revision','page_sha','predecessor')}
+    matches=[]
+    for request,candidate,search in atomic_requests(groups,identities):
+        if fingerprint(request)!=lineage.get('request_sha256'):continue
+        predicted=make_identity(base['lot'],base['ref'],current,identities,request,candidate,search)
+        claims=[dict(gap_id=g['gap_id'],gap_sha256=g.get('gap_fingerprint')) for g in trace['gaps'] if g['gap_id'] in request['gap_ids'] and box(g.get('bbox')) and intersection(predicted['bbox_normalized'],g['bbox'])>0]
+        predicted['gap_ids']=[g['gap_id'] for g in claims]
+        if predicted==ri and claims==raw.get('expected_gaps'):matches.append((request,candidate,search))
+    _need(len(matches)==1,'child_atom_not_unique_or_changed')
+    parent,candidate,empty_search=matches[0];parent_box=_box(parent['bbox'])
+    _need(_inside(bbox,parent_box) and set(words)<=set(parent.get('word_indices',[])),'child_expands_parent_request')
+    linked=ri.get('search_ids') or []
+    _need(bool(linked) and all(s in searches for s in linked),'child_candidate_without_bound_row_search')
+    selected=[searches[s] for s in linked]
+    _need(all(_search_authorizes_region(s,bbox) for s in selected),'child_outside_previous_search')
+    rows=[_bound_row(current,trace,s) for s in selected]
+    _need(all(rows) and len({(r['row_id'],r['date']) for r in rows})==1,'child_row_or_date_unbound')
+    row=rows[0];lane_ids=[s['lane_id'] for s in selected if s.get('lane_id')]
+    known_lanes={lane['lane_id'] for lane in trace['hypotheses'].get('columns',[]) if lane.get('lane_id')}
+    _need(all(l in known_lanes for l in lane_ids) and len(set(lane_ids))<=1,'child_lane_unbound_or_ambiguous')
+    layout=current['integration_context']['spatial_context'];layout_words={w['word_index']:w for w in layout.get('words',[])}
+    if candidate is not None:
+        _need(raw.get('strategy')=='LOCAL_OCR' and ri['candidate_ids']==[candidate['candidate_id']] and _same(bbox,_box(candidate.get('bbox'))) and _ids(words)==_ids(candidate.get('word_indices')),'child_candidate_region')
+        _need(all(candidate['candidate_id'] in s.get('candidate_ids',[]) and s.get('line_id')==candidate.get('line_id') and set(words)<=set(s.get('word_indices',[])) for s in selected),'child_candidate_search_link')
+        _need(candidate.get('expected_date') in (None,row['date']) and candidate.get('lane_id') in (None,*lane_ids),'child_candidate_date_or_lane')
+        _need(bool(words) and all(i in layout_words and layout_words[i].get('line_id')==candidate.get('line_id') for i in words),'child_frozen_word_identity')
+        w=[layout_words[i] for i in words];union=_norm([min(t['x0'] for t in w),min(t['y0'] for t in w),max(t['x1'] for t in w),max(t['y1'] for t in w)],geom)
+        _need(_same(union,bbox),'child_frozen_word_bbox')
+        state='DERIVED_TOKEN_WITH_LANE' if lane_ids else 'DERIVED_TOKEN_ROW_ONLY'
+    else:
+        _need(raw.get('strategy')=='CHECK_LOCAL_INK' and not words and not ri.get('candidate_ids') and len(selected)==1 and empty_search==selected[0] and len(lane_ids)==1,'child_empty_search_identity')
+        _need(empty_search.get('kind')=='expected_punch_lane' and empty_search.get('status')=='NO_TOKEN_FOUND_IN_FROZEN_OCR' and not empty_search.get('word_indices') and _same(bbox,_box(empty_search.get('search_bbox'))),'child_empty_search_bbox')
+        _need(not any(_overlap(bbox,_norm([w[k] for k in ('x0','y0','x1','y1')],geom)) for w in layout_words.values()),'child_empty_search_existing_token')
+        state='DERIVED_NO_TOKEN_SEARCH'
+    proof=dict(kind=state,parent_request_sha256=fingerprint(parent),parent_request_id=parent['request_id'],parent_persisted=parent['request_id'] in requests and fingerprint(requests[parent['request_id']])==fingerprint(parent),parent_bbox=parent_box,raw_roi_id=ri['roi_id'],raw_receipt_sha256=raw['checksum'],raw_policy_sha256=raw.get('policy'),row_id=row['row_id'],date=row['date'],date_entity_id=row['date_entity_id'],row_digest=row['row_digest'],date_digest=row['date_digest'],lane_ids=sorted(set(lane_ids)))
+    req=dict(request_id=parent['request_id'],bbox=bbox,word_indices=words,search_ids=linked,candidate_ids=ri['candidate_ids'],gap_ids=ri['gap_ids'],child_lineage=proof)
+    return req,bbox,'EXACT_DERIVED_CHILD_LINEAGE'
+
+
+def _derived_suggestion(current,raw,req):
+    """Preserve correlated literal evidence and suppress already-represented hints."""
+    suggestion=(raw.get('evidence') or {}).get('suggested_event')
+    if not suggestion:return None,None,[]
+    readings=raw.get('readings') or []
+    _need(len(readings)==2 and {r.get('variant') for r in readings}=={'raw','contrast'},'child_literal_variants_unproven')
+    tokens=[explicit_clock(r.get('text',''),exact=True) for r in readings]
+    _need(all(t and t[3] for t in tokens) and tokens[0]==tokens[1],'child_literal_direction_or_time_conflict')
+    direction,h,m,_=tokens[0];clock=f'{h:02}:{m:02}';day=req['child_lineage']['date']
+    _need(suggestion==dict(date=day,time=clock,direction=direction),'child_suggestion_not_bound_to_row_and_explicit_literal')
+    active=[e for e in current.get('entities',[]) if e['type']=='event' and not e.get('excluded')]
+    def val(e):
+        v=event_attributes(e);return v['date'],v['time'],v['direction']
+    same=[e for e in active if val(e)==(day,clock,direction) and event_pairing_status(e)=='READY']
+    anchored=[e for e in active if _ids((e.get('anchor') or {}).get('word_indices'))==_ids(req['word_indices']) and bool(req['word_indices']) and (e.get('anchor') or {}).get('layout_revision')==current['geometry']['layout_revision']]
+    overlapping=[e for e in active if set((e.get('anchor') or {}).get('word_indices') or [])&set(req['word_indices']) and (e.get('anchor') or {}).get('layout_revision')==current['geometry']['layout_revision']]
+    if any(val(e)!=(day,clock,direction) for e in overlapping):return suggestion,'HOLD_CONFLICTING_EXISTING_OCCURRENCE',[e['id'] for e in overlapping]
+    if len(same)==1 and same[0] in anchored and same[0].get('parent_id')==req['child_lineage']['row_id']:
+        return suggestion,'REPRESENTED_PHYSICAL_HINT',[same[0]['id']]
+    if same:return suggestion,'REPRESENTED_TUPLE_HINT',[e['id'] for e in same]
+    return suggestion,'PROPOSAL_NEEDS_INDEPENDENT_PROOF',[]
+
+
+def _bind_receipt(receipt,base,prior,trace,requests,candidates,searches,geom,current=None,child_raw=None):
     _need(receipt.get('publication')=='none','non_diagnostic_receipt')
     _need(receipt.get('lot')==base['lot'] and receipt.get('page_ref')==base['ref'] and
           all(receipt.get(k)==base[k] for k in ('source_digest','layout_revision','page_sha','predecessor')),'receipt_predecessor_changed')
@@ -133,6 +212,8 @@ def _bind_receipt(receipt,base,prior,trace,requests,candidates,searches,geom):
     _need(_same(bbox,raw),'receipt_region_transform_mismatch')
     words=region.get('word_indices',[])
     _need(isinstance(words,list) and len(words)==len(set(words)) and all(type(i) is int for i in words),'receipt_word_set')
+    if child_raw is not None:
+        return _bind_general_child(child_raw,receipt,base,prior,trace,requests,candidates,searches,geom,current,bbox,words)
     # New request receipts have exact previous output digest and request seal.
     lineage=receipt.get('trace')
     if lineage:
@@ -284,15 +365,17 @@ def _gap_transitions(trace,current,receipt,req,bbox,state,attestation_sha):
 
 
 def reanalyze_iteration(previous_trace,recovery_receipts,*,current_page,current_identity,prior_iteration,
-                        verified_receipt_digests,trusted_attestations=None,previous_reanalysis=None,previous_reanalysis_sha256=None):
+                        verified_receipt_digests,trusted_attestations=None,previous_reanalysis=None,previous_reanalysis_sha256=None,verified_child_receipts=None):
     """Re-evaluate recovery evidence. Explicit caller trust maps are mandatory.
 
     verified_receipt_digests maps a raw verified receipt checksum to the exact
     normalized payload fingerprint. trusted_attestations maps a trusted
     independent visual ledger record fingerprint to that verified payload.
+    verified_child_receipts maps the raw checksum to a separately verified
+    general adapter receipt (including its original identity and policy).
     Do not populate those trust roots from arbitrary self-reported JSON.
     """
-    trace=previous_trace;trust=trusted_attestations or {}
+    trace=previous_trace;trust=trusted_attestations or {};child_receipts=verified_child_receipts or {}
     result=dict(schema=SCHEMA,status='HOLD',publication='none',canonical_changes=0,coverage_complete=False,
                 receipt_decisions=[],searches=[],derived_hypotheses=[],gap_transitions=[],candidate_changes=[],stop_reasons=[])
     try:
@@ -332,13 +415,30 @@ def reanalyze_iteration(previous_trace,recovery_receipts,*,current_page,current_
         hypothesis_start=len(result['derived_hypotheses'])
         try:
             _need(_sha(receipt_sha) and len({fingerprint(r) for r in rr})==1 and verified_receipt_digests.get(receipt_sha)==fingerprint(rr[0]),'receipt_unverified_or_conflicting')
-            receipt=rr[0];req,bbox,binding=_bind_receipt(receipt,base,prior_iteration,trace,requests,candidates,searches,current_page['geometry'])
+            receipt=rr[0];child_raw=child_receipts.get(receipt_sha);req,bbox,binding=_bind_receipt(receipt,base,prior_iteration,trace,requests,candidates,searches,current_page['geometry'],current=current_page,child_raw=child_raw)
             search_list=[searches[i] for i in req['search_ids']]
             decision.update(binding=binding,request_id=req.get('request_id'),candidate_ids=req.get('candidate_ids',[]),search_ids=req['search_ids'],
                             expected_bbox=bbox,searched_bbox=bbox,observed_region_bbox=None,word_indices=req.get('word_indices',[]),receipt_normalized_digest=fingerprint(receipt))
             evidence=receipt.get('evidence') or {};suggestion=evidence.get('suggested_event')
             decision['ocr_evidence_digest']=fingerprint(evidence)
             decision['ocr_proof_status']=evidence.get('proof_status','CORRELATED_OCR_OR_UNRESOLVED')
+            if binding=='EXACT_DERIVED_CHILD_LINEAGE':
+                decision['child_lineage']=req['child_lineage']
+                _need(not by_receipt.get(receipt_sha),'child_attestation_requires_separate_admission_contract')
+                reading,reading_state,current_ids=_derived_suggestion(current_page,child_raw,req)
+                raw_status=child_raw.get('status','')
+                if str(raw_status).startswith('HOLD'):
+                    decision.update(status='HOLD_RECOVERY_PRECONDITION',reason=raw_status)
+                elif reading_state:
+                    decision.update(status=reading_state,reason='CORRELATED_OCR_NOT_INDEPENDENT_PHYSICAL_PROOF',ocr_suggestion=reading,current_event_ids=current_ids)
+                    result['derived_hypotheses'].append(dict(kind='CLOCK_READING_REPRESENTED_HINT' if reading_state.startswith('REPRESENTED') else 'CLOCK_PROPOSAL',source='CORRELATED_OCR_ONLY',receipt_sha256=receipt_sha,status=reading_state,reading=reading,bbox=bbox,current_event_ids=current_ids))
+                else:
+                    decision.update(status='UNRESOLVED_RECOVERY',reason=raw_status or 'NO_SEMANTIC_READING_PROVEN')
+                    result['derived_hypotheses'].append(dict(kind='REGION_READ_UNRESOLVED',receipt_sha256=receipt_sha,bbox=bbox,status='NO_SEMANTIC_READING_PROVEN',source='CORRELATED_OCR_ONLY'))
+                for cid in req.get('candidate_ids',[]):states[cid].append(decision['status'])
+                result['gap_transitions'].extend(_gap_transitions(trace,current_page,receipt,req,bbox,'UNCHANGED_PENDING_INDEPENDENT_PROOF',None))
+                append_search(decision)
+                continue
             if suggestion:
                 # A reading suggested by correlated OCR is not yet a proven
                 # date/clock/direction; preserve literal hint and original receipt.
@@ -443,6 +543,8 @@ def reanalyze_iteration(previous_trace,recovery_receipts,*,current_page,current_
         outcomes=states.get(cid,[])
         verified={s for s in outcomes if 'VERIFIED_PENDING_APPLY' in s}
         if len(verified)==1 and len(set(outcomes))==1:after=next(iter(verified))
+        elif outcomes and all(s in ('REPRESENTED_PHYSICAL_HINT','REPRESENTED_TUPLE_HINT') for s in outcomes):
+            after=before if before=='REPRESENTED' else 'REPRESENTED_HINT_PENDING_INDEPENDENT_PROOF'
         elif outcomes:after='HOLD_OR_PROPOSAL_PENDING'
         else:after=before
         result['candidate_changes'].append(dict(candidate_id=cid,previous_state=before,next_state=after,
