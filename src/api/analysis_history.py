@@ -24,6 +24,7 @@ IDENT = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
 MAX_JSON = 8 * 1024 * 1024
 MAX_SEAL_IDS = 20000
 MAX_RESPONSE = 4 * 1024 * 1024
+EVIDENCE_ENCODING = 'json-or-zlib-v1'
 
 
 class AnalysisHistoryError(Exception):
@@ -49,6 +50,26 @@ def _json(value):
     try:
         return json.loads(value,parse_constant=lambda _: _fail(409,'analysis_payload_invalid'))
     except (ValueError,TypeError,RecursionError):_fail(409,'analysis_payload_invalid')
+
+
+def _evidence_text(raw,encoding):
+    if isinstance(raw,str):return raw
+    if not isinstance(raw,bytes) or encoding!=EVIDENCE_ENCODING:_fail(409,'analysis_evidence_encoding_invalid')
+    try:
+        decoder=zlib.decompressobj();decoded=decoder.decompress(raw,MAX_JSON+1)
+        if len(decoded)>MAX_JSON or not decoder.eof or decoder.unconsumed_tail or decoder.unused_data:_fail(409,'analysis_evidence_decompression_invalid')
+        return decoded.decode('utf-8')
+    except (zlib.error,UnicodeError):_fail(409,'analysis_evidence_decompression_invalid')
+
+
+def assert_thumbnail_binding(payload,q,layout_source,orientation):
+    source=q.get('expected_source_sha256');layout=q.get('expected_layout_revision')
+    if source is None and layout is None:return
+    if not _digest(source) or not _digest(layout) or layout_source!='semantic' or orientation!='ocr':_fail(400,'analysis_thumbnail_binding_invalid')
+    pages=payload.get('layout',{}).get('pages',[])
+    if payload.get('extraction',{}).get('source_sha256')!=source or len(pages)!=1 or fingerprint(pages[0])!=layout:_fail(409,'analysis_thumbnail_identity_changed')
+    rotation=pages[0].get('rotation_ccw',0)
+    if type(rotation) is not int or rotation not in (0,90,180,270):_fail(409,'analysis_thumbnail_geometry_unknown')
 
 
 def _obj(value):
@@ -229,9 +250,11 @@ class AnalysisHistory:
                 if kind is not None:where+=' AND kind=?';args=(*args,kind)
                 total=db.execute(f'SELECT count(*) FROM evidence WHERE {where}',args).fetchone()[0]
                 rows=db.execute(f'SELECT * FROM evidence WHERE {where} ORDER BY kind,evidence_id LIMIT ? OFFSET ?',(*args,limit,offset))
+                encoding_row=db.execute("SELECT value FROM metadata WHERE key='evidence_encoding'").fetchone();encoding=encoding_row[0] if encoding_row else 'json'
+                if encoding not in ('json',EVIDENCE_ENCODING):_fail(409,'analysis_evidence_encoding_invalid')
                 evidence=[];response_bytes=0
                 for r in rows:
-                    item=dict(r);raw=item.pop('payload_json');size=len(raw.encode('utf-8')) if isinstance(raw,str) else MAX_RESPONSE+1
+                    item=dict(r);raw=_evidence_text(item.pop('payload_json'),encoding);size=len(raw.encode('utf-8'))
                     if response_bytes+size>MAX_RESPONSE:
                         if not evidence:_fail(413,'analysis_evidence_too_large')
                         break

@@ -49,7 +49,7 @@ from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page, s
 from core.semantic.publication import generation, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
-from api.analysis_history import AnalysisHistory, AnalysisHistoryError, ROUTES as ANALYSIS_ROUTES
+from api.analysis_history import AnalysisHistory, AnalysisHistoryError, ROUTES as ANALYSIS_ROUTES, assert_thumbnail_binding
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
@@ -876,6 +876,8 @@ class InspectorService:
             else:
                 payload, _ = catalog.consistent(lot, lambda version:
                     catalog.payload(lot, q['doc'], version))
+            try:assert_thumbnail_binding(payload,q,layout_source,orientation)
+            except AnalysisHistoryError as exc:return error_reply(exc.status,exc.code)
             path = self.pdf_cache.get(payload)
             rotation=extraction_rotation(payload,number)
             return Reply(image=self.thumbnails.get(payload,path,None,number,width,orientation),
