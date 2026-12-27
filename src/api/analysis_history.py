@@ -14,7 +14,8 @@ API_SCHEMA = 'nursind.analyze_history_api.v1'
 ROUTES = frozenset({
     '/api/workspace/analysis/status', '/api/workspace/analysis/jobs',
     '/api/workspace/analysis/pages', '/api/workspace/analysis/history',
-    '/api/workspace/analysis/iteration',
+    '/api/workspace/analysis/iteration', '/api/workspace/analysis/reanalysis',
+    '/api/workspace/analysis/reanalysis/result',
 })
 BLOCK_SLUGS = {'Blocco 1': 'blocco-1', 'Blocco 2-input': 'blocco-2-input'}
 PAGE_STATES = frozenset({'PENDING','COMPLETE_ANALYSIS','HOLD','STALE','ERROR'})
@@ -245,6 +246,9 @@ class AnalysisHistory:
                 if fresh['workspace_revision'] is not None:
                     envelope['workspace_revision']=fresh['workspace_revision'];envelope['job']=self._job_json(job,fresh['workspace_revision'])
                 args=(job['job_id'],page['lot'],page['ref'])
+                if route.endswith('/reanalysis') or route.endswith('/reanalysis/result'):
+                    from api.analysis_history_bridge import get as bridge_get
+                    return bridge_get(self,db,path,job,data,envelope,q,route)
                 if route.endswith('/history'):
                     offset=_int(q,'offset',0,0,10000000);limit=_int(q,'limit',25,1,100)
                     rows=db.execute('SELECT * FROM iterations WHERE job_id=? AND lot=? AND ref=? ORDER BY iteration LIMIT ? OFFSET ?',(*args,limit,offset)).fetchall()
