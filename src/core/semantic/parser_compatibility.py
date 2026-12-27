@@ -134,7 +134,7 @@ WEEKDAY_SHORT_DATE_SELECTORS = frozenset({"weekday_short_date_columns.v1", "d11_
 DATE_SELECTORS = DATE_SELECTORS | (WEEKDAY_SHORT_DATE_SELECTORS - {"weekday_short_date_columns.v1"})
 WEEKDAY_ONLY_GRID_SELECTORS = frozenset({"weekday_only_grid.v1", "d11_lecco_continuation_short_date_extra_o_weekday_grid.v1"})
 CALENDAR_FOOTER_SELECTORS = frozenset({"calendar_footer_scope.v1"})
-ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS | WEEKDAY_ONLY_GRID_SELECTORS | CALENDAR_FOOTER_SELECTORS | {"approved_clipped_day_lane.v1", "approved_regional_evidence.v1"}
+ADDITION_SELECTORS = SHORT_DATE_SELECTORS | EXTRA_O_SELECTORS | WEEKDAY_SHORT_DATE_SELECTORS | WEEKDAY_ONLY_GRID_SELECTORS | CALENDAR_FOOTER_SELECTORS | {"approved_clipped_day_lane.v1", "approved_regional_evidence.v1", "approved_visual_literal.v1"}
 PRESERVE_EVENT_SELECTORS = LECCO_SELECTORS | DATE_SELECTORS | ADDITION_SELECTORS
 
 
@@ -284,7 +284,8 @@ def _approved_clipped_day_lane_target(layout):
         return True
 
 
-SELECTORS = {'approved_regional_evidence.v1': _approved_clipped_day_lane_target,
+SELECTORS = {'approved_visual_literal.v1': lambda layout: True,  # explicit approval only; all other pages held
+             'approved_regional_evidence.v1': _approved_clipped_day_lane_target,
              'approved_clipped_day_lane.v1': _approved_clipped_day_lane_target,
              'calendar_footer_scope.v1': _calendar_footer_target,
              'weekday_only_grid.v1': _weekday_only_grid_target,
