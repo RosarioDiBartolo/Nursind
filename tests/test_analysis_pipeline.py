@@ -40,6 +40,7 @@ def fake_inputs(monkeypatch,tmp_path,adapter_mode='GENERAL_RECEIPT_POLICY',job=N
         calls.append(('analyze',kwargs));return dict(job_id='job',status='COMPLETE_WITH_HOLD',pending=0,done=3)
     def recovery(*args,**kwargs):
         calls.append(('recovery',kwargs));return dict(status='COMPLETE',counts={'new_reads':1})
+    monkeypatch.setattr(ap,'run_reanalysis',lambda *a,**kw:dict(status='COMPLETE',canonical_changes=0))
     monkeypatch.setattr(ap,'execute',analyze)
     monkeypatch.setattr(ap,'choose_adapter',lambda *a:(lambda:None,lambda:None,recovery,adapter_mode))
     return calls
@@ -77,3 +78,12 @@ def test_exact_census_resume_discovery(tmp_path):
     assert ap.resolve_census(tmp_path,job,False,None,None)==(path,digest)
     path.write_bytes(b'changed')
     with pytest.raises(ValueError,match='census sigillato'):ap.resolve_census(tmp_path,job,False,None,None)
+
+
+def test_reanalysis_bridge_automatic_for_legacy_and_budget_caps(monkeypatch,tmp_path):
+    calls=fake_inputs(monkeypatch,tmp_path,adapter_mode='LEGACY_RECEIPT_POLICY',job=dict(job_id='old',summary_json='{}'))
+    monkeypatch.setattr(ap,'run_reanalysis',lambda *a,**kw:calls.append(('reanalyze',kw)) or dict(status='COMPLETE',canonical_changes=0))
+    report=ap.execute_block(tmp_path,max_regions=0)
+    assert [x[0]for x in calls]==['analyze','reanalyze'] and report['reanalysis']['status']=='COMPLETE'
+    with pytest.raises(ValueError,match='Budget'):ap.execute_block(tmp_path,max_regions=101)
+    with pytest.raises(ValueError,match='Budget'):ap.execute_block(tmp_path,recovery_pages=401)

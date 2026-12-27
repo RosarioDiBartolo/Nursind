@@ -107,11 +107,16 @@ def choose_adapter(existing,new_job):
     return evaluate_page,iter_recovery_receipts,None,'LEGACY_RECEIPT_POLICY'
 
 
+def run_reanalysis(workspace,root,block,job_id,*,max_pages,max_seconds):
+    from core.workspace.analysis_reanalysis_bridge import execute as bridge
+    return bridge(workspace,root,block,job_id=job_id,max_pages=max_pages,max_seconds=max_seconds)
+
+
 def execute_block(run, *, dry_run=False, resume=False, new_job=False,census=None,census_sha=None,max_pages=None,max_seconds=None,max_iterations=3,max_regions=DEFAULT_MAX_NEW,recovery_seconds=DEFAULT_RECOVERY_SECONDS,recovery_pages=DEFAULT_RECOVERY_PAGES,progress_fn=None):
     if bool(census)!=bool(census_sha):raise ValueError('Specificare insieme --analysis-census e --analysis-census-sha')
     if census and file_digest(census)!=census_sha:raise ValueError('Census non corrisponde al digest dichiarato')
     if resume and new_job:raise ValueError('Scegli --resume oppure --analysis-new-job')
-    if not 0<=max_regions<=500 or recovery_seconds<=0 or not 1<=recovery_pages<=500 or not 1<=max_iterations<=10 or (max_pages is not None and max_pages<1) or (max_seconds is not None and max_seconds<=0):raise ValueError('Budget Analyze non valido')
+    if not 0<=max_regions<=100 or not 0<recovery_seconds<=3600 or not 1<=recovery_pages<=400 or not 1<=max_iterations<=10 or (max_pages is not None and max_pages<1) or (max_seconds is not None and max_seconds<=0):raise ValueError('Budget Analyze non valido')
     checked=preflight(run);root=checked['runs_root'];workspace=checked['workspace'];block=checked['block'];existing=job_status(root,block)
     if resume and existing is None:raise ValueError('Nessuna analisi precedente da riprendere')
     census,census_sha=resolve_census(root,existing,new_job,census,census_sha)
@@ -148,5 +153,14 @@ def execute_block(run, *, dry_run=False, resume=False, new_job=False,census=None
         summary['receipt_ingestion']='SEPARATE_RECEIPTS_LEGACY_POLICY_NOT_MUTATED'
     else:
         summary['receipt_ingestion']='DEFERRED_UNTIL_PENDING_ANALYSIS_COMPLETES' if first['pending'] else 'NO_NEW_RECOVERY'
+    # New append-only ledger is independent of the original job policy. In
+    # particular older jobs can use verified new regional receipts without
+    # rewriting the original iteration or adapting its historical seal.
+    if summary['analysis']['status'] not in ('ERROR','PAUSED_BUDGET'):
+        try:
+            summary['reanalysis']=run_reanalysis(workspace,root,block,first['job_id'],max_pages=max(recovery_pages,2*max_regions),max_seconds=recovery_seconds)
+        except (ValueError,OSError,RuntimeError) as exc:
+            summary['reanalysis']={'status':'HOLD_REANALYSIS','reason':type(exc).__name__,'publication':'none'}
+    else:summary['reanalysis']={'status':'DEFERRED','publication':'none'}
     summary.update(status=summary['analysis']['status'],seconds=round(monotonic()-start,2),canonical_changes=0)
     return summary
