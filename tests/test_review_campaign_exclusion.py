@@ -75,3 +75,55 @@ def test_manifest_alias_and_malformed_assignment_fail_closed():
     history.record_manifest([page(assignments=[page(lot='B', digest=B)])], 'corrupt-manifest')
     with pytest.raises(ValueError):
         history.exclude([page(digest=B)])
+
+
+def test_all_operational_actions_exclude_prior_review_but_census_retains():
+    from core.tools.review_campaign_exclusion import OPERATIONAL_ACTIONS
+    history = ReviewHistory(complete=True)
+    history.record_source(dict(id='accepted-ai', lot='A', ref='doc#p1', kind='ai', origin='ai', active=1,
+                               payload={'pages': [page(status='partial')]}))
+    history.record(page(lot='B', ref='manual#p2', digest=B, number=2), 'visual-manual')
+    rows = [page(residual_gaps=3), page(lot='Z', ref='other#p2', digest=B, number=2, residual_gaps=2),
+            page(ref='unreviewed#p3', number=3, residual_gaps=7)]
+    for operation in OPERATIONAL_ACTIONS:
+        result = history.admit(rows, operation=operation)
+        assert result['assignments'] == [rows[2]]
+        assert result['counts'] == {'PRIOR_REVIEW': 2}
+        with pytest.raises(ValueError, match='protected or unattested'):
+            history.require_admitted(rows, operation=operation)
+    census = history.diagnostic_census(rows)
+    assert census['publication'] == 'DIAGNOSTIC_ONLY'
+    assert len(census['rows']) == 3
+    assert sum(x['assignment']['residual_gaps'] for x in census['rows']) == 12
+    assert all(x['operational_action'] == 'HOLD' for x in census['rows'])
+    assert census['counts'] == {'PRIOR_REVIEW': 2, 'NO_PRIOR_REVIEW': 1}
+    assert history.evidence_classes['accepted-ai:0'] == {'CANONICAL_REVIEW_SOURCE'}
+    assert history.evidence_classes['visual-manual'] == {'REVIEW_EXPOSURE'}
+
+
+def test_unknown_dispatch_and_incomplete_history_hold_every_operational_action():
+    from core.tools.review_campaign_exclusion import OPERATIONAL_ACTIONS
+    history = ReviewHistory()
+    history.record(page(), 'unknown', evidence_class='UNKNOWN_DISPATCH')
+    candidate = page(ref='candidate#p2', number=2)
+    for operation in OPERATIONAL_ACTIONS:
+        with pytest.raises(ValueError, match='not fully attested'):
+            history.admit([candidate], operation=operation)
+    census = history.diagnostic_census([page(), candidate])
+    assert census['counts'] == {'PRIOR_REVIEW': 1, 'HISTORY_NOT_ATTESTED': 1}
+    assert {x['operational_action'] for x in census['rows']} == {'HOLD'}
+    with pytest.raises(ValueError, match='Unknown operational admission action'):
+        history.admit([page()], operation='compose_existing')
+
+
+def test_accepted_source_is_not_removed_or_mutated_by_admission():
+    from copy import deepcopy
+    source = dict(id='existing', lot='A', ref='doc#p1', kind='ai', origin='ai', active=1,
+                  payload={'pages': [page(status='partial', observations=[{'event': 'E07:00'}])]})
+    original = deepcopy(source)
+    history = ReviewHistory(complete=True)
+    history.record_source(source)
+    result = history.admit([page()], operation='gap_closure')
+    assert result['counts'] == {'PRIOR_REVIEW': 1}
+    assert source == original
+    assert history.evidence_classes['existing:0'] == {'CANONICAL_REVIEW_SOURCE'}

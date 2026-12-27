@@ -7,7 +7,8 @@ Data: 27 dicembre 2026. Snapshot diagnostico di riferimento: Workspace 3505, 72.
 1. Chiudere prima le pagine concretamente recuperabili dei due blocchi e proteggere la correttezza delle timbrature gia consegnabili; ridurre anche gli errori silenziosi su READY.
 2. Usare l'intero patrimonio di evidenze per eliminare i difetti sistematici e rendere la pipeline futura verificabile. Nessun quarto parser, nuovo archivio di produzione o rifacimento integrale dell'OCR.
 3. Un'unica coda delle anomalie/obblighi, riuso dei journal esistenti, Workspace come fonte operativa. Mantenere OCR/testo nativo, osservazioni AI e manuali, identita delle occorrenze, revisioni e prove; conservare HOLD per dati illeggibili/tagliati o contestualmente non provati.
-4. Nessuna chiamata API a pagamento, nuova campagna di review AI o pubblicazione indiscriminata; eventuale review Terra solo sui residui prioritari, dopo decisione sulla quota e autorizzazione. Non inferire data o direzione dalla sequenza. Non aggiungere o eliminare eventi per semplice discordanza.
+4. **Regola operativa vincolante (Rosario, 15:52 del 27 dicembre):** ogni pagina gia rivista da AI o manualmente, anche parzialmente o con lacune residue, resta esclusa da ogni nuova coda operativa: recupero, parsing correttivo, chiusura gap, ammissione di proposte e nuova review. I gap e i confronti rimangono esclusivamente diagnostici; non riaprire la pagina e non cambiare le fonti/decisioni precedenti. Escludere per SHA PDF + numero pagina, alias e storico/receipts, anche review diagnostiche gia acquisite. Se lo storico non e attestato, HOLD. Questa regola prevale su tutte le fasi sotto descritte: i casi storici Codex/Astra/Terra, compresi 9 Pisa e 4 Benevento, servono come regressioni e prove diagnostiche, non come nuove integrazioni operative. Il censimento read-only globale include comunque tutte le pagine.
+5. Nessuna chiamata API a pagamento, nuova campagna di review AI o pubblicazione indiscriminata; eventuale review Terra solo sui residui prioritari, dopo decisione sulla quota e autorizzazione. Non inferire data o direzione dalla sequenza. Non aggiungere o eliminare eventi per semplice discordanza.
 
 ## Evidenze da riusare (non sommare i campioni sovrapposti)
 
@@ -25,9 +26,9 @@ Data: 27 dicembre 2026. Snapshot diagnostico di riferimento: Workspace 3505, 72.
 - Completare replay B1 e controllo visivo, ciascuno sul proprio journal; registrare HOLD espliciti e delta effettivi ricalcolati dopo serializzazione. Poi censire coverage obligations e avviare l'audit globale su tutte le 72.590 pagine, comprese READY. Non interferire con i writer attivi con letture SQLite lunghe.
 - Uscita: ricevute complete o HOLD espliciti per ogni assegnazione; inventario con separazione fra confermato, candidato, ignoto e gia rappresentato. Non dichiarare complete pagine senza evidenza indipendente.
 
-### F1 — Recupero rapido delle evidenze piu forti (in parallelo a F0, solo su fonti isolate)
+### F1 — Diagnostica delle evidenze piu forti (in parallelo a F0, solo su fonti isolate)
 
-- Riutilizzare 85 prioritarie Codex e 65 concordanze Terra: unione deduplicata per identita/occorrenza, confronto con Parsed, Effective, altri riferimenti/fonte dipendente, revisione AI/manuale attiva e geometria. Verificare immagine e contesto necessari; distinguere CREATE, UPDATE stesso ID, DELETE/tombstone reversibile, ALREADY_PRESENT e HOLD. Le letture di La Spezia e Pisa sono da verificare prima; Caltanissetta e Roma richiedono guardie extra sui giorni/marker. Mai sommare 85+65.
+- Riutilizzare 85 prioritarie Codex e 65 concordanze Terra: unione deduplicata per identita/occorrenza, confronto con Parsed, Effective, altri riferimenti/fonte dipendente, revisione AI/manuale attiva e geometria. Verificare immagine e contesto necessari; distinguere CREATE, UPDATE stesso ID, DELETE/tombstone reversibile, ALREADY_PRESENT e HOLD come ipotesi diagnostiche, non operazioni ammissibili per pagine gia riviste. Le letture di La Spezia e Pisa sono da verificare prima; Caltanissetta e Roma richiedono guardie extra sui giorni/marker. Mai sommare 85+65.
 - La Spezia: 4 riepiloghi sospetti con 134 letture complete su campione; verificare classificazione attendance + E/U, non cambiare tutti i riepiloghi. 14:26/14:28 su una riga resta HOLD finche non provato.
 - Caltanissetta: 14/22 eventi non corrispondenti trovano ora/verso/ultima cifra giorno ma con decina diversa: verificare fisicamente giorno e periodo, correggere evento esistente se dimostrato, non aggiungere duplicato; un'ultima cifra non e prova di data.
 - Catanzaro: 128 letture senza periodo, tenere HOLD finche testata o contesto documentale univoco non provano mese/anno. Benevento: quattro uscite di continuazione, provare precedente pagina e identita. Meyer: distinguere marcatori/qualificatori da ore valide. Roma: rotazione, interferenze grafiche, coordinate e conflitti; non promuovere bassa confidenza.
@@ -62,7 +63,7 @@ Data: 27 dicembre 2026. Snapshot diagnostico di riferimento: Workspace 3505, 72.
 
 1. Lasciare finire B1 e visivo; nessun OCR totale e nessuna nuova review AI. Preparare analisi F1 sui file esistenti senza leggere a lungo i journal in scrittura.
 2. Avviare obblighi e audit globale nello stesso percorso documentato; integrare le nuove evidenze come dataset diagnostico distinto, mantenendo le ricevute originali; applicare firme alle 72.590 pagine in shadow.
-3. Chiudere prima le candidate forti e i difetti sistematici che superano verifica e simulazione. Solo dopo, misurare e autorizzare l'eventuale review residua Terra.
+3. Usare le candidate forti su pagine gia riviste solo per diagnosi e regressione. Correggere/recuperare esclusivamente le pagine mai revisionate con prove e simulazione; solo dopo, misurare e autorizzare l'eventuale review residua Terra altrettanto esclusiva.
 
 ## Artefatti e documentazione esistenti
 

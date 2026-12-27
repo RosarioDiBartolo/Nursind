@@ -1,7 +1,7 @@
-"""Conservative no-repeat review campaign guard; no I/O or production mutations.
+"""Conservative reviewed-page operational exclusion; no I/O or production mutations.
 
 This isolated module is deliberately outside the replay fingerprint scope.
-History adapters must supply a verified complete inventory before any campaign.
+History adapters must supply a complete attested inventory before any new operational action.
 """
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -9,6 +9,17 @@ import re
 
 _SHA = re.compile(r"[0-9a-f]{64}", re.I)
 _PAGE = re.compile(r"#p([1-9][0-9]*)$")
+
+OPERATIONAL_ACTIONS = frozenset({
+    'new_review', 'review_export', 'review_dispatch', 'delivery_review_queue',
+    'coverage_obligation_execution', 'local_ocr_recovery', 'manual_recovery',
+    'guarded_import', 'corrective_parse', 'replay_admission', 'gap_closure',
+    'page_reprocess', 'classification_recovery', 'source_update',
+})
+EVIDENCE_CLASSES = frozenset({
+    'REVIEW_EXPOSURE', 'CANONICAL_REVIEW_SOURCE', 'HISTORICAL_REVIEW_SOURCE',
+    'UNKNOWN_DISPATCH', 'UNCLASSIFIED_REVIEW_EVIDENCE',
+})
 
 
 def physical_identity(row):
@@ -44,10 +55,14 @@ class ReviewHistory:
     canonical: dict = field(default_factory=lambda: defaultdict(set))
     unresolved: set = field(default_factory=set)
     complete: bool = False
+    evidence_classes: dict = field(default_factory=lambda: defaultdict(set))
 
-    def record(self, row, receipt_id):
+    def record(self, row, receipt_id, *, evidence_class='REVIEW_EXPOSURE'):
         if not isinstance(receipt_id, str) or not receipt_id:
             raise ValueError('Review evidence requires a stable receipt ID')
+        if evidence_class not in EVIDENCE_CLASSES:
+            raise ValueError('Unknown review evidence class')
+        self.evidence_classes[receipt_id].add(evidence_class)
         canonical = canonical_identity(row)
         physical = physical_identity(row)
         if canonical:
@@ -92,12 +107,15 @@ class ReviewHistory:
         payload = source.get('payload') or {}
         if not isinstance(payload, dict):
             raise ValueError('Decode review source payload before indexing')
+        evidence_class = ('CANONICAL_REVIEW_SOURCE' if source.get('active') == 1
+                          else 'HISTORICAL_REVIEW_SOURCE' if source.get('active') == 0
+                          else 'UNCLASSIFIED_REVIEW_EVIDENCE')
         pages = payload.get('pages')
         base = {'lot': source.get('lot'), 'page_ref': source.get('ref')}
         if isinstance(pages, list) and pages:
             for i, page in enumerate(pages):
                 # Preserve the source's canonical ref as well as payload aliases.
-                self.record({**base, **page}, f'{sid}:{i}')
+                self.record({**base, **page}, f'{sid}:{i}', evidence_class=evidence_class)
                 if canonical_identity(base):
                     self.canonical[canonical_identity(base)].add(f'{sid}:{i}')
             return
@@ -107,12 +125,48 @@ class ReviewHistory:
         identity = {**base, **(evidence if isinstance(evidence, dict) else {}), **payload}
         if not physical_identity(identity) and attested_identity is not None:
             identity = {**identity, **attested_identity}
-        self.record(identity, sid)
+        self.record(identity, sid, evidence_class=evidence_class)
+
+    def admit(self, assignments, *, operation):
+        """Strict operational boundary. No operation can override prior review.
+
+        The caller must revalidate the sealed inventory and revision under the
+        appropriate mutation/send lease before executing eligible assignments.
+        Existing accepted observations are preserved, not re-admitted here.
+        """
+        if operation not in OPERATIONAL_ACTIONS:
+            raise ValueError('Unknown operational admission action')
+        if not self.complete or self.unresolved:
+            raise ValueError('Historical review inventory not fully attested; operation blocked')
+        return dict(self._classify(assignments), operation=operation)
+
+    def require_admitted(self, assignments, *, operation):
+        """All-or-none recheck for a prepared transaction or outbound packet."""
+        result = self.admit(assignments, operation=operation)
+        if result['blocked']:
+            raise ValueError('Prepared operation contains protected or unattested pages; rebuild selection')
+        return result
 
     def exclude(self, assignments):
-        if not self.complete or self.unresolved:
-            raise ValueError('Historical review inventory not fully attested; campaign blocked')
-        return self._classify(assignments)
+        """Compatibility entry point for new review campaign selection."""
+        return self.admit(assignments, operation='new_review')
+
+    def diagnostic_census(self, assignments):
+        """Retain every diagnostic page, including covered/reviewed symptoms.
+
+        This envelope is read-only and cannot serve as an operational queue.
+        Do not use presence of a diagnostic symptom as admission authority.
+        """
+        result = self._classify(assignments)
+        rows = [dict(assignment=x['assignment'], review_status=x['reason'],
+                     receipts=x['receipts'], operational_action='HOLD') for x in result['blocked']]
+        rows.extend(dict(assignment=row, review_status=('NO_PRIOR_REVIEW' if result['inventory_complete']
+                         else 'HISTORY_NOT_ATTESTED'), receipts=[], operational_action='HOLD')
+                    for row in result['assignments'])
+        return dict(publication='DIAGNOSTIC_ONLY', rows=rows,
+                    counts=dict(Counter(row['review_status'] for row in rows)),
+                    inventory_complete=result['inventory_complete'],
+                    unresolved_receipts=result['unresolved_receipts'])
 
     def diagnose(self, assignments):
         result = self._classify(assignments)
