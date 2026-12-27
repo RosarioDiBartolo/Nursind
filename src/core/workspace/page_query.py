@@ -27,8 +27,8 @@ COUNTS = """count(*) AS pages, coalesce(sum(ready), 0) AS ready_events,
     coalesce(sum(delivery_state='EXCLUDED'),0) AS delivery_excluded_pages,
     coalesce(sum(delivery_state='CLOSED_WITH_LIMITATIONS'),0) AS delivery_limited_pages,
     coalesce(sum(delivery_state='NOT_EVALUATED' OR page_state_reason='coverage_unknown'),0) AS delivery_not_evaluated_pages,
-    sum(coverage_basis='unknown') AS coverage_unknown_pages,
-    sum(operational_queue_eligible) AS operational_queue_pages"""
+    coalesce(sum(coverage_basis='unknown'),0) AS coverage_unknown_pages,
+    coalesce(sum(operational_queue_eligible),0) AS operational_queue_pages"""
 ORDER = "employee, filename, doc, ordinal, lot, ref"
 ORDERS = {
     'employee': ORDER,
