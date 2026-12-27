@@ -15,7 +15,7 @@ ROUTES = frozenset({
     '/api/workspace/analysis/status', '/api/workspace/analysis/jobs',
     '/api/workspace/analysis/pages', '/api/workspace/analysis/history',
     '/api/workspace/analysis/iteration', '/api/workspace/analysis/reanalysis',
-    '/api/workspace/analysis/reanalysis/result',
+    '/api/workspace/analysis/reanalysis/result', '/api/workspace/analysis/coverage-diagnostics',
 })
 BLOCK_SLUGS = {'Blocco 1': 'blocco-1', 'Blocco 2-input': 'blocco-2-input'}
 PAGE_STATES = frozenset({'PENDING','COMPLETE_ANALYSIS','HOLD','STALE','ERROR'})
@@ -215,6 +215,9 @@ class AnalysisHistory:
         if route not in ROUTES:_fail(404,'analysis_unknown_route')
         try:
             block,path,revision=self._block(q)
+            if route.endswith('/coverage-diagnostics'):
+                from api.coverage_diagnostics import get as diagnostics_get
+                return diagnostics_get(self.workspace,block,revision,q)
             if route.endswith('/status') and not path.is_file():
                 return {'schema':API_SCHEMA,'block':block,'workspace_revision':revision,'state':'NOT_STARTED','job':None}
             with self._db(path) as db:
