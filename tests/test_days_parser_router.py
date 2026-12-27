@@ -143,3 +143,36 @@ def test_presenze_columns_distinguish_exit_from_contractual_hours():
     assert parser.parser_id == "column_punches"
     assert [[(e.event_kind, e.event_time_hhmm) for e in row.events]
             for row in parser.parse_document(document)] == [[("U", "07:45")], []]
+
+
+def _clipped_month_lines(*, period='gennaio 2016', heading='iiorno', damaged_day=13, offset=False):
+    from core.events.extraction.models import DocumentLine
+    def line(i, y, tokens):
+        words=tuple(dict(text=t,x0=x,x1=x+w,y0=y,y1=y+8,word_index=j)
+                    for j,(t,x,w) in enumerate(tokens))
+        return DocumentLine(i,' '.join(w['text'] for w in words),0,0,1,f'p1_l{i}',words)
+    yield line(1,0,[(period,50,70)])
+    yield line(2,15,[(heading,0,25),('Timbrature',135,49),('Mensa',270,28)])
+    for day in range(1,32):
+        x=14 + (day%2)*30 if offset else 14
+        raw='1.3' if day==damaged_day else f'{day:02d}'
+        yield line(day+2,30+12*(day-1),[('zz',0,8),(raw,x,8),('E06:43',34,32),('U14:11',90,32)])
+    yield line(34,430,[('Totale',0,30),('40:00',90,25)])
+
+
+def test_clipped_monthly_day_lane_keeps_literal_days_without_inventing_missing():
+    from core.events.extraction.parsers.structural_rows import daily_rows
+    from core.events.extraction.parsers.explicit_punches import explicit_signals
+    lines=list(_clipped_month_lines())
+    rows=list(daily_rows(lines))
+    assert {day for _,day,_,_ in rows}==set(range(1,32))-{13}
+    for line,day,dow,_ in rows:
+        assert line is lines[day+1]
+        assert any(w['text']==f'{day:02d}' for w in line.words)
+        assert [(e.event_kind,e.event_time_hhmm) for e in explicit_signals(line,day,dow)]==[('E','06:43'),('U','14:11')]
+
+
+@pytest.mark.parametrize('period,heading,offset',[('stampa 01/01/2016','iiorno',False),('gennaio 2016','codice',False),('gennaio 2016','iiorno',True)])
+def test_clipped_monthly_day_lane_abstains_without_period_header_or_geometry(period,heading,offset):
+    from core.events.extraction.parsers.structural_rows import daily_rows
+    assert not list(daily_rows(list(_clipped_month_lines(period=period,heading=heading,offset=offset))))

@@ -129,3 +129,29 @@ def test_movement_skip_requires_reliable_anchors_and_no_unaccounted_ink():
         draw.rectangle((40,40,45,46),fill='black')
         assert has_ink(strip,(30,30,60,60))
         assert not reliable_movement_strip(strip,[box],left=0,slope=0,sx=1,sy=1)
+
+
+def test_orientation_geometry_accepts_upright_explicit_punch_rows_without_day_headers():
+    from core.documents.ocr_structure import sideways_clock_evidence
+    items=[('Cartellino',100,15,99)] + [(text,x,y,99) for y in (40,60,80,100)
+                 for text,x in (('E06:43',80),('U14:11',130))]
+    upright=layout_for(items)
+    vertical=layout_for(items)
+    for w in vertical['words'][1:]:
+        x,y=(w['x0']+w['x1'])/2,(w['y0']+w['y1'])/2
+        w.update(x0=x-3,x1=x+3,y0=y-12,y1=y+12)
+    for w in upright['words'][1:]:
+        x=(w['x0']+w['x1'])/2
+        w.update(x0=x-12,x1=x+12)
+    base=evidence(vertical); corrected=evidence(upright)
+    assert base['median']==99 and base['days']==0 and sideways_clock_evidence(base)
+    assert corrected['horizontal_paired_rows']==4 and corrected['days']==0
+    assert rotation_improves(base,corrected)
+    assert rotation_improves(evidence({'words':[],'lines':[]}),corrected)
+    assert not rotation_improves(corrected,base)
+    assert not rotation_improves(corrected,corrected)
+    flipped=layout_for([('Cartellino',100,15,99)] + [(text,x,y,99) for y in (40,60,80,100)
+                 for text,x in (('U14:11',80),('E06:43',130))])
+    for w in flipped['words'][1:]:
+        x=(w['x0']+w['x1'])/2; w.update(x0=x-12,x1=x+12)
+    assert not rotation_improves(base,evidence(flipped))
