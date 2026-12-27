@@ -138,10 +138,13 @@ def main(argv=None):
     parser.add_argument('--resume',action='store_true')
     parser.add_argument('--seed-checkpoint',type=Path)
     parser.add_argument('--max-batches',type=int,default=8)
+    parser.add_argument('--checkpoint-every',type=int,default=1,
+                        help='Bound uncommitted reads; 1 preserves per-batch checkpoints, N>1 uses slices of at most N-1')
     parser.add_argument('--json',action='store_true')
     parser.add_argument('--verbose',action='store_true')
     args=parser.parse_args(argv)
-    if not 1<=args.max_batches<=64 or (args.resume and args.seed_checkpoint):
+    if (not 1<=args.max_batches<=64 or not 1<=args.checkpoint_every<=64
+            or (args.resume and args.seed_checkpoint)):
         parser.error('Invalid metadata scan scope')
     raw=args.receipt_plan.read_bytes()
     if sha256(raw).hexdigest()!=args.receipt_plan_sha256:
@@ -155,13 +158,23 @@ def main(argv=None):
     setup_logging(args.verbose);logger=logging.getLogger(__name__)
     with progress_operation('Review batch metadata | diagnostic only',total=args.max_batches) as progress:
         result=checkpoint
-        for _ in range(args.max_batches):
+        processed=0
+        # Keep a strict replay bound even if interruption occurs during the
+        # atomic write itself. With N>1, at most N-1 read-only batches can be
+        # uncommitted; 1 preserves the original one-batch behavior.
+        slice_limit=max(1,args.checkpoint_every-1)
+        while processed<args.max_batches:
             if result and result['remaining_unclassified']==0:break
-            progress.set_activity('read one manifest and attempt metadata, no payload')
-            result=batch_slice(plan,checkpoint=result,max_batches=1)
+            before=result['cursor'] if result else 0
+            size=min(slice_limit,args.max_batches-processed)
+            progress.set_activity(f'read up to {size} manifest/attempt metadata, no payload')
+            result=batch_slice(plan,checkpoint=result,max_batches=size)
+            actual=result['cursor']-before
             with atomic_output(args.out,mode='w',encoding='utf-8') as stream:
                 json.dump(result,stream,ensure_ascii=False,indent=2)
-            progress.advance()
+            processed+=actual
+            progress.advance(actual)
+            if not actual:break
         if result is None:
             parser.error('No result')
         progress.finish(details=f'processed={result["cursor"]} | total={result["total"]} | failures={len(result["failures"])} | remaining={result["remaining_unclassified"]} | output={args.out}')
