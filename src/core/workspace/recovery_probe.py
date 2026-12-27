@@ -4,6 +4,7 @@ from core.documents.pdf_sources import PDFSources
 from core.documents.ocr_recovery_reader import CellReader
 from core.documents.ocr_recovery_policy import candidates, decision
 from core.workspace.recovery_plan import box
+from core.pipeline.fingerprints import fingerprint
 
 
 def probe_task(original,effective,task,store,*,reader=None,row_reader=None,timeout=30):
@@ -21,8 +22,12 @@ def probe_task(original,effective,task,store,*,reader=None,row_reader=None,timeo
         if gap is None:return {'task_id':task['task_id'],'status':'manual_localization_required'}
         return {'task_id':task['task_id'], **(row_reader or regional_proposal)(original,gap,store,timeout=timeout)}
     layout=deepcopy(original['integration_context'].get('spatial_context') or {})
-    if layout.get('width')!=geom.get('width') or layout.get('height')!=geom.get('height'):raise ValueError('Incompatible OCR geometry')
-    layout['rotation_ccw']=geom.get('rotation_ccw') or 0
+    if (fingerprint(layout)!=task['layout_revision'] or effective.get('geometry',{}).get('layout_revision')!=task['layout_revision']
+            or effective.get('integration_context',{}).get('page',{}).get('source_digest')!=task['source_digest']
+            or layout.get('width')!=geom.get('width') or layout.get('height')!=geom.get('height')):
+        raise ValueError('Incompatible OCR geometry')
+    if geom.get('rotation_ccw') not in (0,90,180,270):raise ValueError('Unverified OCR rotation')
+    layout['rotation_ccw']=geom['rotation_ccw']
     path=store.resolve(task['source_digest'])
     if path is None:return {'task_id':task['task_id'],'status':'source_missing_or_invalid'}
     import pymupdf

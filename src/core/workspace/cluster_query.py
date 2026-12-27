@@ -5,6 +5,7 @@ from pathlib import Path
 from core.workspace.page_query import _selection, COUNTS, ORDERS
 from core.workspace.strategy_projection import STRATEGIES
 from core.workspace.delivery_state import STATES, describe_delivery
+from core.workspace.expected_punch_gaps import attach as attach_geometry, generation as geometry_generation
 
 SCHEMA='nursind.document_similarity_membership.v1'
 UNGROUPED='@ungrouped'; STALE='@stale'
@@ -63,11 +64,14 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     stage=q.get('stage','effective'); source=q.get('source','all'); review=q.get('view')=='to-review' or source=='review'
     offset=max(0,int(q.get('offset',0)));limit=min(100,max(1,int(q.get('limit',40))))
     cluster_enabled=block=='Blocco 1'
+    geometry_status=attach_geometry(db,revision) if stage=='effective' and not preview else 'not_applicable'
+    if q.get('geometry_gap')=='1' and geometry_status!='current':raise ValueError('Geometry gap snapshot unavailable or stale')
     metadata,membership,groups=_attach(db,sidecar if cluster_enabled else None,block)
     generation='workspace:'+str(revision)+':cluster:'+metadata.get('report_identity','pending')+((':search:'+search['id']) if search else '')+((':preview:'+preview['key']) if preview else '')
     if search:
         db.execute('CREATE TEMP TABLE search_scope(lot,page_ref,PRIMARY KEY(lot,page_ref))')
         db.executemany('INSERT INTO search_scope VALUES(?,?)',search['verified']['valid'])
+    if q.get('geometry_gap')=='1':generation+=':geometry:'+geometry_generation(db)
     if q.get('generation') not in (None,'',generation): raise ValueError('Cluster snapshot changed')
     db.create_function('casefold',1,str.casefold,deterministic=True)
     filter_keys={'delivery_state':'delivery_state','state':'functional_state','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
@@ -104,6 +108,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
 
     conditions=[];more=[]
     def add(clause,*values):conditions.append(clause);more.extend(values)
+    if q.get('geometry_gap')=='1':add('EXISTS (SELECT 1 FROM geometry_gaps.candidate_pages gg WHERE gg.lot=counted.lot AND gg.ref=counted.ref)')
     if q.get('group_path'):
         path=json.loads(q['group_path'])
         if not isinstance(path,list) or len(path)>7:raise ValueError('Invalid group path')
@@ -162,14 +167,14 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
         facets={}
         for row in db.execute(facet_sql,args):facets.setdefault(row['field'],{})[row['value']]=row['pages']
-        return dict(generation=generation,workspace_revision=revision,facets=facets,preview=bool(preview),category_multi=True)
+        return dict(generation=generation,workspace_revision=revision,geometry_gap_status=geometry_status,facets=facets,preview=bool(preview),category_multi=True)
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
     grouped_view=bool(grouping)
     fields=[piece.rsplit(' AS ',1)[1].strip() for piece in COUNTS.split(',') if ' AS ' in piece]
     # COUNTS includes commas inside coalesce; rsplit yields every alias.
     totals={key:0 for key in fields}
-    result=dict(generation=generation,category_multi=True,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
+    result=dict(generation=generation,geometry_gap_status=geometry_status,category_multi=True,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
                 cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
     if grouped_view:
         dimension={
@@ -210,7 +215,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         result['groups']=[{**{k:v for k,v in row.items() if not k.startswith('total_') and k not in ('group_total','representative_key')},'review_pages':row['functional_review_pages'],'delivery_review_pages':row['delivery_review_pages'],
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
-        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','page_kinds','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path')) or manual!='all' or review
+        scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','page_kinds','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path','geometry_gap')) or manual!='all' or review
         result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
@@ -218,6 +223,10 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
         for row in db.execute(sql+' SELECT lot,ref,payload,cluster_id,similarity,issue_count FROM visible ORDER BY '+ORDERS[sort]+' LIMIT ? OFFSET ?',[*args,limit,offset]):
             value=json.loads(row['payload']);value.update(describe_delivery(value,stage));issues=value.get('operational_issues',[]) if issue_path=='$.operational_issues' else value.get('issues',[])
             value.update(lot=row['lot'],ref=row['ref'],cluster_id=row['cluster_id'],similarity=row['similarity'],count=row['issue_count'],issues=[i for i in issues if (source in ('all','review') or i['source']==source) and (not q.get('kind') or i['kind']==q['kind'])]);result['rows'].append(value)
+    if not grouped_view and geometry_status=='current':
+        for row in result['rows']:
+            count=db.execute('SELECT count FROM geometry_gaps.candidate_pages WHERE lot=? AND ref=?',(row['lot'],row['ref'])).fetchone()
+            row['geometry_gap_count']=count[0] if count else 0
     if not grouped_view and q.get('focus_lot') and q.get('focus') and q.get('number'):
         ordered=sql+f""", ordered AS (SELECT lot,doc,number,row_number() OVER page_order-1 AS position,
            lag(json_object('lot',lot,'doc',doc,'page',number)) OVER page_order AS previous,

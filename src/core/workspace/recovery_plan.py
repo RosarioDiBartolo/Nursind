@@ -31,6 +31,16 @@ def contains(outer,inner):
 
 def classify(gap):
     kind=gap.get('type');reason=gap.get('reason')
+    if kind=='suspected_punch_region':
+        evidence=gap.get('geometry_evidence') or {}
+        disposition=evidence.get('disposition') or {}
+        candidate=evidence.get('candidate') or {}
+        # A likely represented/unbound or fully legible token does not benefit
+        # from a second OCR. Resolve the semantic/physical association instead.
+        manual=(reason=='qualified_punch_semantics_unverified' or disposition.get('priority') in ('HOLD','LOW')
+                or disposition.get('disposition')=='POSSIBLE_VALUE_ALREADY_REPRESENTED'
+                or candidate.get('confidence') is None or (isinstance(candidate.get('confidence'),(float,int)) and candidate['confidence']>=85))
+        return ('region','manual_review') if manual else ('region','reread_region')
     if kind=='technical_blocker':
         if reason in ('source_mismatch','source_identity_missing'):return 'page','verify_source'
         return 'page','reextract_page'
@@ -46,14 +56,26 @@ def classify(gap):
     return 'page','manual_review'
 
 
-def plan_page(page):
+def plan_page(page, *, geometry_gaps=(), all_low_tokens=False):
     """Deduplicate OCR work by source/region; never close or modify a gap."""
     view=page.get('integration_context') or {}; geom=page.get('geometry') or {}
     src=view.get('page') or {}; layout=geom.get('layout_revision'); digest=src.get('source_digest')
     verified=bool(layout and digest and not src.get('source_mismatch'))
     ref=page['page_ref']; identity=dict(page_ref=ref,source_digest=digest,layout_revision=layout)
     tasks={};gap_count=0
-    for gap in page.get('gaps',[]):
+    tokens=[]
+    if all_low_tokens:
+        from core.documents.ocr_recovery_policy import candidates
+        frozen=view.get('spatial_context') or {}
+        if verified and fingerprint(frozen)==layout and frozen.get('width') and frozen.get('height'):
+            for candidate in candidates(frozen):
+                coords=[v/frozen['width' if i%2==0 else 'height'] for i,v in enumerate(candidate['bbox'])]
+                if not box(coords):continue
+                tokens.append(dict(gap_id=fingerprint([identity,'ocr_token_candidate',candidate['word_index']]),type='ocr_quality',
+                    reason='ocr_token_candidate_'+candidate['reason'],status='OPEN',diagnostic_only=True,
+                    anchor=dict(layout_revision=layout,boxes=[coords],word_indices=[candidate['word_index']])))
+
+    for gap in [*page.get('gaps',[]),*geometry_gaps,*tokens]:
         if gap.get('status') not in PENDING:continue
         gap_count+=1;scope,action=classify(gap);anchor=gap.get('anchor') or {};coords=None
         if verified and anchor.get('layout_revision')==layout:
@@ -66,12 +88,15 @@ def plan_page(page):
         words=sorted({i for i in anchor.get('word_indices',[]) if isinstance(i,int)})
         status='queued'
         if not verified or action=='verify_source':status='blocked'
-        elif action=='manual_review' or (action in OCR_ACTIONS and coords is None):status='manual'
+        elif action=='manual_review' or (action in OCR_ACTIONS and (coords is None)):status='manual'
         # Unlocalized/semantic tasks are separate; an exact OCR region can be read once.
-        key=[identity,scope,action,coords,words] if action in OCR_ACTIONS and coords else [identity,gap['gap_id'],action]
+        key=[identity,'ocr_roi',coords] if action in OCR_ACTIONS and coords else [identity,gap['gap_id'],action]
         task_id=fingerprint(key)
         task=tasks.setdefault(task_id,dict(task_id=task_id,**identity,scope=scope,action=action,status=status,
                                            bbox=coords,word_indices=words,gaps=[],deferred_by=None,depends_on=[]))
+        if action in OCR_ACTIONS and coords:
+            task['word_indices']=sorted(set(task['word_indices'])|set(words))
+            if RANK[scope]>RANK[task['scope']]:task.update(scope=scope,action=action)
         task['gaps'].append(dict(gap_id=gap['gap_id'],fingerprint=fingerprint(gap),type=gap['type'],reason=gap.get('reason')))
     ordered=sorted(tasks.values(),key=lambda t:(-RANK[t['scope']], t['task_id']))
     # Only suppress another OCR read when a strictly larger queued region contains

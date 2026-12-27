@@ -896,6 +896,12 @@ class InspectorService:
         try:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid payload")
+            def geometry_selection(value):
+                if not isinstance(value,dict):return False
+                return (value.get('geometry_gap') in (True,1,'1') or ':geometry:' in str(value.get('generation',''))
+                        or any(geometry_selection(value.get(key)) for key in ('filters','selection','query')))
+            if geometry_selection(payload):
+                return error_reply(409,'Geometry candidate selection is diagnostic-only; explicit page review required')
             catalog = self.catalog
             if route == '/api/workspace/page-reprocess/apply':
                 try:

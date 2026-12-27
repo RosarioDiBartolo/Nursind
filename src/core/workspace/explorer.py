@@ -22,6 +22,7 @@ from core.workspace.strategy_projection import event_strategies, strategy_counts
 from core.semantic.page_classification import is_classification, classification, closed_classification
 from core.tools.inspector_pdf import SourcePDFError
 from core.workspace.semantic_geometry import view_layout
+from core.workspace.expected_punch_gaps import attach as attach_geometry, page_gaps, items as geometry_items
 
 
 class WorkspaceIndex(ReviewIndex):
@@ -79,13 +80,21 @@ def explore(workspace, catalog, q, box):
                                  employee=q.get('employee', ''), name=q.get('name', ''),
                                  missing_period=q.get('missing_period')=='1',
                                  filters={key:[q[param]] for key,param in filter_keys.items() if q.get(param)})
+            geometry_status='not_applicable'
+            if stage=='effective' and profile==Profile():
+                geometry_status=attach_geometry(db,revision)
+                if q.get('geometry_gap')=='1':
+                    if geometry_status!='current':raise ValueError('Geometry gap snapshot unavailable or stale')
+                    refs={r[0] for r in db.execute('SELECT ref FROM geometry_gaps.candidate_pages WHERE lot=?',(lot,))}
+                    rows=[r for r in rows if r['ref'] in refs]
+            elif q.get('geometry_gap')=='1':raise ValueError('Geometry gaps require current Effective')
             for row in rows:
                 _annotate_failure(row, failed)
                 row.update(describe_delivery(row,stage))
             index=WorkspaceIndex(rows,ident)
             rest = {k:v for k,v in q.items() if k not in ('employee', 'name', 'employee_id')}
             return dict(index.query(rest),workspace=True,workspace_revision=revision,pending_periods=0,
-                        preview=stage=='effective' and profile!=Profile())
+                        preview=stage=='effective' and profile!=Profile(),geometry_gap_status=geometry_status)
         rows = [json.loads(r[0]) for r in db.execute("""SELECT payload FROM explorer_projection
                 WHERE lot=? AND stage=? AND json_extract(payload,'$.doc')=?
                   AND json_extract(payload,'$.page')=?""", (lot,stage,q['doc'],int(q['page'])))]
@@ -121,6 +130,11 @@ def explore(workspace, catalog, q, box):
                 for item in semantic[name]['items']:
                     if item['kind']=='semantic_event':
                         item['strategies']=event_strategies(item['detail'])
+        geometry_status,geometry_gaps='not_applicable',[]
+        if stage=='effective' and profile==Profile():
+            geometry_status,geometry_gaps=page_gaps(db,lot,current,revision)
+            semantic['effective']['items'].extend(geometry_items(geometry_gaps,semantic_layout,semantic['effective']['layout_matches']))
+        semantic['effective']['geometry_gaps']=geometry_gaps
         coverage=result['coverage']
         reviews={ref for s in sources if s['kind']=='review' and not is_classification(s['payload'])}
         selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
@@ -134,7 +148,7 @@ def explore(workspace, catalog, q, box):
         semantic['effective']['event_coverage']=coverage
         semantic['effective']['strategy_counts']=strategy_counts(current)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
-            preview=profile!=Profile(),page_reprocess_supported=(profile==Profile() and stage=='effective'),page_reprocess_review_supported=(profile==Profile() and stage=='effective'),sources=result['sources'],manual_period=result['period'],
+            geometry_gap_status=geometry_status,geometry_gap_count=len(geometry_gaps),preview=profile!=Profile(),page_reprocess_supported=(profile==Profile() and stage=='effective'),page_reprocess_review_supported=(profile==Profile() and stage=='effective'),sources=result['sources'],manual_period=result['period'],
             manual_classification=classification(current),
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,
             comparison=compare_layers(semantic),delivery_comparison=None,
