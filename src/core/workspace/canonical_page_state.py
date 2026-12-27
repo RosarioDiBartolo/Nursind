@@ -1,0 +1,177 @@
+"""Canonical page-state v2: pure staged contract, not activated in Workspace.
+
+Only trusted, source-bound assessment adapter results may be passed to
+materialize_page_state. Stored rows are read, never re-derived in API or SQL.
+"""
+
+POLICY = "nursind.page_state.v2"
+STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"})
+FILTER_STATES = STATES | {"NEEDS_REVIEW", "NOT_EVALUATED"}
+LEGACY_REASONS = {"NEEDS_REVIEW": "operational_gap", "NOT_EVALUATED": "coverage_unknown"}
+REASONS = {
+    "READY": {"no_operational_gap", "diagnostic_residual"},
+    "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown"},
+    "BLOCKED": {"technical_block"},
+    "EXCLUDED": {"not_attendance"},
+    "CLOSED_WITH_LIMITATIONS": {"accepted_limitation"},
+}
+COVERAGE_BASES = {"unknown", "user_attested", "independent_whole_page"}
+
+
+def _history(row, history_protected):
+    status = row.get("review_status")
+    return bool(
+        history_protected
+        or row.get("manual_reviewed")
+        or row.get("manual_classification")
+        or (status is not None and status != "not_reviewed")
+    )
+
+
+def materialize_page_state(row, stage, assessment=None, *, history_protected=False):
+    """Single state derived at projection time; no profile-only READY fallback.
+
+    assessment is output from the trusted coverage_assessment_shadow adapter
+    for the exact current input. It is not a request/API field. No action
+    authorization is inferred. Prior exposure is orthogonal to page state.
+    """
+    if stage not in ("parsed", "effective"):
+        raise ValueError("invalid_page_stage")
+    assessment = assessment or {}
+    basis = assessment.get("coverage_basis_detail")
+    if assessment.get("coverage_assessment") != "confirmed" or basis not in COVERAGE_BASES - {
+        "unknown"
+    }:
+        basis = "unknown"
+    if stage != "effective":
+        basis = "unknown"
+    selection = row.get("delivery_gap")
+    counts = row.get("delivery_counts")
+    valid_counts = isinstance(counts, dict) and all(
+        type(n) is int and n >= 0 for n in counts.values()
+    )
+    positive = (
+        {k: n for k, n in counts.items() if type(n) is int and n > 0}
+        if isinstance(counts, dict)
+        else {}
+    )
+    functional = row.get("legacy_functional_state", row.get("state"))
+    protected = _history(row, history_protected)
+
+    if functional == "BLOCKED" or any(
+        positive.get(k) for k in ("source_mismatch", "extraction_error")
+    ):
+        state, reason = "BLOCKED", "technical_block"
+    elif stage != "effective" or type(selection) is not bool or not valid_counts:
+        state, reason = "REVIEW_REQUIRED", "coverage_unknown"
+    elif selection:
+        state, reason = "REVIEW_REQUIRED", "operational_gap"
+    elif positive:
+        state, reason = "REVIEW_REQUIRED", "coverage_unknown"
+    elif functional == "EXCLUDED":
+        state, reason = "EXCLUDED", "not_attendance"
+    elif functional == "CLOSED_WITH_LIMITATIONS":
+        state, reason = "CLOSED_WITH_LIMITATIONS", "accepted_limitation"
+    elif basis == "unknown" or functional not in ("READY", "REVIEW_REQUIRED"):
+        state, reason = "REVIEW_REQUIRED", "coverage_unknown"
+    else:
+        state, reason = (
+            "READY",
+            "diagnostic_residual" if functional == "REVIEW_REQUIRED" else "no_operational_gap",
+        )
+
+    # Concrete selected obligation only; unknown coverage is discoverable in
+    # state filter, not an automatic OCR/parser/human campaign. Protected
+    # pages are diagnostic-only, regardless of state or reason.
+    operational_queue_eligible = (
+        not protected and stage == "effective" and reason in {"operational_gap", "technical_block"}
+    )
+    return dict(
+        page_state_policy=POLICY,
+        page_state=state,
+        page_state_reason=reason,
+        page_state_stage=stage,
+        coverage_basis=basis,
+        coverage_reason=assessment.get("coverage_reason")
+        or "independent_whole_page_evidence_missing",
+        independent_coverage_confirmed=basis == "independent_whole_page",
+        review_history_present=protected,
+        diagnostic_only=protected,
+        operational_queue_eligible=operational_queue_eligible,
+        legacy_functional_state=functional,
+    )
+
+
+def stored_page_state(row, stage):
+    """Fail closed on stale projection rather than re-derive a second state."""
+    state = row.get("page_state")
+    reason = row.get("page_state_reason")
+    if not (
+        row.get("page_state_policy") == POLICY
+        and row.get("page_state_stage") == stage
+        and state in STATES
+        and reason in REASONS[state]
+        and row.get("coverage_basis") in COVERAGE_BASES
+        and (state != "READY" or row["coverage_basis"] != "unknown")
+        and type(row.get("diagnostic_only")) is bool
+        and type(row.get("operational_queue_eligible")) is bool
+        and not (row["diagnostic_only"] and row["operational_queue_eligible"])
+    ):
+        raise ValueError("canonical_page_state_projection_required")
+    return state
+
+
+def state_aliases(row, stage):
+    """Compatibility field names, same value (never a second enum)."""
+    state = stored_page_state(row, stage)
+    return dict(
+        state=state,
+        page_state=state,
+        delivery_state=state,
+        delivery_reason=row["page_state_reason"],
+    )
+
+
+def sql_state(payload="q.payload"):
+    """Read the persisted authoritative value; no parallel CASE policy."""
+    return f"json_extract({payload},'$.page_state')"
+
+
+def sql_reason(payload="q.payload"):
+    return f"json_extract({payload},'$.page_state_reason')"
+
+
+def sql_queue_eligible(payload="q.payload"):
+    return f"json_extract({payload},'$.operational_queue_eligible')=1"
+
+
+def filter_clause(values, state_column="s.page_state", reason_column="s.page_state_reason"):
+    """REVIEW_REQUIRED is the full union; old links opt into reason subfilters."""
+    if not values or any(value not in FILTER_STATES for value in values):
+        raise ValueError("invalid_page_state_filter")
+    predicates, bindings = [], []
+    for value in dict.fromkeys(values):
+        if value in LEGACY_REASONS:
+            predicates.append(f"({state_column}=? AND {reason_column}=?)")
+            bindings.extend(("REVIEW_REQUIRED", LEGACY_REASONS[value]))
+        else:
+            predicates.append(f"{state_column}=?")
+            bindings.append(value)
+    return "(" + " OR ".join(predicates) + ")", bindings
+
+
+def require_canonical_projection(db, lots, stage, table="explorer_projection"):
+    """Activation preflight; run once per projection generation, not every request.
+
+    _require_projection must check the same new projection policy, so readers
+    cannot mix old/new generations after this preflight.
+    """
+    if table not in ("explorer_projection", "preview_projection") or not lots:
+        raise ValueError("invalid_projection_scope")
+    placeholders = ",".join("?" for _ in lots)
+    for (payload,) in db.execute(
+        f"SELECT payload FROM {table} WHERE stage=? AND lot IN ({placeholders})", (stage, *lots)
+    ):
+        import json
+
+        stored_page_state(json.loads(payload), stage)
