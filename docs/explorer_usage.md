@@ -122,6 +122,19 @@ Page navigation and reload resolve the active generation unless explicitly pinne
 
 In Effective (generazione attiva), la checkbox **Revisionata manualmente** chiude solo i gap OPEN esatti presenti al momento della revisione. Rimuovendola si riaprono soltanto quelli chiusi manualmente; prove, entità, priorità e stati automatici rimangono invariati. Nuove lacune o evidenze modificate non vengono chiuse dalla decisione precedente. La lista dispone del filtro Revisione manuale e di un badge. La decisione è salvata immediatamente e applicata in Explorer senza ricalcolare il lotto o il gap summary. Per pubblicare le decisioni negli artefatti Effective, eseguire il merge del lotto alla fine della revisione; i riepiloghi e le consegne non sono aggiornati dal toggle. Le generazioni storiche sono di sola lettura. Il percorso rapido **Revisiona lacune** apre Effective filtrando le pagine ancora da revisionare. La checkbox salva senza ricaricare il browser; le frecce sinistra/destra navigano e R commuta la checkbox quando non si sta scrivendo in un campo. Se la pagina appena chiusa esce dal filtro, precedente/successiva restano disponibili. Il filtro manuale è anche nella barra laterale della pagina.
 
+### Filtri di lacune e revisione AI
+
+In **Filtri → Lacune e revisione**, apri **Tipo di lacuna** per selezionare singoli
+motivi o gruppi interi. Una pagina compare se ha almeno uno dei tipi selezionati
+e soddisfa gli altri filtri. I conteggi indicano pagine distinte. Le lacune
+residue e le osservazioni AI hanno filtri separati dalla consegnabilità.
+
+Su Effective, **Revisione AI** distingue pagine con revisione registrata,
+completa, incompleta o assente nel risultato pubblicato. Una revisione completa
+può avere zero osservazioni. Il filtro **Evidenze geometriche** usa il censimento
+corrente e permette di distinguere possibili timbrature e qualificatori da
+verificare.
+
 ### AI positions and effective quality
 
 In the Explorer, green punches come from the parser and violet ones from AI.

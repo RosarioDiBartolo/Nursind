@@ -95,6 +95,71 @@ def test_imported_search_scope_paginates_and_excludes_stale_or_missing(tmp_path)
     grouped=service.get('/api/explorer',dict(q,group_by='lot'));assert grouped.body['total']==1 and grouped.body['group_total']==1
 
 
+def test_collection_gap_types_and_ai_review_across_pages_and_facets():
+    lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C']
+    with sqlite3.connect(':memory:',uri=True) as db:
+        fixture(db)
+        for i,updates in enumerate((
+            dict(page_kind='attendance',review_status='ok',residual_gaps=[
+                {'reason':'missing_event; missing_direction'}, {'reason':'missing_event'},
+            ]),
+            dict(page_kind='attendance',review_status='partial',issues=[
+                {'source':'gap','kind':'ambiguous_ocr_clock_token','count':3},
+                {'source':'ai','kind':'review_pending','count':1},
+            ]),
+            dict(page_kind='summary',review_status='not_reviewed',residual_gaps=[{'reason':'missing_event'}]),
+            dict(page_kind='attendance',event_coverage={'review_status':'ok','observed_ai':0}),
+        )):
+            ref=f'p{i}'
+            raw=db.execute('SELECT payload FROM explorer_projection WHERE ref=?',(ref,)).fetchone()[0]
+            db.execute('UPDATE explorer_projection SET payload=? WHERE ref=?',(json.dumps(json.loads(raw)|updates),ref))
+
+        def run(**q):
+            try:
+                return cluster_query(db,lots,q,236,None,'Blocco 2')
+            finally:
+                db.execute('DROP TABLE empty_membership')
+                db.execute('DROP TABLE empty_groups')
+
+        selection=json.dumps(['gap:missing_event','gap:ambiguous_ocr_clock_token'])
+        assert {row['ref'] for row in run(gap_types=selection)['rows']}=={'p0','p1','p2'}
+        assert {row['ref'] for row in run(gap_types=selection,ai_review='reviewed')['rows']}=={'p0','p1'}
+        assert {row['ref'] for row in run(ai_review='complete')['rows']}=={'p0','p3'}
+        assert {row['ref'] for row in run(ai_review='incomplete')['rows']}=={'p1'}
+        assert {row['ref'] for row in run(ai_review='unreviewed')['rows']}=={'p2'}
+        assert run(ai_review='reviewed',group_by='category')['groups'][0]['pages']==3
+        filtered=run(gap_types=selection,ai_review='reviewed',group_by='category')
+        assert filtered['total']==2 and filtered['summary']['pages']==4
+        facets=run(facets='1',page_kind='attendance',gap_types=json.dumps(['gap:missing_event']))
+        assert facets['review_filters'] is True
+        assert facets['facets']['gap_type']=={
+            'gap:missing_event':1,'gap:missing_direction':1,'gap:ambiguous_ocr_clock_token':1,'ai:review_pending':1,
+        }
+
+
+def test_geometry_subtype_keeps_existing_geometry_scope(monkeypatch):
+    import core.workspace.cluster_query as module
+
+    with sqlite3.connect(':memory:',uri=True) as db:
+        fixture(db)
+        db.executescript("""
+            ATTACH DATABASE ':memory:' AS geometry_gaps;
+            CREATE TABLE geometry_gaps.metadata(key,value);
+            INSERT INTO geometry_gaps.metadata VALUES ('identity','fixture');
+            CREATE TABLE geometry_gaps.candidate_pages(lot,ref,count,gaps);
+        """)
+        for i,reason in enumerate(('suspected_unrecognized_punch','qualified_punch_semantics_unverified')):
+            lot=f'Blocco 1/{"AB"[i]}'
+            db.execute('INSERT INTO geometry_gaps.candidate_pages VALUES (?,?,?,?)',
+                       (lot,f'p{i}',1,json.dumps([{'reason':reason}])))
+        monkeypatch.setattr(module,'attach_geometry',lambda *_:'current')
+        result=module.cluster_query(db,['Blocco 1/A','Blocco 1/B'],{
+            'geometry_gap':'1','geometry_kind':'qualified_punch_semantics_unverified',
+        },236,None,'Blocco 2')
+        assert [row['ref'] for row in result['rows']]==['p1']
+        assert result['generation'].endswith(':geometry:fixture')
+
+
 def test_group_path_three_dimensions_and_unknown_period():
     lots=['Blocco 1/A','Blocco 1/B','Blocco 1/C']
     def run(q):

@@ -2,6 +2,7 @@
 import json
 import sqlite3
 from pathlib import Path
+from core.workspace.collection_facets import ai_review_filter, gap_entries, gap_values
 from core.workspace.page_query import _selection, COUNTS, ORDERS
 from core.workspace.strategy_projection import STRATEGIES
 from core.workspace.delivery_state import STATES, describe_delivery
@@ -77,6 +78,8 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     filter_keys={'delivery_state':'delivery_state','state':'functional_state','employee_id':'employee_id','classification':'classification','documentary_state':'state'}
     if q.get('delivery_state') and q['delivery_state'] not in STATES:raise ValueError('Invalid delivery state')
     categories=category_values(q)
+    gap_types=gap_values(q.get('gap_types'))
+    ai_review=ai_review_filter(q.get('ai_review'),stage)
     current=bool(metadata and int(metadata['workspace_revision'])==revision)
     rechecks=identity_rechecks(db,lots,metadata,revision)
     early_group=q.get('cluster_id') if metadata and not rechecks and q.get('cluster_id') not in (None,'',UNGROUPED,STALE) else None
@@ -108,7 +111,15 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
 
     conditions=[];more=[]
     def add(clause,*values):conditions.append(clause);more.extend(values)
-    if q.get('geometry_gap')=='1':add('EXISTS (SELECT 1 FROM geometry_gaps.candidate_pages gg WHERE gg.lot=counted.lot AND gg.ref=counted.ref)')
+    if ai_review:
+        add(ai_review)
+    if q.get('geometry_gap')=='1':
+        geometry_kind=q.get('geometry_kind')
+        if geometry_kind:
+            add("""EXISTS (SELECT 1 FROM geometry_gaps.candidate_pages gg, json_each(gg.gaps) gap
+                WHERE gg.lot=counted.lot AND gg.ref=counted.ref AND json_extract(gap.value,'$.reason')=?)""",geometry_kind)
+        else:
+            add('EXISTS (SELECT 1 FROM geometry_gaps.candidate_pages gg WHERE gg.lot=counted.lot AND gg.ref=counted.ref)')
     if q.get('group_path'):
         path=json.loads(q['group_path'])
         if not isinstance(path,list) or len(path)>7:raise ValueError('Invalid group path')
@@ -149,13 +160,22 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     if source not in ('all','review'):issue_conditions.append("json_extract(value,'$.source')=?");issue_args.append(source)
     if q.get('kind'):issue_conditions.append("json_extract(value,'$.kind')=?");issue_args.append(q['kind'])
     count="(SELECT coalesce(sum(json_extract(value,'$.count')),0) FROM json_each(payload,?)"+(' WHERE '+' AND '.join(issue_conditions) if issue_conditions else '')+")"
-    sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), visible_all AS (SELECT * FROM counted WHERE "
+    sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), filtered_scope AS (SELECT * FROM counted WHERE "
     args.extend([issue_path,*issue_args]);minimum=max(0,int(q.get('min',0)))
     if review and stage=='effective' and manual!='closed':minimum=max(1,minimum)
     if review and stage=='parsed' and q.get('kind'):minimum=max(1,minimum)
     if minimum:add('issue_count>=?',minimum)
     sql+=(' AND '.join(conditions) if conditions else '1')+')';args.extend(more)
-    sql+=', visible AS (SELECT * FROM visible_all'+(' WHERE page_kind IN ('+','.join('?' for _ in categories)+')' if categories else '')+')';args.extend(categories)
+    if gap_types or q.get('facets')=='1':
+        sql+=f", gap_entries AS ({gap_entries('filtered_scope')})"
+    sql+=', visible_all AS (SELECT * FROM filtered_scope'
+    if gap_types:
+        selected=','.join('?' for _ in gap_types)
+        sql+=f" WHERE (lot,ref) IN (SELECT lot,ref FROM gap_entries WHERE value IN ({selected}))"
+        args.extend(gap_types)
+    sql+=')'
+    category_clause=' WHERE page_kind IN ('+','.join('?' for _ in categories)+')' if categories else ''
+    sql+=', visible AS (SELECT * FROM visible_all'+category_clause+')';args.extend(categories)
     if q.get('facets')=='1':
         facet_sql=sql+""" , facet_values AS (
             SELECT 'state' AS field,state AS value,lot,ref FROM visible
@@ -164,10 +184,12 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
             UNION ALL SELECT 'cluster',cluster_id,lot,ref FROM visible
             UNION ALL SELECT 'year',substr(json_extract(calendar.value,'$.period'),1,4),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
             UNION ALL SELECT 'month',substr(json_extract(calendar.value,'$.period'),6,2),lot,ref FROM visible,json_each(payload,'$.calendar') calendar
+            UNION ALL SELECT 'gap_type',value,lot,ref FROM gap_entries WHERE (lot,ref) IN
+                (SELECT lot,ref FROM filtered_scope""" + category_clause + """)
         ) SELECT field,value,count(*) AS pages FROM (SELECT DISTINCT field,value,lot,ref FROM facet_values WHERE value IS NOT NULL AND value!='') GROUP BY field,value ORDER BY field,value"""
         facets={}
-        for row in db.execute(facet_sql,args):facets.setdefault(row['field'],{})[row['value']]=row['pages']
-        return dict(generation=generation,workspace_revision=revision,geometry_gap_status=geometry_status,facets=facets,preview=bool(preview),category_multi=True)
+        for row in db.execute(facet_sql,[*args,*categories]):facets.setdefault(row['field'],{})[row['value']]=row['pages']
+        return dict(generation=generation,workspace_revision=revision,geometry_gap_status=geometry_status,facets=facets,preview=bool(preview),category_multi=True,review_filters=True)
     # Aggregate each group once, then use SQL window totals. This keeps only
     # the requested group page in Python and avoids multiple scans of 47k rows.
     grouped_view=bool(grouping)
@@ -175,7 +197,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     # COUNTS includes commas inside coalesce; rsplit yields every alias.
     totals={key:0 for key in fields}
     result=dict(generation=generation,geometry_gap_status=geometry_status,category_multi=True,preview=bool(preview),preview_status=preview,workspace=True,workspace_revision=revision,cluster_revision=int(metadata['workspace_revision']) if metadata else None,
-                cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[])
+                cluster_status='current' if current else 'historical' if metadata else 'pending',offset=offset,kinds=[],rows=[],review_filters=True)
     if grouped_view:
         dimension={
             'cluster':('v.cluster_id',f"CASE v.cluster_id WHEN '{UNGROUPED}' THEN 'Non raggruppate' WHEN '{STALE}' THEN 'Identità obsolete' ELSE coalesce(g.label,v.cluster_id) END"),
@@ -216,7 +238,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
                            'representative':json.loads(row['representative_key'][18:]) if row['representative_key'] else None} for row in fetched]
         # For an unfiltered query the visible pages are the full scope.
         scope_filter=any(q.get(k) for k in ('employee','name','missing_period','functional_state','delivery_state','page_kind','page_kinds','employee_id','classification','state','employee_unassigned','filter_doc','zero','strategy','kind','min','cluster_id','collection_lot','year','month','group_path','geometry_gap')) or manual!='all' or review
-        result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter else totals
+        result['summary']=dict(db.execute(sql+f'SELECT {COUNTS} FROM scoped',args).fetchone()) if scope_filter or gap_types or ai_review else totals
     else:
         totals=dict(db.execute(sql+f'SELECT {COUNTS} FROM visible',args).fetchone())
         result['summary']=totals
