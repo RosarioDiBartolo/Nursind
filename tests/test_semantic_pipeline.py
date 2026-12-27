@@ -15,13 +15,16 @@ DAY = '2020-11-12'
 
 
 def publish(root, resolved=False, located=True, *, card='card', employee='Test', page_count=1, has_period=True,
-            source_digest='test-digest'):
+            source_digest='test-digest', word_line_ids=False):
     layout = {'page_no':1,'width':100,'height':200,'rotation_ccw':0,
               'words':[{'word_index':10,'text':'12','x0':2,'y0':20,'x1':10,'y1':25},
                        {'word_index':20,'text':'E07:30','x0':20,'y0':20,'x1':40,'y1':25},
                        {'word_index':30,'text':'U14:00','x0':50,'y0':20,'x1':70,'y1':25}],
               'lines':[{'line_id':'l1','word_indices':[10,20,30],'text':'12 E07:30 U14:00',
                         'x0':2,'y0':20,'x1':70,'y1':25}]}
+    if word_line_ids:
+        for word in layout['words']:
+            word['line_id'] = 'l1'
     source = {'source_file_id':card,'source_doc_json':f'docs/{card}.json','source_file_name':f'{card}.pdf','source_employee':employee}
     doc = root/'documents/docs'/f'{card}.json'
     doc.parent.mkdir(parents=True,exist_ok=True)

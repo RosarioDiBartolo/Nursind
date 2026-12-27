@@ -1,4 +1,4 @@
-"""Staged materialization at the existing projection publication boundary.
+"""Materialization at the existing projection publication boundary.
 
 This module does not write SQLite. Returns a document result whose only change
 is the disposable Explorer row payload. The writer must publish it atomically
@@ -8,7 +8,7 @@ with the same document projection keys, using the current snapshot revision.
 import json
 import zlib
 
-from core.workspace.canonical_page_state import materialize_page_state
+from core.workspace.canonical_page_state import materialize_page_state, stored_page_state
 from core.workspace.page_state_evidence import classify_evidence, selection_evidence
 from core.semantic.page_state import functional_state
 from core.workspace.page_state_storage import history_context
@@ -30,7 +30,9 @@ def document_state_rows(
     history_refs=frozenset(),
     history_records=None,
     archived_history=None,
-    published_rows=None,
+    previous_rows=None,
+    previous_details=None,
+    changed_details=None,
 ):
     """Verified receipt lookup uses (lot, ref); no evidence is granted on absence.
 
@@ -49,13 +51,25 @@ def document_state_rows(
     details = {(lot, ref): payload for lot, ref, payload in result.get("details", [])}
     history_records = history_records or {}
     archived_history = archived_history or {}
-    published_rows = published_rows or {}
+    previous_rows = previous_rows or {}
+    previous_details = previous_details or {}
+    changed_details = changed_details if changed_details is not None else set(previous_details)
     rows = []
     for lot, ref, stage, payload, *counts in result["rows"]:
         row = json.loads(payload)
+        if "page_state_policy" in row:
+            # Scoped proof writers can retain validated sibling rows verbatim.
+            stored_page_state(row, stage)
+            rows.append((lot, ref, stage, payload, *counts))
+            continue
         row.setdefault("ref", ref)
-        detail = details.get((lot, ref))
-        if isinstance(detail, bytes) and (needs_detail(row) or (lot, ref) in receipts):
+        blob = details.get((lot, ref)) if stage == "effective" else None
+        old = previous_rows.get(ref) if stage == "effective" else None
+        changed = ref in changed_details
+        detail = blob
+        if isinstance(detail, bytes) and (needs_detail(row) or (lot, ref) in receipts
+                                         or changed and old and (old.get("published_delivery")
+                                                                 or old.get("published_delivery_binding"))):
             detail = json.loads(zlib.decompress(detail))
         elif isinstance(detail, bytes):
             detail = None
@@ -83,14 +97,22 @@ def document_state_rows(
                         "coverage_assessment": "unknown",
                         "coverage_reason": "unbound_source_layout_projection",
                     }
-        old = published_rows.get(ref)
-        published = bool(old and row.get("source_sha256")
-                         and old.get("source_sha256") == row.get("source_sha256")
-                         and old.get("page") == row.get("page"))
+        previous = old.get("published_delivery_binding") if old else None
+        if changed:
+            binding = publication_binding(row, detail)
+            if old and old.get("published_delivery") and previous is None and ref in previous_details:
+                previous = publication_binding(old, json.loads(zlib.decompress(previous_details[ref])))
+            published = binding is not None and binding == previous
+        else:
+            binding = previous
+            published = bool(old and (old.get("published_delivery") or previous))
         context = history_context(history_records, archived_history, row)
         context["history_protected"] |= ref in history
         row = project_state_row(row, stage, detail, coverage,
-                                published_delivery=published, **context)
+                                published_delivery=published, previous_row=old,
+                                evidence_changed=changed, **context)
+        if published and binding is not None:
+            row["published_delivery_binding"] = binding
         rows.append(
             (
                 lot,
@@ -105,14 +127,32 @@ def document_state_rows(
 
 def needs_detail(row):
     return bool(row.get("residual_gaps") or row.get("delivery_counts")
-                or row.get("manual_classification"))
+                or row.get("manual_classification") or row.get("state") == "CLOSED_WITH_LIMITATIONS")
 
 
-def project_state_row(row, stage, detail=None, assessment=None, *, review_evidence=(), **context):
+def publication_binding(row, detail):
+    if detail is None:
+        return None
+    page = detail["page"]
+    record = page.get("page_record", {})
+    geometry = page.get("geometry", {})
+    source = record.get("source_digest")
+    layout = geometry.get("layout_revision")
+    number = row.get("page")
+    if (source and layout and number and source == row.get("source_sha256")
+            and not record.get("source_mismatch") and str(number) == str(record.get("page_no"))):
+        return [source, number, layout, geometry.get("rotation_ccw")]
+    return None
+
+
+def project_state_row(row, stage, detail=None, assessment=None, *, review_evidence=(),
+                      previous_row=None, evidence_changed=False, **context):
     selected, gaps = {}, []
     if detail is not None and "coverage" in detail:
         reviewed = {row["ref"]} if row.get("manual_reviewed") else set()
-        selected, gaps = selection_evidence(detail, reviewed)
+        selected, gaps = selection_evidence(detail, reviewed, previous_row, evidence_changed)
+        if selected["new_operational_gap_ids"]:
+            row["new_operational_gap_ids"] = selected["new_operational_gap_ids"]
         row["selection_evidence_bound"] = selected["counts"] == row.get("delivery_counts")
         row["selected_gap_ids"] = selected["gap_ids"]
         row["closure_evidence_bound"] = functional_state(detail["page"]) == "CLOSED_WITH_LIMITATIONS"

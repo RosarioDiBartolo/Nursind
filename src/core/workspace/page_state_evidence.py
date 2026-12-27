@@ -3,8 +3,11 @@ from core.semantic.delivery_gaps import page_selection
 from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.page_state import LIMITATIONS, PENDING
 
+CONCRETE_OBLIGATIONS = {"MISSING_EVENT", "MISSING_DAILY_ROW", "DATE_CONFLICT",
+                        "DIRECTION_CONFLICT", "EVENT_CONFLICT"}
 
-def selection_evidence(detail, reviewed):
+
+def selection_evidence(detail, reviewed, previous=None, evidence_changed=False):
     page = detail["page"]
     diagnostics = classify_gaps(page, reviewed=reviewed)
     selected = page_selection(page, diagnostics, reviewed, detail["coverage"])
@@ -15,6 +18,19 @@ def selection_evidence(detail, reviewed):
              disposition_revision=gap.get("manual_confirmation_revision") or gap.get("acceptance_revision"))
         for gap in page["gaps"] if gap["status"] in PENDING | LIMITATIONS
     ]
+    previous = previous or {}
+    carried = set(previous.get("new_operational_gap_ids", ()))
+    old_pending = {(gap["id"], gap.get("revision"), gap["status"], gap.get("reason"))
+                   for gap in previous.get("gap_evidence", ())
+                   if gap.get("status") in PENDING}
+    new = [
+        gap["id"] for gap in gaps if gap["id"] in diagnostics
+        and diagnostics[gap["id"]][0] in CONCRETE_OBLIGATIONS
+        and (gap["id"] in carried or evidence_changed
+             and (gap["id"], gap.get("revision"), gap["status"], gap.get("reason")) not in old_pending)
+    ]
+    selected["new_operational_gap_ids"] = new
+    selected["gap_ids"] = list(dict.fromkeys([*selected["gap_ids"], *new]))
     return selected, gaps
 
 

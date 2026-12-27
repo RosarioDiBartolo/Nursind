@@ -50,8 +50,10 @@ def projection_digests(detail, rows, parsed):
 
 
 def _decode_projection(raw):
+    from core.workspace.canonical_page_state import sealed_projection_row
+
     detail,rows=raw
-    return json.loads(zlib.decompress(detail)),[(r[0],json.loads(r[1]),*r[2:]) for r in rows]
+    return json.loads(zlib.decompress(detail)),[(r[0],sealed_projection_row(json.loads(r[1]),r[0]),*r[2:]) for r in rows]
 
 
 def _projection_map(projected):

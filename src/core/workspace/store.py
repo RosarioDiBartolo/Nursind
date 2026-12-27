@@ -263,8 +263,8 @@ class Workspace:
             except (TypeError,ValueError,zlib.error):
                 return False
 
-        current=existing('detail_projection',('ref','payload'),1)
-        details=[row for row in result['details'] if not same_detail(current.get((row[1],)),row[2])]
+        previous_details=existing('detail_projection',('ref','payload'),1)
+        details=[row for row in result['details'] if not same_detail(previous_details.get((row[1],)),row[2])]
         db.executemany('INSERT INTO detail_projection VALUES(?,?,?) ON CONFLICT(lot,ref) DO UPDATE SET payload=excluded.payload',details)
 
         current=existing('ready_projection',('ref','entity_id','payload'),2)
@@ -278,16 +278,16 @@ class Workspace:
 
         current=existing('explorer_projection',('ref','stage','payload','ready','open_gaps','ai_missing','period_eligible'),2)
         if canonical_state_enabled(db):
-            published = {}
+            previous_rows = {}
             for (ref, stage), (payload, *_) in current.items():
                 if stage == 'effective':
-                    row = json.loads(payload)
-                    if row.get('published_delivery'):
-                        published[ref] = row
+                    previous_rows[ref] = json.loads(payload)
             result = document_state_rows(result, self._sources(db, lot, doc), keys, self._revision(db),
                                          history_records=source_history(db, lot, doc),
                                          archived_history=archive_history(db, lot, doc),
-                                         published_rows=published)
+                                         previous_rows=previous_rows,
+                                         changed_details={ref for _, ref, _ in details},
+                                         previous_details={ref: payload for (ref,), (payload,) in previous_details.items()})
         rows=[row for row in result['rows'] if current.get((row[1],row[2]))!=tuple(row[3:])]
         db.executemany("""INSERT INTO explorer_projection
             (lot,ref,stage,payload,ready,open_gaps,ai_missing,period_eligible) VALUES(?,?,?,?,?,?,?,?)

@@ -16,6 +16,24 @@ REASONS = {
     "CLOSED_WITH_LIMITATIONS": {"accepted_limitation"},
 }
 COVERAGE_BASES = {"unknown", "user_attested", "independent_whole_page"}
+OVERLAY_FIELDS = {
+    "page_state_policy", "page_state", "page_state_reason", "page_state_stage",
+    "coverage_basis", "coverage_reason", "independent_coverage_confirmed",
+    "review_history_present", "diagnostic_only", "history_scope", "published_delivery",
+    "published_delivery_binding", "selection_discrepancy", "operational_queue_eligible",
+    "legacy_functional_state", "gap_evidence", "review_evidence", "selection_evidence_bound",
+    "selected_gap_ids", "closure_evidence_bound", "legacy_selection_basis",
+    "projection_technical_failure", "new_operational_gap_ids",
+}
+
+
+def sealed_projection_row(row, stage):
+    """Original parser-proof input, separate from the Workspace state overlay."""
+    if "page_state_policy" not in row:
+        return row
+    stored_page_state(row, stage)
+    return {**{key: value for key, value in row.items() if key not in OVERLAY_FIELDS},
+            "state": row["legacy_functional_state"]}
 
 
 def _history(row, history_protected):
@@ -74,7 +92,7 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
         state, reason = "CLOSED_WITH_LIMITATIONS", "accepted_limitation"
     elif stage != "effective" or type(selection) is not bool or not valid_counts:
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"
-    elif selection:
+    elif selection or row.get("new_operational_gap_ids"):
         state, reason = "REVIEW_REQUIRED", "operational_gap"
     elif positive:
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"

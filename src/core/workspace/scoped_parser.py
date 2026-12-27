@@ -60,13 +60,20 @@ def _page_projections(db, lot, refs):
 
 
 def _unchanged_projection(old, new):
+    from core.workspace.canonical_page_state import sealed_projection_row
+
     old_detail,new_detail=(json.loads(zlib.decompress(x[0])) for x in (old,new))
     # The only tolerated schema drift is the newer, semantically empty field
     # on an untouched source-free page. Retain the exact previous bytes below.
     for value in (old_detail,new_detail):
         value['coverage'].setdefault('dismissed_manual_observations',0)
-    normalize=lambda rows:[(r[0],json.loads(r[1]),*r[2:]) for r in rows]
-    return old_detail==new_detail and normalize(old[1])==normalize(new[1])
+    def comparable(before, after):
+        x,y=json.loads(before[1]),json.loads(after[1])
+        if ('page_state_policy' in x)!=('page_state_policy' in y):
+            x,y=sealed_projection_row(x,before[0]),sealed_projection_row(y,after[0])
+        return (before[0],x,*before[2:])==(after[0],y,*after[2:])
+    return (old_detail==new_detail and len(old[1])==len(new[1])
+            and all(comparable(before,after) for before,after in zip(old[1],new[1])))
 
 
 def _retain_projection_bytes(db, lot, before):
