@@ -8,6 +8,7 @@ from core.parsing import parse_day_header
 
 _TITLE = re.compile(r'timbratur|cartellino|rilevazione\s+presenze', re.I)
 _LABEL = re.compile(r'(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?)([1-9ilz]?)$', re.I)
+_DIRECTIONAL_CLOCK = re.compile(r'([EU])\s*((?:[01]?\d|2[0-4])[:,.][0-5]\d)$', re.I)
 _CLOCK = re.compile(r'(?P<h>[01]?\d|2[0-4])[:,.](?P<m>[0-5]\d)[oOAM!?]?$', re.I)
 
 
@@ -116,6 +117,41 @@ def day_band(layout):
                    first[0], last[0], first_y, x0, x1, len(rows))
 
 
+def directional_geometry(words):
+    """Explicit E/U clocks distinguish page orientation from rotated word crops.
+
+    This is orientation evidence only: neither dates nor missing events follow
+    from geometry. Require repeated horizontal entry-before-exit rows.
+    """
+    clocks = [(w, m[1].upper()) for w in words
+              if (m := _DIRECTIONAL_CLOCK.fullmatch(str(w.get('text', '')).strip()))
+              and clock_value(m[2]) and w['x1'] > w['x0'] and w['y1'] > w['y0']]
+    vertical = sum((w['y1']-w['y0']) >= 1.5*(w['x1']-w['x0']) for w, _ in clocks)
+    horizontal = [(w, d) for w, d in clocks if (w['x1']-w['x0']) >= 1.5*(w['y1']-w['y0'])]
+    rows = []
+    tolerance = max(2., median(w['y1']-w['y0'] for w, _ in horizontal)*.75) if horizontal else 2.
+    for w, direction in sorted(horizontal, key=lambda x:center(x[0], 'y')):
+        y = center(w, 'y')
+        if not rows or abs(y-rows[-1][0]) > tolerance:
+            rows.append((y, []))
+        rows[-1][1].append((center(w,'x'), direction))
+    paired = sum('EU' in ''.join(d for _, d in sorted(row)) for _, row in rows)
+    return dict(explicit_clocks=len(clocks), vertical_clocks=vertical,
+                horizontal_clocks=len(horizontal), horizontal_paired_rows=paired)
+
+
+def sideways_clock_evidence(metrics):
+    n = metrics.get('explicit_clocks', 0)
+    return n >= 6 and metrics.get('vertical_clocks', 0) >= .75*n
+
+
+def upright_clock_evidence(metrics):
+    n = metrics.get('explicit_clocks', 0)
+    return (n >= 6 and metrics.get('horizontal_clocks', 0) >= .8*n
+            and metrics.get('horizontal_paired_rows', 0) >= 3
+            and metrics.get('title') and metrics['median'] >= 85)
+
+
 def evidence(layout):
     words = layout['words']
     days = len({d[0] for line in layout['lines'] if (d:=parse_day_header(line['text']))})
@@ -126,10 +162,18 @@ def evidence(layout):
             'labels': len(labels), 'punch_pairs': directions.count('EU'),
             'title': any(_TITLE.search(l['text']) for l in layout['lines']),
             'median': median(w['confidence'] for w in words) if words else 0,
-            'clocks': sum(clock_value(w['text']) is not None for w in words)}
+            'clocks': sum(clock_value(w['text']) is not None for w in words),
+            'word_count': len(words), **directional_geometry(words)}
 
 
 def rotation_improves(base, candidate):
+    # RapidOCR can read sideways individual crops at very high confidence.
+    # Prefer independently coherent horizontal E/U rows, even if the date
+    # column has not yet been recognized. Never infer the missing dates here.
+    if (upright_clock_evidence(candidate)
+            and (not base.get('word_count', 1) or sideways_clock_evidence(base))
+            and candidate.get('explicit_clocks', 0) >= .85*base.get('explicit_clocks', 0)):
+        return True
     structural = (candidate['ordered_days'] >= 6 or
                   candidate['days'] >= 3 and candidate['title'])
     if (structural and candidate['days'] >= base['days'] + 3 and

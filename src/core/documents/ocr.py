@@ -17,7 +17,7 @@ from core.documents.ocr_options import OcrOptions
 from core.documents.ocr_profile import measure, profile_call, profile_page, page_details, count_page
 from core.documents.ocr_image import clean_raster, deskew, restore_boxes, likely_sideways, require_opencv
 from core.documents.ocr_regions import raster_is_blank, recover_period_cell, header_period
-from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves
+from core.documents.ocr_structure import evidence, rotation_improves, cleaning_improves, sideways_clock_evidence
 from core.documents.ocr_orientation import sideways_candidates, confident_rotation
 from core.documents.ocr_region_policy import has_ink
 from core.documents.ocr_table import recover_table_regions
@@ -203,7 +203,7 @@ def _recognize_page(page, options: OcrOptions, *, benchmark_angle=None) -> dict:
             return prepared, inverse, skew, result
 
         decisions = []
-        page_details(orientation_revision="attendance-columns-v2", orientation_decisions=decisions)
+        page_details(orientation_revision="attendance-columns-v3", orientation_decisions=decisions)
 
         def evaluate(base, candidate, angle, stage, predicate=rotation_improves):
             metrics = evidence(candidate)
@@ -290,11 +290,11 @@ def _recognize_page(page, options: OcrOptions, *, benchmark_angle=None) -> dict:
             blockers = []
             if not options.auto_orient:
                 blockers.append("disabled")
-            if base["days"] >= 6:
+            if base["days"] >= 6 and not sideways_clock_evidence(base):
                 blockers.append("sufficient_days")
             if 0 < len(layout["words"]) < 25:
                 blockers.append("sparse_words")
-            if base["median"] >= 75:
+            if base["median"] >= 75 and not sideways_clock_evidence(base):
                 blockers.append("high_median")
             page_details(upright_evidence=base, retry_blockers=blockers)
             if not blockers:

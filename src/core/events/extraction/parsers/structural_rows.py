@@ -210,6 +210,54 @@ def _complete_calendar_footer(lines, boxes, found, period, left, height, header_
     return real,set(range(boundary,len(lines)))
 
 
+def _clipped_day_column_anchors(lines,boxes,period):
+    """Use only literal two-digit day cells in a corroborated, clipped monthly grid.
+
+    Never invent a date from row pitch: the fit validates observed day labels.
+    A lost weekday or clipped column heading is not a reason to discard a
+    legible numeral. A unique printed month/year and a nearly full calendar
+    with explicit punch rows are mandatory.
+    """
+    from calendar import monthrange
+    from core.parsing import month_from_word
+    if not all(period):
+        return {}
+    # Require an actual printed month name and year in the header, not a
+    # filename, print timestamp, or period derived from row sequence.
+    names = r'gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre'
+    printed_periods = {(int(y), month_from_word(m)) for line in lines[:12]
+                       for m, y in re.findall(rf'\b({names})\s+((?:19|20)\d{{2}})\b', line.text, re.I)}
+    if printed_periods != {period}:
+        return {}
+    last=monthrange(*period)[1]
+    headers=[(i,line) for i,line in enumerate(lines) if re.match(r'^\s*[gilj]{0,3}orno\s+timbrature\b',_spatial_text(line),re.I) and line.words]
+    if len(headers) != 1:
+        return {}
+    i,header=headers[0];w=sorted(header.words,key=lambda w:w['x0'])[0];h=w['y1']-w['y0']
+    if h <= 0 or w['x0'] > 2*h:
+        return {}
+    left,right=w['x0'],w['x1']; c=[]
+    for j,line in enumerate(lines[i+1:],i+1):
+        if summary_line(line.text) or summary_line(_spatial_text(line)):break
+        if not boxes[j]:continue
+        tokens=[v for v in line.words if left<=v['x0'] and (v['x0']+v['x1'])/2<=right+.25*h and re.fullmatch(r'\d{2}',str(v['text']).strip()) and 1<=int(v['text'])<=last]
+        if len(tokens)!=1:continue
+        v=tokens[0];c.append((j,int(v['text']),(v['x0']+v['x1'])/2,(v['y0']+v['y1'])/2))
+    best=[];bestscore=None
+    for a in c:
+        for b in c:
+            if b[1]-a[1]<5 or b[3]<=a[3] or abs(b[2]-a[2])>h*.5:continue
+            pitch=(b[3]-a[3])/(b[1]-a[1]);
+            if not .65*h<=pitch<=2.5*h:continue
+            fit=[v for v in c if abs(v[2]-a[2])<=.5*h and abs(v[3]-(a[3]+(v[1]-a[1])*pitch))<=.27*pitch]
+            if len({v[1] for v in fit})!=len(fit):continue
+            score=(len(fit),-sum(abs(v[3]-(a[3]+(v[1]-a[1])*pitch)) for v in fit))
+            if bestscore is None or score>bestscore:bestscore=score;best=fit
+    if len(best)<max(12,int(.7*last)) or min(v[1] for v in best)>3 or max(v[1] for v in best)<last-2:return {}
+    if sum(bool(re.search(r'(?<!\w)[EU]\d{1,2}[:.,][0-5]\d',_spatial_text(lines[v[0]]),re.I)) for v in best)<4:return {}
+    return {j:(day,calendar_dow(date(*period,day))) for j,day,_,_ in best}
+
+
 def _day_column_anchors(lines,boxes,period,*,proven_footer=None):
     """Recognize bare day numbers only in a printed day column with a corroborating sequence."""
     headers = []
@@ -267,7 +315,8 @@ def _day_column_anchors(lines,boxes,period,*,proven_footer=None):
                 except ValueError:
                     continue
             proposals[i].add((day,dow))
-    return {i:next(iter(values)) for i,values in proposals.items() if len(values)==1}
+    return {**_clipped_day_column_anchors(lines, boxes, period),
+            **{i:next(iter(values)) for i,values in proposals.items() if len(values)==1}}
 
 _DATE_CELL = re.compile(
     r"^\s*(?:(?P<dow>lun|mar|mer|gio|ven|sab|dom)\.?\s+)?"
