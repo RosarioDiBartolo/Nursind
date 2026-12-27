@@ -1,0 +1,21 @@
+# Analyze Documents: API storico read-only
+
+La sidecar per blocco è `runs/diagnostics/analyze-documents/<slug>/analysis.sqlite`, schema `nursind.analyze_documents.v1`. Sono riconosciuti solo i blocchi registrati nel catalogo Workspace, Blocco 1 / Blocco 2-input, con slug fissi. Le API non inizializzano, scrivono o rilanciano alcun job. Le richieste sono GET autenticate tramite la sicurezza esistente, no-store.
+
+## Endpoints
+
+Tutti sotto `/api/workspace/analysis/` con `block` obbligatorio.
+
+- `status`: ultimo job (oppure `job_id` specifico), `NOT_STARTED` se non esiste ancora, snapshot revision e summary; completamento analisi non indica copertura completa.
+- `jobs`: paginazione `offset`, `limit` (max100), ordinamento created/job_id desc.
+- `pages`: `job_id` (default ultimo), `status`, `lot` facoltativi, `offset`, `limit` (max200); ordinamento lot/ref stabile. Stessa selezione anche per pagine READY, HOLD, incomplete. Le letture di job attivo vedono gli ultimi checkpoint committati, non una transazione a metà; per pagine successive il client conserva job_id.
+- `history`: `job_id`, `lot`, `ref`, `offset`, `limit` (max100): storia iterazioni e identità esatta pagina.
+- `iteration`: `job_id`, `lot`, `ref`, `iteration` (base anche 0), `kind` facoltativo, `offset`, `limit` max200. Restituisce summary, counts per kind, evidenze separate e next_offset. Il payload per evidenza è mantenuto integro; nessun contenuto inventato. Risposta evidenze limitata a 4 MiB di JSON grezzo; usare next_offset.
+
+## Identità e visualizzazione
+
+`job.snapshot_status` distingue revisione corrente e storica. `freshness` della singola pagina confronta PDF/source SHA, layout revision, digest della pagina Effective, chiave composizione/proiezione, manifest canonico e identità documento. Solo `overlay_allowed=true` consente di sovrapporre le box normalizzate al documento corrente; storico o divergente è consultabile come evidenza senza sovrapposizione ingannevole. Un cambio di revisione non correlato mantiene l'identità della pagina se tutte le prove corrispondono. Il contratto upstream usa `upright_layout_normalized_top_left`; bbox attesa, area cercata, osservata e recuperata restano livelli distinti e opzionali. Nessun token trovato non equivale a cella vuota verificata.
+
+Ogni evidenza restituita verifica `evidence_id=fingerprint([kind,payload])`; l'API verifica l'output dell'iterazione con il summary canonico e gli ID ordinati quando <=20000 (altrimenti digest registrato, non verificato). Input digest registrato, non ricostruito senza tutti i receipt. Errori di schema, checksum o identità falliscono in modo chiuso; nessun fallback a risultati vecchi o ad altri blocchi.
+
+L'Explorer può separare navigazione job/iterazioni da filtri operativi esistenti. Caricare history solo sulla pagina scelta; non leggere tutte le pagine né tutto l'OCR. Visualizzare i diversi tipi di evidenza con toggle indipendenti e mantenere la revisione manuale attuale.
