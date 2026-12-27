@@ -75,3 +75,26 @@ Never repeat OCR to resolve a parser-only failure if the exact fresh layout
 receipt already exists. Review the independently annotated gold, compare
 frozen vs fresh on the same page, and report unknown and physically unreadable
 separately before deciding whether targeted or broader full OCR is justified.
+
+## Cached comparison correction (v2)
+
+The original v1 consumer expected the engine string `rapidocr`; the
+production local engine emits the concrete model provenance
+`PP-OCRv5-mobile-latin`. An actual run may therefore finish OCR successfully
+but produce paired-parse HOLD receipts. Do not retry OCR or replace these
+original receipts. The versioned comparison-only consumer checks the original
+plan, original producer/engine/CPU/model seal, exact original receipt/profile,
+input/overlay binding and original HOLD. It passes the exact original
+model-bearing layout and metadata to the parser, records one new sealed
+comparison per original layout/HOLD receipt, without new OCR.
+
+```powershell
+.venv\Scripts\python.exe src/scripts/compare_cached_ocr_pilot.py --pilot runs/diagnostics/full-ocr-pilot-rev3505 --out runs/diagnostics/full-ocr-pilot-rev3505-cached-v2
+```
+
+The output must be distinct from the original pilot. Versioned
+`summaries/*.json` and immutable `receipts/*.json` preserve comparison lineage;
+repeat the same command to reuse exact completed comparisons. The original
+producer remains unmodified and must still match. No new OCR, admission, or
+canonical writes. Independently adjudicate the new comparison event lists
+against the blinded gold rather than the original HOLD comparisons.
