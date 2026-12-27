@@ -49,13 +49,14 @@ from core.semantic.manual_gap_review import REVIEWS, load_reviews, apply_page, s
 from core.semantic.publication import generation, manifest
 from core.semantic.source import parser_manifest, pending_path, source_receipt
 from core.events.extraction.versioning import MANIFEST_NAME, current_parser, version_status, page_parser_run
+from api.analysis_history import AnalysisHistory, AnalysisHistoryError, ROUTES as ANALYSIS_ROUTES
 
 logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
 ROUTES = ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/review", "/api/workspace/page-reprocess/apply"}
-ROUTES = ROUTES | {"/api/workspace/geometry-gaps/status"}
-POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess", "/api/workspace/geometry-gaps/status"))
+ROUTES = ROUTES | {"/api/workspace/geometry-gaps/status"} | ANALYSIS_ROUTES
+POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess", "/api/workspace/geometry-gaps/status", "/api/workspace/analysis/status"))
 SLOW_REQUEST_MS = 1000
 
 
@@ -684,6 +685,7 @@ class InspectorService:
         self.workspace = Workspace(catalog.root / '.workspace.sqlite')
         from core.workspace.geometry_cache_refresh import GeometryRefreshController
         self.geometry_refresh=GeometryRefreshController(self.workspace.path)
+        self.analysis_history=AnalysisHistory(self.workspace.path)
         state_dir = Path(state_dir)
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
@@ -702,6 +704,9 @@ class InspectorService:
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
+        if route in ANALYSIS_ROUTES:
+            try:return Reply(body=self.analysis_history.get(route,q))
+            except AnalysisHistoryError as exc:return error_reply(exc.status,exc.code)
         if route == '/api/workspace/geometry-gaps/status':
             return Reply(body=self.geometry_refresh.status())
         if route == '/api/workspace/page-reprocess/apply':
