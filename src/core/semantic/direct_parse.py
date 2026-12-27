@@ -133,5 +133,7 @@ def parse_one(root, row, run, index, previous=None, namespace=None, recovery=Non
         for i,p in enumerate(doc["pages"]):
             ref=p["page_ref"]
             if ref in approved:
+                if hasattr(approved_replay,"attach_evidence"):
+                    p=approved_replay.attach_evidence(p)
                 doc["pages"][i]=retain_approved_preimages(original[ref],p,approved[ref])
     return doc, result["_input_fingerprint"]

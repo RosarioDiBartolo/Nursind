@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
 
-PARSER_VERSION = "1.1.15"
+PARSER_VERSION = "1.1.16"
 MANIFEST_NAME = "run_manifest.json"
 _ENGINE_IDS = ("explicit_punches", "column_punches", "movement_list")
 
@@ -19,7 +19,8 @@ def current_parser():
                            'ocr_gaps.py')),
                         root / 'integration/catalog.py', root / 'parsing.py',
                         root / 'tools/clipped_day_lane_salvage.py',
-                        root / 'tools/approved_clipped_day_lane_replay.py'])
+                        root / 'tools/approved_clipped_day_lane_replay.py',
+                        root / 'tools/approved_regional_evidence_bridge.py'])
     engines = {name: {"source_fingerprint": file_digest(
         Path(__file__).parent / "parsers" / (name + ".py"))} for name in _ENGINE_IDS}
     return {"parser_version": PARSER_VERSION, "code_fingerprint": code,
