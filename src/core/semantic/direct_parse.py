@@ -69,7 +69,9 @@ class PreviousDocument:
                 doc["pages"][i] = original
 
 
-def parse_one(root, row, run, index, previous=None, namespace=None, recovery=None):
+def parse_one(root, row, run, index, previous=None, namespace=None, recovery=None, approved_replay=None):
+    if approved_replay is not None and (previous is None or getattr(previous, "previous_entities", None) is None):
+        raise StructuralParseError("approved_replay_requires_compatibility_preimages")
     checkpoints = parser_work(root) / ".page_checkpoints"
     if namespace:
         checkpoints = checkpoints / "selective" / namespace
@@ -87,6 +89,7 @@ def parse_one(root, row, run, index, previous=None, namespace=None, recovery=Non
         max_unmatched_examples_per_file=run["config"]["max_unmatched_examples_per_file"],
         checkpoint_dir=checkpoints,
         previous_publication=previous,
+        approved_replay=approved_replay,
         **({"payload_override": corrected} if corrected is not None else {}),
     )
     if result["status"] != "ok":
@@ -123,4 +126,12 @@ def parse_one(root, row, run, index, previous=None, namespace=None, recovery=Non
     (doc,) = convert_views(views, order, offset)
     if previous and previous.digest == result["_input_fingerprint"]:
         previous.restore(doc, order, offset)
+    if approved_replay is not None:
+        from core.tools.approved_clipped_day_lane_replay import retain_approved_preimages
+        original = {p["page_ref"]:p for p in previous.previous_entities["pages"]}
+        approved = {p["ref"]:p for p in approved_replay.pages.values()}
+        for i,p in enumerate(doc["pages"]):
+            ref=p["page_ref"]
+            if ref in approved:
+                doc["pages"][i]=retain_approved_preimages(original[ref],p,approved[ref])
     return doc, result["_input_fingerprint"]

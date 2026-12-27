@@ -51,6 +51,7 @@ def _process_one_document(
     checkpoint_dir: Path | None = None,
     previous_publication: PreviousPublication | None = None,
     payload_override: dict[str, Any] | None = None,
+    approved_replay=None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -87,6 +88,7 @@ def _process_one_document(
             max_unmatched_examples_per_file=max_unmatched_examples_per_file,
             checkpoint_dir=checkpoint_dir,
             retained_pages=retained,
+            approved_replay=approved_replay,
         )
         parsed[0]["_retained_page_runs"] = origins
         parsed[0]["_input_fingerprint"] = input_fingerprint

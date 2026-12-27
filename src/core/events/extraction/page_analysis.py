@@ -332,6 +332,7 @@ def parse_document_pages(
     max_unmatched_examples_per_file: int,
     checkpoint_dir: Path | None = None,
     retained_pages: dict[int, dict[str, Any]] | None = None,
+    approved_replay=None,
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -346,7 +347,7 @@ def parse_document_pages(
     low_coverage_pages: list[dict[str, Any]] = []
 
     document = decode_bologna_layout(document)
-    checkpoint = PageCheckpoint(checkpoint_dir, document, source_context, source_path,
+    checkpoint = PageCheckpoint(None if approved_replay is not None else checkpoint_dir, document, source_context, source_path,
                                 max_unmatched_examples_per_file)
     # No whole-document parser output is retained: final page checkpoints are
     # consulted before running the engines.
@@ -370,6 +371,8 @@ def parse_document_pages(
     retained_pages = retained_pages or {}
     if not set(retained_pages).issubset(page_numbers) or set(retained_pages).intersection(extraction_errors):
         raise ValueError("Retained pages no longer match the source document")
+    if approved_replay is not None:
+        approved_replay.bind(document, source_context, page_numbers, retained_pages)
 
     rows_without_events_examples: list[str] = []
     rows_considered_total = 0
@@ -414,7 +417,8 @@ def parse_document_pages(
         evidence = analyze_page(layouts.get(page_no, {}), page_text, page_no in extraction_errors,
                                 extraction_metadata.get(page_no))
         if page_no not in extraction_errors:
-            parser, page_rows_input, comparison = choose_page_parser(
+            comparison_engine = approved_replay.choose if approved_replay is not None else choose_page_parser
+            parser, page_rows_input, comparison = comparison_engine(
                 document, layouts.get(page_no), page_text, page_no, primary_parser,
                 [], None)
             page_rows_input = list(dedupe_rows(tuple(page_rows_input)))
@@ -771,6 +775,8 @@ def parse_document_pages(
     else:
         result["coverage_ratio"] = None
     result["header_preview"] = header_preview(document_text(document))
+    if approved_replay is not None:
+        approved_replay.finish()
     return result, event_rows, page_rows, pages_missing_year_month, low_coverage_pages
 
 
