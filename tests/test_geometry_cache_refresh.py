@@ -140,3 +140,31 @@ def test_wrong_visual_ledger_sha_fails_without_writes(tmp_path,monkeypatch):
     (tmp_path/refresh.CONFIG).write_text(json.dumps(conf))
     with pytest.raises(refresh.RefreshError,match='visual_ledger_sha_changed'):refresh.refresh_once(workspace,8)
     assert file_digest(old)==before and not (tmp_path/refresh.STATE).exists()
+
+
+def test_archive_retention_preserves_original_and_unknown_files(tmp_path,monkeypatch):
+    workspace,old,p,*_=fixture(tmp_path,monkeypatch);original=file_digest(old);baseline=old.read_bytes()
+    for revision in range(8,14):
+        change(workspace,p,revision=revision)
+        before=file_digest(workspace);result=refresh.refresh_once(workspace,revision)
+        assert result['status']=='installed' and file_digest(workspace)==before
+        if revision==8:
+            folder=tmp_path/'.geometry-gaps-history'
+            unrelated=folder/'rev1-{}.sqlite'.format(original)
+            unrelated.write_bytes(baseline)
+            (folder/'other-cache.sqlite').write_bytes(b'unrelated')
+    assert (folder/f'rev7-{original}.sqlite').read_bytes()==baseline
+    assert {x.name.split('-')[0] for x in folder.glob('rev*.sqlite')}=={'rev1','rev7','rev11','rev12'}
+    assert unrelated.read_bytes()==baseline and (folder/'other-cache.sqlite').read_bytes()==b'unrelated'
+    assert result['archives_pruned']==1
+
+
+def test_retention_does_not_remove_tampered_receipt_entry(tmp_path,monkeypatch):
+    workspace,old,p,*_=fixture(tmp_path,monkeypatch)
+    for revision in range(8,10):
+        change(workspace,p,revision=revision);refresh.refresh_once(workspace,revision)
+    folder=tmp_path/'.geometry-gaps-history';tampered=next(folder.glob('rev8-*.sqlite'))
+    tampered.write_bytes(b'foreign replacement')
+    for revision in range(10,14):
+        change(workspace,p,revision=revision);refresh.refresh_once(workspace,revision)
+    assert tampered.read_bytes()==b'foreign replacement'
