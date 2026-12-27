@@ -37,7 +37,7 @@ def query():
 
 
 def raw_changed(raw,payload):
-    layout=payload['layout']['pages'][0];layout['words'][1]['text']='OCR_UNCORRECTED';layout['rotation_ccw']=90
+    layout=payload['layout']['pages'][0];layout['words'][1]['text']='OCR_UNCORRECTED';layout['words'][1]['confidence']=41.5;layout['rotation_ccw']=90
     layout['width'],layout['height']=200,100;raw.write_text(json.dumps(payload))
 
 
@@ -54,11 +54,15 @@ def test_frozen_semantic_detail_and_thumbnail_raw_original_are_separate(tmp_path
         assert anchored(d['semantic']['parsed']['items'])
         assert (d['width'],d['height'],d['rotation_ccw'])==(100,200,0)
         assert any(w['label']=='E07:30' for w in d['overlays'])
+        token=next(w for w in d['overlays'] if w['label']=='E07:30')
+        assert token['word_index']==20 and token['confidence'] is None
         raw_view=api.get('/api/explorer',params=dict(query(),layout_source='raw')).json()
         assert raw_view['layout_source']=='raw' and raw_view['semantic_layout_verified'] and not raw_view['raw_layout_matches_semantic']
         assert not raw_view['semantic']['parsed']['layout_matches'] and not raw_view['semantic']['effective']['layout_matches']
         assert not any(i['boxes'] for i in raw_view['semantic']['effective']['items'])
         assert any(w['label']=='OCR_UNCORRECTED' for w in raw_view['overlays'])
+        raw_token=next(w for w in raw_view['overlays'] if w['label']=='OCR_UNCORRECTED')
+        assert raw_token['word_index']==20 and raw_token['confidence']==41.5
         assert (raw_view['width'],raw_view['height'],raw_view['rotation_ccw'])==(200,100,90)
         params=dict(query(),width=320);semantic=api.get('/api/thumbnail',params=params);raw_thumb=api.get('/api/thumbnail',params=dict(params,layout_source='raw'));original=api.get('/api/thumbnail',params=dict(params,orientation='original'))
         assert semantic.status_code==raw_thumb.status_code==original.status_code==200

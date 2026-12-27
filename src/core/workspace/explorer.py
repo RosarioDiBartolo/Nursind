@@ -154,7 +154,9 @@ def explore(workspace, catalog, q, box):
             comparison=compare_layers(semantic),delivery_comparison=None,
             delivery_selection=dict(gap_ids=selected['gap_ids'],unrecovered=list(residual.values()),
                 page_issues=issues,page_priorities={k:page_issue_priority(k) for k in issues}),
-            overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w)) for i,w in enumerate(layout.get('words',[]))],
+            overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w),
+                           word_index=w.get('word_index',i),confidence=w.get('confidence'))
+                      for i,w in enumerate(layout.get('words',[]))],
             width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0) if layout else None,
             **layout_status,
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
