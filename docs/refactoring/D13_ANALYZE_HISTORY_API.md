@@ -19,3 +19,9 @@ Tutti sotto `/api/workspace/analysis/` con `block` obbligatorio.
 Ogni evidenza restituita verifica `evidence_id=fingerprint([kind,payload])`; l'API verifica l'output dell'iterazione con il summary canonico e gli ID ordinati quando <=20000 (altrimenti digest registrato, non verificato). Input digest registrato, non ricostruito senza tutti i receipt. Errori di schema, checksum o identità falliscono in modo chiuso; nessun fallback a risultati vecchi o ad altri blocchi.
 
 L'Explorer può separare navigazione job/iterazioni da filtri operativi esistenti. Caricare history solo sulla pagina scelta; non leggere tutte le pagine né tutto l'OCR. Visualizzare i diversi tipi di evidenza con toggle indipendenti e mantenere la revisione manuale attuale.
+
+## Encoding compatto e immagine vincolata
+
+`metadata.evidence_encoding=json-or-zlib-v1` consente payload UTF-8 JSON compressi zlib (BLOB) accanto a JSON testuali. Il digest usa identico payload decodificato, non i byte compressi. Decodifica con limite 8 MiB e rifiuto stream troncati, appesi o troppo grandi, risposta paginata 4 MiB.
+
+Per le sole overlay storiche, la normale GET `/api/thumbnail` supporta i due parametri opzionali congiunti `expected_source_sha256` e `expected_layout_revision`, solo con `layout_source=semantic&orientation=ocr`. Verifica l'identità della sorgente e layout congelato utilizzato esattamente nella stessa operazione di rendering; mismatch/rotazione ignota restituisce errore, mai immagine con box disallineate. Le richieste esistenti senza i due parametri non cambiano.

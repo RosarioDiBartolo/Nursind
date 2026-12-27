@@ -115,3 +115,29 @@ def test_catalog_sidecar_without_job_and_manifest_changed(tmp_path):
     with closing(sqlite3.connect(path)) as db:
         db.execute('DELETE FROM jobs');db.commit()
     assert h.get(BASE+'status',{'block':BLOCK})['state']=='NOT_STARTED'
+
+
+def test_compressed_evidence_and_expansion_limit(tmp_path,monkeypatch):
+    workspace,path,_=fixture(tmp_path);h=AnalysisHistory(workspace)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("INSERT INTO metadata VALUES('evidence_encoding','json-or-zlib-v1')")
+        rows=db.execute("SELECT rowid,payload_json FROM evidence WHERE kind='search'").fetchall()
+        for rowid,raw in rows:db.execute('UPDATE evidence SET payload_json=? WHERE rowid=?',(zlib.compress(raw.encode()),rowid))
+        db.commit()
+    item=h.get(BASE+'iteration',query(iteration='0',kind='search'));assert item['evidence'][0]['evidence_id_verified']
+    import api.analysis_history as mod
+    monkeypatch.setattr(mod,'MAX_JSON',8)
+    with pytest.raises(AnalysisHistoryError):h.get(BASE+'iteration',query(iteration='0',kind='search'))
+    with pytest.raises(AnalysisHistoryError,match='decompression_invalid'):mod._evidence_text(zlib.compress(b'123456789'),mod.EVIDENCE_ENCODING)
+    with pytest.raises(AnalysisHistoryError,match='encoding_invalid'):mod._evidence_text(zlib.compress(b'{}'),'json')
+
+
+def test_thumbnail_expected_source_layout_exact():
+    from api.analysis_history import assert_thumbnail_binding
+    layout={'page_no':1,'width':100,'height':200,'rotation_ccw':90};payload={'extraction':{'source_sha256':'a'*64},'layout':{'pages':[layout]}}
+    q={'expected_source_sha256':'a'*64,'expected_layout_revision':fingerprint(layout)}
+    assert_thumbnail_binding(payload,q,'semantic','ocr')
+    with pytest.raises(AnalysisHistoryError,match='identity_changed'):assert_thumbnail_binding(payload,{**q,'expected_source_sha256':'b'*64},'semantic','ocr')
+    with pytest.raises(AnalysisHistoryError,match='binding_invalid'):assert_thumbnail_binding(payload,q,'raw','ocr')
+    bad={**layout,'rotation_ccw':None}
+    with pytest.raises(AnalysisHistoryError,match='geometry_unknown'):assert_thumbnail_binding({**payload,'layout':{'pages':[bad]}},{**q,'expected_layout_revision':fingerprint(bad)},'semantic','ocr')
