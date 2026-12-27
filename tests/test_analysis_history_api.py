@@ -17,7 +17,7 @@ BASE='/api/workspace/analysis/'
 
 def fixture(tmp_path,*,sidecar=True):
     workspace=tmp_path/'.workspace.sqlite';source='a'*64;layout='b'*64;manifest={'parser':'test'};composition='c'*64;projection='d'*64
-    page={'page_ref':REF,'page_record':{'source_digest':source},'geometry':{'layout_revision':layout},'integration_context':{'page':{'source_digest':source}},'entities':[],'gaps':[]}
+    page={'page_ref':REF,'page_record':{'source_digest':source},'geometry':{'layout_revision':layout,'rotation_ccw':0},'integration_context':{'page':{'source_digest':source}},'entities':[],'gaps':[]}
     with closing(sqlite3.connect(workspace)) as db:
         db.executescript('CREATE TABLE metadata(key,value); CREATE TABLE lots(id,artifacts,manifest); CREATE TABLE pages(lot,ref,doc); CREATE TABLE detail_projection(lot,ref,payload); CREATE TABLE document_projection(lot,doc,composition_key,projection_key);')
         db.execute("INSERT INTO metadata VALUES('revision',7)");db.execute('INSERT INTO lots VALUES(?,?,?)',(LOT,str(tmp_path/LOT),json.dumps(manifest)));db.execute('INSERT INTO pages VALUES(?,?,?)',(LOT,REF,DOC));db.execute('INSERT INTO detail_projection VALUES(?,?,?)',(LOT,REF,zlib.compress(json.dumps({'page':page}).encode())));db.execute('INSERT INTO document_projection VALUES(?,?,?,?)',(LOT,DOC,composition,projection));db.commit()
@@ -141,3 +141,31 @@ def test_thumbnail_expected_source_layout_exact():
     with pytest.raises(AnalysisHistoryError,match='binding_invalid'):assert_thumbnail_binding(payload,q,'raw','ocr')
     bad={**layout,'rotation_ccw':None}
     with pytest.raises(AnalysisHistoryError,match='geometry_unknown'):assert_thumbnail_binding({**payload,'layout':{'pages':[bad]}},{**q,'expected_layout_revision':fingerprint(bad)},'semantic','ocr')
+
+
+def test_large_trusted_manifest_fingerprint_without_relaxing_evidence_limit(tmp_path):
+    import api.analysis_history as mod
+    workspace,path,page=fixture(tmp_path);h=AnalysisHistory(workspace)
+    manifest={'parser':'test','large_document_hash_map':'x'*(mod.MAX_JSON+100)};raw=json.dumps(manifest)
+    with closing(sqlite3.connect(workspace)) as db:
+        db.execute('UPDATE lots SET manifest=?',(raw,));db.commit()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('UPDATE pages SET manifest_sha=?',(fingerprint(manifest),));db.commit()
+    result=h.get(BASE+'history',query());assert result['freshness']['manifest_match'] and result['freshness']['overlay_allowed']
+    with pytest.raises(AnalysisHistoryError,match='analysis_payload_invalid'):mod._json(raw)
+    with closing(sqlite3.connect(workspace)) as db:
+        db.execute('UPDATE lots SET manifest=?',('{broken',));db.commit()
+    result=h.get(BASE+'history',query());assert not result['freshness']['manifest_match'] and not result['freshness']['overlay_allowed'] and result['iterations']
+
+
+def test_omitted_legacy_orientation_keeps_history_without_overlay(tmp_path):
+    from api.analysis_history import assert_thumbnail_binding
+    workspace,path,page=fixture(tmp_path);h=AnalysisHistory(workspace);del page['geometry']['rotation_ccw']
+    with closing(sqlite3.connect(workspace)) as db:
+        db.execute('UPDATE detail_projection SET payload=?',(zlib.compress(json.dumps({'page':page}).encode()),));db.commit()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('UPDATE pages SET page_sha=?',(fingerprint(page),));db.commit()
+    result=h.get(BASE+'history',query());assert result['freshness']['status']=='orientation_unverified' and result['freshness']['page_match'] and not result['freshness']['orientation_known'] and not result['freshness']['overlay_allowed'] and result['iterations']
+    layout={'page_no':1,'width':100,'height':200};payload={'extraction':{'source_sha256':'a'*64},'layout':{'pages':[layout]}}
+    assert_thumbnail_binding(payload,{},'semantic','ocr') # existing unbound thumbnail remains unchanged
+    with pytest.raises(AnalysisHistoryError,match='geometry_unknown'):assert_thumbnail_binding(payload,{'expected_source_sha256':'a'*64,'expected_layout_revision':fingerprint(layout)},'semantic','ocr')

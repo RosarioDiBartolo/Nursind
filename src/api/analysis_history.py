@@ -22,6 +22,8 @@ JOB_STATES = frozenset({'RUNNING','PAUSED_BUDGET','COMPLETE_ANALYSIS','COMPLETE_
 HEX = re.compile(r'^[0-9a-f]{64}$')
 IDENT = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
 MAX_JSON = 8 * 1024 * 1024
+# Workspace lot manifests are trusted stored metadata, not transported evidence.
+MAX_WORKSPACE_MANIFEST = 64 * 1024 * 1024
 MAX_SEAL_IDS = 20000
 MAX_RESPONSE = 4 * 1024 * 1024
 EVIDENCE_ENCODING = 'json-or-zlib-v1'
@@ -52,6 +54,15 @@ def _json(value):
     except (ValueError,TypeError,RecursionError):_fail(409,'analysis_payload_invalid')
 
 
+def _workspace_manifest_fingerprint(value):
+    """Hash the exact canonical trusted Workspace manifest independently of API evidence limits."""
+    if not isinstance(value,str) or len(value)>MAX_WORKSPACE_MANIFEST:return None
+    try:
+        data=json.loads(value,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid JSON constant')))
+        return fingerprint(data) if isinstance(data,dict) else None
+    except (ValueError,TypeError,RecursionError):return None
+
+
 def _evidence_text(raw,encoding):
     if isinstance(raw,str):return raw
     if not isinstance(raw,bytes) or encoding!=EVIDENCE_ENCODING:_fail(409,'analysis_evidence_encoding_invalid')
@@ -68,7 +79,7 @@ def assert_thumbnail_binding(payload,q,layout_source,orientation):
     if not _digest(source) or not _digest(layout) or layout_source!='semantic' or orientation!='ocr':_fail(400,'analysis_thumbnail_binding_invalid')
     pages=payload.get('layout',{}).get('pages',[])
     if payload.get('extraction',{}).get('source_sha256')!=source or len(pages)!=1 or fingerprint(pages[0])!=layout:_fail(409,'analysis_thumbnail_identity_changed')
-    rotation=pages[0].get('rotation_ccw',0)
+    rotation=pages[0].get('rotation_ccw')
     if type(rotation) is not int or rotation not in (0,90,180,270):_fail(409,'analysis_thumbnail_geometry_unknown')
 
 
@@ -163,7 +174,7 @@ class AnalysisHistory:
         # page requires exact source, layout, Effective and document provenance.
         verdict={'status':'unavailable','overlay_allowed':False,'workspace_revision':None,
                  'source_match':False,'layout_match':False,'page_match':False,
-                 'composition_match':False,'projection_match':False,'manifest_match':False}
+                 'composition_match':False,'projection_match':False,'manifest_match':False,'orientation_known':False}
         with closing(_read_db(self.workspace)) as db:
             revision=db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
             verdict['workspace_revision']=revision[0] if revision else None
@@ -177,15 +188,18 @@ class AnalysisHistory:
                 live=json.loads(zlib.decompress(current['payload']))['page']
                 ctx=(live.get('integration_context') or {}).get('page') or {}
                 record_source=live.get('page_record',{}).get('source_digest');context_source=ctx.get('source_digest');source=record_source or context_source
-                layout=(live.get('geometry') or {}).get('layout_revision')
+                geometry=live.get('geometry') or {};layout=geometry.get('layout_revision');rotation=geometry.get('rotation_ccw')
                 verdict.update(source_match=bool(_digest(source) and source==p.get('source_digest') and (not record_source or not context_source or record_source==context_source) and not ctx.get('source_mismatch') and not live.get('page_record',{}).get('source_mismatch')),
                         layout_match=bool(_digest(layout) and layout==p.get('layout_revision')),
                         page_match=fingerprint(live)==p.get('page_sha') and current['doc']==p.get('doc'),
                         composition_match=current['composition_key']==p.get('composition_key'),
                         projection_match=current['projection_key']==p.get('projection_key'),
-                        manifest_match=fingerprint(_json(current['manifest']))==p.get('manifest_sha'))
-                allowed=p['status'] in {'COMPLETE_ANALYSIS','HOLD'} and all(verdict[k] for k in ('source_match','layout_match','page_match','composition_match','projection_match','manifest_match'))
-                verdict.update(status='exact_current_page' if allowed else 'historical_or_changed',overlay_allowed=allowed)
+                        manifest_match=bool(p.get('manifest_sha') and _workspace_manifest_fingerprint(current['manifest'])==p.get('manifest_sha')),
+                        orientation_known=type(rotation) is int and rotation in (0,90,180,270))
+                exact=all(verdict[k] for k in ('source_match','layout_match','page_match','composition_match','projection_match','manifest_match'))
+                usable=p['status'] in {'COMPLETE_ANALYSIS','HOLD'} and exact
+                allowed=usable and verdict['orientation_known']
+                verdict.update(status='exact_current_page' if allowed else 'orientation_unverified' if usable else 'historical_or_changed',overlay_allowed=allowed)
             except (TypeError,ValueError,KeyError,zlib.error):verdict['status']='unavailable'
         return verdict
 

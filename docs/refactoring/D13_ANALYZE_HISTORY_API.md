@@ -25,3 +25,7 @@ L'Explorer può separare navigazione job/iterazioni da filtri operativi esistent
 `metadata.evidence_encoding=json-or-zlib-v1` consente payload UTF-8 JSON compressi zlib (BLOB) accanto a JSON testuali. Il digest usa identico payload decodificato, non i byte compressi. Decodifica con limite 8 MiB e rifiuto stream troncati, appesi o troppo grandi, risposta paginata 4 MiB.
 
 Per le sole overlay storiche, la normale GET `/api/thumbnail` supporta i due parametri opzionali congiunti `expected_source_sha256` e `expected_layout_revision`, solo con `layout_source=semantic&orientation=ocr`. Verifica l'identità della sorgente e layout congelato utilizzato esattamente nella stessa operazione di rendering; mismatch/rotazione ignota restituisce errore, mai immagine con box disallineate. Le richieste esistenti senza i due parametri non cambiano.
+
+Il manifest Workspace è metadato locale fidato, distinto dai payload di evidenza. La verifica canonica del suo SHA ammette fino a 64 MiB senza modificare i limiti di trasporto/decompressione delle evidenze. Manifest invalido o non corrispondente conserva lo storico ma non abilita le overlay.
+
+Per le richieste immagine vincolate all'analisi, `rotation_ccw` deve essere esplicitamente 0/90/180/270; assenza o null non sono una prova di orientamento zero. La pagina mantiene lo storico consultabile con `freshness.status=orientation_unverified`, `overlay_allowed=false`, pur con source/layout/Effective e manifest identici. Le normali thumbnail non vincolate non cambiano.
