@@ -54,7 +54,8 @@ logger = logging.getLogger(__name__)
 ROUTES = frozenset(("/api/explorer", "/api/lots", "/api/blocks", "/api/revision", "/api/versions",
                     "/api/documents", "/api/page", "/api/pdf", "/api/thumbnail", "/api/page-search/identity", "/api/annotations", "/api/block-overview", "/api/workspace/status", "/api/workspace/pages", "/api/workspace/page", "/api/workspace/profiles", "/api/delivery/status"))
 ROUTES = ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/review", "/api/workspace/page-reprocess/apply"}
-POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess"))
+ROUTES = ROUTES | {"/api/workspace/geometry-gaps/status"}
+POLL_ROUTES = frozenset(("/api/revision", "/api/versions", "/api/workspace/page-reprocess", "/api/workspace/geometry-gaps/status"))
 SLOW_REQUEST_MS = 1000
 
 
@@ -652,7 +653,7 @@ POST_ROUTES = frozenset(("/api/annotations", "/api/page-revisions",
 REVISION_ROUTES = POST_ROUTES - {"/api/annotations", "/api/merge", "/api/workspace/search-collection"}
 POST_ROUTES = POST_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
 REVISION_ROUTES = REVISION_ROUTES | {"/api/workspace/observation", "/api/workspace/gap-confirmation", "/api/workspace/missing-row"}
-POST_ROUTES = POST_ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/cancel", "/api/workspace/page-reprocess/review/approve", "/api/workspace/page-reprocess/apply"}
+POST_ROUTES = POST_ROUTES | {"/api/workspace/page-reprocess", "/api/workspace/page-reprocess/cancel", "/api/workspace/page-reprocess/review/approve", "/api/workspace/page-reprocess/apply", "/api/workspace/geometry-gaps/refresh"}
 
 
 def error_reply(status, message):
@@ -681,6 +682,8 @@ class InspectorService:
     def __init__(self, catalog, state_dir):
         self.catalog = catalog
         self.workspace = Workspace(catalog.root / '.workspace.sqlite')
+        from core.workspace.geometry_cache_refresh import GeometryRefreshController
+        self.geometry_refresh=GeometryRefreshController(self.workspace.path)
         state_dir = Path(state_dir)
         state_dir.mkdir(parents=True, exist_ok=True)
         self.annotations = AnnotationStore(state_dir / "local-annotations.json")
@@ -699,6 +702,8 @@ class InspectorService:
         catalog = self.catalog
         if route not in ROUTES:
             return error_reply(404, "Unknown route")
+        if route == '/api/workspace/geometry-gaps/status':
+            return Reply(body=self.geometry_refresh.status())
         if route == '/api/workspace/page-reprocess/apply':
             try:
                 return Reply(body=self.page_reprocess_applies.get(q.get('job_id'),q.get('receipt_id')))
@@ -903,6 +908,14 @@ class InspectorService:
             if geometry_selection(payload):
                 return error_reply(409,'Geometry candidate selection is diagnostic-only; explicit page review required')
             catalog = self.catalog
+            if route == '/api/workspace/geometry-gaps/refresh':
+                from core.workspace.geometry_cache_refresh import RefreshError
+                if set(payload)!={'expected_revision'} or type(payload['expected_revision']) is not int:
+                    return error_reply(400,'Expected workspace revision required')
+                try:
+                    return Reply(202,self.geometry_refresh.request(payload['expected_revision']))
+                except RefreshError as exc:
+                    return error_reply(409,str(exc))
             if route == '/api/workspace/page-reprocess/apply':
                 try:
                     return Reply(202,self.page_reprocess_applies.start(payload))
