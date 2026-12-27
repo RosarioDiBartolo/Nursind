@@ -240,11 +240,58 @@ def _refresh_scoped(workspace,previous,output,revision,config):
     return dict(result,mode='full_fallback',payloads_read=result['scanned'])
 
 
-def _archive(path,digest,metadata):
+# Retention is restricted to this worker's receipt, never arbitrary backups.
+HISTORY_RECEIPT = '.worker-archives-v1.json'
+HISTORY_KEEP = 2
+ARCHIVE_NAME = re.compile(r'^rev([0-9]+)-([0-9a-f]{64})[.]sqlite$')
+
+
+def _history_folder(path):
     folder=path.parent/'.geometry-gaps-history';folder.mkdir(exist_ok=True)
+    if folder.resolve()!=folder or not folder.is_dir():raise RefreshError('archive_directory_untrusted')
+    return folder
+
+
+def _history_receipt(folder,initial_sha):
+    path=folder/HISTORY_RECEIPT
+    if not path.exists():return {'schema':SCHEMA,'pins':[initial_sha],'archives':{}}
+    if path.is_symlink():raise RefreshError('archive_receipt_untrusted')
+    data=json.loads(path.read_text(encoding='utf-8'))
+    if set(data)!={'schema','pins','archives'} or data['schema']!=SCHEMA:raise RefreshError('archive_receipt_untrusted')
+    if not isinstance(data['pins'],list) or not all(isinstance(z,str) and HEX.fullmatch(z) for z in data['pins']):raise RefreshError('archive_receipt_untrusted')
+    if not isinstance(data['archives'],dict) or not all(ARCHIVE_NAME.fullmatch(k) and v==ARCHIVE_NAME.fullmatch(k)[2] for k,v in data['archives'].items()):raise RefreshError('archive_receipt_untrusted')
+    if initial_sha not in data['pins']:data['pins'].append(initial_sha)
+    return data
+
+
+def _prune_archives(path,config):
+    # Only after successful installation, under the same worker mutex.
+    folder=_history_folder(path);data=_history_receipt(folder,config['initial_cache_sha']);removed=0
+    records=sorted(data['archives'],key=lambda n:int(ARCHIVE_NAME.fullmatch(n)[1]),reverse=True)
+    retain=set(n for n in records if data['archives'][n] in data['pins'])
+    retain.update([n for n in records if n not in retain][:HISTORY_KEEP])
+    for name in records:
+        if name in retain:continue
+        candidate=folder/name;digest=data['archives'][name]
+        if not candidate.exists():
+            del data['archives'][name];continue
+        try:
+            if candidate.is_symlink() or candidate.resolve()!=candidate or not candidate.is_file():continue
+            meta=_metadata(candidate)
+            if (meta.get('schema')!=gaps.SCHEMA or meta.get('revision')!=ARCHIVE_NAME.fullmatch(name)[1]
+                    or meta.get('visual_sha')!=(config['visual_sha'] or '') or file_digest(candidate)!=digest):continue
+            candidate.unlink();removed+=1;del data['archives'][name]
+        except (OSError,sqlite3.Error):LOG.warning('Geometry archive unavailable; preserving it')
+    _atomic_json(folder/HISTORY_RECEIPT,data)
+    return removed
+
+
+def _archive(path,digest,metadata,config):
+    folder=_history_folder(path);data=_history_receipt(folder,config['initial_cache_sha'])
     dest=folder/f"rev{metadata['revision']}-{digest}.sqlite"
     if dest.exists():
-        if file_digest(dest)!=digest:raise RefreshError('archive_sha_conflict')
+        if dest.is_symlink() or dest.resolve()!=dest or file_digest(dest)!=digest:raise RefreshError('archive_sha_conflict')
+        data['archives'][dest.name]=digest;_atomic_json(folder/HISTORY_RECEIPT,data)
         return
     # Hard link the immutable previous generation when supported; independent
     # replacement leaves the old inode intact, with no second file copy.
@@ -261,6 +308,7 @@ def _archive(path,digest,metadata):
         finally:
             if temp.exists():temp.unlink()
     if file_digest(dest)!=digest:raise RefreshError('archive_sha_changed')
+    data['archives'][dest.name]=digest;_atomic_json(folder/HISTORY_RECEIPT,data)
 
 
 def refresh_once(workspace,revision):
@@ -280,7 +328,7 @@ def refresh_once(workspace,revision):
             newmeta=_validate_cache(output,config['visual_sha'],expected_revision=revision);new_sha=file_digest(output)
             if config['visual_ledger'] and file_digest(config['visual_ledger'])!=config['visual_sha']:raise RefreshError('visual_ledger_sha_changed')
             if file_digest(path)!=old_sha:raise RefreshError('installed_cache_changed')
-            _archive(path,old_sha,meta)
+            _archive(path,old_sha,meta,config)
             # Crash recovery accepts exactly either sealed side of this atomic
             # transition. A foreign replacement can never silently become base.
             state=dict(schema=SCHEMA,visual_sha=config['visual_sha'] or '',installed_sha=old_sha,pending={'from':old_sha,'to':new_sha,'revision':revision,'identity':newmeta['identity']})
@@ -295,7 +343,10 @@ def refresh_once(workspace,revision):
                     if i==19:raise RefreshError('cache_busy') from None
                     time.sleep(.25)
             _atomic_json(state_path,dict(schema=SCHEMA,visual_sha=config['visual_sha'] or '',installed_sha=new_sha,revision=revision,identity=newmeta['identity']))
-            return dict(result,status='installed',sha256=new_sha,workspace_revision_after=_revision(workspace))
+            try:pruned=_prune_archives(path,config)
+            except (OSError,ValueError,TypeError,RefreshError,sqlite3.Error):
+                LOG.warning('Geometry archive retention failed; preserving existing backups');pruned=0
+            return dict(result,status='installed',sha256=new_sha,workspace_revision_after=_revision(workspace),archives_pruned=pruned)
         finally:
             if output.exists():output.unlink()
 
