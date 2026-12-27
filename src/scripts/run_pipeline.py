@@ -23,7 +23,7 @@ def main(argv=None):
     parser.add_argument('steps', nargs='*', help='Step espliciti, prima delle opzioni')
     parser.add_argument('--steps', dest='steps_csv', help='Step separati da virgola')
     parser.add_argument('--from', dest='start', help='Primo step incluso')
-    parser.add_argument('--through', dest='end', help='Ultimo step incluso (collect_pdfs per fermarsi prima di Extract e OCR)')
+    parser.add_argument('--through', dest='end', help='Ultimo step incluso (collect_pdfs prima di OCR; analyze_documents per sequenza Scan/Collect/Analyze)')
     parser.add_argument('--skip', action='append', default=[])
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--resume', dest='mode', action='store_const', const=ExecutionMode.RESUME,
@@ -51,7 +51,7 @@ def main(argv=None):
     parser.add_argument('--verbose', '-v', action='store_true')
     add_json_option(parser)
     add_cleanup_option(parser)
-    parser.epilog = 'Ordine canonico legacy: ' + ', '.join(STEPS) + '; analyze_documents è un passo esplicito, solo blocco, su Extract/Parsed già verificati.'
+    parser.epilog = 'Ordine canonico legacy: ' + ', '.join(STEPS) + '; Analyze: --steps analyze_documents su checkpoint esistenti, oppure --through analyze_documents per Scan/Collect/Analyze (Extract+Parse interni).'
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
     selected = list(args.steps)
@@ -63,6 +63,19 @@ def main(argv=None):
             'analysis_census','analysis_census_sha','analysis_max_pages','analysis_max_seconds',
             'analysis_max_iterations','analysis_max_regions','analysis_recovery_seconds','analysis_recovery_pages')) or args.analysis_new_job
         explicit=[part.strip() for value in selected for part in value.split(',') if part.strip()]
+        if args.end=='analyze_documents' or 'analyze_documents' in explicit:
+            from core.semantic.analysis_sequence import want_sequence
+            if want_sequence(explicit,args.start,args.end):
+                if args.skip or args.lot or args.verify_retirement or args.cleanup_generations or args.offline or args.ocr_recovery or args.only_incomplete_pages or args.mode==ExecutionMode.REFRESH:
+                    raise ValueError('Sequenza Analyze richiede il blocco intero, solo Resume e nessuna opzione di retry/cleanup')
+                from core.semantic.analysis_sequence import sequence
+                from core.semantic.cli import print_result
+                options={name:getattr(args,'analysis_'+name) for name in ('census','census_sha','max_pages','max_seconds','max_iterations','max_regions','recovery_seconds','recovery_pages') if getattr(args,'analysis_'+name) is not None}
+                report=sequence(args.run,dry_run=args.dry_run or args.mode==ExecutionMode.VERIFY,resume=args.mode==ExecutionMode.RESUME,new_job=args.analysis_new_job,verbose=args.verbose,progress_fn=lambda x:logger.info('Analyze | %s | %s/%s | %s pag/s | ETA %s s',x['block'],x['done'],x['total'],x['pages_per_second'],x['eta_seconds']),**options)
+                status=report['status'];lots=report.get('lots',[]);ready=sum(x['status']=='OK' for x in lots);analysis=report.get('analysis')
+                analyzed=analysis.get('analysis',{}) if isinstance(analysis,dict) else {}
+                print_result(report,f"Scan/Collect/Analyze | {report['block']} | {status} | lotti verificati {ready}/{len(lots)} | pagine analizzate {analyzed.get('done',0)}/{report['pages']} | nessuna Composition",full_json=args.json)
+                return 1 if status in ('ERROR','HOLD_UPSTREAM','HOLD_NEW_ANALYSIS_JOB_REQUIRED','PAUSED_UPSTREAM') else 0
         if 'analyze_documents' in explicit:
             if explicit!=['analyze_documents'] or args.start or args.end or args.skip or args.lot:
                 raise ValueError('analyze_documents richiede il blocco intero e --steps analyze_documents da solo')

@@ -26,7 +26,7 @@ def test_explicit_block_dispatch_and_legacy_unchanged(monkeypatch,capsys):
     assert script.main(['--run','runs/Blocco 1','--steps','parse_documents'])==99
     assert script.main(['--run','runs/Blocco 1','--steps','parse_documents','--analysis-max-regions','2'])==1
     assert script.main(['--run','runs/Blocco 1','--steps','extract_documents,analyze_documents'])==1
-    assert script.main(['--run','runs/Blocco 1','--through','analyze_documents'])==1
+    assert script.main(['--run','runs/Blocco 1','--from','parse_documents','--through','analyze_documents'])==1
     assert script.main(['--run','runs/Blocco 1','--steps','analyze_documents','--lot','Bologna'])==1
     assert script.main(['--run','runs/Blocco 1','--steps','analyze_documents','--refresh'])==1
     assert len(calls)==1
@@ -87,3 +87,15 @@ def test_reanalysis_bridge_automatic_for_legacy_and_budget_caps(monkeypatch,tmp_
     assert [x[0]for x in calls]==['analyze','reanalyze'] and report['reanalysis']['status']=='COMPLETE'
     with pytest.raises(ValueError,match='Budget'):ap.execute_block(tmp_path,max_regions=101)
     with pytest.raises(ValueError,match='Budget'):ap.execute_block(tmp_path,recovery_pages=401)
+
+
+def test_new_scan_collect_analyze_cli_dispatch(monkeypatch,capsys):
+    from core.semantic import analysis_sequence
+    script=loaded_script();calls=[]
+    monkeypatch.setattr(analysis_sequence,'sequence',lambda run,**kw:calls.append((run,kw)) or dict(block='Blocco 1',status='DRY_RUN',pages=20,lots=[]))
+    assert script.main(['--run','runs/Blocco 1','--through','analyze_documents','--dry-run','--json'])==0
+    assert json.loads(capsys.readouterr().out)['status']=='DRY_RUN' and calls[0][1]['dry_run']
+    assert script.main(['--run','runs/Blocco 1','--steps','scan_documents,collect_pdfs,analyze_documents','--dry-run'])==0
+    assert script.main(['--run','runs/Blocco 1','--through','analyze_documents','--refresh'])==1
+    assert script.main(['--run','runs/Blocco 1','--steps','scan,collect_pdfs,analyze_documents','--lot','Bologna'])==1
+    assert len(calls)==2
