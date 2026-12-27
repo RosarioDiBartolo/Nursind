@@ -66,9 +66,12 @@ def create_app(runs, state_dir, security=None, *, catalog=None, verifier=None):
         verifier = ProxyVerifier(security) if security.proxy_token else AccessVerifier(security)
     @asynccontextmanager
     async def lifespan(app):
+        if not security.demo:
+            service.geometry_refresh.start()
         try:
             yield
         finally:
+            service.geometry_refresh.close()
             if demo_dir is not None:
                 demo_dir.cleanup()
 
