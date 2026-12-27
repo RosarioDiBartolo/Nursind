@@ -42,3 +42,15 @@ def test_identity_and_candidate_decision(monkeypatch):
 
 def test_prior_identity_fingerprint():
     assert fingerprint(['s','l',[.1,.1,.2,.2],[1]])!=fingerprint(['s','l',[.1,.1,.2,.2],[2]])
+
+
+def test_exact_selection_never_returns_neighbor_and_fails_changed():
+    def task(roi):
+        i=dict(lot='L',ref='r',roi_id=roi,source_digest='s',layout_revision='l',page_sha='p',predecessor='x',page_no=1,bbox_normalized=[.1,.1,.2,.2],bbox=[10,10,20,20],word_indices=[1])
+        return dict(identity=i,strategy='LOCAL_OCR',trace=dict(output_digest='o',request_sha256='q'))
+    keep,other=task('one'),task('two')
+    selected=dict(lot='L',ref='r',roi_id='one',identity=keep['identity'],strategy='LOCAL_OCR',output_digest='o',request_sha256='q')
+    assert r.selected_tasks([keep,other],[selected])==[keep]
+    with pytest.raises(ValueError):r.selected_tasks([other],[selected])
+    with pytest.raises(ValueError):r.selected_tasks([keep], [dict(selected,output_digest='changed')])
+    with pytest.raises(ValueError):r.selected_tasks([keep], [selected,selected])

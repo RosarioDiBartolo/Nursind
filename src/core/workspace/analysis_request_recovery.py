@@ -258,24 +258,51 @@ def attempt(workspace,live,page,task,reader,execute):
     return 'PROPOSAL_REQUIRES_VISUAL_REVIEW',readings,evidence,orientation
 
 
-def run_bounded(workspace,runs_root,block,analysis_db,job_id,*,max_new=30,max_seconds=120,max_pages=40,page_offset=0,focus='all',execute=False,reader=None):
+def selected_tasks(tasks, selection):
+    """Fail closed before OCR if any explicitly selected task is absent or changed."""
+    if selection is None:return tasks
+    wanted={(x['lot'],x['ref'],x['roi_id']):x for x in selection}
+    need(len(wanted)==len(selection) and 1<=len(wanted)<=30,'request_selection_budget_or_duplicate')
+    result=[]
+    for t in tasks:
+        i=t['identity'];key=(i['lot'],i['ref'],i['roi_id']);requested=wanted.get(key)
+        if requested is None:continue
+        identity_fields=('lot','ref','roi_id','source_digest','layout_revision','page_sha','predecessor','page_no','bbox_normalized','bbox','word_indices')
+        trace_shas=[t['trace']['request_sha256'],*t['trace'].get('related_request_sha256',[])]
+        need(t['strategy']==requested['strategy'] and t['strategy'] in ('LOCAL_OCR','CHECK_LOCAL_INK') and t['trace']['output_digest']==requested['output_digest'] and requested['request_sha256'] in trace_shas and all(i[k]==requested['identity'][k] for k in identity_fields),'request_selected_task_changed')
+        result.append(t)
+    need(len(result)==len(wanted),'request_selected_task_missing_or_stale')
+    return result
+
+
+def run_bounded(workspace,runs_root,block,analysis_db,job_id,*,max_new=30,max_seconds=120,max_pages=40,page_offset=0,focus='all',execute=False,reader=None,selection=None):
     """Bounded initial-trace processing; resume exact per-ROI immutable receipts."""
     need(block in analysis.BLOCKS and type(max_new) is int and 1<=max_new<=MAX_NEW and 1<=max_pages<=400 and type(page_offset) is int and page_offset>=0 and 0<max_seconds<=3600 and focus in ('all','ink','token'),'request_budget')
     workspace=Path(workspace);runs_root=Path(runs_root);home=output_root(runs_root,block)
     start=monotonic();counts=Counter();tasks=[];results=[]
+    need(selection is None or (type(selection) is list and 1<=len(selection)<=min(30,max_pages,max_new) and page_offset==0 and focus=='all'),'request_selection_budget')
     with analysis.snapshot(analysis_db) as trace_db,analysis.snapshot(workspace) as live:
         j=trace_db.execute('SELECT * FROM jobs WHERE job_id=? AND block=?',(job_id,block)).fetchone()
         need(j is not None,'request_job_missing')
         revision=analysis.Workspace._revision(live)
         order="p.priority,p.lot,p.ref" if "priority" in {r[1] for r in trace_db.execute("PRAGMA table_info(pages)")} else "p.lot,p.ref"
-        pages=trace_db.execute(f"""SELECT p.* FROM pages p WHERE p.job_id=? AND p.iteration_count>0
-                    AND p.status IN ('HOLD','COMPLETE_ANALYSIS')
-                    ORDER BY {order} LIMIT ? OFFSET ?""",(job_id,max_pages,page_offset)).fetchall()
+        if selection is not None:
+            keys=sorted({(x['lot'],x['ref']) for x in selection});pages=[]
+            for lot,ref in keys:
+                need(lot.startswith(block+'/'),'request_selection_cross_block')
+                row=trace_db.execute("SELECT * FROM pages WHERE job_id=? AND lot=? AND ref=? AND iteration_count>0 AND status IN ('HOLD','COMPLETE_ANALYSIS')",(job_id,lot,ref)).fetchone()
+                need(row is not None,'request_selected_page_missing');pages.append(row)
+        else:
+            pages=trace_db.execute(f"""SELECT p.* FROM pages p WHERE p.job_id=? AND p.iteration_count>0
+                        AND p.status IN ('HOLD','COMPLETE_ANALYSIS')
+                        ORDER BY {order} LIMIT ? OFFSET ?""",(job_id,max_pages,page_offset)).fetchall()
         for row in pages:
             try:_,page,layout,identity=analysis.exact_page(live,row,{})
             except (ValueError,TypeError,KeyError):counts['HOLD_STALE_PAGE']+=1;continue
             if (identity['source_digest'],identity['layout_revision'])!=(row['source_digest'],row['layout_revision']):
                 counts['HOLD_STALE_PAGE']+=1;continue
+            if selection is not None and (page['geometry'].get('rotation_ccw') not in (0,90,180,270) or layout.get('rotation_ccw')!=page['geometry']['rotation_ccw']):
+                counts['HOLD_UNBOUND_SELECTED_FRAME']+=1;continue
             trace,outcome=trace_evidence(trace_db,row,job_id,identity,j['policy_sha'])
             seen={}
             for request,candidate,search in atomic_requests(trace,identity):
@@ -301,7 +328,7 @@ def run_bounded(workspace,runs_root,block,analysis_db,job_id,*,max_new=30,max_se
                     seen[i['roi_id']]=task;tasks.append(task)
     # Strong/low explicit candidate jobs first. Empty cells are screened only
     # after recognized weak tokens; no mass blank-cell OCR.
-    ordered=sorted(tasks,key=lambda t:(0 if t['strategy']=='LOCAL_OCR' else 1 if t['strategy']=='CHECK_LOCAL_INK' else 2,t['identity']['roi_id']))
+    ordered=sorted(selected_tasks(tasks,selection),key=lambda t:(0 if t['strategy']=='LOCAL_OCR' else 1 if t['strategy']=='CHECK_LOCAL_INK' else 2,t['identity']['roi_id']))
     actionable={'LOCAL_OCR','CHECK_LOCAL_INK'} if focus=='all' else {'CHECK_LOCAL_INK'} if focus=='ink' else {'LOCAL_OCR'}
     targets={(t['identity']['source_digest'],t['identity']['page_no']) for t in ordered if t['strategy'] in actionable}
     prior=[r for b in analysis.BLOCKS for adapter in (iter_recovery_receipts,iter_request_recovery_receipts)
