@@ -95,3 +95,28 @@ def test_rebind_only_unchanged_lots(tmp_path):
     with sqlite3.connect(ws) as conn:conn.execute("UPDATE changes SET action='unknown' WHERE revision=8")
     with pytest.raises(ValueError,match='historical_rebind_unknown_change'):
         build(ws,cache,census,triage,sha,pilot,ps,rs,8,historical_revision=7)
+
+
+def test_rebind_output_preserves_plan_and_checkpoints(tmp_path):
+    import sqlite3
+    from core.workspace.geometry_recovery_high_full import install_plan
+    ws,cache,census,triage=fixture(tmp_path)
+    sha=file_digest(triage);pilot=tmp_path/'pilot';pilot.mkdir()
+    original=seal(dict(schema=PILOT_SCHEMA,workspace_revision=7,triage_sha256=sha,policy=high_policy(),tasks=[]))
+    report=seal(dict(schema=PILOT_SCHEMA,workspace_revision=7,plan_sha256=original['checksum'],regions=[],publication='none'))
+    (pilot/'plan.json').write_text(json.dumps(original),encoding='utf-8')
+    (pilot/'report.json').write_text(json.dumps(report),encoding='utf-8')
+    ps,rs=seal_files(pilot);out=tmp_path/'full'
+    old=build(ws,cache,census,triage,sha,pilot,ps,rs,7,max_fresh=1)
+    install_plan(out/'plan.json',old)
+    first=execute(ws,cache,census,triage,sha,pilot,ps,rs,old,out,reader=readings)
+    receipt=out/first['regions'][0]['path'];before=file_digest(receipt)
+    with sqlite3.connect(ws) as conn:
+        conn.executescript("CREATE TABLE changes(revision,action,lot,source_id,detail,at); INSERT INTO changes VALUES(8,'manual_evidence','other','id','{}','now'); UPDATE metadata SET value='8' WHERE key='revision';")
+    with sqlite3.connect(cache) as conn:conn.execute("UPDATE metadata SET value='8' WHERE key='revision'")
+    reb=build(ws,cache,census,triage,sha,pilot,ps,rs,8,max_fresh=1,historical_revision=7)
+    install_plan(out/'plan.json',reb,allow_rebind=True)
+    assert list((out/'plan-history').glob('*.json'))
+    def never(*args):raise AssertionError('reread unchanged task')
+    result=execute(ws,cache,census,triage,sha,pilot,ps,rs,reb,out,reader=never)
+    assert result['counts']['reused_checkpoint']==1 and file_digest(receipt)==before
