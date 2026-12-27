@@ -30,6 +30,8 @@ from core.semantic.page_classification import prepare_classification
 from core.semantic.manual_gap_review import reviewed_gaps
 from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail, compatible_projection_policy, proof_document
 from core.workspace.projection_schema import upgrade_page_projection
+from core.workspace.canonical_projection_materializer import document_state_rows
+from core.workspace.page_state_storage import archive_history, enabled as canonical_state_enabled, source_history
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
 
@@ -275,6 +277,17 @@ class Workspace:
                        (row for key,row in ready.items() if current.get(key)!=(row[3],)))
 
         current=existing('explorer_projection',('ref','stage','payload','ready','open_gaps','ai_missing','period_eligible'),2)
+        if canonical_state_enabled(db):
+            published = {}
+            for (ref, stage), (payload, *_) in current.items():
+                if stage == 'effective':
+                    row = json.loads(payload)
+                    if row.get('published_delivery'):
+                        published[ref] = row
+            result = document_state_rows(result, self._sources(db, lot, doc), keys, self._revision(db),
+                                         history_records=source_history(db, lot, doc),
+                                         archived_history=archive_history(db, lot, doc),
+                                         published_rows=published)
         rows=[row for row in result['rows'] if current.get((row[1],row[2]))!=tuple(row[3:])]
         db.executemany("""INSERT INTO explorer_projection
             (lot,ref,stage,payload,ready,open_gaps,ai_missing,period_eligible) VALUES(?,?,?,?,?,?,?,?)

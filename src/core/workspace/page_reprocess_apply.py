@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from core.workspace.page_state_storage import require_recovery_eligible
 from threading import RLock,Thread
 from time import sleep
 
@@ -142,6 +143,7 @@ def _commit(manager,folder,proposal,approval,receipt_id,progress):
         with ws.transaction(write=True) as db:
             old=active(db,lot);require(ws._revision(db)==rev and v3.load_json(str(pointer))==old and old['extract_inventory']==inventory_token(db,lot),'apply_cas_stale')
             require_complete(db,lot);ws._require_projection(db,lot);key=ws._doc(db,lot,ref)
+            require_recovery_eligible(db,lot,ref)
             require(not ws._sources(db,lot,key) and source_rows_match(db,lot,key,i),'apply_protected_sources')
             require(old['parser'].get('ocr_recovery_revision')==(fingerprint(recovery) if recovery else None),'apply_overlay_generation_changed')
             previous=ws._parsed_page(db,lot,ref);source=resolve_document(root,previous['page_record']['source_file_id'])

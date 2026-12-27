@@ -11,6 +11,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.workspace.composition import Profile, enabled_sources
 from core.workspace.projection import POLICY
 from core.workspace.profile_projection import project_preview_document
+from core.workspace.page_state_storage import enabled
 
 logger=logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ class ProfilePreviewCache:
     def attach(self,workspace,db,lots,revision,profile):
         if profile==Profile(): return None
         stat=workspace.path.stat()
-        scope=fingerprint([str(workspace.path.resolve()),stat.st_ino,getattr(stat,'st_birthtime_ns',stat.st_ctime_ns),sorted(lots),asdict(profile),POLICY])
+        scope=fingerprint([str(workspace.path.resolve()),stat.st_ino,getattr(stat,'st_birthtime_ns',stat.st_ctime_ns),sorted(lots),asdict(profile),POLICY,enabled(db)])
         key=fingerprint([scope,revision]);path=self.root/(key+'.sqlite')
         with self.lock:
             if key in self.completed and path.is_file():
@@ -55,7 +56,8 @@ class ProfilePreviewCache:
                 with self.lock:self.running['total']=len(plans)
                 for lot,doc,digest in plans:
                     all_sources=workspace._sources(db,lot,doc);sources=list(enabled_sources(all_sources,profile));production=list(enabled_sources(all_sources,Profile()))
-                    identity=fingerprint([POLICY,digest,asdict(profile),[s['id'] for s in sources]])
+                    identity=fingerprint([POLICY,digest,asdict(profile),[s['id'] for s in all_sources],
+                                          [s['id'] for s in sources]])
                     old=prior is not None and out.execute('SELECT 1 FROM previous.document_keys WHERE lot=? AND doc=? AND identity=?',(lot,doc,identity)).fetchone()
                     if old:
                         rows=list(out.execute("SELECT p.* FROM previous.document_rows d JOIN previous.preview_projection p ON p.lot=d.lot AND p.ref=d.ref WHERE d.lot=? AND d.doc=?",(lot,doc)))

@@ -4,11 +4,14 @@ from copy import deepcopy
 from core.workspace.missing_row_detection import detect_missing_rows, recover_candidate
 from core.workspace.missing_row_evidence import (CANDIDATE, RESOLUTION, candidate_source,
     resolution_source, replay_missing_rows, finalize_missing_rows)
+from core.workspace.page_state_storage import require_recovery_eligible
 
 
 def scan(ws, lot, ref, *, expected=None, recover=False, dry_run=False):
     with ws.transaction() as db:
         ws._check(db,expected)
+        if recover and not dry_run:
+            require_recovery_eligible(db, lot, ref)
         if not dry_run:ws._require_projection(db,lot)
         revision=ws._revision(db); original=ws._parsed_page(db,lot,ref)
         gaps=detect_missing_rows(original)

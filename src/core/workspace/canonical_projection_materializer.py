@@ -9,6 +9,9 @@ import json
 import zlib
 
 from core.workspace.canonical_page_state import materialize_page_state
+from core.workspace.page_state_evidence import classify_evidence, selection_evidence
+from core.semantic.page_state import functional_state
+from core.workspace.page_state_storage import history_context
 from core.workspace.coverage_assessment_shadow import (
     assess_manual_attestation,
     assess_receipt,
@@ -25,6 +28,9 @@ def document_state_rows(
     approved_receipts=None,
     approved_receipt_digests=frozenset(),
     history_refs=frozenset(),
+    history_records=None,
+    archived_history=None,
+    published_rows=None,
 ):
     """Verified receipt lookup uses (lot, ref); no evidence is granted on absence.
 
@@ -40,15 +46,21 @@ def document_state_rows(
     sources_by_ref = {}
     for source in sources:
         sources_by_ref.setdefault(source["ref"], []).append(source)
-    details = {
-        (lot, ref): json.loads(zlib.decompress(payload))["page"]
-        for lot, ref, payload in result.get("details", [])
-    }
+    details = {(lot, ref): payload for lot, ref, payload in result.get("details", [])}
+    history_records = history_records or {}
+    archived_history = archived_history or {}
+    published_rows = published_rows or {}
     rows = []
     for lot, ref, stage, payload, *counts in result["rows"]:
         row = json.loads(payload)
+        row.setdefault("ref", ref)
+        detail = details.get((lot, ref))
+        if isinstance(detail, bytes) and (needs_detail(row) or (lot, ref) in receipts):
+            detail = json.loads(zlib.decompress(detail))
+        elif isinstance(detail, bytes):
+            detail = None
         coverage = None
-        page = details.get((lot, ref))
+        page = detail["page"] if detail is not None else None
         if stage == "effective" and page is not None and keys is not None:
             receipt = receipts.get((lot, ref))
             manual = row.get("manual_classification") or {}
@@ -71,14 +83,45 @@ def document_state_rows(
                         "coverage_assessment": "unknown",
                         "coverage_reason": "unbound_source_layout_projection",
                     }
-        fields = materialize_page_state(row, stage, coverage, history_protected=ref in history)
+        old = published_rows.get(ref)
+        published = bool(old and row.get("source_sha256")
+                         and old.get("source_sha256") == row.get("source_sha256")
+                         and old.get("page") == row.get("page"))
+        context = history_context(history_records, archived_history, row)
+        context["history_protected"] |= ref in history
+        row = project_state_row(row, stage, detail, coverage,
+                                published_delivery=published, **context)
         rows.append(
             (
                 lot,
                 ref,
                 stage,
-                json.dumps({**row, **fields}, ensure_ascii=False, separators=(",", ":")),
+                json.dumps(row, ensure_ascii=False, separators=(",", ":")),
                 *counts,
             )
         )
     return {**result, "rows": rows}
+
+
+def needs_detail(row):
+    return bool(row.get("residual_gaps") or row.get("delivery_counts")
+                or row.get("manual_classification"))
+
+
+def project_state_row(row, stage, detail=None, assessment=None, *, review_evidence=(), **context):
+    selected, gaps = {}, []
+    if detail is not None and "coverage" in detail:
+        reviewed = {row["ref"]} if row.get("manual_reviewed") else set()
+        selected, gaps = selection_evidence(detail, reviewed)
+        row["selection_evidence_bound"] = selected["counts"] == row.get("delivery_counts")
+        row["selected_gap_ids"] = selected["gap_ids"]
+        row["closure_evidence_bound"] = functional_state(detail["page"]) == "CLOSED_WITH_LIMITATIONS"
+        if (row["closure_evidence_bound"] and not row.get("manual_reviewed")
+                and any(gap["status"] == "MANUAL_CLOSED" for gap in gaps)):
+            row["legacy_selection_basis"] = "page_checkbox_unset_manual_gap_replayed"
+    fields = materialize_page_state(row, stage, assessment, **context)
+    held = (fields["review_history_present"]
+            or fields["page_state"] in ("CLOSED_WITH_LIMITATIONS", "EXCLUDED"))
+    evidence = classify_evidence(row, selected, gaps, held)
+    return {**row, **fields, "gap_evidence": evidence, "review_evidence": list(review_evidence),
+            "state": fields["page_state"]}

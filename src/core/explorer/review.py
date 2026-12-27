@@ -207,8 +207,11 @@ class ReviewIndex:
             if q.get('employee_unassigned') == '1' and raw.get('employee_id'):
                 continue
             row = self.reviewed_row(raw, reviews)
+            canonical_queue = (review or source == 'review') and 'page_state_policy' in row
+            if canonical_queue and not row['operational_queue_eligible']:
+                continue
             manual = q.get('manual', 'all')
-            if functional_review and manual != 'closed' and row['state'] != 'REVIEW_REQUIRED':
+            if not canonical_queue and functional_review and manual != 'closed' and row['state'] != 'REVIEW_REQUIRED':
                 continue
             if manual == 'closed' and not row['manual_reviewed']:
                 continue
@@ -224,7 +227,7 @@ class ReviewIndex:
             if kind:
                 issues = [i for i in issues if i['kind'] == kind]
             count = sum(i['count'] for i in issues)
-            if count < minimum or (review and not functional_review and not count and manual != 'closed') or (functional_review and kind and not count) or (q.get('zero') == '1' and row['events']):
+            if count < minimum or (review and not canonical_queue and not functional_review and not count and manual != 'closed') or (functional_review and kind and not count) or (q.get('zero') == '1' and row['events']):
                 continue
             if any(q.get(k,'').casefold() not in row[k].casefold() for k in ('employee','name')):
                 continue

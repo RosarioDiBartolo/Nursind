@@ -10,7 +10,7 @@ DEFAULT_EXCLUDED_KINDS = ('cover', 'summary', 'metadata')
 
 def select_review(workspace, lots, *, expected=None, refs=(), group_by='none', group=None, filters=None):
     revision = workspace.pages(lots, limit=1, expected=expected)['revision']
-    policy = dict(filters or {}, state=['REVIEW_REQUIRED'])
+    policy = dict(filters or {}, state=['REVIEW_REQUIRED'], recovery_eligible=['1'])
     if refs:
         policy['page_ref'] = list(refs)
     else:

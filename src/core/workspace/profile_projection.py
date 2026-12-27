@@ -2,6 +2,8 @@
 from core.pipeline.progress import compact_progress, progress_operation
 from core.workspace.composition import Profile, compose, enabled_sources
 from core.workspace.projection import project_document
+from core.workspace.canonical_projection_materializer import document_state_rows
+from core.workspace.page_state_storage import archive_history, enabled, source_history
 
 
 def projection_for(workspace, db, lots, stage, profile):
@@ -31,5 +33,15 @@ def project_preview_document(workspace,db,lot,key,profile,sources=None):
     sources = list(enabled_sources(workspace._sources(db, lot, key), profile)) if sources is None else sources
     with compact_progress():
         result = compose(originals, parsed, sources, profile, build_report=False)
-    return project_document(lot, originals[0], result['documents'][0], result['decisions'],
-                            sources, include_parsed=False, rows_only=True)
+    return project_preview_rows(workspace, db, lot, key, originals[0],
+                                result['documents'][0], result['decisions'], sources)
+
+
+def project_preview_rows(workspace, db, lot, key, original, effective, decisions, sources):
+    projected = project_document(lot, original, effective, decisions, sources,
+                                 include_parsed=False, rows_only=True)
+    if enabled(db):
+        return document_state_rows(projected, workspace._sources(db, lot, key), None,
+                                   workspace._revision(db), history_records=source_history(db, lot, key),
+                                   archived_history=archive_history(db, lot, key))
+    return projected

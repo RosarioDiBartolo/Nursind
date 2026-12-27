@@ -50,6 +50,8 @@ def snapshot(workspace, lot, ref, expected):
         db.execute('BEGIN')
         if workspace._revision(db) != expected:
             raise ValueError('workspace_revision_changed')
+        from core.workspace.page_state_storage import require_recovery_eligible
+        require_recovery_eligible(db, lot, ref)
         key = workspace._doc(db, lot, ref)
         docs, manifest = workspace._baseline(db, lot, key)
         doc, = docs

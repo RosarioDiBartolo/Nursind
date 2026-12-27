@@ -1,4 +1,4 @@
-"""Canonical page-state v2: pure staged contract, not activated in Workspace.
+"""Canonical page-state contract for the versioned Workspace projection.
 
 Only trusted, source-bound assessment adapter results may be passed to
 materialize_page_state. Stored rows are read, never re-derived in API or SQL.
@@ -9,7 +9,7 @@ STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_W
 FILTER_STATES = STATES | {"NEEDS_REVIEW", "NOT_EVALUATED"}
 LEGACY_REASONS = {"NEEDS_REVIEW": "operational_gap", "NOT_EVALUATED": "coverage_unknown"}
 REASONS = {
-    "READY": {"no_operational_gap", "diagnostic_residual"},
+    "READY": {"no_operational_gap", "diagnostic_residual", "published_delivery"},
     "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown"},
     "BLOCKED": {"technical_block"},
     "EXCLUDED": {"not_attendance"},
@@ -24,11 +24,13 @@ def _history(row, history_protected):
         history_protected
         or row.get("manual_reviewed")
         or row.get("manual_classification")
+        or row.get("revision_statuses")
         or (status is not None and status != "not_reviewed")
     )
 
 
-def materialize_page_state(row, stage, assessment=None, *, history_protected=False):
+def materialize_page_state(row, stage, assessment=None, *, history_protected=False, history_scope="unknown",
+                           published_delivery=False):
     """Single state derived at projection time; no profile-only READY fallback.
 
     assessment is output from the trusted coverage_assessment_shadow adapter
@@ -56,22 +58,28 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
         else {}
     )
     functional = row.get("legacy_functional_state", row.get("state"))
-    protected = _history(row, history_protected)
+    protected = _history(row, history_protected or history_scope == "reviewed")
+    closed_collision = (functional == "CLOSED_WITH_LIMITATIONS"
+                        and positive == {"review_pending": 1}
+                        and not row.get("selected_gap_ids")
+                        and row.get("closure_evidence_bound") is True)
 
-    if functional == "BLOCKED" or any(
+    if functional == "BLOCKED" or row.get("projection_technical_failure") or any(
         positive.get(k) for k in ("source_mismatch", "extraction_error")
     ):
         state, reason = "BLOCKED", "technical_block"
+    elif functional == "EXCLUDED":
+        state, reason = "EXCLUDED", "not_attendance"
+    elif functional == "CLOSED_WITH_LIMITATIONS" and (not selection or closed_collision):
+        state, reason = "CLOSED_WITH_LIMITATIONS", "accepted_limitation"
     elif stage != "effective" or type(selection) is not bool or not valid_counts:
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"
     elif selection:
         state, reason = "REVIEW_REQUIRED", "operational_gap"
     elif positive:
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"
-    elif functional == "EXCLUDED":
-        state, reason = "EXCLUDED", "not_attendance"
-    elif functional == "CLOSED_WITH_LIMITATIONS":
-        state, reason = "CLOSED_WITH_LIMITATIONS", "accepted_limitation"
+    elif published_delivery and functional in ("READY", "REVIEW_REQUIRED"):
+        state, reason = "READY", "published_delivery"
     elif basis == "unknown" or functional not in ("READY", "REVIEW_REQUIRED"):
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"
     else:
@@ -84,7 +92,8 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
     # state filter, not an automatic OCR/parser/human campaign. Protected
     # pages are diagnostic-only, regardless of state or reason.
     operational_queue_eligible = (
-        not protected and stage == "effective" and reason in {"operational_gap", "technical_block"}
+        not protected and history_scope == "verified_clear"
+        and stage == "effective" and reason in {"operational_gap", "technical_block"}
     )
     return dict(
         page_state_policy=POLICY,
@@ -97,6 +106,9 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
         independent_coverage_confirmed=basis == "independent_whole_page",
         review_history_present=protected,
         diagnostic_only=protected,
+        history_scope="reviewed" if protected else history_scope,
+        published_delivery=published_delivery and state == "READY",
+        selection_discrepancy="closed_with_review_pending" if closed_collision else None,
         operational_queue_eligible=operational_queue_eligible,
         legacy_functional_state=functional,
     )
@@ -112,7 +124,8 @@ def stored_page_state(row, stage):
         and state in STATES
         and reason in REASONS[state]
         and row.get("coverage_basis") in COVERAGE_BASES
-        and (state != "READY" or row["coverage_basis"] != "unknown")
+        and (state != "READY" or row["coverage_basis"] != "unknown"
+             or (reason == "published_delivery" and row.get("published_delivery") is True))
         and type(row.get("diagnostic_only")) is bool
         and type(row.get("operational_queue_eligible")) is bool
         and not (row["diagnostic_only"] and row["operational_queue_eligible"])

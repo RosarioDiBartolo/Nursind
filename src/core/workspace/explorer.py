@@ -13,9 +13,9 @@ from core.semantic.gap_diagnostics import classify_gaps
 from core.semantic.delivery_gaps import page_selection, failures
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.workspace.composition import Profile, enabled_sources
-from core.workspace.profile_projection import projection_for
-from core.workspace.projection import project_document
+from core.workspace.profile_projection import projection_for, project_preview_rows
 from core.workspace.page_query import explorer_rows
+from core.workspace.page_state_evidence import inspector_selection
 from core.workspace.profile_settings import profile_from_query
 from core.workspace.delivery_state import describe_delivery
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
@@ -74,7 +74,8 @@ def explore(workspace, catalog, q, box):
         failed = failures(root) if stage=='effective' else {}
         if 'page' not in q:
             table = projection_for(workspace, db, (lot,), stage, profile)
-            filter_keys = {'delivery_state':'delivery_state','state':'functional_state', 'page_kind':'page_kind',
+            filter_keys = {'delivery_state':'delivery_state','legacy_functional_state':'functional_state',
+                           'page_state_reason':'page_state_reason', 'page_kind':'page_kind',
                            'employee_id':'employee_id', 'classification':'classification'}
             rows = explorer_rows(db, lot, stage=stage, preview=table=='preview_projection',
                                  employee=q.get('employee', ''), name=q.get('name', ''),
@@ -107,8 +108,8 @@ def explore(workspace, catalog, q, box):
         sources = list(enabled_sources(result['sources'], profile))
         if stage=='effective' and profile!=Profile():
             document = dict(document_id=row['key'], pages=[current])
-            projected = project_document(lot, document, document, result['decisions'], sources,
-                                         include_parsed=False, rows_only=True)
+            projected = project_preview_rows(workspace, db, lot, row['key'], document, document,
+                                             result['decisions'], sources)
             row = json.loads(projected['rows'][0][3])
         _annotate_failure(row, failed)
         row.update(describe_delivery(row,stage))
@@ -136,8 +137,11 @@ def explore(workspace, catalog, q, box):
             semantic['effective']['items'].extend(geometry_items(geometry_gaps,semantic_layout,semantic['effective']['layout_matches']))
         semantic['effective']['geometry_gaps']=geometry_gaps
         coverage=result['coverage']
-        reviews={ref for s in sources if s['kind']=='review' and not is_classification(s['payload'])}
-        selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
+        if 'page_state_policy' in row:
+            selected = inspector_selection(row, coverage)
+        else:
+            reviews={ref for s in sources if s['kind']=='review' and not is_classification(s['payload'])}
+            selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
         residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in selected['unrecovered']}
         issues={k:v for k,v in selected['counts'].items() if k not in ('critical','ai_not_recovered')}
         issues.update({i['kind']:i['count'] for i in row.get('operational_issues') or [] if i['kind']=='extraction_error'})
@@ -147,8 +151,10 @@ def explore(workspace, catalog, q, box):
             decisions=[dict(d,priority=None,priority_reason=None) for d in decisions]
         semantic['effective']['event_coverage']=coverage
         semantic['effective']['strategy_counts']=strategy_counts(current)
+        can_recover = (profile==Profile() and stage=='effective'
+                       and row.get('operational_queue_eligible', True))
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
-            geometry_gap_status=geometry_status,geometry_gap_count=len(geometry_gaps),preview=profile!=Profile(),page_reprocess_supported=(profile==Profile() and stage=='effective'),page_reprocess_review_supported=(profile==Profile() and stage=='effective'),sources=result['sources'],manual_period=result['period'],
+            geometry_gap_status=geometry_status,geometry_gap_count=len(geometry_gaps),preview=profile!=Profile(),page_reprocess_supported=can_recover,page_reprocess_review_supported=can_recover,sources=result['sources'],manual_period=result['period'],
             manual_classification=classification(current),
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,
             comparison=compare_layers(semantic),delivery_comparison=None,
@@ -163,6 +169,8 @@ def explore(workspace, catalog, q, box):
 
 
 def _annotate_failure(row, failed):
+    if 'page_state_policy' in row:
+        return
     fid = row.get('source_file_id')
     if fid in failed and row['page'] in failed[fid]['pages']:
         row['operational_issues'].append(dict(source='review',kind='extraction_error',count=1))
@@ -184,18 +192,22 @@ def overview(workspace, lot, root, *, db=None):
     recovery=set(tuple(row) for row in db.execute("""
         SELECT json_extract(payload,'$.source_file_id'),json_extract(payload,'$.page')
         FROM explorer_projection WHERE lot=? AND stage='effective'
-            AND json_array_length(payload,'$.operational_issues')>0
+            AND coalesce(json_extract(payload,'$.operational_queue_eligible'),
+                         json_array_length(payload,'$.operational_issues')>0)
     """,(lot,)))
     employees,pages=db.execute("""SELECT count(DISTINCT nullif(employee,'')),count(*)
         FROM pages WHERE lot=?""",(lot,)).fetchone()
     failed=failures(root)
+    from core.workspace.page_state_storage import enabled
+    canonical = enabled(db)
     missing=0
     for fid,entry in failed.items():
         if not entry['pages']:
             missing+=1
             counts[page_issue_priority('extraction_error')]+=1
         for number in set(entry['pages']):
-            recovery.add((fid,number))
+            if not canonical:
+                recovery.add((fid,number))
             counts[page_issue_priority('extraction_error')]+=1
     return dict(status='current',stage='effective',pending_periods=0,
         counts=dict(employees=employees,
