@@ -11,6 +11,7 @@ from core.drive.logging_utils import setup_logging
 from core.workspace.attendance_preview import build_preview
 from core.workspace.attendance_queue import run_pass
 from core.workspace.attendance_discovery import discover
+from core.workspace.attendance_report import index_existing, write_index
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,7 @@ def main(argv=None):
     parser.add_argument('--medium-archive', type=Path, help='Immutable Medium archive with verified exclusion ledger')
     parser.add_argument('--discover-medium', action='store_true', help='One resumable pass over new eligible receipts')
     parser.add_argument('--discover-scans', action='store_true', help='Expectations on all census-proven non-native pages')
+    parser.add_argument('--index-existing', action='store_true', help='Prepare lightweight Explorer indexes without replay')
     parser.add_argument('--census', type=Path, help='Existing source-hash/page census with native_chars')
     parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
     parser.add_argument('--json', action='store_true')
@@ -31,7 +33,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
     try:
-        if args.discover_scans:
+        if args.index_existing:
+            if any((args.discover_scans,args.discover_medium,args.census,args.lot,args.document,args.ref,args.medium_archive)):
+                raise ValueError('index_requires_only_workspace_and_limit')
+            report,output = index_existing(args.workspace,limit=args.limit)
+        elif args.discover_scans:
             if not args.census or args.discover_medium or args.lot or args.document or args.ref or args.medium_archive:
                 raise ValueError('scan_discovery_requires_only_workspace_and_census')
             report, output = discover(args.workspace,args.census,limit=args.limit)
@@ -40,10 +46,12 @@ def main(argv=None):
             if not args.medium_archive or args.lot or args.document or args.ref:
                 raise ValueError('discovery_requires_only_workspace_and_medium_archive')
             report, output = run_pass(args.workspace,args.medium_archive,limit=args.limit)
+            index_existing(args.workspace,limit=args.limit)
         else:
             if not args.lot or not args.document or not args.ref:
                 raise ValueError('exact_document_and_page_scope_required')
             report, output = build_preview(args.workspace, args.lot, args.document, args.ref, medium_archive=args.medium_archive)
+            write_index(report,output)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, ValueError) and str(exc).replace('_','').isalnum() else type(exc).__name__
         logger.error('Attendance preview | failure | %s', reason)
@@ -55,7 +63,10 @@ def main(argv=None):
     if args.json:
         print(json.dumps(dict(report, report_path=str(output)), ensure_ascii=False))
     else:
-        if args.discover_scans:
+        if args.index_existing:
+            c = report['counts']
+            print(f'{report["status"]}: {c["processed"]} indici creati, {c["reused"]} riusati, {c["failed"]} errori, {c["pending"]} in attesa. Report: {output}')
+        elif args.discover_scans:
             c = report['counts']
             print(f'{report["status"]}: {c["pages"]} pagine senza testo nativo, {c["processed"]} gruppi elaborati, {c["reused"]} riusati, {c["pending"]} in attesa. Report: {output}')
         elif args.discover_medium:

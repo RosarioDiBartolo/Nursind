@@ -1,7 +1,7 @@
 """Read an exact, bounded proposal receipt; never run recovery from an HTTP GET."""
 import json
 
-from core.pipeline.fingerprints import fingerprint
+from core.pipeline.fingerprints import fingerprint, file_digest
 from core.workspace import attendance_preview as preview
 from core.workspace.global_parser_replay import Workspace, unpack
 
@@ -12,9 +12,14 @@ def summary(workspace, db, revision, lot, document):
     if not path.is_file():
         return dict(base, status='NOT_RUN')
     try:
-        if path.is_symlink() or path.resolve()!=path or path.stat().st_size>16*1024*1024:
+        index = path.with_suffix('.index.json')
+        display = index if index.is_file() else path
+        if (path.is_symlink() or path.resolve()!=path or display.is_symlink()
+                or display.resolve()!=display or display.stat().st_size>16*1024*1024):
             return dict(base, status='UNAVAILABLE')
-        report = json.loads(path.read_bytes())
+        report = json.loads(display.read_bytes())
+        if display==index and report.get('source_report_sha256')!=file_digest(path):
+            return dict(base,status='STALE')
         if (report['schema']!=preview.SCHEMA or report['policy']!=preview.policy()
                 or report['revision']!=revision or report['lot']!=lot or report['document']!=document
                 or report['publication']!='PROPOSAL_ONLY' or report['coverage_complete_claimed'] is not False):

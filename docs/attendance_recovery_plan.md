@@ -148,6 +148,39 @@ Dopo una pubblicazione verificata, usare lo status/dry-run esistente e
 selezionare i soli gruppi divenuti obsoleti; non forzare tutti i 23 gruppi.
 Non sono stati modificati né eseguiti i writer delle consegne attive.
 
+## Regressione reale e pubblicazione del codice
+
+Sulle cinque pagine di regressione già studiate (9, 19, 20, 99, 196), il
+percorso integrato ha confermato 108 eventi precedenti, 53 Medium grezzi e 109
+dopo recupero: una aggiunta candidata, zero eventi precedenti rimossi.
+Le 191 pagine di contesto sono conservate. È una regressione, non gold visivo
+disgiunto né autorizzazione a pubblicare. Report locale completo:
+`runs/diagnostics/attendance-preview/3541/6fe632817ee2d2c414ec5b5a0e966149aa713df9dbea1ebf0f50869b9cbcc5e0.json`.
+
+Il candidato completo pesa circa 115 MB. Explorer usa un indice compatto
+legato al checksum del report, conservando il candidato per la revisione;
+gli indici non richiedono un replay. Il CLI li genera dopo le anteprime e può
+ricostruirli dai report esistenti:
+
+```powershell
+.venv\Scripts\python.exe src/scripts/preview_attendance.py --workspace runs/.workspace.sqlite --index-existing --limit 10
+```
+
+Il discovery della policy finale resta **parziale**: 1 gruppo su 232, 231
+pendenti alla revisione 3541; i 100 gruppi della policy precedente non sono
+conteggiati come validazione corrente. Il comando `--discover-scans --limit 100`
+riusa i gruppi freschi e prosegue i pendenti, un worker. Lo stato COMPLETE
+richiede pending/failed/held_pages tutti a zero. Non confondere la copertura
+del censimento (11.801/11.801 riferimenti associati) con l'analisi completata.
+
+Codice pubblicato sul ramo remoto `codex/attendance-recovery-preview` in
+entrambi i repository. Primo incremento backend `70d23da`, Explorer `31ee2f3`.
+Verifiche: 67 test d'integrazione/protezione e 30 test mirati successivi (molti
+sovrapposti), 104 test frontend e build. XML locali in
+`runs/diagnostics/attendance-validation-20261228/`. La build segnala anche una
+parentesi JSX preesistente in `explorer-detail.jsx:229`, oltre agli avvisi di
+dimensione bundle; non è stata modificata in questo intervento.
+
 ## Stato iniziale del checkout
 
 Base osservata `25c8e0b`, branch `codex/animated-grid-inspector`. Modifiche

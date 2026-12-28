@@ -68,6 +68,11 @@ def test_real_parser_preview_keeps_workspace_and_inputs_unchanged(tmp_path):
     assert report['pages'][0]['delta']['after']==4
     assert report['publication']=='PROPOSAL_ONLY'
     assert source.read_bytes()==original and ws.page('lot',ref)==before
+    from core.workspace.attendance_report import write_index
+    index = write_index(report,path)
+    compact = json.loads(index.read_bytes())
+    assert 'candidate' not in compact and 'effective_candidate' not in compact
+    assert compact['source_report_sha256']==file_digest(path)
     with closing(ro(ws.path)) as db:
         visible = summary(ws.path,db,report['revision'],'lot',doc)
         assert visible['status']=='COMPLETE' and visible['pages'][0]['after']==4
@@ -91,10 +96,28 @@ def test_cli_normal_verbose_json_and_partial(tmp_path):
         else:
             assert len(run.stdout.splitlines())==1 and 'Report:' in run.stdout
             assert 'gaps_before' not in run.stdout
+        index_command = [sys.executable,'src/scripts/preview_attendance.py','--workspace',str(ws.path),'--index-existing']
+        indexed = subprocess.run(index_command+mode,capture_output=True,text=True,timeout=60)
+        assert indexed.returncode==0 and 'Attendance indexes' in indexed.stderr
+        if mode==['--json']:
+            assert json.loads(indexed.stdout)['counts']['reused']==1
+        else:
+            assert len(indexed.stdout.splitlines())==1 and 'Report:' in indexed.stdout
     next((tmp_path/'sources').glob('*.pdf')).unlink()
     run = subprocess.run(command+['--json'],capture_output=True,text=True,timeout=60)
     assert run.returncode==2 and json.loads(run.stdout)['status']=='PARTIAL'
     assert 'partial' in run.stderr.lower()
+
+
+def test_index_partial_failure_preserves_good_results(tmp_path):
+    from core.workspace.attendance_report import index_existing
+    ws,doc,ref,_ = workspace_fixture(tmp_path)
+    _,path = build_preview(ws.path,'lot',doc,[ref])
+    (path.parent/('a'*64+'.json')).write_text('{broken')
+    report,_ = index_existing(ws.path)
+    assert report['status']=='PARTIAL' and report['counts']['failed']==1
+    assert report['counts']['processed']==1
+    assert path.with_suffix('.index.json').is_file()
 
 
 def test_stalled_phase_reports_wait_without_fake_progress(tmp_path,monkeypatch,caplog):
