@@ -331,3 +331,17 @@ Verifiche finali: 20 test backend integrati (inclusa regressione calendario),
 Il materializer mantiene il pairing operativo invariato e normalizza anche
 24:00 nel controllo dei duplicati. Nessun job di monitoraggio viene lasciato
 attivo da questa fase; i comandi restano puntuali e riprendibili.
+
+Ripresa integrata, dalla radice del repository: il census fornito alla passata
+Medium attiva in sequenza il refresh dei gruppi mensili/E/U interessati e
+l'audit del perimetro, riusando il journal. La coda conserva il percorso del
+riepilogo delle aspettative e mantiene PARTIAL quando rimangono HOLD.
+
+```powershell
+.venv\Scripts\python.exe src/scripts/preview_attendance.py --workspace runs/.workspace.sqlite --discover-medium --medium-archive runs/diagnostics/ocr-v6-medium-20261228 --census benchmarks/ocr-study-20261228/census.csv --limit 10
+```
+
+Una passata è limitata a dieci documenti, un worker; i nuovi arrivi restano
+pendenti per la passata successiva. Otto test del CLI verificano ripresa,
+cambio revisione, modalità normale/verbose/JSON e propagazione dello stato
+parziale fra Medium, indice e aspettative. Non è un comando di ammissione.

@@ -47,3 +47,26 @@ def test_batch_rejects_changed_snapshot(monkeypatch,tmp_path):
     monkeypatch.setattr(cli,'discover',discover)
     assert cli.main(['--workspace',str(tmp_path/'ws'),'--census','census.csv','--discover-scans','--until-complete'])==1
     assert len(calls)==2
+
+
+@pytest.mark.parametrize('mode',[[],['--verbose'],['--json']])
+def test_medium_command_refreshes_expectations_and_preserves_partial_admission(monkeypatch,tmp_path,capsys,mode):
+    monkeypatch.syspath_prepend('src/scripts')
+    import preview_attendance as cli
+    steps=[]
+    def medium(*a,**k):
+        steps.append('medium')
+        return dict(revision=7,status='COMPLETE',processed=1,reused=0,held=0,pending=0),tmp_path/'queue.json'
+    def scans(*a,**k):
+        steps.append('expectations')
+        return dict(identity={'revision':7},status='PARTIAL'),tmp_path/'batch-summary.json'
+    monkeypatch.setattr(cli,'run_pass',medium)
+    monkeypatch.setattr(cli,'index_existing',lambda *a,**k:steps.append('index'))
+    monkeypatch.setattr(cli,'scan_batch',scans)
+    assert cli.main(['--workspace',str(tmp_path/'ws'),'--discover-medium','--medium-archive','archive',
+                     '--census','census.csv']+mode)==2
+    assert steps==['medium','index','expectations']
+    persisted=json.loads((tmp_path/'queue.json').read_bytes())
+    assert persisted['expectations_status']=='PARTIAL'
+    output=capsys.readouterr().out
+    assert json.loads(output)['status']=='PARTIAL' if mode==['--json'] else len(output.splitlines())==1

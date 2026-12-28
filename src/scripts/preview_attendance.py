@@ -18,6 +18,35 @@ from core.workspace.attendance_inventory_audit import audit_scope
 logger = logging.getLogger(__name__)
 
 
+def scan_batch(workspace,census,*,limit=100,until_complete=True):
+    report, output = discover(workspace,census,limit=limit)
+    initial_identity = report['identity']
+    passes = 1
+    while until_complete and report['counts']['pending'] and not report['counts']['failed']:
+        logger.info('Attendance discovery batch | pass=%d completed | pending=%d held_pages=%d | resuming checkpoint',
+                    passes,report['counts']['pending'],report['counts']['held_pages'])
+        if not report['counts']['processed']:
+            raise ValueError('discovery_batch_made_no_progress')
+        report,output = discover(workspace,census,limit=limit)
+        if report['identity']!=initial_identity:
+            raise ValueError('discovery_batch_snapshot_changed')
+        passes += 1
+    if until_complete:
+        logger.info('Attendance discovery batch | final | passes=%d status=%s pending=%d failed=%d held_pages=%d report=%s',
+                    passes,report['counts']['status'],report['counts']['pending'],report['counts']['failed'],report['counts']['held_pages'],output)
+    scope,scope_path=audit_scope(workspace,census)
+    if scope['identity']!=report['identity']:
+        raise ValueError('discovery_scope_snapshot_changed')
+    status='PARTIAL' if scope['status']=='PARTIAL' else report['counts']['status']
+    report=dict(report,status=status,counts=dict(report['counts'],status=status),
+                source_scope=scope,source_scope_report=str(scope_path))
+    output=output.with_name('batch-summary.json')
+    write_json(str(output),report)
+    logger.info('Attendance discovery | final source-bound outcome | status=%s scan=%d blank_hold=%d report=%s',
+                status,scope['counts'].get('scan',0),scope['counts'].get('held',0),output)
+    return report,output
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', type=Path, required=True)
@@ -30,7 +59,7 @@ def main(argv=None):
     parser.add_argument('--until-complete', action='store_true', help='Resume scan discovery passes until no groups remain pending')
     parser.add_argument('--index-existing', action='store_true', help='Prepare lightweight Explorer indexes without replay')
     parser.add_argument('--audit-scope', action='store_true', help='Bind scan/blank/unknown census classes; never run OCR')
-    parser.add_argument('--census', type=Path, help='Existing source-hash/page census with native_chars')
+    parser.add_argument('--census', type=Path, help='Source census; with --discover-medium also refresh affected monthly/E/U groups')
     parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--verbose', action='store_true')
@@ -50,36 +79,22 @@ def main(argv=None):
         elif args.discover_scans:
             if not args.census or args.discover_medium or args.lot or args.document or args.ref or args.medium_archive:
                 raise ValueError('scan_discovery_requires_only_workspace_and_census')
-            report, output = discover(args.workspace,args.census,limit=args.limit)
-            initial_identity = report['identity']
-            passes = 1
-            while args.until_complete and report['counts']['pending'] and not report['counts']['failed']:
-                logger.info('Attendance discovery batch | pass=%d completed | pending=%d held_pages=%d | resuming checkpoint',
-                            passes,report['counts']['pending'],report['counts']['held_pages'])
-                if not report['counts']['processed']:
-                    raise ValueError('discovery_batch_made_no_progress')
-                report,output = discover(args.workspace,args.census,limit=args.limit)
-                if report['identity']!=initial_identity:
-                    raise ValueError('discovery_batch_snapshot_changed')
-                passes += 1
-            if args.until_complete:
-                logger.info('Attendance discovery batch | final | passes=%d status=%s pending=%d failed=%d held_pages=%d report=%s',
-                            passes,report['counts']['status'],report['counts']['pending'],report['counts']['failed'],report['counts']['held_pages'],output)
-            scope,scope_path=audit_scope(args.workspace,args.census)
-            if scope['identity']!=report['identity']:
-                raise ValueError('discovery_scope_snapshot_changed')
-            status='PARTIAL' if scope['status']=='PARTIAL' else report['counts']['status']
-            report=dict(report,status=status,counts=dict(report['counts'],status=status),
-                        source_scope=scope,source_scope_report=str(scope_path))
-            output=output.with_name('batch-summary.json')
-            write_json(str(output),report)
-            logger.info('Attendance discovery | final source-bound outcome | status=%s scan=%d blank_hold=%d report=%s',
-                        status,scope['counts'].get('scan',0),scope['counts'].get('held',0),output)
+            report,output=scan_batch(args.workspace,args.census,limit=args.limit,until_complete=args.until_complete)
         elif args.discover_medium:
             if not args.medium_archive or args.lot or args.document or args.ref:
                 raise ValueError('discovery_requires_only_workspace_and_medium_archive')
             report, output = run_pass(args.workspace,args.medium_archive,limit=args.limit)
             index_existing(args.workspace,limit=args.limit)
+            if args.census:
+                expectations,expectations_path=scan_batch(args.workspace,args.census)
+                if expectations['identity']['revision']!=report['revision']:
+                    raise ValueError('medium_expectations_revision_changed')
+                report=dict(report,expectations_report=str(expectations_path),
+                            expectations_status=expectations['status'],
+                            status='PARTIAL' if report['status']!='COMPLETE' or expectations['status']!='COMPLETE' else 'COMPLETE')
+                write_json(str(output),report)
+                logger.info('Attendance pipeline | Medium and expectations published | status=%s expectations=%s report=%s',
+                            report['status'],expectations_path,output)
         else:
             if not args.lot or not args.document or not args.ref:
                 raise ValueError('exact_document_and_page_scope_required')
