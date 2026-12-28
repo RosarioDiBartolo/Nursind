@@ -25,6 +25,7 @@ def main(argv=None):
     parser.add_argument('--medium-archive', type=Path, help='Immutable Medium archive with verified exclusion ledger')
     parser.add_argument('--discover-medium', action='store_true', help='One resumable pass over new eligible receipts')
     parser.add_argument('--discover-scans', action='store_true', help='Expectations on all census-proven non-native pages')
+    parser.add_argument('--until-complete', action='store_true', help='Resume scan discovery passes until no groups remain pending')
     parser.add_argument('--index-existing', action='store_true', help='Prepare lightweight Explorer indexes without replay')
     parser.add_argument('--census', type=Path, help='Existing source-hash/page census with native_chars')
     parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
@@ -33,6 +34,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.until_complete and not args.discover_scans:
+            raise ValueError('until_complete_requires_scan_discovery')
         if args.index_existing:
             if any((args.discover_scans,args.discover_medium,args.census,args.lot,args.document,args.ref,args.medium_archive)):
                 raise ValueError('index_requires_only_workspace_and_limit')
@@ -41,6 +44,20 @@ def main(argv=None):
             if not args.census or args.discover_medium or args.lot or args.document or args.ref or args.medium_archive:
                 raise ValueError('scan_discovery_requires_only_workspace_and_census')
             report, output = discover(args.workspace,args.census,limit=args.limit)
+            initial_identity = report['identity']
+            passes = 1
+            while args.until_complete and report['counts']['pending'] and not report['counts']['failed']:
+                logger.info('Attendance discovery batch | pass=%d completed | pending=%d held_pages=%d | resuming checkpoint',
+                            passes,report['counts']['pending'],report['counts']['held_pages'])
+                if not report['counts']['processed']:
+                    raise ValueError('discovery_batch_made_no_progress')
+                report,output = discover(args.workspace,args.census,limit=args.limit)
+                if report['identity']!=initial_identity:
+                    raise ValueError('discovery_batch_snapshot_changed')
+                passes += 1
+            if args.until_complete:
+                logger.info('Attendance discovery batch | final | passes=%d status=%s pending=%d failed=%d held_pages=%d report=%s',
+                            passes,report['counts']['status'],report['counts']['pending'],report['counts']['failed'],report['counts']['held_pages'],output)
             report = dict(report,status=report['counts']['status'])
         elif args.discover_medium:
             if not args.medium_archive or args.lot or args.document or args.ref:
