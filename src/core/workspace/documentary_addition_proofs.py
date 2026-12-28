@@ -23,7 +23,8 @@ def check_current(db, bundle):
             or sum(len(p['events']) for p in bundle['pages'])!=count):
         raise ValueError('documentary_declared_scope_mismatch')
     lot = bundle['lot']; history = source_history(db,lot); archive = archive_history(db,lot)
-    for payload in bundle['pages']:
+    guards=bundle.get('duplicate_guards',[])
+    for payload in [*bundle['pages'],*guards]:
         verify(payload); ref=payload['ref']; number=payload['page']; digest=payload['source_digest']
         if history.get(None) or history.get(ref):
             raise ValueError('documentary_review_history_protected')
@@ -52,6 +53,8 @@ def check_current(db, bundle):
                 raise ValueError('documentary_alias_history_unknown')
             p=replay.unpack(db.execute('select payload from detail_projection where lot=? and ref=?',(alias_lot,alias_ref)).fetchone()[0])['page']
             seen.update(literal(e) for e in p['entities'] if e['type']=='event')
+        if payload in guards and seen:
+            raise ValueError('documentary_duplicate_page_already_has_events')
         for event in payload['events']:
             key=validate_item(event)
             if key in seen:
@@ -77,6 +80,18 @@ def prepare(workspace, adjudication, guard, sources, *, expected_count=4, docume
     adjudication=Path(adjudication); folder=adjudication.parent
     a=json.loads(adjudication.read_bytes()); verify(a)
     if a.get('publication')!='PROPOSAL_ONLY' or type(a.get('revision')) is not int: raise ValueError('documentary_adjudication_invalid')
+    from core.workspace.documentary_pdf_transcription import TRANSCRIPTION, prepare as prepare_pdf
+    if a.get('schema')==TRANSCRIPTION:
+        if guard is not None:raise ValueError('documentary_transcription_has_embedded_guard')
+        revision,pages,guards=prepare_pdf(workspace,a,sources,expected_count,document_key)
+        bundle=sealed(dict(schema=SCHEMA,contract=fingerprint([file_digest(Path(__file__).with_name(name)) for name in (
+            'documentary_addition_proofs.py','documentary_addition_admission.py','documentary_addition_storage.py',
+            'documentary_pdf_transcription.py','documentary_additions.py','documentary_policy_compat.py','composition.py','projection.py')]),
+            revision=revision,evidence_revision=a['revision'],preview_revision=None,expected_count=expected_count,
+            document_key=document_key,lot=a['lot'],pages=pages,duplicate_guards=guards,adjudication_digest=a['digest'],
+            guard_digest=None,adjudication=str(adjudication.resolve()),guard=None,sources=str(Path(sources).resolve())))
+        with closing(replay.ro(Path(workspace).resolve())) as db:check_current(db,bundle)
+        return bundle
     modern=a.get('schema')=='nursind.documentary_visual_batch.v1'
     if modern:
         if guard is not None: raise ValueError('documentary_batch_has_embedded_duplicate_proof')

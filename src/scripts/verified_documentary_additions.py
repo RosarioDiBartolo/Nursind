@@ -12,7 +12,7 @@ from core.drive.io_json import write_json
 from core.pipeline.progress import progress_operation
 from core.workspace.documentary_addition_proofs import prepare
 from core.workspace.documentary_addition_admission import apply_bundle, rollback
-from core.workspace.documentary_addition_storage import clone_document
+from core.workspace.documentary_addition_storage import clone_documents
 from core.workspace.store import Workspace
 
 logger=logging.getLogger(__name__)
@@ -27,7 +27,8 @@ def dry_run(args):
         document=bundle['pages'][0]['ref'].rsplit('#p',1)[0]
         trial=args.output/'trial.sqlite'
         progress.phase('Documentary dry-run | clone only affected document')
-        clone_document(args.workspace,trial,bundle['lot'],document)
+        documents=[document,*[p['ref'].rsplit('#p',1)[0] for p in bundle.get('duplicate_guards',[])]]
+        clone_documents(args.workspace,trial,bundle['lot'],documents)
         result=apply_bundle(trial,bundle,args.output/'application',approve_digest=bundle['digest'])
         progress.phase('Documentary dry-run | verify Explorer response and rollback')
         from api.inspector import workspace_page_response

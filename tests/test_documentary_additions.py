@@ -171,3 +171,41 @@ def test_declared_bundle_scope_is_single_and_exact(change):
     if change=='document':a['decisions'][0]['ref']='other#p1'
     if change=='duplicate':a['decisions'][0]['event_id']='1'
     with pytest.raises(ValueError):select_occurrences(a,True if change=='count' else 6,None)
+
+
+@pytest.mark.parametrize('change',[None,'event','review','baseline'])
+def test_duplicate_document_guard_is_checked_before_admission(change):
+    import zlib
+    db,bundle=database();ref='other#p1';detail={'page':page(ref)}
+    if change=='event':detail['page']['entities']=[dict(type='event',anchor={},value={'event_ts':'2026-01-02 08:00:00','event_kind':'E','event_time_hhmm':'08:00'})]
+    db.execute('insert into documents values (?,?,?)',('lot','other',json.dumps({'source_digest':'b'*64})))
+    db.execute('insert into pages values (?,?,?,?)',('lot','other',ref,1))
+    db.execute('insert into detail_projection values (?,?,?)',('lot',ref,zlib.compress(json.dumps(detail).encode())))
+    db.execute('insert into explorer_projection values (?,?,?,?)',('lot',ref,'effective',json.dumps({'history_scope':'scoped_nonintersection'})))
+    db.execute('insert into canonical_review_history values (?,?,?,?,?,?)',('lot',ref,'SCOPED_INVENTORY_NONINTERSECTION_ONLY','b'*64,1,'[]'))
+    guard=sealed(dict(schema=SCHEMA,ref=ref,page=1,source_digest='b'*64,baseline_detail=fingerprint(detail),aliases=[['lot',ref]],events=[]))
+    if change=='review':db.execute('insert into sources values (?,?,?,?,?,?,?)',('id','lot',ref,'review','manual','{}',0))
+    if change=='baseline':db.execute('update detail_projection set payload=? where ref=?',(zlib.compress(b'{}'),ref))
+    bundle=sealed({**{k:v for k,v in bundle.items() if k!='digest'},'duplicate_guards':[guard]})
+    if change:
+        with pytest.raises(ValueError):check_current(db,bundle)
+    else:check_current(db,bundle)
+    db.close()
+
+
+@pytest.mark.parametrize('change',['count','representative','locator','source'])
+def test_pdf_transcription_rejects_modified_verified_evidence(tmp_path,change):
+    from core.workspace.documentary_pdf_transcription import prepare
+    from core.pipeline.fingerprints import file_digest
+    items=[dict(timestamp='2026-01-02 08:00:00',direction='E',pdf_anchor={'source_digest':'a'*64})]
+    evidence=sealed(dict(schema='nursind.weekday_pdf_visual_verification.v1',publication='PROPOSAL_ONLY',logical_verified_events=1,
+        duplicate={'independently_identical_page_render':True},sources={'records':[
+            dict(ref='a#p1',source_digest='a'*64,raster_sha256='same'),dict(ref='b#p1',source_digest='b'*64,raster_sha256='same')]},
+        verified_events=items,verified_pdf_locators=items))
+    path=tmp_path/'verification.json';path.write_text(json.dumps(evidence))
+    a=dict(verification=str(path),verification_file_digest=file_digest(path),primary_ref='a#p1',
+        page_bindings=[dict(ref='a#p1'),dict(ref='b#p1')],events=[dict(items[0],candidate_event='visual:'+fingerprint(items[0]),adjudication_digest=evidence['digest'])])
+    if change=='representative':a['primary_ref']='b#p1'
+    if change=='locator':a['events'][0]['pdf_anchor']={'source_digest':'c'*64}
+    if change=='source':a['verification_file_digest']='changed'
+    with pytest.raises(ValueError):prepare(tmp_path/'unused.sqlite',a,tmp_path,2 if change=='count' else 1,None)

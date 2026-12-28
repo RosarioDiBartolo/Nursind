@@ -46,6 +46,8 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             if len(documents)!=1: raise ValueError('documentary_requires_one_document')
             document=documents.pop();before_snapshot=snapshot(db,lot,document)
             sources=source_rows(db,lot,document)
+            duplicate_before={p['ref'].rsplit('#p',1)[0]:None for p in bundle.get('duplicate_guards',[])}
+            duplicate_before={doc:(snapshot(db,lot,doc),source_rows(db,lot,doc)) for doc in duplicate_before}
             before={r['ref']:replay.unpack(r['payload']) for r in db.execute(
                 'select d.ref,d.payload from pages p join detail_projection d on p.lot=d.lot and p.ref=d.ref where p.lot=? and p.doc=?',(lot,document))}
             progress.phase('Documentary admission | compose exact additions',total=count)
@@ -72,6 +74,8 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
                 if table=='ready_projection' and len(current)-len(prior)!=count: raise ValueError('documentary_ready_delta_mismatch')
             if [r for r in source_rows(db,lot,document) if r['id'] not in ids]!=sources:
                 raise ValueError('documentary_prior_sources_changed')
+            if any((snapshot(db,lot,doc),source_rows(db,lot,doc))!=prior for doc,prior in duplicate_before.items()):
+                raise ValueError('documentary_duplicate_document_changed')
             states=[]
             for ref in targets:
                 row=json.loads(db.execute("select payload from explorer_projection where lot=? and ref=? and stage='effective'",(lot,ref)).fetchone()[0])
