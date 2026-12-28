@@ -247,3 +247,25 @@ pitch are credited. Wrong orientation misses every expected cell. These are
 printed slots, not validated dated events. For explicit E/U marks on dated
 rows use `"explicit_events": ["01 E08:00", "01 U14:00"]` instead. Absent
 references produce null scores. Do not commit PDFs, local manifests or reports.
+
+## Comparing OCR engines on scanned attendance sheets
+
+Verify eligibility against the original PDF before sampling. Count non-whitespace
+characters on each physical page, and record whether the page actually paints an
+image. Keep pages with neither text nor an image as a separate count. Deduplicate
+by source digest and physical page. A Workspace state such as `READY` is useful
+for stratification. The reference transcription must come from the image.
+
+- On annotated clock cells, count exact readings, other valid clocks, missing
+  readings and execution failures. Include empty cells to measure false alarms.
+- On full pages, compare the multiset of printed times with the reference.
+  A match elsewhere on the page can inflate this count. Where labels include
+  boxes, also check that the recognized value falls inside the expected cell.
+- For pipeline acceptance, compare the date, time and direction as one event.
+  Check newly introduced events and previously correct events lost on the same
+  source pages before changing the production engine.
+
+Report the hardware, actual inference provider, image dimensions, thread count
+and batch size with median and p95 latency. Separate setup and transfer times.
+Use disjoint documents for the difficult-page and `READY` checks. Keep the
+per-case evidence, notebooks and frozen images in the ignored benchmark folder.
