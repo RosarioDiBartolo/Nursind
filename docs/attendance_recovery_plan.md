@@ -486,3 +486,11 @@ documento. Prove e piano aggiornato nella sottocartella `pdf-verification/`
 del replay. Baseline controllata a rev3560: zero eventi su entrambe, nessuna
 review/source presente. Nessuna modifica LIVE o parser; duplicazione da
 gestire in un'unica eventuale integrazione, senza sostituire i PDF originali.
+
+Ammissione successiva autorizzata: LIVE 3561, 39 aggiunte una sola volta,
+zero perdite/modifiche preesistenti; documento duplicato e fonti invariati.
+Dry-run e rollback verificati, 37 test mirati passati, postcondizioni LIVE
+confermate. Explorer pubblicato mostra i 39 eventi; resta il limite UI di
+etichetta generica e overlay disattivato. Pagina `REVIEW_REQUIRED`, nessuna
+forzatura di revisione. Prove e backup: `weekday-selective-replay/admission-39/`
+sotto la cartella diagnostica, contratto in `docs/documentary_additions.md`.

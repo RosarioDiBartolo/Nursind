@@ -128,3 +128,12 @@ rev3560 entrambe le pagine avevano zero eventi Effective e nessuna fonte o
 review rilevata. Non sono stati cambiati parser, layout, fonti, revisioni o
 dati LIVE. L'esito documentale non è un'applicazione: l'eventuale integrazione
 deve gestire il duplicato una sola volta e ricontrollare la baseline corrente.
+
+Successivamente autorizzata e completata l'ammissione documentale delle 39
+occorrenze alla revisione LIVE 3561: una sola pagina destinataria, copia
+duplicata invariata, zero perdite o modifiche precedenti. Prove, backup e
+postcondizioni in `admission-39/live/`. Questo ingresso indipendente non
+modifica la regola del parser. Explorer pubblicato mostra tutte le 39
+timbrature, ma conserva un'etichetta generica nell'elenco e non abilita
+l'overlay; dettaglio origine documentale corretto. La pagina resta da
+revisionare. Contratto e limiti in [documentary_additions.md](../documentary_additions.md).

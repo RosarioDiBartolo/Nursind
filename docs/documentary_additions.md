@@ -103,3 +103,31 @@ riepilogo breve su stdout; `--json` abilita l'output strutturato. Il vecchio
 schema Ragusa con `--guard` separato resta leggibile; il nuovo schema
 `nursind.documentary_visual_batch.v1` contiene già la prova duplicati e non
 accetta `--guard`. Entrambi ricontrollano i duplicati nel Workspace corrente.
+
+## Trascrizione PDF indipendente e copia duplicata
+
+`nursind.documentary_pdf_transcription.v1` ammette una trascrizione verificata
+anche quando il parser non ha prodotto tutte le occorrenze. Richiede prove
+sigillate, identità PDF, rendering identici delle due pagine duplicate,
+baseline correnti e locatori documentali verificati. Il rappresentante è
+deterministico; l'altra pagina è una guardia transazionale, non una seconda
+destinazione. Nessuna revisione AI/manuale viene simulata o sostituita.
+
+Il pilot autorizzato delle 39 occorrenze è stato applicato una sola volta
+alla revisione LIVE 3561, dopo dry-run con rollback verificato: 39 aggiunte,
+zero rimozioni, zero modifiche preesistenti. Documento duplicato e sue fonti
+confrontati integralmente con la copia precedente, invariati. I 37 test
+mirati del writer sono passati. La pagina resta `REVIEW_REQUIRED`.
+
+Prove locali sotto
+`runs/diagnostics/attendance-preview/weekday-selective-replay/admission-39/`:
+`dry-run/summary.json`, `live/result.json`, `live/backup.json` e
+`live/postconditions.json`. Il bundle applicato non va rieseguito.
+Il comando di rollback esistente accetta `live/backup.json`; una revisione
+successiva richiede `--expected-revision` e snapshot/fonti ancora identici.
+
+Verifica browser della versione pubblicata: tutte le 39 date/ore/direzioni
+sono nell'elenco e il dettaglio riporta `documentary_verified`; la copia
+duplicata non ha eventi. Limite UI rilevato: etichetta generica
+"Estrazione euristica" nell'elenco e overlay disattivato per layout diverso.
+Non dichiarare verificata la sovrapposizione PDF su questa versione.
