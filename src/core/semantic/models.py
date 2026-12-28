@@ -83,8 +83,17 @@ def validate_document(doc):
             raise ValueError(f'Duplicate entity: {ref}')
         seen.update(entities)
         for e in entities.values():
-            if e['page_ref'] != ref or e['provenance']['origin'] not in {'parser','ai_integration','manual_integration'}:
+            if e['page_ref'] != ref or e['provenance']['origin'] not in {'parser','ai_integration','manual_integration','documentary_verified'}:
                 raise ValueError(f'Invalid entity provenance or page: {e["id"]}')
+            if e['provenance']['origin'] == 'documentary_verified':
+                from core.workspace.documentary_additions import validate_item
+                item = e.get('documentary_evidence', {})
+                validate_item(item)
+                if (e['type'] != 'event' or item['pdf_anchor']['source_digest'] != page['page_record'].get('source_digest')
+                        or item['pdf_anchor']['page'] != int(page['page_record']['page_no'])
+                        or e['anchor'].get('layout_revision') or e['anchor'].get('word_indices')
+                        or e['value']['event_ts'] != item['timestamp'] or e['value']['event_kind'] != item['direction']):
+                    raise ValueError('Invalid documentary entity binding')
             parent = e['parent_id']
             expected = {'event':'daily_row','date':'daily_row','column':'table'}.get(e['type'])
             # A punch can be recognized before its daily row is resolved.

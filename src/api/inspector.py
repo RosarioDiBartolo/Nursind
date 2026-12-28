@@ -670,7 +670,8 @@ def workspace_page_response(result):
         return [dict(id=e['id'], **{k:v for k,v in event_attributes(e).items() if k!='position'},
                    status=event_pairing_status(e),origin=e['provenance']['origin'],
                    attributes=e.get('attribute_provenance',{}),evidence=e.get('ai_evidence'),
-                   derived_from_period=e.get('derived_from_period')) for e in page['entities'] if e['type']=='event']
+                   derived_from_period=e.get('derived_from_period'),
+                   documentary_evidence=e.get('documentary_evidence')) for e in page['entities'] if e['type']=='event']
     return {**{k:v for k,v in result.items() if k not in ('page','parsed')}, 'events':events_for(page),
             'parsed':dict(events=events_for(result['parsed']),gaps=result['parsed']['gaps']),
             'gaps':page['gaps'],'calendar':page_calendar(page),

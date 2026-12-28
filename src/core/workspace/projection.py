@@ -33,7 +33,10 @@ LEGACY_POLICY = fingerprint([LEGACY_COMPOSITION,LEGACY_PROJECTION])
 LEGACY_COMPATIBLE = (COMPOSITION_POLICY==EXPECTED_COMPOSITION and BASE_PROJECTION_POLICY==EXPECTED_BASE_PROJECTION)
 
 def compatible_projection_policy(policy):
-    return policy==POLICY or (LEGACY_COMPATIBLE and policy==LEGACY_POLICY)
+    from core.workspace import documentary_policy_compat as documentary
+    scoped_extension = (policy in (documentary.PREVIOUS, LEGACY_POLICY) and COMPOSITION_POLICY == documentary.COMPOSITION
+                        and BASE_PROJECTION_POLICY == documentary.PROJECTION)
+    return policy==POLICY or (LEGACY_COMPATIBLE and policy==LEGACY_POLICY) or scoped_extension
 
 def proof_document(manifest,key):
     # Metadata proofs do not establish a new parser run. Retaining a proof

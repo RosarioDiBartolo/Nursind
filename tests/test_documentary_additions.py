@@ -1,0 +1,142 @@
+from copy import deepcopy
+import json
+import sqlite3
+
+import pytest
+
+from core.pipeline.fingerprints import fingerprint
+from core.workspace.documentary_additions import apply_additions, sealed, SCHEMA, OPERATION
+from core.workspace.documentary_addition_admission import preservation
+from core.workspace.documentary_addition_proofs import check_current
+
+
+def page(ref='doc#p1'):
+    return dict(page_ref=ref,entities=[],gaps=[],quality={'functional_state':'READY','parser':'COMPLETE'},
+        geometry={'layout_revision':'old'},integration_context={'revision':'old','page':{}},
+        page_record=dict(page_no=int(ref[-1]),source_digest='a'*64,events_extracted=0))
+
+
+def payload(ref='doc#p1',time='08:00'):
+    event=dict(timestamp='2026-01-02 '+time+':00',direction='E',
+        pdf_anchor=dict(coordinate_space='pdf_rendered_normalized_top_left',source_digest='a'*64,page=int(ref[-1]),bbox=[.1,.2,.3,.4]))
+    return sealed(dict(schema=SCHEMA,operation=OPERATION,ref=ref,page=int(ref[-1]),source_digest='a'*64,events=[event]))
+
+
+def test_additive_provenance_pdf_anchor_and_layout_preservation():
+    old=page();old['gaps']=[dict(gap_id='gap',type='missing',status='OPEN',reason='unresolved')]
+    before=deepcopy(old);result=apply_additions(old,[payload()])
+    assert old==before and result['geometry']==old['geometry'] and result['gaps']==old['gaps']
+    assert result['quality']['functional_state']=='REVIEW_REQUIRED'
+    event=result['entities'][0]
+    assert event['provenance']['origin']=='documentary_verified'
+    assert event['anchor']['layout_revision'] is None
+    assert event['documentary_evidence']['pdf_anchor']['source_digest']=='a'*64
+    assert preservation(before,result,[('2026-01-02','08:00','E')])==1
+
+
+@pytest.mark.parametrize('bad',['seal','sha','page','duplicate','nan','date'])
+def test_unbound_or_duplicate_additions_fail_closed(bad):
+    old=page();value=payload()
+    if bad=='seal':value['digest']='changed'
+    else:
+        value.pop('digest')
+        if bad=='sha':value['events'][0]['pdf_anchor']['source_digest']='b'*64
+        if bad=='page':value['events'][0]['pdf_anchor']['page']=2
+        if bad=='nan':value['events'][0]['pdf_anchor']['bbox'][0]=float('nan')
+        if bad=='date':value['events'][0]['timestamp']='2026-02-31 08:00:00'
+        value=sealed(value)
+    if bad=='duplicate':old=apply_additions(old,[payload()])
+    with pytest.raises(ValueError):apply_additions(old,[value])
+
+
+def database():
+    import zlib
+    db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
+    db.executescript('''create table metadata(key,value);insert into metadata values('revision',7);
+      create table sources(id,lot,ref,kind,origin,payload,active);
+      create table detached_sources(id,lot,ref,reason,payload);
+      create table documents(lot,id,payload);
+      create table pages(lot,doc,ref,number);
+      create table explorer_projection(lot,ref,stage,payload);
+      create table detail_projection(lot,ref,payload);
+      create table canonical_review_history(lot,ref,status,digest,page,reasons);''')
+    db.execute('insert into documents values (?,?,?)',('lot','doc',json.dumps({'source_digest':'a'*64})))
+    values=[]
+    for n in (1,2):
+        ref=f'doc#p{n}';p=page(ref);detail={'page':p}
+        value=payload(ref);value.pop('digest');value.update(baseline_detail=fingerprint(detail),aliases=[['lot',ref]])
+        extra=deepcopy(value['events'][0]);extra['timestamp']='2026-01-02 09:00:00';value['events'].append(extra);values.append(sealed(value))
+        db.execute('insert into pages values (?,?,?,?)',('lot','doc',ref,n))
+        db.execute('insert into detail_projection values (?,?,?)',('lot',ref,zlib.compress(json.dumps(detail).encode())))
+        db.execute('insert into explorer_projection values (?,?,?,?)',('lot',ref,'effective',json.dumps({'history_scope':'scoped_nonintersection'})))
+        db.execute('insert into canonical_review_history values (?,?,?,?,?,?)',('lot',ref,'SCOPED_INVENTORY_NONINTERSECTION_ONLY','a'*64,n,'[]'))
+    return db,sealed(dict(schema=SCHEMA,revision=7,lot='lot',pages=values))
+
+
+@pytest.mark.parametrize('change',['none','revision','review','unknown','alias','source'])
+def test_current_scope_exact_history_and_alias_guard(change):
+    db,bundle=database()
+    if change=='revision':db.execute("update metadata set value=8")
+    if change in ('review','source'):
+        db.execute('insert into sources values (?,?,?,?,?,?,?)',('id','lot','doc#p1','review' if change=='review' else 'history','manual','{}',0))
+    if change=='unknown':db.execute("update explorer_projection set payload='{}'")
+    if change=='alias':db.execute("insert into pages values ('lot','doc','alias#p1',1)")
+    if change=='none':check_current(db,bundle)
+    else:
+        with pytest.raises(ValueError):check_current(db,bundle)
+    db.close()
+
+
+@pytest.mark.parametrize('mode',[[],['--verbose'],['--json']])
+def test_cli_default_verbose_json_and_failure(monkeypatch,capsys,tmp_path,mode):
+    monkeypatch.syspath_prepend('src/scripts')
+    import verified_documentary_additions as cli
+    monkeypatch.setattr(cli,'dry_run',lambda a:dict(status='DRY_RUN_VERIFIED',baseline_revision=7))
+    args=['--workspace','ws','--dry-run','--adjudication','a','--guard','g','--sources','s','--output',str(tmp_path),*mode]
+    assert cli.main(args)==0
+    output=capsys.readouterr().out
+    assert (json.loads(output)['status']=='DRY_RUN_VERIFIED') if '--json' in mode else output.startswith('DRY_RUN_VERIFIED:')
+    def fail(args):raise ValueError('documentary_revision_changed')
+    monkeypatch.setattr(cli,'dry_run',fail)
+    assert cli.main(args)==1
+    assert 'FAILED' in capsys.readouterr().out
+
+
+def test_compatibility_is_exact_and_unknown_policies_stay_blocked(monkeypatch):
+    from core.workspace import projection as p
+    from core.workspace import documentary_policy_compat as compat
+    assert p.compatible_projection_policy(compat.PREVIOUS)
+    assert p.compatible_projection_policy(p.LEGACY_POLICY)
+    assert not p.compatible_projection_policy('unknown')
+    monkeypatch.setattr(compat,'COMPOSITION','changed')
+    assert not p.compatible_projection_policy(compat.PREVIOUS)
+
+
+@pytest.mark.parametrize('tamper',[None,'revision','projection','source'])
+def test_scoped_backup_rollback_and_concurrent_change_guards(tmp_path,tamper):
+    from core.workspace.store import Workspace
+    from core.workspace.documentary_addition_storage import snapshot
+    from core.workspace.documentary_addition_admission import rollback,source_rows
+    ws=Workspace(tmp_path/'ws.sqlite');ws.initialize()
+    with ws.transaction(write=True) as db:
+        db.execute("insert into lots values ('lot','{}','unused','policy')")
+        db.execute("insert into documents values ('lot','doc','{}')")
+        db.execute("insert into pages values ('lot','doc#p1','doc',0,1,null,null,'{}')")
+        db.execute("insert into detail_projection values ('lot','doc#p1',?)",(b'original',))
+        before=snapshot(db,'lot','doc')
+        db.execute("update detail_projection set payload=?",(b'added',))
+        db.execute("insert into sources values ('new','lot','doc#p1','history','documentary_verified','{}',1)")
+        after=snapshot(db,'lot','doc')
+        db.execute("update metadata set value=1 where key='revision'")
+        backup=sealed(dict(schema='nursind.documentary_addition_backup.v1',lot='lot',document='doc',revision=0,
+            applied_revision=1,source_ids=['new'],prior_sources=[],after_sources=source_rows(db,'lot','doc'),before=before,after=after))
+        if tamper=='revision':db.execute("update metadata set value=2 where key='revision'")
+        if tamper=='projection':db.execute("update detail_projection set payload=?",(b'changed',))
+        if tamper=='source':db.execute("update sources set payload='changed'")
+    path=tmp_path/'backup.json';path.write_text(json.dumps(backup))
+    if tamper:
+        with pytest.raises(ValueError):rollback(ws.path,path)
+    else:
+        assert rollback(ws.path,path)['status']=='ROLLED_BACK'
+        with ws.transaction() as db:
+            assert snapshot(db,'lot','doc')==before and not source_rows(db,'lot','doc')

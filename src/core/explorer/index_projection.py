@@ -59,7 +59,7 @@ def project_page(page, document, ordinal, stage, decisions, *, coverage=None, le
             continue
         sources = {e['provenance']['origin']} | {e.get('attribute_provenance', {}).get(k, {}).get('origin')
                                                for k in ('date','time','direction')}
-        origin = next(o for o in ('manual_integration','ai_integration','parser') if o in sources)
+        origin = next(o for o in ('manual_integration','ai_integration','documentary_verified','parser') if o in sources)
         origins[origin] += 1
     row = dict(doc=doc, key=key, ref=ref, page=number, name=record.get('source_file_name') or doc,
                employee=record.get('source_employee') or '', events=int(record.get('events_extracted') or 0),

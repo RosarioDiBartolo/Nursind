@@ -25,6 +25,7 @@ POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
                       code_digest([Path(__file__),Path(__file__).with_name('period_recovery.py'),
                                    Path(__file__).with_name('calendar_recovery.py'),
                                    Path(__file__).with_name('manual_evidence.py'),
+                                   Path(__file__).with_name('documentary_additions.py'),
                                    Path(__file__).with_name('parser_gap_proofs.py'),
                                    Path(__file__).with_name('missing_row_evidence.py'),
                                    Path(__file__).with_name('missing_row_detection.py'),
@@ -77,10 +78,14 @@ def enabled_sources(sources, profile):
 def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):
     """No database or filesystem access; output is disposable."""
     history, ai, reviews, corrections = [], {}, {}, []
+    from core.workspace.documentary_additions import OPERATION as DOCUMENTARY, apply_additions
+    documentary = defaultdict(list)
     sources = list(enabled_sources(sources, profile))
     for row in sources:
         kind, value = row['kind'], row['payload']
-        if kind == 'history' and value.get('workspace_after_ai'):
+        if kind == 'history' and value.get('operation') == DOCUMENTARY:
+            documentary[row['ref']].append(value)
+        elif kind == 'history' and value.get('workspace_after_ai'):
             corrections.append(value)
         elif kind == 'history':
             history.append(value)
@@ -98,7 +103,7 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     docs, report, _, _, _ = merge_documents(deepcopy(documents), history, parsed=parsed,
                                           baseline=baseline,defer_diagnostics=True,defer_report=not build_report)
     if profile.period_recovery:
-        integrated = {row['ref'] for row in sources if row['payload'].get('operation') not in (CANDIDATE,RESOLUTION)}
+        integrated = {row['ref'] for row in sources if row['payload'].get('operation') not in (CANDIDATE,RESOLUTION,DOCUMENTARY)}
         docs = [dict(doc, pages=[p if p['page_ref'] in integrated else recover_calendar(p)
                                 for p in doc['pages']]) for doc in docs]
     decisions = []
@@ -166,7 +171,7 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
             else:
                 page, receipts = apply_parser_gap_packets(page, packets)
             page['parser_gap_proof_replay']=receipts
-        return page
+        return apply_additions(page, documentary.get(page['page_ref'], []))
     docs = [dict(doc, pages=[finalize(p) for p in doc['pages']]) for doc in docs]
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:

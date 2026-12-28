@@ -439,3 +439,10 @@ AI-manuali e disposizioni manuali dei gap invariate. Verifica la coerenza dei
 sigilli; non sostituisce la verifica indipendente della verità sul documento.
 Il candidato reale sopra non soddisfa il requisito di assenza di perdite: non
 è stato creato né eseguito alcun bundle di ammissione.
+
+Incremento successivo: aggiunta documentale puntuale delle quattro occorrenze
+Ragusa, con ancora PDF indipendente e provenienza distinta. Dry-run completo e
+rollback verificati su copia: +4, nessuna perdita, 110 fonti conservate, solo
+due righe Explorer cambiate; LIVE ancora 3541. Contratto, limitazioni e comandi
+in [documentary_additions.md](documentary_additions.md). Nessun push/deploy o
+applicazione LIVE autorizzati in questo incremento; controllo HTTP ancora pendente.

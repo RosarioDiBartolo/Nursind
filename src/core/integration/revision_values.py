@@ -10,7 +10,7 @@ from core.integration.observation_matching import refine_position
 from dataclasses import asdict
 
 ATTRIBUTES = {'time','direction','date','position','row_id'}
-RANK = {'parser':0,'ai_integration':1,'manual_integration':2}
+RANK = {'parser':0,'documentary_verified':0,'ai_integration':1,'manual_integration':2}
 
 
 def event_attributes(entity):
