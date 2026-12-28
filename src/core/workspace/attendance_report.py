@@ -10,7 +10,7 @@ from core.pipeline.progress import progress_operation
 from core.workspace.attendance_preview import policy
 from core.workspace.global_parser_replay import ro, revision
 
-INDEX_SCHEMA = 'nursind.attendance_display.v1'
+INDEX_SCHEMA = 'nursind.attendance_display.v2'
 
 
 def display_pages(pages):
@@ -30,6 +30,8 @@ def write_index(report, path):
     path = Path(path)
     summary = {k:v for k,v in report.items() if k not in ('candidate','effective_candidate','receipts','pages')}
     summary.update(index_schema=INDEX_SCHEMA,display_pages=display_pages(report['pages']))
+    summary['event_pages']={e['id']:ref for ref,d in report.get('effective_candidate',{}).items()
+                            for e in d['page']['entities'] if e['type']=='event'}
     summary['source_report_sha256'] = file_digest(path)
     output = path.with_suffix('.index.json')
     write_json(str(output),summary)

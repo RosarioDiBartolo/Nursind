@@ -187,3 +187,64 @@ Base osservata `25c8e0b`, branch `codex/animated-grid-inspector`. Modifiche
 concorrenti preesistenti: filtri di raccolta, test e documentazione Explorer.
 Non includerle nei commit di questo piano. Il branch contiene commit locali
 preesistenti: verificare la destinazione prima del push.
+
+## Continuazione operativa: discovery e collegamenti, 28 dicembre ore 18
+
+Il batch riprendibile è stato avviato con un solo worker, PID **26196**,
+revisione Workspace 3541 e policy `9e9e50c640ade54f74d356effba18be2d8f920eb2907c21f4d66a8c21a7098ce`.
+Il primo tentativo PID 6844 era terminato senza elaborare: non va considerato
+attivo. Log, stdout e PID sono registrati in
+`runs/diagnostics/attendance-discovery/batch-20261228/job.json`.
+Il processo corrente ha caricato il CLI del commit `203c05d`; gli incrementi
+successivi non modificano i suoi moduli di valutazione né la policy del journal.
+
+Comando verificato, dalla radice del repository, per riprendere **dopo l'uscita
+del processo corrente**, senza un secondo batch concorrente:
+
+```powershell
+.venv\Scripts\python.exe src/scripts/preview_attendance.py --workspace runs/.workspace.sqlite --discover-scans --census benchmarks/ocr-study-20261228/census.csv --limit 100 --until-complete
+```
+
+Il CLI aggiornato conclude anche l'audit di origine e salva `batch-summary.json`
+accanto a `journal.sqlite`. Il processo già avviato scrive invece `summary.json`:
+il suo esito va letto insieme a `source-scope-summary.json`, già prodotto.
+Successo del censimento significa pending=0 e failed=0; non significa ammissione
+dei recuperi né completezza delle timbrature. L'esito complessivo resta PARTIAL
+finché esistono HOLD. Il checkpoint consente di riprendere senza rielaborare
+i gruppi freschi; nessun processo OCR è avviato dal comando.
+
+Audit effettivamente eseguito: **11.696 scan**, **105 no_text_no_image**, **zero
+non associati**, **60.789 native escluse**. Tutte le 105 no_text_no_image restano
+HOLD (`no_text_no_image_requires_blank_proof`). Origini non classificate sono
+HOLD; l'API non presenta come conclusa una pagina senza audit di origine.
+L'estensione CID rimane separata e richiede provenienza OCR verificata.
+
+Explorer ora collega gli ID delle coppie, gli spaiati e le alternative a pagine
+esistenti dello stesso lotto. L'indice v2 conserva anche gli ID dei nuovi eventi
+candidati; il report reale esistente è stato reindicizzato senza replay.
+Le coppie diagnostiche rimangono a 12h, il pairing operativo a 16h.
+
+Il nuovo `attendance_period_evidence` è collegato alla diagnostica della pagina
+scan in Explorer: riconosce mese e anno esatti su due/tre righe fisicamente
+adiacenti con etichetta di periodo, ancore disponibili e assenza di lacune OCR
+sui token. Richiede almeno tre giorni distinti coerenti e isola le altre righe
+in HOLD. Distingue date derivate da giorno+periodo dalle date intere stampate.
+Non materializza eventi, non sostituisce periodi e non attribuisce approvazioni.
+La materializzazione selettiva dei recuperi di periodo resta da validare su
+fonti disgiunte prima di collegarla all'ammissione esistente.
+
+Restano espliciti: fine del batch in corso; verifica visiva disgiunta dei nuovi
+recuperi; riconciliazione generale evento-lacuna per categorie; nuove ricevute
+Medium da ammettere selettivamente; verifica browser/deploy. Nessun aggiornamento
+LIVE o rigenerazione delle consegne pubblicate. L'audit aggiuntivo sulle perdite
+del parser fra i due OCR è stato sospeso su indicazione delle 17:59: conservarne
+le evidenze già prodotte, senza nuovo audit o refactoring dell'adattatore.
+
+Verifiche di questo incremento: 16 test backend sulla prima combinazione;
+12 test mirati dopo il vincolo finale sull'audit (sovrapposti, non sommare),
+Ruff e diff-check riusciti; 111 test frontend e build riusciti. Verificato anche
+l'ingresso `api.coverage_diagnostics.get` su una pagina scan reale di revisione
+3541: origine eleggibile, esito di discovery COMPLETE per quel gruppo e periodo
+HOLD, sempre PROPOSAL_ONLY. Questo non è una validazione visiva del documento.
+Reindicizzazione reale: un indice v2 creato, quattro report di vecchia policy
+saltati, zero errori e zero replay.

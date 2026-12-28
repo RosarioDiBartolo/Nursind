@@ -7,6 +7,8 @@ from core.pipeline.fingerprints import fingerprint
 from core.workspace.attendance_preview import policy
 from core.workspace.attendance_discovery import journal_directory
 from core.workspace.global_parser_replay import ro, unpack
+from api.attendance_navigation import with_page_links
+from core.workspace.attendance_period_evidence import assess_period
 
 
 def summary(workspace, live, revision, lot, ref):
@@ -30,16 +32,28 @@ def summary(workspace, live, revision, lot, ref):
             data = bounded_unpack(row[0])
             if not 1<=len(data['baseline'])<=1000:
                 return dict(base,status='UNAVAILABLE')
+            selected_page=None
             for other,digest in data['baseline'].items():
                 current = live.execute('select payload from detail_projection where lot=? and ref=?',(lot,other)).fetchone()
-                if current is None or fingerprint(unpack(current[0])['page'])!=digest:
+                current_page=unpack(current[0])['page'] if current else None
+                if current_page is None or fingerprint(current_page)!=digest:
                     return dict(base,status='STALE')
+                if other==ref:
+                    selected_page=current_page
             expectations = data['expectations']
             # Restrict the transport to the selected page's monthly groups;
             # the producer still evaluates the full person history.
             expectations = dict(expectations,months=[m for m in expectations['months'] if ref in m['refs']],
                                 pairing=[p for p in expectations['pairing'] if ref in p['refs']])
-            return dict(base,status='PARTIAL' if data.get('held_pages') else 'COMPLETE',expectations=expectations,pages=[],
+            expectations = with_page_links(live,lot,expectations)
+            scope=dict(kind='unknown',status='HOLD',reason='source_scope_not_audited')
+            if db.execute("select 1 from sqlite_master where name='source_scope'").fetchone():
+                source=db.execute('select kind,status,reason from source_scope where lot=? and ref=?',(lot,ref)).fetchone()
+                if source:
+                    scope=dict(source)
+            evidence=(assess_period(selected_page) if selected_page and ref in data['states'] and scope['status']=='ELIGIBLE_SOURCE_CENSUS'
+                      else dict(status='UNAVAILABLE',reason='source_scope_hold',suggested_period=None,rows=[],witnesses=[],publication='PROPOSAL_ONLY'))
+            return dict(base,status='PARTIAL' if data.get('held_pages') or (scope and scope['status']=='HOLD') else 'COMPLETE',expectations=expectations,pages=[],source_scope=scope,period_evidence=evidence,
                         canonical_state=data['states'].get(ref),scope='all_non_native_pages')
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
         return dict(base,status='UNAVAILABLE')

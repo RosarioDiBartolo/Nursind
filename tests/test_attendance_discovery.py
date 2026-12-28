@@ -40,7 +40,13 @@ def test_scan_discovery_includes_unreviewed_without_new_ocr_and_is_resumable(tmp
     assert ws.page(lot,ref)==original and path.is_file()
     from core.workspace.global_parser_replay import ro, revision
     from api.attendance_discovery import summary
+    from core.workspace.attendance_inventory_audit import audit_scope
     from contextlib import closing
+    with closing(ro(ws.path)) as db:
+        unaudited=summary(ws.path,db,revision(db),lot,ref)
+    assert unaudited['status']=='PARTIAL'
+    assert unaudited['source_scope']['reason']=='source_scope_not_audited'
+    audit_scope(ws.path,census)
     with closing(ro(ws.path)) as db:
         exposed = summary(ws.path,db,revision(db),lot,ref)
     assert exposed['status']==('PARTIAL' if missing_pdf else 'COMPLETE')

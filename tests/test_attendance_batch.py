@@ -1,4 +1,7 @@
 from copy import deepcopy
+import json
+
+import pytest
 
 
 def test_batch_resumes_passes_and_stops_when_pending_is_zero(monkeypatch,tmp_path,capsys):
@@ -11,8 +14,24 @@ def test_batch_resumes_passes_and_stops_when_pending_is_zero(monkeypatch,tmp_pat
             pages=3,processed=2 if len(calls)==1 else 1,reused=0 if len(calls)==1 else 2,
             pending=1 if len(calls)==1 else 0,failed=0,held_pages=0)),tmp_path/'summary.json'
     monkeypatch.setattr(cli,'discover',discover)
+    monkeypatch.setattr(cli,'audit_scope',lambda *a:(dict(identity={'revision':7},status='COMPLETE',counts={}),tmp_path/'scope.json'))
     assert cli.main(['--workspace',str(tmp_path/'ws'),'--census','census.csv','--discover-scans','--until-complete','--limit','2'])==0
     assert len(calls)==2 and 'COMPLETE' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('mode',[[],['--verbose'],['--json']])
+def test_finished_batch_does_not_claim_blank_pages_complete(monkeypatch,tmp_path,capsys,mode):
+    monkeypatch.syspath_prepend('src/scripts')
+    import preview_attendance as cli
+    monkeypatch.setattr(cli,'discover',lambda *a,**k:(dict(identity={'revision':7},counts=dict(status='COMPLETE',
+        pages=1,processed=0,reused=1,pending=0,failed=0,held_pages=0)),tmp_path/'summary.json'))
+    monkeypatch.setattr(cli,'audit_scope',lambda *a:(dict(identity={'revision':7},status='PARTIAL',counts={'held':1}),tmp_path/'scope.json'))
+    assert cli.main(['--workspace',str(tmp_path/'ws'),'--census','census.csv','--discover-scans','--until-complete']+mode)==2
+    output=capsys.readouterr().out
+    if mode==['--json']:
+        assert json.loads(output)['status']=='PARTIAL'
+    else:
+        assert '1 HOLD' in output and len(output.splitlines())==1
 
 
 def test_batch_rejects_changed_snapshot(monkeypatch,tmp_path):

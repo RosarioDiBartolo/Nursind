@@ -8,10 +8,12 @@ from _bootstrap import bootstrap
 bootstrap()
 
 from core.drive.logging_utils import setup_logging
+from core.drive.io_json import write_json
 from core.workspace.attendance_preview import build_preview
 from core.workspace.attendance_queue import run_pass
 from core.workspace.attendance_discovery import discover
 from core.workspace.attendance_report import index_existing, write_index
+from core.workspace.attendance_inventory_audit import audit_scope
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,7 @@ def main(argv=None):
     parser.add_argument('--discover-scans', action='store_true', help='Expectations on all census-proven non-native pages')
     parser.add_argument('--until-complete', action='store_true', help='Resume scan discovery passes until no groups remain pending')
     parser.add_argument('--index-existing', action='store_true', help='Prepare lightweight Explorer indexes without replay')
+    parser.add_argument('--audit-scope', action='store_true', help='Bind scan/blank/unknown census classes; never run OCR')
     parser.add_argument('--census', type=Path, help='Existing source-hash/page census with native_chars')
     parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
     parser.add_argument('--json', action='store_true')
@@ -36,7 +39,11 @@ def main(argv=None):
     try:
         if args.until_complete and not args.discover_scans:
             raise ValueError('until_complete_requires_scan_discovery')
-        if args.index_existing:
+        if args.audit_scope:
+            if not args.census or any((args.index_existing,args.discover_scans,args.discover_medium,args.lot,args.document,args.ref,args.medium_archive)):
+                raise ValueError('scope_audit_requires_only_workspace_and_census')
+            report,output = audit_scope(args.workspace,args.census)
+        elif args.index_existing:
             if any((args.discover_scans,args.discover_medium,args.census,args.lot,args.document,args.ref,args.medium_archive)):
                 raise ValueError('index_requires_only_workspace_and_limit')
             report,output = index_existing(args.workspace,limit=args.limit)
@@ -58,7 +65,16 @@ def main(argv=None):
             if args.until_complete:
                 logger.info('Attendance discovery batch | final | passes=%d status=%s pending=%d failed=%d held_pages=%d report=%s',
                             passes,report['counts']['status'],report['counts']['pending'],report['counts']['failed'],report['counts']['held_pages'],output)
-            report = dict(report,status=report['counts']['status'])
+            scope,scope_path=audit_scope(args.workspace,args.census)
+            if scope['identity']!=report['identity']:
+                raise ValueError('discovery_scope_snapshot_changed')
+            status='PARTIAL' if scope['status']=='PARTIAL' else report['counts']['status']
+            report=dict(report,status=status,counts=dict(report['counts'],status=status),
+                        source_scope=scope,source_scope_report=str(scope_path))
+            output=output.with_name('batch-summary.json')
+            write_json(str(output),report)
+            logger.info('Attendance discovery | final source-bound outcome | status=%s scan=%d blank_hold=%d report=%s',
+                        status,scope['counts'].get('scan',0),scope['counts'].get('held',0),output)
         elif args.discover_medium:
             if not args.medium_archive or args.lot or args.document or args.ref:
                 raise ValueError('discovery_requires_only_workspace_and_medium_archive')
@@ -80,12 +96,15 @@ def main(argv=None):
     if args.json:
         print(json.dumps(dict(report, report_path=str(output)), ensure_ascii=False))
     else:
-        if args.index_existing:
+        if args.audit_scope:
+            c=report['counts']
+            print(f'{report["status"]}: {c.get("scan",0)} scansioni, {c.get("no_text_no_image",0)} senza testo né immagini, {c.get("held",0)} HOLD, {c.get("unmapped",0)} non associati. Report: {output}')
+        elif args.index_existing:
             c = report['counts']
             print(f'{report["status"]}: {c["processed"]} indici creati, {c["reused"]} riusati, {c["failed"]} errori, {c["pending"]} in attesa. Report: {output}')
         elif args.discover_scans:
             c = report['counts']
-            print(f'{report["status"]}: {c["pages"]} pagine senza testo nativo, {c["processed"]} gruppi elaborati, {c["reused"]} riusati, {c["pending"]} in attesa. Report: {output}')
+            print(f'{report["status"]}: {c["pages"]} pagine senza testo nativo, {c["processed"]} gruppi elaborati, {c["reused"]} riusati, {c["pending"]} in attesa; {report["source_scope"]["counts"].get("held",0)} HOLD di origine. Report: {output}')
         elif args.discover_medium:
             print(f'{report["status"]}: {report["processed"]} documenti, {report["reused"]} riusati, {report["held"]} sospesi, {report["pending"]} in attesa. Report: {output}')
         else:

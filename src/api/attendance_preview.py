@@ -5,6 +5,7 @@ from core.pipeline.fingerprints import fingerprint, file_digest
 from core.workspace import attendance_preview as preview
 from core.workspace.global_parser_replay import Workspace, unpack
 from core.workspace.attendance_report import INDEX_SCHEMA, display_pages
+from api.attendance_navigation import with_page_links
 
 
 def summary(workspace, db, revision, lot, document):
@@ -33,7 +34,9 @@ def summary(workspace, db, revision, lot, document):
         if actual!=report['baseline'] or report['sources_digest']!=fingerprint(Workspace._sources(None, db, lot, document)):
             return dict(base, status='STALE')
         pages = report['display_pages'] if display==index else display_pages(report['pages'])
+        event_pages = report.get('event_pages') or {e['id']:ref for ref,d in report.get('effective_candidate',{}).items()
+                                                   for e in d['page']['entities'] if e['type']=='event'}
         return dict(base, status=report['status'], counts=report['counts'], pages=pages,
-                    expectations=report['expectations'],selected=report['selected'],revision=revision)
+                    expectations=with_page_links(db,lot,report['expectations'],event_pages),selected=report['selected'],revision=revision)
     except (OSError, ValueError, KeyError, TypeError):
         return dict(base, status='UNAVAILABLE')
