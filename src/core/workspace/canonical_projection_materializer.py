@@ -8,7 +8,9 @@ with the same document projection keys, using the current snapshot revision.
 import json
 import zlib
 
-from core.workspace.canonical_page_state import materialize_page_state, stored_page_state
+from core.workspace.canonical_page_state import (
+    apply_geometry_review, geometry_review_candidate, materialize_page_state, stored_page_state,
+)
 from core.workspace.page_state_evidence import classify_evidence, selection_evidence
 from core.semantic.page_state import functional_state
 from core.workspace.page_state_storage import history_context
@@ -113,6 +115,12 @@ def document_state_rows(
                                 evidence_changed=changed, **context)
         if published and binding is not None:
             row["published_delivery_binding"] = binding
+        if old and old.get("geometry_gap_ids") and geometry_review_candidate(row):
+            ids = old["geometry_gap_ids"]
+            if changed:
+                # The previous sidecar describes the old Effective, never the pending write.
+                ids = _remaining_geometry_ids(page, ids)
+            row = apply_geometry_review(row, ids)
         rows.append(
             (
                 lot,
@@ -123,6 +131,19 @@ def document_state_rows(
             )
         )
     return {**result, "rows": rows}
+
+
+def _remaining_geometry_ids(page, scoped_ids):
+    """Recheck only the admitted regions on this bound page, without running OCR."""
+    from core.workspace.expected_punch_gaps import assess_page, materialize
+
+    assessment = assess_page(page, page["page_record"]["source_digest"],
+                             page["geometry"]["layout_revision"])
+    if assessment["status"] != "SHADOW":
+        # A detector hold does not settle a previously open obligation.
+        return scoped_ids
+    active = {gap["gap_id"] for gap in materialize(page, assessment)}
+    return [ident for ident in scoped_ids if ident in active]
 
 
 def needs_detail(row):

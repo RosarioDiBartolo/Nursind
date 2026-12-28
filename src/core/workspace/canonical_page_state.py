@@ -8,7 +8,7 @@ POLICY = "nursind.page_state.v2"
 STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"})
 REASONS = {
     "READY": {"no_operational_gap", "diagnostic_residual", "published_delivery"},
-    "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown"},
+    "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown", "geometry_gap"},
     "BLOCKED": {"technical_block"},
     "EXCLUDED": {"not_attendance"},
     "CLOSED_WITH_LIMITATIONS": {"accepted_limitation"},
@@ -21,7 +21,7 @@ OVERLAY_FIELDS = {
     "published_delivery_binding", "selection_discrepancy", "operational_queue_eligible",
     "legacy_functional_state", "gap_evidence", "review_evidence", "selection_evidence_bound",
     "selected_gap_ids", "closure_evidence_bound", "legacy_selection_basis",
-    "projection_technical_failure", "new_operational_gap_ids",
+    "projection_technical_failure", "new_operational_gap_ids", "geometry_gap_ids",
 }
 
 
@@ -130,6 +130,25 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
     )
 
 
+def geometry_review_candidate(row):
+    """Only reopen an otherwise deliverable, unreviewed Effective page."""
+    return (
+        row.get("page_state_stage") == "effective" and row.get("page_state") == "READY"
+        and row.get("review_status") == "not_reviewed"
+        and row.get("review_history_present") is False and row.get("diagnostic_only") is False
+        and not _history(row, row.get("history_scope") == "reviewed")
+    )
+
+
+def apply_geometry_review(row, gap_ids):
+    """Last step of canonical projection. Never authorize operations from geometry."""
+    if not gap_ids or not geometry_review_candidate(row):
+        return row
+    return dict(row, state="REVIEW_REQUIRED", page_state="REVIEW_REQUIRED",
+                page_state_reason="geometry_gap", geometry_gap_ids=list(gap_ids),
+                published_delivery=False, operational_queue_eligible=False)
+
+
 def stored_page_state(row, stage):
     """Fail closed on stale projection rather than re-derive a second state."""
     state = row.get("page_state")
@@ -145,6 +164,12 @@ def stored_page_state(row, stage):
         and type(row.get("diagnostic_only")) is bool
         and type(row.get("operational_queue_eligible")) is bool
         and not (row["diagnostic_only"] and row["operational_queue_eligible"])
+        and (reason != "geometry_gap" or (
+            stage == "effective" and not row["operational_queue_eligible"]
+            and not row["diagnostic_only"] and row.get("review_history_present") is False
+            and row.get("review_status") == "not_reviewed" and not row.get("published_delivery")
+            and isinstance(row.get("geometry_gap_ids"), list) and row["geometry_gap_ids"]
+        ))
     ):
         raise ValueError("canonical_page_state_projection_required")
     return state

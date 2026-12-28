@@ -6,6 +6,11 @@ snapshot of diagnostic canonical gaps on the existing Effective geometry. It is
 not an event admission or a proof of absence. A pending candidate can be seen
 on a READY page; a HOLD/no-candidate page is not necessarily complete.
 
+The separate [Workspace page-state reconciliation](../workspace_page_state.md)
+can admit a pinned set of open regions on unreviewed Effective READY pages.
+That operation changes the page review state on a shadow copy only. Cache
+refresh and the geometry filter never change page or punch eligibility.
+
 ## Materialize and expose
 After a full, sealed frozen census for both blocks, run:
 `py src/scripts/materialize_geometry_gaps.py --workspace runs/.workspace.sqlite --revision <rev> --census <sealed census.sqlite> --sha256 <sha> --out <new cache.sqlite> --visual-ledger <optional exact ledger> --visual-ledger-sha <sha>`

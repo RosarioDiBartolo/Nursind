@@ -7,7 +7,7 @@ Il contratto `nursind.page_state.v2` vive nelle righe di `explorer_projection`, 
 | `BLOCKED` | Evidenza tecnica associata alla pagina, incluso il disallineamento della sorgente |
 | `EXCLUDED` | Esclusione documentale già registrata |
 | `CLOSED_WITH_LIMITATIONS` | Chiusura supportata da limitazioni registrate |
-| `REVIEW_REQUIRED` | Lacuna della selezione di consegna o copertura non determinata |
+| `REVIEW_REQUIRED` | Lacuna della selezione di consegna, lacuna geometrica ammessa sulla pagina senza storico o copertura non determinata |
 | `READY` | Consegna già pubblicata, oppure copertura attestata e assenza di obblighi aperti |
 
 La proiezione conserva `page_state_reason`, `coverage_basis` e `coverage_reason`. La motivazione `published_delivery` conserva la consegnabilità già pubblicata e può coesistere con copertura sconosciuta. Una pagina Parsed con copertura sconosciuta è ricercabile tramite `coverage_unknown`. Le pagine Parsed con evidenza di blocco o esclusione conservano quella classificazione.
@@ -15,6 +15,39 @@ La proiezione conserva `page_state_reason`, `coverage_basis` e `coverage_reason`
 Explorer legge esclusivamente `page_state` della proiezione v2 per il layer richiesto. I campi di risposta `state` e `delivery_state` espongono lo stesso valore. In assenza dello stato compare “Stato non disponibile”. Il filtro `delivery_state=REVIEW_REQUIRED` comprende tutte le pagine da revisionare. Per restringere il risultato usare `page_state_reason=operational_gap` oppure `page_state_reason=coverage_unknown`. La coda richiede idoneità esplicita nella proiezione.
 
 `delivery_gap` e `delivery_counts` conservano le evidenze usate dai report di consegna precedenti. `gap_evidence` espone la classificazione operativa o diagnostica e, dove disponibili, gli identificatori di gap, osservazione o revisione. Lo storico attivo, inattivo, staccato e d'archivio può trattenere una pagina. Per entrare nella coda automatica occorre uno storico verificato come libero da revisioni precedenti. Il censimento circoscritto degli archivi non fornisce questa autorizzazione. L'Explorer usa `operational_queue_eligible` per la selezione operativa. `ready_projection` continua a contenere timbrature valide per identità di evento.
+
+## Revisione geometrica delle pagine senza storico
+
+Per una proiezione v2 già attiva, `reconcile_page_state.py --geometry-identity`
+ammette sulla **sola copia** le pagine Effective `READY` con `review_status=not_reviewed`,
+senza storico protetto né revisione manuale e con regioni aperte nel censimento
+geometrico della stessa revisione. Il comando controlla anche produttore,
+identità della generazione, hash della pagina Effective, sorgente e layout.
+Il filtro **Motivazione dello stato → Lacuna geometrica da verificare**
+(`page_state_reason=geometry_gap`) individua queste pagine passate a
+`REVIEW_REQUIRED`. Il filtro **Evidenze geometriche** continua a mostrare
+anche i sospetti su pagine con storico e stati diversi.
+
+Conservare la copia coerente del Workspace e la relativa copia di
+`.geometry-gaps.sqlite` in una cartella isolata. Usare il valore `identity`
+dei metadati della generazione geometrica verificata, distinto dall'hash del
+file. Questa modalità sostituisce `--history-ledger` dopo la migrazione v2.
+
+```powershell
+.\.venv\Scripts\python.exe src/scripts/reconcile_page_state.py --shadow $shadow --revision $revision --geometry-identity $identity --report $report
+```
+
+Il report indica pagine modificate, riusate e saltate, regioni aperte e
+identità delle timbrature prima e dopo il controllo. L'opzione `--json` stampa
+lo stesso report per intero. Restano invariati Parsed, revisioni, fonti,
+timbrature valide, conteggi delle consegne e ammissione alla coda automatica.
+La proiezione conserva gli identificativi delle regioni ammesse. Una
+ricomposizione a parità di dettaglio li mantiene. Se il dettaglio cambia a
+parità di sorgente e layout, il rilevatore riesamina le regioni già ammesse
+senza OCR. Una verifica inconcludente lascia la pagina da revisionare.
+La risoluzione dell'ultima regione riporta in vigore lo stato ordinario.
+La sola rigenerazione della cache non estende il perimetro ad altre pagine.
+Una nuova ammissione richiede una nuova verifica su copia aggiornata.
 
 ## Prova su copia e cutover
 
