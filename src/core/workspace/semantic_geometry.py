@@ -120,12 +120,35 @@ def _unknown_orientation(page,number):
             and _geometry_matches(ctx,page,number,allow_unknown_rotation=True))
 
 
-def view_layout(payload,parsed,effective,ref,number,source):
+def _display_angle(parsed, effective, number, workspace_path):
+    """Resolve missing rotation for the Inspector only, keeping frozen anchor hashes."""
+    layout = _context(parsed)
+    if not isinstance(layout, dict) or layout != _context(effective) or layout.get('rotation_ccw') is not None:
+        return None
+    if not all(_unknown_orientation(page, number) for page in (parsed, effective)):
+        return None
+    if frame_status(dict(layout, rotation_ccw=0)) != 'verified':
+        return None
+    from core.workspace.inspector_orientation import display_angle
+    return display_angle(workspace_path, parsed['page_record']['source_digest'], number, layout)
+
+
+def view_layout(payload,parsed,effective,ref,number,source,*,workspace_path=None):
     """Return display layout, verified semantic layout, and provenance status."""
     if source not in LAYOUT_SOURCES:
         raise ValueError('Invalid layout source')
     frozen=frozen_page_layout(payload,parsed,effective,ref,number)
     raw=raw_page_layout(payload,number)
+    angle = None
+    if source == 'semantic' and frozen is None and workspace_path is not None:
+        angle = _display_angle(parsed, effective, number, workspace_path)
+    if angle is not None:
+        # Only the display copy gets the angle. page_projection checks the original hash.
+        original = _context(parsed)
+        return dict(original, rotation_ccw=angle), original, dict(
+            frame_status='verified', layout_revision=parsed['geometry']['layout_revision'],
+            layout_source='semantic', semantic_layout_verified=True,
+            raw_layout_matches_semantic=raw == original, semantic_layout_origin='verified_pdf_alignment')
     same=bool(frozen is not None and raw is not None and parsed['geometry']['layout_revision']==fingerprint(raw))
     origin=('frozen' if all(_context(p) for p in (parsed,effective)) else 'legacy_raw_verified') if frozen is not None else 'unverified'
     display = raw if source == 'raw' else frozen

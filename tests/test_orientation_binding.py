@@ -44,6 +44,19 @@ def document(tmp_path,*,wrong=False,blank=False):
     return workspace,db,lot,page,path
 
 
+@pytest.mark.parametrize('wrong,angle', [(False, 0), (True, 180)])
+def test_display_registration_uses_exact_pdf_without_mutating_layout(tmp_path,wrong,angle):
+    from core.workspace.inspector_orientation import display_angle
+    ws,db,lot,page,path=document(tmp_path,wrong=wrong)
+    db.close()
+    layout=page['integration_context']['spatial_context']
+    digest=page['integration_context']['page']['source_digest']
+    assert display_angle(ws,digest,1,layout)==angle
+    assert 'rotation_ccw' not in layout
+    (ws.parent/'sources'/(digest+'.pdf')).write_bytes(b'changed')
+    assert display_angle(ws,digest,1,layout) is None
+
+
 def test_native_exact_zero_and_overlay(tmp_path):
     ws,db,lot,page,path=document(tmp_path)
     proof=prove(ws,db,lot,page)
@@ -75,6 +88,27 @@ def test_blank_and_receipt_change(tmp_path):
     path.write_text(path.read_text()+' ',encoding='utf-8')
     assert prove(ws,db,lot,page)['status']=='HOLD_EXACT_INPUT'
     db.close()
+
+
+def test_inspector_scan_registration_without_text_layer(tmp_path):
+    from core.workspace.inspector_orientation import display_angle
+    with pymupdf.open() as doc:
+        page=doc.new_page(width=320,height=400)
+        words=[]
+        for x in (20,60,100,180,220,260):
+            for y in (20,70,120,220,270,320):
+                b=[x,y,x+12,y+7]
+                page.draw_rect(pymupdf.Rect(*b),color=None,fill=(0,0,0))
+                words.append(dict(word_index=len(words),confidence=95,text='AA',x0=b[0],y0=b[1],x1=b[2],y1=b[3]))
+        pdf=tmp_path/'scan.pdf'
+        doc.save(pdf)
+    digest=file_digest(pdf)
+    (tmp_path/'sources').mkdir()
+    pdf.rename(tmp_path/'sources'/(digest+'.pdf'))
+    layout=dict(width=320,height=400,page_no=1,words=words)
+    assert display_angle(tmp_path/'workspace.sqlite',digest,1,layout)==0
+    layout['words']=words[:5]
+    assert display_angle(tmp_path/'workspace.sqlite',digest,1,layout) is None
 
 
 def test_symmetric_raster_ambiguity():

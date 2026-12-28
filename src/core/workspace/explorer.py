@@ -114,7 +114,9 @@ def explore(workspace, catalog, q, box):
         _annotate_failure(row, failed)
         row.update(describe_delivery(row,stage))
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
-        layout,semantic_layout,layout_status=view_layout(payload,result['parsed'],current,ref,row['page'],q.get('layout_source','semantic'))
+        layout,semantic_layout,layout_status=view_layout(
+            payload,result['parsed'],current,ref,row['page'],q.get('layout_source','semantic'),
+            workspace_path=workspace.path)
         info={'generation':ident,'document_hashes':{row['key']:None}}
         def reader(root,name,key,ref,info):
             return result['parsed'] if name=='parsed' else current

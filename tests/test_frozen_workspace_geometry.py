@@ -143,6 +143,39 @@ def test_legacy_absent_context_only_uses_exact_hash_verified_raw(tmp_path):
         o=api.get('/api/thumbnail',params=dict(query(),width=320));assert o.status_code==200 and o.headers['X-OCR-Rotation-CCW']=='unknown'
 
 
+@pytest.mark.parametrize('angle', [0, 180, None])
+def test_inspector_only_derives_display_rotation_with_exact_proof(tmp_path, monkeypatch, angle):
+    from core.semantic.anchors import geometry
+    from core.workspace import inspector_orientation
+    ws,raw,payload,source,sha=fixture(tmp_path)
+    def omit(page):
+        layout=page['integration_context']['spatial_context']
+        layout.pop('rotation_ccw', None)
+        page['geometry']=geometry(layout)
+        for item in page.get('gaps', []):
+            item['anchor']['layout_revision']=page['geometry']['layout_revision']
+    change_contexts(ws,omit)
+    calls=[]
+    def proof(path,digest,number,layout):
+        assert path==ws.path and digest==sha and number==1
+        calls.append(geometry(layout)['layout_revision'])
+        return angle
+    monkeypatch.setattr(inspector_orientation,'display_angle',proof)
+    with client(tmp_path) as api:
+        d=api.get('/api/explorer',params=query()).json()
+        assert len(calls)==1
+        if angle is None:
+            assert not d['semantic_layout_verified'] and not d['overlays']
+        else:
+            assert d['rotation_ccw']==angle and d['frame_status']=='verified'
+            assert d['semantic_layout_origin']=='verified_pdf_alignment'
+            assert d['layout_revision']==calls[0] and d['overlays']
+            assert d['semantic']['parsed']['layout_matches']
+            assert d['semantic']['effective']['layout_matches'] and anchored(d['semantic']['effective']['items'])
+        api.get('/api/explorer',params=dict(query(),layout_source='raw'))
+        assert len(calls)==1
+
+
 def test_explicit_unknown_rotation_preserves_original_view_without_semantic_boxes(tmp_path):
     from core.semantic.anchors import geometry
     ws,raw,payload,source,sha=fixture(tmp_path)
