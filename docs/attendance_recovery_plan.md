@@ -248,3 +248,86 @@ l'ingresso `api.coverage_diagnostics.get` su una pagina scan reale di revisione
 HOLD, sempre PROPOSAL_ONLY. Questo non è una validazione visiva del documento.
 Reindicizzazione reale: un indice v2 creato, quattro report di vecchia policy
 saltati, zero errori e zero replay.
+
+## Esito del discovery e validazione selettiva (ore 18:10–18:30)
+
+Discovery concluso: 232/232 gruppi, 11.801 pagine, pending=0, failed=0.
+L'aggregato separato `aggregate-v1/summary.json` conserva gli HOLD di origine:
+6.444 pagine nel primo blocco (4.873 protette, 80 HOLD di origine), 5.357 nel
+secondo (4.755 protette, 25 HOLD di origine). Totale protette 9.628.
+Tutte le proiezioni canoniche sono valide, ma nessuna ha il flag operativo
+attivo: gli scope memorizzati sono reviewed/unknown/detached_unknown/
+scoped_nonintersection/archive_unknown, mai verified_clear. Il report legge
+gli stati memorizzati, non li ricalcola per rendere ammissibili i candidati.
+
+La materializzazione selettiva è ora disponibile **soltanto in artifact separati**:
+
+```powershell
+.venv\Scripts\python.exe src/scripts/preview_attendance_period.py --workspace runs/.workspace.sqlite --lot '<lot esatto>' --ref '<ref esatto>'
+```
+
+Richiede una pagina scan già censita, PDF verificato e frame supportato; riusa
+target, dipendenze, riconciliazione e merge documentario esistenti. Rifiuta
+perdite, duplicati nuovi o modifiche delle entità precedenti. Conserva lo stato
+canonico e scrive l'esito di ammissione come HOLD o verifica ancora necessaria.
+Il test positivo recupera tre eventi e le rispettive lacune periodo/data/evento,
+lasciando aperta una riga incoerente. Questo test non è un recupero reale accettato.
+Explorer legge il riepilogo del candidato solo se revisione, baseline e producer
+corrispondono; il pannello non espone un'azione di attivazione per questo artifact.
+
+Tre fonti distinte sono state controllate sul render PDF originale, dopo
+esclusione delle fonti riservate. Artefatti locali:
+`aggregate-v1/period-validation.json`, `visual-validation-notes.json` e
+`explorer-preview.html`. Esiti reali: zero aggiunte, tutte HOLD.
+
+- Fonte `0f40bf7bef00`, pagina 30: titolo/colonna giorni tagliati e deskew
+  registrato non supportato; nessuna data dedotta dalla posizione della riga.
+- Fonte `02689004a7e1`, pagina 20: settembre 2021 leggibile nel footer su due
+  righe, contro marzo 2021 nel contesto Effective; sei timbrature visibili,
+  zero READY e nessuna riga collegata nel contesto. La diagnostica ora riconosce
+  il periodo stampato separando una riga di totali interposta. Restano da
+  collegare righe/target e verificare la correzione del periodo. Questa pagina
+  ha informato il fix e non viene presentata come gold confermativo indipendente.
+- Fonte `0b620a7a6d83`, pagina 30: venti timbrature visibili nelle colonne E/U,
+  sette READY correnti; i campi orari delle causali sono separati. Restano prove
+  di associazione alle colonne e di una lettura oraria, senza refactoring parser.
+
+Snapshot HTML prodotto dal componente Explorer reale, senza API di scrittura.
+Il browser controllato ha rifiutato il protocollo locale `file:`: la verifica
+visiva di quello snapshot nel browser resta pendente. Nessun aggiramento del
+blocco né avvio del backend completo, il cui startup avvia geometry_refresh.
+Test del componente e build sono verificati; non è un deploy del sito remoto.
+
+Prima passata incrementale Medium corrente: 127 gruppi individuati, tre
+documenti elaborati (sei pagine), un HOLD e 123 pendenti. Sono anteprime, non
+letture ammesse. La coda e gli indici esistenti restano il punto di ripresa;
+nessun OCR aggiuntivo, nessuna revisione pagata e nessun dato operativo cambiato.
+
+Seconda passata Medium: dieci documenti elaborati e tre riusati, 19 pagine;
+due aggiunte e una rimozione proposte (non recuperi accettati), tre HOLD
+(due pagine protette/escluse, un documento oltre il limite di 250 pagine).
+Le nuove ricevute hanno ampliato la coda: 128 gruppi ancora pendenti al termine
+di questa passata. Riepilogo `runs/diagnostics/attendance-preview/medium-next-summary.json`.
+Il successivo discovery selettivo ha aggiornato 11 gruppi e riusato 221:
+zero pendenti/errori di elaborazione, 105 HOLD di origine. Aggregato finale
+rigenerato dopo questo checkpoint in 7,3 secondi, senza letture full-detail.
+
+Audit fisico delle 105: 75 raster con pixel visibili, 30 interamente bianchi;
+25 dei 30 hanno tracciati vettoriali, solo 5 non hanno gli oggetti PDF controllati.
+Zero errori; nessun OCR. Il vecchio censimento raster aveva 105 corrispondenze
+SHA/pagina, ma nessun frame verificato: conservato come storico, non utilizzato
+per attestare il bianco. Le nuove ricevute conservano SHA/frame PDF e metriche,
+sempre HOLD. API verificata su un caso con pixel visibili e uno bianco con
+vettori: entrambi PARTIAL e stato operativo invariato. Si veda
+`blank-audit-v1/summary.json` e `api-validation.json`.
+
+Dodici ulteriori fonti disgiunte controllate sui layout congelati: undici senza
+periodo riconoscibile secondo il contratto, una con periodo stampato ma nessuna
+riga collegata. Tutte HOLD, nessuna materializzazione reale autorizzata dalle
+prove attuali. Questo esito non misura la prevalenza nell'intero censimento.
+
+Verifiche finali: 20 test backend integrati (inclusa regressione calendario),
+6 test aggregato, 3 audit fisico, 2 helper raster; 113 test frontend e build.
+Il materializer mantiene il pairing operativo invariato e normalizza anche
+24:00 nel controllo dei duplicati. Nessun job di monitoraggio viene lasciato
+attivo da questa fase; i comandi restano puntuali e riprendibili.

@@ -9,6 +9,8 @@ from core.workspace.attendance_discovery import journal_directory
 from core.workspace.global_parser_replay import ro, unpack
 from api.attendance_navigation import with_page_links
 from core.workspace.attendance_period_evidence import assess_period
+from core.workspace.attendance_period_preview import summary as materialization_summary
+from core.workspace.attendance_blank_summary import summary as blank_summary
 
 
 def summary(workspace, live, revision, lot, ref):
@@ -53,7 +55,9 @@ def summary(workspace, live, revision, lot, ref):
                     scope=dict(source)
             evidence=(assess_period(selected_page) if selected_page and ref in data['states'] and scope['status']=='ELIGIBLE_SOURCE_CENSUS'
                       else dict(status='UNAVAILABLE',reason='source_scope_hold',suggested_period=None,rows=[],witnesses=[],publication='PROPOSAL_ONLY'))
-            return dict(base,status='PARTIAL' if data.get('held_pages') or (scope and scope['status']=='HOLD') else 'COMPLETE',expectations=expectations,pages=[],source_scope=scope,period_evidence=evidence,
+            materialization=materialization_summary(workspace,revision,lot,ref,selected_page) if selected_page else None
+            blank_content=blank_summary(workspace,revision,lot,ref,selected_page) if selected_page and scope['kind']=='no_text_no_image' else None
+            return dict(base,status='PARTIAL' if data.get('held_pages') or (scope and scope['status']=='HOLD') else 'COMPLETE',expectations=expectations,pages=[],source_scope=scope,period_evidence=evidence,materialization=materialization,blank_content=blank_content,
                         canonical_state=data['states'].get(ref),scope='all_non_native_pages')
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
         return dict(base,status='UNAVAILABLE')

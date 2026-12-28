@@ -42,6 +42,18 @@ def test_source_anchor_ocr_quality_and_row_support_are_required():
     page=sample()
     page['gaps']=[dict(type='ocr_quality',status='OPEN',anchor=dict(word_indices=[1]))]
     assert assess_period(page)['suggested_period'] is None
+
+
+def test_footer_period_with_intervening_total_and_border_is_not_a_full_date():
+    page=sample()
+    layout=document([[(10,'Totali'),(50,'mese'),(90,'settembre')],[(300,'160,15')],[(10,'2021'),(550,'|')]])['layout']['pages'][0]
+    layout['words'][3].update(y0=16,y1=28)
+    layout['words'][4].update(y0=32,y1=44)
+    page['integration_context'].update(spatial_context=layout,row_dates={})
+    result=assess_period(page)
+    assert result['printed_period']=='2021-09'
+    assert result['status']=='HOLD' and result['reason']=='insufficient_consistent_rows'
+    assert result['suggested_period'] is None
     page=sample()
     del page['integration_context']['row_dates']['p1_l4']
     assert assess_period(page)['reason']=='insufficient_consistent_rows'

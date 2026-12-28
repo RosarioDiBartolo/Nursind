@@ -36,14 +36,25 @@ def assess_period(page):
                  for i in gap.get('anchor',{}).get('word_indices',[])}
     physical=[]
     for line in lines:
-        anchor=anchors.locate(line,row=True)
+        # Border-only OCR words do not locate the printed period.
+        indices=[i for i in line.get('word_indices',[]) if i in anchors.words and re.search(r'\w',str(anchors.words[i].get('text','')))]
+        anchor=anchors.locate(dict(word_indices=indices)) if indices else anchors.locate({})
         physical.append(anchor if anchor.word_indices and _box(anchor) and not uncertain.intersection(anchor.word_indices) else None)
     candidates={}
     for start in range(len(lines)):
         for size in (2,3):
             chunk=lines[start:start+size]
             aa=physical[start:start+size]
-            if len(chunk)!=size or not all(aa):
+            if len(chunk)!=size:
+                continue
+            # A total in another column may be serialized between month and
+            # year. Retain only period-bearing lines, then check physical gaps.
+            selected=[(l,a) for l,a in zip(chunk,aa) if re.search(r'\b(mese|periodo|mensile|(19|20)\d{2})\b',normalize_text(l.get('text','')))
+                      or any(t in MONTHS for t in re.findall(r'[a-z]+',normalize_text(l.get('text',''))))]
+            if len(selected)<2:
+                continue
+            chunk,aa=zip(*selected)
+            if not all(aa):
                 continue
             # Bind by actual boxes, not merely serialized reading order.
             if any(not (_box(a)[1]<=_box(b)[1] and 0<=_box(b)[1]-_box(a)[3]<=.04)
@@ -86,4 +97,4 @@ def assess_period(page):
                          status='HOLD' if reason else 'CONSISTENT',reason=reason))
     return dict(result,status='CANDIDATE' if len(good)>=3 else 'HOLD',
                 reason='split_printed_period' if len(good)>=3 else 'insufficient_consistent_rows',
-                suggested_period=period if len(good)>=3 else None,rows=rows,witnesses=witnesses)
+                suggested_period=period if len(good)>=3 else None,printed_period=period,rows=rows,witnesses=witnesses)
