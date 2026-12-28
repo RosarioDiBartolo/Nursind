@@ -4,6 +4,7 @@ import json
 from core.pipeline.fingerprints import fingerprint, file_digest
 from core.workspace import attendance_preview as preview
 from core.workspace.global_parser_replay import Workspace, unpack
+from core.workspace.attendance_report import INDEX_SCHEMA, display_pages
 
 
 def summary(workspace, db, revision, lot, document):
@@ -18,7 +19,7 @@ def summary(workspace, db, revision, lot, document):
                 or display.resolve()!=display or display.stat().st_size>16*1024*1024):
             return dict(base, status='UNAVAILABLE')
         report = json.loads(display.read_bytes())
-        if display==index and report.get('source_report_sha256')!=file_digest(path):
+        if display==index and (report.get('index_schema')!=INDEX_SCHEMA or report.get('source_report_sha256')!=file_digest(path)):
             return dict(base,status='STALE')
         if (report['schema']!=preview.SCHEMA or report['policy']!=preview.policy()
                 or report['revision']!=revision or report['lot']!=lot or report['document']!=document
@@ -31,16 +32,7 @@ def summary(workspace, db, revision, lot, document):
         actual = {r[0]:fingerprint(unpack(r[1])) for r in rows}
         if actual!=report['baseline'] or report['sources_digest']!=fingerprint(Workspace._sources(None, db, lot, document)):
             return dict(base, status='STALE')
-        pages = []
-        for page in report['pages']:
-            delta = page['delta']
-            before = {g['gap_id']:g['status'] for g in page['gaps_before']}
-            after = {g['gap_id']:g['status'] for g in page['gaps_after']}
-            pages.append(dict(ref=page['ref'], before=delta['before'], after=delta['after'],
-                              medium_events=page.get('medium_delta',{}).get('after') if page.get('medium_delta') else None,
-                              added=delta['added_occurrences'], removed=delta['removed_occurrences'],
-                              gaps_changed=sum(before.get(k)!=v for k,v in after.items()),
-                              open=sum(s=='OPEN' for s in after.values())))
+        pages = report['display_pages'] if display==index else display_pages(report['pages'])
         return dict(base, status=report['status'], counts=report['counts'], pages=pages,
                     expectations=report['expectations'],selected=report['selected'],revision=revision)
     except (OSError, ValueError, KeyError, TypeError):

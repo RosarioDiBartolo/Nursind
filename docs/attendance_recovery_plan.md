@@ -157,7 +157,7 @@ Le 191 pagine di contesto sono conservate. È una regressione, non gold visivo
 disgiunto né autorizzazione a pubblicare. Report locale completo:
 `runs/diagnostics/attendance-preview/3541/6fe632817ee2d2c414ec5b5a0e966149aa713df9dbea1ebf0f50869b9cbcc5e0.json`.
 
-Il candidato completo pesa circa 115 MB. Explorer usa un indice compatto
+Il candidato completo pesa circa 115 MB. Explorer usa un indice di circa 190 KB
 legato al checksum del report, conservando il candidato per la revisione;
 gli indici non richiedono un replay. Il CLI li genera dopo le anteprime e può
 ricostruirli dai report esistenti:
@@ -176,7 +176,7 @@ del censimento (11.801/11.801 riferimenti associati) con l'analisi completata.
 Codice pubblicato sul ramo remoto `codex/attendance-recovery-preview` in
 entrambi i repository. Primo incremento backend `70d23da`, Explorer `31ee2f3`.
 Verifiche: 67 test d'integrazione/protezione e 30 test mirati successivi (molti
-sovrapposti), 104 test frontend e build. XML locali in
+sovrapposti), 8 test sull'indice/API/revisione, 104 test frontend e build. XML locali in
 `runs/diagnostics/attendance-validation-20261228/`. La build segnala anche una
 parentesi JSX preesistente in `explorer-detail.jsx:229`, oltre agli avvisi di
 dimensione bundle; non è stata modificata in questo intervento.
