@@ -108,3 +108,23 @@ Il report completo resta correttamente attribuito alla revisione 3551.
 del workflow dopo il miglioramento del messaggio di errore CLI. Per una nuova
 scansione a revisione diversa scegliere una nuova cartella output: non
 riattribuire i risultati precedenti alla revisione corrente.
+
+## Verifica visiva successiva delle due p107
+
+La verifica dei PDF originali, con SHA controllati e rendering delle due
+pagine identico, conferma un solo cartellino logico. Sono state controllate
+tutte le 31 righe, il periodo, le colonne E/U e i passaggi a mezzanotte:
+**35 candidati confermati, 4 ulteriori occorrenze stampate omesse dal parser,
+39 timbrature complessive da contare una sola volta**. La diversa associazione
+di data è stata risolta sul documento. Resta una sola entrata spaiata, con
+anomalia dispari esplicitamente stampata; nessuna uscita viene inventata.
+Diagnostica a 12 ore: 19 coppie; pairing operativo a 16 ore invariato.
+
+Prove e trascrizione completa sono locali in `pdf-verification/` sotto la
+cartella del replay: `verification.json`, `verifica.md`, `sources.json`,
+`current-baselines.json` e rendering originali. `selection-plan.json` conserva
+i blocchi storici e collega il nuovo esito. Alla verifica in sola lettura
+rev3560 entrambe le pagine avevano zero eventi Effective e nessuna fonte o
+review rilevata. Non sono stati cambiati parser, layout, fonti, revisioni o
+dati LIVE. L'esito documentale non è un'applicazione: l'eventuale integrazione
+deve gestire il duplicato una sola volta e ricontrollare la baseline corrente.

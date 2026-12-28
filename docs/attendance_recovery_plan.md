@@ -477,3 +477,12 @@ diversi con layout identico; nessuna ammissione automatica. Report e piano in
 baseline/protezioni delle nove candidate ricontrollate invariate a rev3554.
 33 test mirati passati, nessuna scrittura LIVE. Comando riprendibile e limiti:
 [weekday_selective_replay.md](parsers/weekday_selective_replay.md).
+
+Verifica PDF delle due Pisa AUSL p107 completata: rendering originali identici,
+un cartellino logico, tutte le 31 righe controllate; 35 candidati confermati e
+4 timbrature stampate aggiuntive, per 39 occorrenze uniche. Risolta sul PDF
+l'associazione della data; resta una sola entrata spaiata, segnalata anche dal
+documento. Prove e piano aggiornato nella sottocartella `pdf-verification/`
+del replay. Baseline controllata a rev3560: zero eventi su entrambe, nessuna
+review/source presente. Nessuna modifica LIVE o parser; duplicazione da
+gestire in un'unica eventuale integrazione, senza sostituire i PDF originali.
