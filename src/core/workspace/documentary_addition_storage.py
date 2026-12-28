@@ -55,8 +55,11 @@ def publish_scoped(ws, db, lot, result, targets, saved):
         proof_packets=proof_document(manifest,key)))
 
 
-def clone_document(workspace, destination, lot, document):
+def clone_documents(workspace, destination, lot, documents):
     """Copy only the document plus its lot-wide detached history; no LIVE writes."""
+    documents=tuple(documents)
+    if not documents or len(documents)>3 or len(set(documents))!=len(documents): raise ValueError('documentary_clone_scope_invalid')
+    placeholders=','.join('?' for _ in documents)
     destination=Path(destination)
     if destination.exists(): raise ValueError('documentary_trial_already_exists')
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -65,11 +68,11 @@ def clone_document(workspace, destination, lot, document):
         for row in src.execute("select sql from sqlite_master where type='table' and name not like 'sqlite_%'"):
             dst.execute(row[0])
         scopes={'metadata':('1',()),'lots':('id=?',(lot,)),
-            'documents':('lot=? and id=?',(lot,document)), 'pages':('lot=? and doc=?',(lot,document)),
-            'document_projection':('lot=? and doc=?',(lot,document)),
+            'documents':(f'lot=? and id in ({placeholders})',(lot,*documents)), 'pages':(f'lot=? and doc in ({placeholders})',(lot,*documents)),
+            'document_projection':(f'lot=? and doc in ({placeholders})',(lot,*documents)),
             'detached_sources':('lot=?',(lot,))}
         for table in ('parsed_entities','parsed_gaps','sources','detail_projection','explorer_projection','ready_projection','canonical_review_history'):
-            scopes[table]=('lot=? and ref in (select ref from pages where lot=? and doc=?)',(lot,lot,document))
+            scopes[table]=(f'lot=? and ref in (select ref from pages where lot=? and doc in ({placeholders}))',(lot,lot,*documents))
         for table,(where,args) in scopes.items():
             order='rowid' if table=='sources' else '1'
             rows=src.execute(f'SELECT * FROM {table} WHERE {where} ORDER BY {order}',args)
@@ -78,3 +81,7 @@ def clone_document(workspace, destination, lot, document):
                 sql=f'INSERT INTO {table} VALUES ({",".join("?" for _ in first)})'
                 dst.execute(sql,tuple(first));dst.executemany(sql,rows)
         dst.commit()
+
+
+def clone_document(workspace, destination, lot, document):
+    return clone_documents(workspace,destination,lot,[document])

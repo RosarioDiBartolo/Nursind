@@ -1,4 +1,4 @@
-"""Atomic, explicitly approved four-event admission with scoped verified rollback."""
+"""Atomic, explicitly approved bounded admission with scoped verified rollback."""
 from contextlib import closing
 import json
 from pathlib import Path
@@ -34,9 +34,11 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
     verify(bundle)
     if approve_digest!=bundle['digest']: raise ValueError('documentary_explicit_digest_required')
     ws=Workspace(workspace); lot=bundle['lot']; output=Path(output)
-    with progress_operation('Documentary admission | four occurrences',total=4) as progress:
+    count=bundle.get('expected_count',4)
+    with progress_operation('Documentary admission | declared occurrences',total=count) as progress:
         progress.phase('Documentary admission | verify current PDF and adjudication')
-        rebuilt=prepare(workspace,bundle['adjudication'],bundle['guard'],bundle['sources'])
+        rebuilt=prepare(workspace,bundle['adjudication'],bundle['guard'],bundle['sources'],
+            expected_count=count,document_key=bundle.get('document_key'))
         if rebuilt!=bundle: raise ValueError('documentary_prepared_bundle_changed')
         with ws.transaction(write=True) as db:
             check_current(db,bundle); ws._require_projection(db,lot)
@@ -46,18 +48,18 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             sources=source_rows(db,lot,document)
             before={r['ref']:replay.unpack(r['payload']) for r in db.execute(
                 'select d.ref,d.payload from pages p join detail_projection d on p.lot=d.lot and p.ref=d.ref where p.lot=? and p.doc=?',(lot,document))}
-            progress.phase('Documentary admission | compose exact additions',total=4)
+            progress.phase('Documentary admission | compose exact additions',total=count)
             ids=[]
             for payload in bundle['pages']:
                 ids.append(ws._add_source(db,lot,payload['ref'],'history',ORIGIN,payload))
             after=ws._compose(db,lot,doc=document)
             targets={p['ref']:[(e['timestamp'][:10],e['timestamp'][11:16],e['direction']) for e in p['events']] for p in bundle['pages']}
-            count=0
+            added=0
             for page in after['documents'][0]['pages']:
                 ref=page['page_ref'];prior=before[ref]['page']
-                if ref in targets: count+=preservation(prior,page,targets[ref])
+                if ref in targets: added+=preservation(prior,page,targets[ref])
                 elif fingerprint(page)!=fingerprint(prior): raise ValueError('documentary_sibling_changed')
-            if count!=4: raise ValueError('documentary_requires_four_effective_additions')
+            if added!=count: raise ValueError('documentary_effective_count_mismatch')
             publish_scoped(ws,db,lot,after,targets,before_snapshot)
             final_snapshot=snapshot(db,lot,document)
             for table,size in (('detail_projection',2),('explorer_projection',3),('ready_projection',3)):
@@ -67,7 +69,7 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
                 for key,value in prior.items():
                     mutable=key[1] in targets and table!='ready_projection' and (table!='explorer_projection' or key[2]=='effective')
                     if not mutable and current[key]!=value: raise ValueError('documentary_unselected_projection_changed')
-                if table=='ready_projection' and len(current)-len(prior)!=4: raise ValueError('documentary_ready_delta_mismatch')
+                if table=='ready_projection' and len(current)-len(prior)!=count: raise ValueError('documentary_ready_delta_mismatch')
             if [r for r in source_rows(db,lot,document) if r['id'] not in ids]!=sources:
                 raise ValueError('documentary_prior_sources_changed')
             states=[]
@@ -83,21 +85,23 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             backup_path=output/'backup.json'
             if backup_path.exists(): raise ValueError('documentary_backup_already_exists')
             write_json(str(backup_path),backup)
-            revision=ws._record(db,'verified_documentary_additions',lot,detail=dict(bundle=bundle['digest'],added=4,backup=backup['digest']))
-            progress.advance(4)
-        report=dict(status='APPLIED',revision=revision,added=4,removed=0,changed_previous=0,source_ids=ids,
+            revision=ws._record(db,'verified_documentary_additions',lot,detail=dict(bundle=bundle['digest'],added=count,backup=backup['digest']))
+            progress.advance(count)
+        report=dict(status='APPLIED',revision=revision,added=count,removed=0,changed_previous=0,source_ids=ids,
             backup=str(backup_path),states=states)
         write_json(str(output/'result.json'),report)
-        progress.finish(details=f'added=4 removed=0 previous_changed=0 revision={revision} report={output / "result.json"}')
+        progress.finish(details=f'added={count} removed=0 previous_changed=0 revision={revision} report={output / "result.json"}')
     return report
 
 
-def rollback(workspace, backup_path):
+def rollback(workspace, backup_path, *, expected_revision=None):
     backup=json.loads(Path(backup_path).read_bytes());verify(backup)
     if backup.get('schema')!='nursind.documentary_addition_backup.v1': raise ValueError('documentary_backup_invalid')
     ws=Workspace(workspace);lot=backup['lot'];document=backup['document']
+    expected=backup['applied_revision'] if expected_revision is None else expected_revision
+    if type(expected) is not int or expected<backup['applied_revision']: raise ValueError('documentary_rollback_revision_invalid')
     with progress_operation('Documentary rollback | exact scoped backup',total=1) as progress, ws.transaction(write=True) as db:
-        if (ws._revision(db)!=backup['applied_revision'] or snapshot(db,lot,document)!=backup['after']):
+        if (ws._revision(db)!=expected or snapshot(db,lot,document)!=backup['after']):
             raise ValueError('documentary_rollback_snapshot_changed')
         current=source_rows(db,lot,document)
         if current!=backup['after_sources']:

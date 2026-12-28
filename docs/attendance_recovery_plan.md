@@ -446,3 +446,13 @@ rollback verificati su copia: +4, nessuna perdita, 110 fonti conservate, solo
 due righe Explorer cambiate; LIVE ancora 3541. Contratto, limitazioni e comandi
 in [documentary_additions.md](documentary_additions.md). Nessun push/deploy o
 applicazione LIVE autorizzati in questo incremento; controllo HTTP ancora pendente.
+
+Incremento Mantova successivo a Ragusa LIVE rev3542 (applicato dal coordinatore):
+contratto documentale esteso a conteggio dichiarato e singolo documento/lotto,
+con baseline identica obbligatoria per riagganciare prove storiche a revisioni
+successive. Sequenza isolata 6+6+6 verificata, zero perdite, 48 fonti precedenti
+conservate, 2 candidate multi-ancora HOLD; rollback inverso verificato. Prove
+restano rev3542/preview3541. Summary in
+`runs/diagnostics/attendance-preview/mantova-additions-3542/summary.json`;
+comandi sequenziali e limitazioni in [documentary_additions.md](documentary_additions.md).
+29 test mirati passati. Nessuna scrittura LIVE, modifica overlay, push o deploy.

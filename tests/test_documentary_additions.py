@@ -73,7 +73,7 @@ def database():
     return db,sealed(dict(schema=SCHEMA,revision=7,lot='lot',pages=values))
 
 
-@pytest.mark.parametrize('change',['none','revision','review','unknown','alias','source'])
+@pytest.mark.parametrize('change',['none','revision','review','unknown','alias','source','source_digest','baseline'])
 def test_current_scope_exact_history_and_alias_guard(change):
     db,bundle=database()
     if change=='revision':db.execute("update metadata set value=8")
@@ -81,6 +81,10 @@ def test_current_scope_exact_history_and_alias_guard(change):
         db.execute('insert into sources values (?,?,?,?,?,?,?)',('id','lot','doc#p1','review' if change=='review' else 'history','manual','{}',0))
     if change=='unknown':db.execute("update explorer_projection set payload='{}'")
     if change=='alias':db.execute("insert into pages values ('lot','doc','alias#p1',1)")
+    if change=='source_digest':db.execute('update documents set payload=?',(json.dumps({'source_digest':'b'*64}),))
+    if change=='baseline':
+        import zlib
+        db.execute('update detail_projection set payload=?',(zlib.compress(json.dumps({'page':{}}).encode()),))
     if change=='none':check_current(db,bundle)
     else:
         with pytest.raises(ValueError):check_current(db,bundle)
@@ -112,7 +116,7 @@ def test_compatibility_is_exact_and_unknown_policies_stay_blocked(monkeypatch):
     assert not p.compatible_projection_policy(compat.PREVIOUS)
 
 
-@pytest.mark.parametrize('tamper',[None,'revision','projection','source'])
+@pytest.mark.parametrize('tamper',[None,'revision','projection','source','later_revision'])
 def test_scoped_backup_rollback_and_concurrent_change_guards(tmp_path,tamper):
     from core.workspace.store import Workspace
     from core.workspace.documentary_addition_storage import snapshot
@@ -130,13 +134,40 @@ def test_scoped_backup_rollback_and_concurrent_change_guards(tmp_path,tamper):
         db.execute("update metadata set value=1 where key='revision'")
         backup=sealed(dict(schema='nursind.documentary_addition_backup.v1',lot='lot',document='doc',revision=0,
             applied_revision=1,source_ids=['new'],prior_sources=[],after_sources=source_rows(db,'lot','doc'),before=before,after=after))
-        if tamper=='revision':db.execute("update metadata set value=2 where key='revision'")
+        if tamper in ('revision','later_revision'):db.execute("update metadata set value=2 where key='revision'")
         if tamper=='projection':db.execute("update detail_projection set payload=?",(b'changed',))
         if tamper=='source':db.execute("update sources set payload='changed'")
     path=tmp_path/'backup.json';path.write_text(json.dumps(backup))
-    if tamper:
+    if tamper and tamper!='later_revision':
         with pytest.raises(ValueError):rollback(ws.path,path)
     else:
-        assert rollback(ws.path,path)['status']=='ROLLED_BACK'
+        assert rollback(ws.path,path,expected_revision=2 if tamper=='later_revision' else None)['status']=='ROLLED_BACK'
         with ws.transaction() as db:
             assert snapshot(db,'lot','doc')==before and not source_rows(db,'lot','doc')
+
+
+def adjudication_fixture():
+    return {'decisions':[dict(lot='lot',ref='doc#p1',event_id=str(i),
+        anchor={'boxes':[[.1,.2,.3,.4]]},status='VISUAL_DATE_TIME_DIRECTION_CONFIRMED') for i in range(6)]
+        +[dict(lot='lot',ref='doc#p1',event_id='hold',anchor={'boxes':[[.1,.2,.3,.4],[.4,.5,.6,.7]]},
+               status='VISUAL_CONFIRMED_SPLIT_ANCHOR_HOLD')]}
+
+
+def test_declared_document_selection_never_admits_hold():
+    from core.workspace.documentary_addition_proofs import select_occurrences
+    a=adjudication_fixture();key=fingerprint(['lot','doc'])
+    assert len(select_occurrences(a,6,key))==6
+    with pytest.raises(ValueError,match='scope_mismatch'):select_occurrences(a,7,key)
+    with pytest.raises(ValueError,match='scope_mismatch'):select_occurrences(a,6,'unknown')
+    a['decisions'][-1]['status']='VISUAL_DATE_TIME_DIRECTION_CONFIRMED'
+    with pytest.raises(ValueError,match='anchor_ambiguous'):select_occurrences(a,7,key)
+
+
+@pytest.mark.parametrize('change',['lot','document','duplicate','count'])
+def test_declared_bundle_scope_is_single_and_exact(change):
+    from core.workspace.documentary_addition_proofs import select_occurrences
+    a=adjudication_fixture()
+    if change=='lot':a['decisions'][0]['lot']='other'
+    if change=='document':a['decisions'][0]['ref']='other#p1'
+    if change=='duplicate':a['decisions'][0]['event_id']='1'
+    with pytest.raises(ValueError):select_occurrences(a,True if change=='count' else 6,None)

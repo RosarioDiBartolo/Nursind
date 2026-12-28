@@ -1,85 +1,105 @@
-# Quattro aggiunte documentali verificate
+# Aggiunte documentali verificate
 
 Il contratto `nursind.documentary_additions.v1` usa una fonte `history` con
 operazione `VERIFIED_DOCUMENTARY_ADDITIONS` e origine `documentary_verified`.
-Non richiede migrazioni SQLite. Ogni evento conserva una prova PDF indipendente
-(SHA, pagina fisica, bounding box normalizzata), senza riutilizzare gli indici
-del nuovo OCR nel vecchio layout. Parsed, layout e precedenti entità restano
-immutati. Non attribuisce review AI/manuale, copertura completa o verified_clear.
+Ogni evento conserva una prova PDF indipendente (SHA, pagina fisica, bounding
+box normalizzata), senza riutilizzare gli indici OCR nel vecchio layout.
+Non richiede migrazioni SQLite e non attribuisce review AI/manuale,
+copertura completa o `verified_clear`.
 
-La preparazione è limitata a quattro occorrenze confermate su due pagine di un
-documento. Verifica sigilli, PDF, crop, identità dell'evento candidato, archivio
-storico e tutti gli alias correnti. Qualsiasi fonte preesistente sulla pagina,
-storia incerta, duplicato, variazione di revisione o di codice blocca l'operazione.
-Le altre fonti del documento, anche AI/manuali inattive, restano identiche.
+Ogni bundle riguarda un solo documento/lotto e un numero dichiarato di eventi
+confermati (1–64; default 4). Un'ancora multipla resta esclusa. La preparazione
+verifica sigilli, PDF, crop, identità dell'evento, archivio storico e alias
+correnti; richiede `scoped_nonintersection`, assenza di revisioni sulla pagina
+e assenza di duplicati. Mantiene separate `preview_revision`,
+`evidence_revision` e revisione corrente. Una revisione successiva è ammessa
+solo con baseline del dettaglio identica alla prova storica e tutti i controlli
+correnti superati. Non si modificano i sigilli delle prove per aggiornarle.
 
-Il writer ricompone con le fonti esistenti, controlla il delta prima di scrivere
-e pubblica solo le due righe Effective interessate. Conserva esattamente le
-proiezioni delle altre pagine e tutte le righe Parsed/READY precedenti. Lo stato
-canonico viene calcolato dal writer ordinario; nessun READY è imposto alla pagina.
-La compatibilità con i due predecessori di proiezione già in uso è vincolata
-agli hash esatti dell'estensione: non concede clearance e non relabelizza cache.
+Il writer ricontrolla il bundle, ricompone le fonti e verifica il delta prima
+del commit. Conserva entità, layout, fonti precedenti (incluse AI/manuali
+inattive), righe Parsed/READY e proiezioni delle pagine non selezionate.
+Pubblica solo le righe Effective interessate e le nuove timbrature.
+Lo stato pagina viene ricalcolato senza imporre READY. Backup prima del commit,
+transazione atomica e revisione esatta impediscono applicazioni duplicate.
 
-## Esito Ragusa, 28 dicembre 2026
+## Prove completate
 
-Revisione LIVE verificata nuovamente: **3541**, invariata. Nella copia isolata:
+Il pilot Ragusa isolato ha verificato +4 eventi, zero perdite, 110 fonti
+conservate e rollback. Il coordinatore ha successivamente comunicato
+l'applicazione LIVE a revisione 3542 e l'aggiunta dell'overlay PDF Explorer.
+Questo incremento non modifica quell'overlay né i dati LIVE.
 
-- 4 eventi aggiunti; 0 rimossi, duplicati o eventi precedenti modificati;
-- 110 fonti precedenti del documento conservate;
-- solo 2 dettagli e 2 righe Explorer modificati; 4 righe READY nuove;
-- pagine 22 e 109 ancora REVIEW_REQUIRED, scoped_nonintersection;
-- manual_reviewed=false e operational_queue_eligible=false su entrambe;
-- quattro eventi documentali presenti nella risposta API di Explorer;
-- rollback da backup verificato, con revisione monotona nella copia.
+Mantova: `runs/diagnostics/attendance-preview/mantova-additions-3542/summary.json`
+riporta `SEQUENCE_VERIFIED`: tre applicazioni isolate da 6 eventi, revisioni
+3542 → 3543 → 3544 → 3545, zero rimozioni/modifiche precedenti, rispettivamente
+17, 17 e 14 fonti conservate. Le 2 candidate con ancora multipla restano HOLD.
+Ogni preparazione conserva evidence_revision=3542 e preview_revision=3541.
+Tutte le pagine restano REVIEW_REQUIRED, senza review manuale o ammissione
+automatica alla coda operativa. Verificati rifiuto delle candidate HOLD,
+fonte cambiata e rollback inverso dei tre documenti, fino alla revisione 3548
+della sola copia isolata.
 
-Artefatti locali in `runs/diagnostics/attendance-preview/ragusa-four-additions-verified/`:
-`summary.json`, `bundle.json`, `explorer-preview.json`, `explorer-preview.sqlite`
-(copia con le aggiunte), `trial.sqlite` (copia ripristinata), `application/backup.json`.
-Non contengono cambi LIVE e non vanno committati. Le righe di log “AI Review”
-indicano il replay locale delle fonti già esistenti: nessuna nuova review/modello.
+`step-N/` contiene bundle, summary e risposta Explorer; `apply-N/` contiene
+backup e risultato isolati. `explorer-preview.sqlite` conserva la copia con
+18 aggiunte; `sequence.sqlite` è la copia ripristinata. Artefatti locali,
+non da committare. Le risposte sono state verificate attraverso la funzione
+API usata da Explorer; HTTP/browser non verificati in questo incremento.
+29 test mirati coprono prove, scope, duplicati, baseline, CLI normale/verbose/
+JSON e rollback con drift di revisione, proiezioni e fonti.
 
-36 test finali passati: prove e alias, duplicati, conservazione, CLI normale/
-verbose/JSON, rollback e rifiuto di revisioni/proiezioni/fonti concorrenti,
-compatibilità esatta, writer incrementale e fonti manuali. Ulteriori 7 test
-preview/Medium erano passati durante lo sviluppo, incluso heartbeat in attesa.
-Il test HTTP preesistente `test_manual_source_api_validates_scope_and_revision`
-non è terminato con TestClient ed è stato interrotto: verifica HTTP/browser
-non completata. Verificata la funzione di risposta API sul database isolato.
+## Handoff Mantova dalla radice del repository
 
-## Comandi dalla radice del repository
+Non eseguire le tre applicazioni in parallelo. Il backend deve usare questo
+codice. Nessun restart, deploy o applicazione LIVE eseguiti da questa sessione.
+I bundle verificati sono utilizzabili solo alle rispettive revisioni previste;
+un cambiamento concorrente li blocca. Non editarli: ripreparare con dry-run e
+ricontrollare il risultato. Usare nuove cartelle output per ogni tentativo.
 
-Dry-run ripetibile scegliendo una nuova cartella output (rifiuta copie esistenti):
-
-```powershell
-.venv\Scripts\python.exe src/scripts/verified_documentary_additions.py --workspace runs/.workspace.sqlite --dry-run --adjudication runs/diagnostics/attendance-preview/candidate-visual-pilot-20261228/adjudication.json --guard runs/diagnostics/attendance-preview/candidate-visual-pilot-20261228/duplicate-guard.json --sources runs/sources --output runs/diagnostics/attendance-preview/ragusa-four-additions-recheck
-```
-
-Esito atteso: DRY_RUN_VERIFIED, added=4, removed=0, rollback=ROLLED_BACK.
-Il bundle già verificato ha digest
-`93d859212e1d400c564592c4036ec8d4d8c6c2fb3210a9a297b74361b721eaf8`.
-
-Comando operativo preparato ma **non eseguito**. Prima di applicare, il backend
-che usa Workspace deve eseguire questo stesso codice; evitare scrittori con
-versioni precedenti, che non comprendono la nuova operazione. Nessun restart o
-deploy è stato effettuato. Il comando verifica nuovamente la prova completa e
-la revisione sotto lock, salva il backup prima del commit e applica tutto in
-un'unica transazione; un secondo tentativo non può duplicare le aggiunte.
+Preparazione di ciascun documento: assegnare `$i` a 1, poi 2, poi 3;
+eseguire dry-run e applicazione di quel documento prima di passare al prossimo.
+Il riepilogo è locale, non una sorgente di autorizzazione: ogni prova è
+ricontrollata dal comando.
 
 ```powershell
-.venv\Scripts\python.exe src/scripts/verified_documentary_additions.py --workspace runs/.workspace.sqlite --apply runs/diagnostics/attendance-preview/ragusa-four-additions-verified/bundle.json --approve-digest 93d859212e1d400c564592c4036ec8d4d8c6c2fb3210a9a297b74361b721eaf8 --output runs/diagnostics/attendance-preview/ragusa-four-additions-live
+$cli = 'src/scripts/verified_documentary_additions.py'
+$root = 'runs/diagnostics/attendance-preview/mantova-additions-3542'
+$summary = Get-Content "$root/summary.json" -Raw | ConvertFrom-Json
+$i = 1
+$key = $summary.steps[$i - 1].document_key
+.venv\Scripts\python.exe $cli --workspace runs/.workspace.sqlite --dry-run --adjudication runs/diagnostics/attendance-preview/mantova-visual-3542/adjudication.json --sources runs/sources --expected-count 6 --document-key $key --output "$root/recheck-$i"
 ```
 
-Rollback, solo dopo quell'applicazione e prima di altre scritture:
+Atteso: `DRY_RUN_VERIFIED`, added=6, removed=0, rollback=ROLLED_BACK,
+explorer_events=6. Solo dopo tale esito, applicazione puntuale:
 
 ```powershell
-.venv\Scripts\python.exe src/scripts/verified_documentary_additions.py --workspace runs/.workspace.sqlite --rollback runs/diagnostics/attendance-preview/ragusa-four-additions-live/backup.json
+$bundle = "$root/recheck-$i/bundle.json"
+$digest = (Get-Content $bundle -Raw | ConvertFrom-Json).digest
+.venv\Scripts\python.exe $cli --workspace runs/.workspace.sqlite --apply $bundle --approve-digest $digest --output "$root/live-$i"
 ```
 
-Il rollback ripristina i dati e rimuove soltanto le nuove fonti, mantenendo la
-revisione monotona. Rifiuta qualunque drift di revisione, proiezioni o sorgenti.
-Eseguire il rollback dei dati prima di tornare a codice precedente. Un backup
-presente senza result.json non prova che il commit sia avvenuto: la verifica
-del rollback controlla la revisione e lo snapshot effettivamente pubblicato.
+Fermarsi su exit code non zero; non passare al documento successivo. Senza
+scritture concorrenti gli esiti attesi sono APPLIED alle revisioni 3543, 3544,
+3545, sempre added=6 e removed=0. I bundle già preparati in `step-1`, `step-2`,
+`step-3` sono stati provati esattamente a queste revisioni di partenza.
+
+Rollback in ordine inverso: verificare la revisione corrente dopo ciascuna
+operazione, impostare `$i` al documento da ripristinare e `$revision` a quella
+revisione (senza altre scritture, 3545, 3546, 3547):
+
+```powershell
+.venv\Scripts\python.exe $cli --workspace runs/.workspace.sqlite --rollback "$root/live-$i/backup.json" --expected-revision $revision
+```
+
+La revisione resta monotona. `--expected-revision` consente un rollback dopo
+operazioni su altri documenti, ma richiede snapshot e fonti del documento
+ancora esattamente uguali al backup post-applicazione. Senza l'opzione vale
+solo la revisione originale di applicazione. Un backup senza `result.json`
+non dimostra che il commit sia avvenuto; conta lo stato effettivo verificato.
 
 Tutti i comandi: exit 0 successo, exit 1 fallimento, INFO e heartbeat su stderr,
-riepilogo breve su stdout; `--json` abilita l'output strutturato.
+riepilogo breve su stdout; `--json` abilita l'output strutturato. Il vecchio
+schema Ragusa con `--guard` separato resta leggibile; il nuovo schema
+`nursind.documentary_visual_batch.v1` contiene già la prova duplicati e non
+accetta `--guard`. Entrambi ricontrollano i duplicati nel Workspace corrente.
