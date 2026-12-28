@@ -466,3 +466,14 @@ separato da documentary_verified e dalle 178 integrazioni operative riportate
 dal coordinatore. Dettagli, limiti e artefatti in
 [parsers/weekday_only_grid.md](parsers/weekday_only_grid.md). Nessuna nuova
 pubblicazione o modifica LIVE/frontend; nessun push/deploy.
+
+Discovery weekday-only completato sul censimento non nativo: 575 documenti,
+11.696 scansioni, 105 no_text_no_image HOLD; 14.143 letture esistenti/Medium
+esaminate, 9 replay selettivi, 126 secondi, zero errori o pendenti. Otto pagine
+ulteriori oltre a Pisa AOUP p24: sei AOUP già protette e due Pisa AUSL p107.
+Queste ultime richiedono verifica della data e possibile duplicazione fra PDF
+diversi con layout identico; nessuna ammissione automatica. Report e piano in
+`runs/diagnostics/attendance-preview/weekday-selective-replay/`, snapshot3551,
+baseline/protezioni delle nove candidate ricontrollate invariate a rev3554.
+33 test mirati passati, nessuna scrittura LIVE. Comando riprendibile e limiti:
+[weekday_selective_replay.md](parsers/weekday_selective_replay.md).
