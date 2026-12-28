@@ -61,11 +61,19 @@ def main(argv=None):
     parser.add_argument('--audit-scope', action='store_true', help='Bind scan/blank/unknown census classes; never run OCR')
     parser.add_argument('--census', type=Path, help='Source census; with --discover-medium also refresh affected monthly/E/U groups')
     parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
+    parser.add_argument('--detached-audit', type=Path, help='Opt-in sealed La Spezia diagnostic history; no operational clearance')
+    parser.add_argument('--document-key', action='append', help='Restrict detached diagnostics to a document key from its plan')
+    parser.add_argument('--plan-only', action='store_true', help='Save exact detached diagnostic selection without replay')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--verbose', action='store_true')
     args = parser.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.document_key and not args.detached_audit:
+            raise ValueError('document_key_requires_detached_audit')
+        if (args.detached_audit or args.plan_only) and (not args.discover_medium or not args.detached_audit
+                or any((args.census,args.audit_scope,args.index_existing,args.discover_scans))):
+            raise ValueError('detached_audit_requires_only_medium_discovery')
         if args.until_complete and not args.discover_scans:
             raise ValueError('until_complete_requires_scan_discovery')
         if args.audit_scope:
@@ -83,8 +91,12 @@ def main(argv=None):
         elif args.discover_medium:
             if not args.medium_archive or args.lot or args.document or args.ref:
                 raise ValueError('discovery_requires_only_workspace_and_medium_archive')
-            report, output = run_pass(args.workspace,args.medium_archive,limit=args.limit)
-            index_existing(args.workspace,limit=args.limit)
+            options = dict(limit=args.limit)
+            if args.detached_audit:
+                options.update(detached_audit=args.detached_audit,plan_only=args.plan_only,document_keys=args.document_key)
+            report, output = run_pass(args.workspace,args.medium_archive,**options)
+            if not args.detached_audit:
+                index_existing(args.workspace,limit=args.limit)
             if args.census:
                 expectations,expectations_path=scan_batch(args.workspace,args.census)
                 if expectations['identity']['revision']!=report['revision']:

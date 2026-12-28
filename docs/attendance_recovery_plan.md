@@ -345,3 +345,97 @@ Una passata è limitata a dieci documenti, un worker; i nuovi arrivi restano
 pendenti per la passata successiva. Otto test del CLI verificano ripresa,
 cambio revisione, modalità normale/verbose/JSON e propagazione dello stato
 parziale fra Medium, indice e aspettative. Non è un comando di ammissione.
+
+
+### Incremento diagnostico detached — 28 dicembre, revisione 3541
+
+Il percorso opt-in `--detached-audit` verifica il sigillo del ledger locale,
+poi ricalcola con `review_history_inventory.historical_binding` TUTTE le prove
+storiche detached di La Spezia: ID/payload, generazione, receipt, documento,
+SHA e pagina, infine l'identità corrente. Una prova mancante, extra, modificata
+o HOLD interrompe l'intero lotto. Nessun cambiamento a `source_history` o
+all'eleggibilità operativa. Gli altri lotti restano fuori dal percorso.
+
+La selezione verificata comprende 397 pagine in 46 documenti, incluse 31 pagine
+libere nei due documenti misti (15+16). Altre 29 ricevute La Spezia sono escluse
+dal ledger Medium. Fonti attive, revisioni anche inattive, archivio REVIEWED e
+alias fisici delle revisioni detached restano protetti. Le 104 candidate degli
+altri lotti non vengono elaborate da questo comando. Le 45/45 prove La Spezia
+sono ricontrollate anche dentro ogni preview: la non intersezione diagnostica
+non concede clearance operativa.
+
+Il dry-run reale dal CLI sul documento chiave
+`7018676b5af38f5fbb3bd9cc323c446586a342fce8b28362623b23f60da922b8`
+ha elaborato 15/15 pagine con frame verificato e conservato le altre 12.
+Il confronto con Effective rileva 448 → 422 eventi READY nell'intero documento:
+14 occorrenze aggiunte, 40 rimosse. **HOLD per ammissione**: non è un candidato
+add-only. Nessuna perdita nei dati esistenti: sigilli Effective e fonti invariati,
+zero cambiamenti delle pagine di contesto, revisione ancora 3541.
+La verifica locale è `runs/diagnostics/attendance-preview/detached-dry-run-check.json`.
+Non è stata riaperta l'indagine sulle perdite parser; non sono stati eseguiti
+OCR, review, promozioni o pubblicazioni. COMPLETE nel report significa analisi
+terminata, mai autorizzazione alla sostituzione.
+
+Handoff dalla radice del repository, un worker, massimo dieci documenti per
+passata (il batch NON è stato avviato):
+
+```powershell
+.venv\Scripts\python.exe src/scripts/preview_attendance.py --workspace runs/.workspace.sqlite --discover-medium --medium-archive runs/diagnostics/ocr-v6-medium-20261228 --detached-audit runs/diagnostics/attendance-preview/detached-binding-audit-20261228.json --limit 10
+```
+
+Aggiungere `--plan-only` per la selezione senza replay, oppure `--document-key`
+con una chiave del piano per un campione esatto. Ripetere la passata se pending>0;
+exit 2 indica PARTIAL, exit 1 errore, exit 0 COMPLETE. I dettagli sono negli
+artefatti; `--json` abilita stdout strutturato. Il checkpoint è
+`runs/diagnostics/attendance-preview/detached/<identity>/queue.json`, dove identity
+lega archivio, policy, revisione, sigillo detached e filtro documenti. Il piano
+è nello stesso spazio come `plan.json`. Il vecchio queue.json resta intatto;
+le preview precedenti restano archiviate per signature, senza attribuzione alla
+nuova policy. Cambiare codice, ledger, revisione o filtro crea una nuova identità.
+Criterio di completamento batch: pending=0; gli HOLD vanno letti separatamente,
+nessuna promessa di ammissione. Non usare `--census` in questo incremento isolato.
+
+Validazione: 37 test distinti fra storia immutabile, guardia detached, coda,
+CLI, preview e Medium. Inclusi prove mancanti/manomesse, altri lotti, alias,
+revisioni inattive, documenti misti, ripresa/checkpoint, normale/verbose/JSON,
+fallimento parziale e heartbeat durante attesa. Il primo avvio pytest falliva
+nel setup temporaneo della sandbox; ripetuto con basetemp locale, tutti passati.
+
+### Compatibilità con protected scoped v2, senza pubblicazione
+
+`promote_scoped_parser.py --dry-run-bundle` accetta il contratto
+`nursind.scoped_parser_patch.v2`; non accetta direttamente questa preview né
+il ledger detached come prova di nuovi eventi. Servono un bundle indipendente
+con revisione/generazione correnti, patch page riconosciuta e ancestry valida,
+parser/config installati, SHA sorgente/layout, input fingerprint e overlay,
+candidati esatti, partizioni parse/reuse/hold complete, sigilli prima/dopo di
+projection/righe/gap Parsed ed Effective per tutte le pagine, digesti delle
+fonti (anche ordine/rowid) e baseline READY. La selezione corrente deve inoltre
+mantenere le pagine revisionate in reuse/hold e ottenere clearance separata
+prima di qualsiasi futura operazione; la sola non intersezione non basta.
+
+Per un'aggiunta verificata, il frammento di prova (esempio schematico, non un
+bundle eseguibile) è:
+
+```json
+{
+  "source_digest": "<SHA256 PDF verificato>",
+  "layout_revision": "<digest layout verificato>",
+  "events": {
+    "event:<digest identità nuova>": {
+      "new_ts": "2026-01-02 08:00:00",
+      "time": "08:00",
+      "direction": "E",
+      "anchor_digest": "<digest ancora verificata nella riga e nella data>"
+    }
+  }
+}
+```
+
+Questo frammento deve occupare `request.additions[page_ref]`, con date_changes
+vuoto per add-only. Il contratto verifica tutte le entità precedenti identiche,
+nessuna rimozione o duplicato, eventi nuovi parser READY, decisioni/revisioni
+AI-manuali e disposizioni manuali dei gap invariate. Verifica la coerenza dei
+sigilli; non sostituisce la verifica indipendente della verità sul documento.
+Il candidato reale sopra non soddisfa il requisito di assenza di perdite: non
+è stato creato né eseguito alcun bundle di ammissione.

@@ -27,7 +27,7 @@ def policy():
     return fingerprint([SCHEMA, replay.current_parser(), replay.POLICY, code_digest([
         root/name for name in ('attendance_preview.py', 'attendance_recovery.py',
                               'attendance_expectations.py', 'attendance_pairs.py', 'attendance_medium.py',
-                              'attendance_discovery.py', 'attendance_queue.py', 'attendance_scope.py')])])
+                              'attendance_discovery.py', 'attendance_queue.py', 'attendance_scope.py', 'attendance_detached.py')])])
 
 
 def report_path(workspace, revision, lot, document):
@@ -70,7 +70,7 @@ def raster(pdf, layout, extraction=None):
             return raw.rotate(angle, expand=True)
 
 
-def build_preview(workspace, lot, document, refs, *, medium_archive=None):
+def build_preview(workspace, lot, document, refs, *, medium_archive=None, detached_audit=None):
     """Read one consistent DB snapshot; write only a revision-bound diagnostic report."""
     workspace = Path(workspace).resolve()
     started = monotonic()
@@ -98,6 +98,11 @@ def build_preview(workspace, lot, document, refs, *, medium_archive=None):
             payload = replay.frozen_input(raw, original)
             sources = replay.Workspace._sources(None, db, lot, document)
             history = source_history(db, lot, document)
+            detached_digest = None
+            if detached_audit:
+                from core.workspace.attendance_detached import diagnostic_history
+                history, detached_digest = diagnostic_history(db, workspace.parent, lot, detached_audit)
+                replay.need(not any(history.get(ref) for ref in refs), 'protected_diagnostic_page')
             has_archive = db.execute("select 1 from sqlite_master where type='table' and name='canonical_review_history'").fetchone()
             archived = archive_history(db, lot, document) if has_archive else {}
             before = {r['ref']: replay.unpack(r['payload']) for r in db.execute(
@@ -122,7 +127,7 @@ def build_preview(workspace, lot, document, refs, *, medium_archive=None):
                     progress.advance()
             store = PDFSources(workspace.parent/'sources')
             pdf = store.resolve(original['source_digest'])
-            signature = fingerprint([producer, sorted(refs), medium_proofs, pdf is not None,
+            signature = fingerprint([producer, detached_digest, sorted(refs), medium_proofs, pdf is not None,
                                      {ref:fingerprint(d) for ref,d in before.items()}, sources])
             output = report_path(workspace, revision, lot, document)
             if output.is_file():
@@ -187,7 +192,8 @@ def build_preview(workspace, lot, document, refs, *, medium_archive=None):
                 replay.need(store.resolve(original['source_digest']) == pdf, 'source_changed')
             report = dict(schema=SCHEMA, policy=producer, revision=revision, lot=lot, document=document,
                           source_digest=original['source_digest'], selected=sorted(refs),
-                          signature=signature, medium=medium_proofs,
+                          signature=signature, medium=medium_proofs, detached_audit_digest=detached_digest,
+                          operational_clearance=False,
                           candidate=candidate, candidate_digest=fingerprint(candidate),
                           effective_candidate={ref:after[ref] for ref in refs},
                           baseline={ref: fingerprint(d) for ref, d in before.items()},
@@ -206,6 +212,11 @@ def build_preview(workspace, lot, document, refs, *, medium_archive=None):
         history.parent.mkdir(parents=True, exist_ok=True)
         if not history.exists():
             write_json(str(history), report)
+        if output.is_file():
+            previous = json.loads(output.read_bytes())
+            old = history.parent/(previous['signature']+'.json')
+            if not old.exists():
+                write_json(str(old), previous)
         write_json(str(output), report)
         progress.advance()
         progress.finish(status='partial' if failed else 'success', details=f'counts={report["counts"]} report={output}')

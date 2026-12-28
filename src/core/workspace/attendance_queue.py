@@ -13,7 +13,7 @@ from core.workspace.attendance_medium import archive_index, eligible
 from core.workspace.attendance_preview import build_preview, policy, MAX_PAGES
 
 
-def run_pass(workspace, archive, *, limit=3):
+def run_pass(workspace, archive, *, limit=3, detached_audit=None, plan_only=False, document_keys=None):
     if not 1<=limit<=10:
         raise ValueError('document_limit_must_be_one_to_ten')
     workspace = Path(workspace).resolve()
@@ -27,8 +27,18 @@ def run_pass(workspace, archive, *, limit=3):
             db.execute('BEGIN')
             revision = replay.revision(db)
             groups, sizes = defaultdict(list), defaultdict(int)
+            detached_digest, protected = None, {}
+            if detached_audit:
+                from core.workspace.attendance_detached import diagnostic_history, LOT
+                protected, detached_digest = diagnostic_history(db, workspace.parent, LOT, detached_audit)
+            elif plan_only:
+                raise ValueError('plan_requires_detached_audit')
+            protected_count = 0
+            excluded_count = 0
             documents = {(r['lot'],r['id']):r['sha'] for r in db.execute("select lot,id,json_extract(payload,'$.source_digest') sha from documents")}
             for record in db.execute('select lot,doc,ref,number from pages'):
+                if detached_audit and record['lot'] != LOT:
+                    continue
                 row = dict(record,sha=documents[(record['lot'],record['doc'])])
                 key = (row['lot'],row['doc'])
                 sizes[key] += 1
@@ -36,22 +46,39 @@ def run_pass(workspace, archive, *, limit=3):
                     number = int(row['ref'].rsplit('#p',1)[1])
                 except (ValueError, IndexError):
                     continue
+                if detached_audit and (row['sha'],number) in inventory and (root/'pages'/row['sha']/f'{number:05d}.json.gz').is_file() and (row['sha'],number) not in available:
+                    excluded_count += 1
                 if (row['sha'],number) in available:
-                    groups[key].append((row['ref'],row['sha'],number))
+                    if detached_audit and protected.get(row['ref']):
+                        protected_count += 1
+                    else:
+                        groups[key].append((row['ref'],row['sha'],number))
+        if document_keys:
+            if not detached_audit or not set(document_keys) <= {fingerprint(k) for k in groups}:
+                raise ValueError('document_keys_outside_verified_diagnostic_scope')
+            groups = {k:v for k,v in groups.items() if fingerprint(k) in document_keys}
         output = workspace.parent/'diagnostics'/'attendance-preview'/'queue.json'
+        identity = fingerprint([str(root),policy(),revision,detached_digest,sorted(document_keys or [])])
+        if detached_audit:
+            output = output.parent/'detached'/identity/('plan.json' if plan_only else 'queue.json')
         previous = json.loads(output.read_bytes()) if output.is_file() else {}
-        identity = fingerprint([str(root),policy(),revision])
         done = previous.get('completed',{}) if previous.get('identity')==identity else {}
         held = previous.get('held_signatures',{}) if previous.get('identity')==identity else {}
         report = dict(identity=identity,revision=revision,publication='PROPOSAL_ONLY',
-                      completed=done,held_signatures=held,processed=0,reused=0,held=0,pending=0,items=[])
+                      detached_audit_digest=detached_digest, operational_clearance=False,
+                      protected_pages=protected_count, receipt_excluded_pages=excluded_count, selected_pages=sum(map(len,groups.values())),
+                      selected_documents=len(groups), completed=done,held_signatures=held,processed=0,reused=0,held=0,pending=0,items=[])
         progress.phase('Attendance queue | preview changed documents', total=len(groups))
         order = sorted(groups.items(),key=lambda item:(not 1<len(item[1])<=5,sizes[item[0]],item[0]))
         for (lot,doc), selected in order:
             key = fingerprint([lot,doc])
             signature = fingerprint([(sha,n,(root/'pages'/sha/f'{n:05d}.json.gz').stat().st_mtime_ns,
                                       (root/'pages'/sha/f'{n:05d}.json.gz').stat().st_size) for _,sha,n in selected])
-            if done.get(key)==signature:
+            if plan_only:
+                report['items'].append(dict(document_key=key,lot=lot,document=doc,
+                    refs=[ref for ref,_,_ in selected],status='PLANNED'))
+                report['pending'] += 1
+            elif done.get(key)==signature:
                 report['reused'] += 1
             elif held.get(key,{}).get('signature')==signature:
                 report['held'] += 1
@@ -63,7 +90,10 @@ def run_pass(workspace, archive, *, limit=3):
                 report['pending'] += 1
             else:
                 try:
-                    result,path = build_preview(workspace,lot,doc,[ref for ref,_,_ in selected],medium_archive=root)
+                    kwargs = dict(medium_archive=root)
+                    if detached_audit:
+                        kwargs['detached_audit'] = detached_audit
+                    result,path = build_preview(workspace,lot,doc,[ref for ref,_,_ in selected],**kwargs)
                     report['items'].append(dict(document_key=key,status=result['status'],report=str(path)))
                     if result['status']=='COMPLETE':
                         done[key] = signature
