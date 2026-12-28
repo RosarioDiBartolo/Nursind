@@ -16,6 +16,7 @@ ROUTES = frozenset({
     '/api/workspace/analysis/pages', '/api/workspace/analysis/history',
     '/api/workspace/analysis/iteration', '/api/workspace/analysis/reanalysis',
     '/api/workspace/analysis/reanalysis/result', '/api/workspace/analysis/coverage-diagnostics',
+    '/api/workspace/analysis/ocr-readings',
 })
 BLOCK_SLUGS = {'Blocco 1': 'blocco-1', 'Blocco 2-input': 'blocco-2-input'}
 PAGE_STATES = frozenset({'PENDING','COMPLETE_ANALYSIS','HOLD','STALE','ERROR'})
@@ -216,6 +217,9 @@ class AnalysisHistory:
         if route not in ROUTES:_fail(404,'analysis_unknown_route')
         try:
             block,path,revision=self._block(q)
+            if route.endswith('/ocr-readings'):
+                from api.ocr_readings import get as ocr_readings_get
+                return ocr_readings_get(self.workspace,block,revision,q)
             if route.endswith('/coverage-diagnostics'):
                 from api.coverage_diagnostics import get as diagnostics_get
                 return diagnostics_get(self.workspace,block,revision,q)
