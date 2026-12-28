@@ -43,7 +43,7 @@ verbose/JSON, rollback e rifiuto di revisioni/proiezioni/fonti concorrenti,
 compatibilità esatta, writer incrementale e fonti manuali. Ulteriori 7 test
 preview/Medium erano passati durante lo sviluppo, incluso heartbeat in attesa.
 Il test HTTP preesistente `test_manual_source_api_validates_scope_and_revision`
-si è bloccato nell'avvio di TestClient ed è stato interrotto: verifica HTTP/browser
+non è terminato con TestClient ed è stato interrotto: verifica HTTP/browser
 non completata. Verificata la funzione di risposta API sul database isolato.
 
 ## Comandi dalla radice del repository
