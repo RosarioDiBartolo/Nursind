@@ -157,7 +157,11 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     weekday_cells = {id(views[i]): value for i,value in weekday_short_dates(views).items()}
     prefix_repairs = extra_o_repairs(views, structural)
     coded_absences = _coded_absences(views, structural)
-    weekday_grid = weekday_grid_proof(views)
+    grid_diagnostics = {}
+    weekday_grid = weekday_grid_proof(views, diagnostics=grid_diagnostics)
+    if not weekday_grid and grid_diagnostics.get('weekday_only_candidate'):
+        uncertain.append(dict(kind="weekday_calendar", status="unresolved",
+                              reason="weekday_calendar_"+grid_diagnostics['hold_reason']))
     inferred_day_lines = {id(views[i]) for i in weekday_grid["rows"]} if weekday_grid else set()
     grid_left_support = weekday_grid_slot_support(views,inspect_header(views[weekday_grid["header_index"]]).columns,weekday_grid) if weekday_grid else {}
     summaries = summary_regions(views) - inferred_day_lines

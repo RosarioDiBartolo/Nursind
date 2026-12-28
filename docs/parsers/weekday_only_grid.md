@@ -16,6 +16,19 @@ header, and the final row adjacent to one literal calculation footer. Partial,
 ambiguous, mixed explicit-day, malformed-header or irregular grids fail closed;
 no filename/date fallback and no fabricated OCR coordinates.
 
+The day lane ends at the midpoint between the observed `Giorno` header's
+right edge and the next header's left edge. Only tokens in that lane can
+prove or contradict a day label: small numbers in accounting columns do not
+become numeric dates. Every occupied day cell must contain exactly one known
+weekday; unknown or duplicate cells, inconsistent order, conflicting literal
+month/year titles and incomplete rows fail closed. A recognized but invalid
+weekday-only grid produces unresolved `weekday_calendar_*` evidence and does
+not fall through to numeric daily-row guesses elsewhere on the page.
+Explicit numeric-day tables retain their existing parser path. This extends
+the shared geometry proof, without lot names, source identifiers or special
+dates in the parser. Other monthly-title/header/footer families remain outside
+this conservative strategy until their boundary evidence is supported.
+
 The inferred date is explicitly marked `complete_weekday_calendar_geometry`;
 its raw numeric date is absent and the actual weekday word is the anchor. Use
 only observed directional columns. Exact punctuation, recognized trailing OCR
@@ -41,3 +54,36 @@ historical ancestry requires them. Use protected scoped v2 for source-bearing
 documents. Do not relabel or force-replay previous pages outside the exact
 verified scope. Existing AI/manual events have priority; identical content is
 not a reason to duplicate or replace a correct existing event.
+
+## Frozen diagnostic replay, 28 December 2026
+
+Artifacts: `runs/diagnostics/attendance-preview/weekday-calendar-general/`.
+`baseline.json` records receipt identities and the previous parser;
+`summary.json` records the new fingerprint, per-case multiset deltas,
+possible date/direction changes, durations and PROPOSAL_ONLY disposition.
+Inputs and before/after details remain local and are not committed.
+
+| Frozen source | Previous parser | Updated parser | Added / removed |
+|---|---:|---:|---:|
+| Pisa AOUP 2024, p24, Medium | 0 | 46 | +46 / -0 |
+| Same p24, original OCR | 46 | 46 | +0 / -0 |
+| Mantova, p10, Medium | 6 | 6 | +0 / -0 |
+| Ragusa, p1, Medium | 0 | 0 | +0 / -0 |
+
+Pisa p24 has 31 proven weekday rows in October 2023 and observed E/U columns.
+The original PDF crop was inspected. All 46 new-OCR events equal the original
+OCR multiset of (timestamp, direction): no missing values, extra occurrences,
+or changed dates/directions. The new page remains PARTIAL with
+`weekday_grid_content_coverage_unverified`. The cause was a small accounting
+number on an otherwise empty weekday row being mistaken for a numeric day.
+Existing clock normalization, raw tokens, source anchors and E/U assignment
+were reused without changes.
+
+The four frozen comparisons took approximately 0.49 seconds of parser work.
+49 focused tests passed across weekday grids, short dates, structural engines
+and extraction traceability, including leap years, missing/duplicate/unknown
+rows, conflicting periods, lane displacement and absent boundary evidence.
+Only Pisa p24 was identified as newly recoverable in this bounded sample;
+the other cases are controls, not new candidates. No global discovery, OCR,
+GPU, AI review, Workspace write or publication was performed. These results
+do not establish recall on untested families or authorize replacing LIVE data.

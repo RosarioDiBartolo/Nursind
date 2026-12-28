@@ -11,9 +11,7 @@ from statistics import median
 
 _MONTHS = {name: i for i, name in enumerate(('gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'),1)}
 _TITLE = re.compile(r'\b('+'|'.join(_MONTHS)+r')\s+(20\d{2})\s*[,]?\s*\(?cartellino\s+(?:unico|orario)\b',re.I)
-_WEEKDAY = re.compile(r'^\s*[^\w]{0,2}(lun|mar|mer|gio|ven|sab|dom)(?![a-z])(?:\s*[^\w])?\s*(.*)$',re.I)
-_DAY = re.compile(r'^\d{1,2}(?:\b|[/.])')
-_CLOCK_START = re.compile(r'^\d{1,2}[:.,]\d{2}')
+_MONTH_YEAR = re.compile(r'\b('+'|'.join(_MONTHS)+r')\s+(20\d{2})\b',re.I)
 _DAY_LABEL = re.compile(r'^(?:gi)?orno$',re.I)
 _FOOTER = re.compile(r'calcolo\s+effettuato',re.I)
 _DAYS = ('lun','mar','mer','gio','ven','sab','dom')
@@ -21,10 +19,6 @@ _DAYS = ('lun','mar','mer','gio','ven','sab','dom')
 
 def _centre(word):
     return (float(word['y0'])+float(word['y1']))/2
-
-
-def _left_word(line):
-    return min(line.words,key=lambda word:float(word['x0'])) if line.words else None
 
 
 def prove(lines, *, diagnostics=None):
@@ -38,7 +32,7 @@ def prove(lines, *, diagnostics=None):
     try:
         lines=list(lines)
         titles=[(i,m) for i,line in enumerate(lines) if (m:=_TITLE.search(line.text))]
-        if len(titles)!=1:
+        if not titles:
             return deny("unique_literal_cartellino_month_title_missing")
         ti,m=titles[0]; year,month=int(m[2]),_MONTHS[m[1].lower()]
         header_candidates=[]
@@ -57,28 +51,45 @@ def prove(lines, *, diagnostics=None):
         if len(heads)!=1:
             return deny("unique_literal_day_lane_header_missing")
         dayhead=heads[0]
+        # Bound the day cell by its observed neighbouring header. A number in
+        # accounting/punch columns is not a printed day, even on an empty row.
+        neighbours=[float(w['x0']) for w in header_line.words if float(w['x0'])>float(dayhead['x1'])]
+        if not neighbours:
+            return deny('day_lane_boundary_missing')
+        lane_right=(float(dayhead['x1'])+min(neighbours))/2
+        periods={(int(m[2]),_MONTHS[m[1].lower()]) for line in lines[:hi]
+                 for m in _MONTH_YEAR.finditer(line.text)}
         if max(float(w['y1'])for w in lines[ti].words)>=float(dayhead['y0']):
             return deny('title_not_above_day_header')
         footers=[(i,line) for i,line in enumerate(lines) if i>hi and _FOOTER.search(line.text) and line.words]
-        if len(footers)!=1:
-            return deny("unique_literal_calculation_footer_missing")
-        fi,footer=footers[0]
+        fi,footer=footers[0] if footers else (len(lines),None)
         first_punch=min(c[0]for c in header.columns if c[1] in ('E','U'))
+        lane_rows=[(i,line,[w for w in line.words if float(w['x0'])<lane_right])
+                   for i,line in enumerate(lines[hi+1:fi],hi+1)]
+        lane_rows=[(i,line,words) for i,line,words in lane_rows if words]
+        # An incomplete weekday-only table must not fall through to numeric
+        # guesses elsewhere on the page. Explicit numeric date tables retain
+        # their existing parsing path.
+        weekday_only=(sum(any(str(w['text']).strip().lower() in _DAYS for w in words)
+                          for _,_,words in lane_rows)>=3
+                      and not any(re.search(r'\d',str(w['text'])) for _,_,words in lane_rows for w in words))
+        if diagnostics is not None:
+            diagnostics['weekday_only_candidate']=weekday_only
+        if len(titles)!=1 or periods!={(year,month)}:
+            return deny('conflicting_literal_month_periods')
+        if len(footers)!=1:
+            return deny('unique_literal_calculation_footer_missing')
         matched=[]
-        for i,line in enumerate(lines[hi+1:fi],hi+1):
-            hit=_WEEKDAY.match(line.text)
-            if not hit:
-                continue
-            word=_left_word(line)
-            if not word or str(word['text']).strip().lower()!=hit[1].lower():
+        for i,line,words in lane_rows:
+            if any(re.search(r'\d',str(w['text'])) for w in words):
+                return deny('explicit_day_number_present')
+            if len(words)!=1 or str(words[0]['text']).strip().lower() not in _DAYS:
                 return deny('weekday_not_unique_left_word')
-            rem=hit[2]; rawday=_DAY.match(rem)
-            if rawday and 1<=int(rawday[0].rstrip('/.'))<=31 and not _CLOCK_START.match(rem):
-                return deny("explicit_day_number_present") # existing parser handles these
+            word=words[0]; weekday=str(word['text']).strip().lower()
             x=float(word['x0']); height=float(word['y1'])-float(word['y0'])
-            if height<=0 or float(word['x1'])>=first_punch:
+            if height<=0 or float(word['x1'])>=min(first_punch,lane_right):
                 return deny('weekday_outside_day_lane')
-            matched.append((i,hit[1].lower(),x,_centre(word),height))
+            matched.append((i,weekday,x,_centre(word),height))
         days=monthrange(year,month)[1]
         if len(matched)!=days or any(weekday!=_DAYS[date(year,month,j).weekday()]for j,(_,weekday,*_) in enumerate(matched,1)):
             return deny("incomplete_or_nonunique_weekday_calendar")

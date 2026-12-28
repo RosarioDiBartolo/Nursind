@@ -456,3 +456,13 @@ restano rev3542/preview3541. Summary in
 `runs/diagnostics/attendance-preview/mantova-additions-3542/summary.json`;
 comandi sequenziali e limitazioni in [documentary_additions.md](documentary_additions.md).
 29 test mirati passati. Nessuna scrittura LIVE, modifica overlay, push o deploy.
+
+Incremento parser weekday-only: riusata la prova condivisa del calendario
+completo, delimitando i giorni alla colonna osservata e bloccando il fallback
+numerico delle griglie incomplete/ambigue. Pisa AOUP 2024 p24 Medium passa
+da 0 a 46 eventi; multiset data/ora/verso identico ai 46 dell'OCR originale.
+Mantova p10 e Ragusa p1 invariati; 49 test passati. Rimane PROPOSAL_ONLY,
+separato da documentary_verified e dalle 178 integrazioni operative riportate
+dal coordinatore. Dettagli, limiti e artefatti in
+[parsers/weekday_only_grid.md](parsers/weekday_only_grid.md). Nessuna nuova
+pubblicazione o modifica LIVE/frontend; nessun push/deploy.

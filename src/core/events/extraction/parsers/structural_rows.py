@@ -481,12 +481,15 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
 def daily_rows(lines):
     """Associate printed day evidence with physical lines, preserving their source anchors."""
     lines = list(lines)
-    weekday_grid = weekday_grid_proof(lines)
+    grid_diagnostics = {}
+    weekday_grid = weekday_grid_proof(lines, diagnostics=grid_diagnostics)
     if weekday_grid:
         # Dates are inferred from the complete calendar, not printed day numerals.
         for i, value in weekday_grid["rows"].items():
             yield lines[i], value.day, calendar_dow(value), None
         return
+    if grid_diagnostics.get('weekday_only_candidate'):
+        return  # incomplete/conflicting weekday grid: no numeric fallback
     titles = [line.text for line in lines[:12]]
     periods = {infer_year_month_from_text(t) for t in titles}
     periods = {p for p in periods if all(p)}
