@@ -894,6 +894,9 @@ class InspectorService:
                 else:
                     payload, _ = catalog.consistent(lot, lambda version:
                         catalog.payload(lot, q['doc'], version))
+                expected = q.get('expected_source_sha256')
+                if expected and expected != payload.get('extraction', {}).get('source_sha256'):
+                    return error_reply(409, 'source_pdf_hash_mismatch')
                 progress.set_activity('lettura e verifica PDF originale')
                 path = self.pdf_cache.get(payload)
                 progress.advance()

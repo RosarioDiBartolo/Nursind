@@ -6,8 +6,6 @@ materialize_page_state. Stored rows are read, never re-derived in API or SQL.
 
 POLICY = "nursind.page_state.v2"
 STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"})
-FILTER_STATES = STATES | {"NEEDS_REVIEW", "NOT_EVALUATED"}
-LEGACY_REASONS = {"NEEDS_REVIEW": "operational_gap", "NOT_EVALUATED": "coverage_unknown"}
 REASONS = {
     "READY": {"no_operational_gap", "diagnostic_residual", "published_delivery"},
     "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown"},
@@ -176,19 +174,11 @@ def sql_queue_eligible(payload="q.payload"):
     return f"json_extract({payload},'$.operational_queue_eligible')=1"
 
 
-def filter_clause(values, state_column="s.page_state", reason_column="s.page_state_reason"):
-    """REVIEW_REQUIRED is the full union; old links opt into reason subfilters."""
-    if not values or any(value not in FILTER_STATES for value in values):
+def filter_clause(values, state_column="s.page_state"):
+    if not values or any(value not in STATES for value in values):
         raise ValueError("invalid_page_state_filter")
-    predicates, bindings = [], []
-    for value in dict.fromkeys(values):
-        if value in LEGACY_REASONS:
-            predicates.append(f"({state_column}=? AND {reason_column}=?)")
-            bindings.extend(("REVIEW_REQUIRED", LEGACY_REASONS[value]))
-        else:
-            predicates.append(f"{state_column}=?")
-            bindings.append(value)
-    return "(" + " OR ".join(predicates) + ")", bindings
+    bindings = list(dict.fromkeys(values))
+    return f"{state_column} IN ({','.join('?' for _ in bindings)})", bindings
 
 
 def require_canonical_projection(db, lots, stage, table="explorer_projection"):

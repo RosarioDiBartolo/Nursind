@@ -4,7 +4,7 @@ The existing delivery selection remains authoritative during the transition.
 A profile-evaluated READY does not establish independent visual completeness.
 """
 
-from core.workspace.delivery_state import legacy_describe_delivery as describe_delivery
+from core.workspace.preactivation_delivery import legacy_describe_delivery as describe_delivery
 
 STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"})
 LEGACY_REVIEW_STATES = ("NEEDS_REVIEW", "NOT_EVALUATED")

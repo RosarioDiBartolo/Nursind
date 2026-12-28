@@ -166,9 +166,9 @@ def test_full_punch_label_and_calendar_are_available_in_both_layers(tmp_path):
         layer = data['semantic'][stage]
         assert layer['calendar'] == [dict(period='2020-11', sources=['parser'] if stage=='parsed' else
                     ['ai_integration','parser'], explicit=True)]
-        assert any(i['display_label']=='12/11/2020 Â· 07:30 Â· Entrata (E)'
+        assert any(i['display_label']=='12/11/2020 · 07:30 · Entrata (E)'
                    for i in layer['items'] if i['kind']=='semantic_event')
-    assert any(i['display_label']=='12/11/2020 Â· 18:00 Â· Uscita (U)'
+    assert any(i['display_label']=='12/11/2020 · 18:00 · Uscita (U)'
                for i in data['semantic']['effective']['items'])
 
 
@@ -176,7 +176,7 @@ def test_punch_display_preserves_documentary_date_at_24_and_missing_dates():
     from core.semantic.inspection import punch_display_label
     entity = dict(value=dict(event_ts='2020-12-01 00:00:00', event_time_hhmm='24:00',
                              event_kind='U'), anchor={})
-    assert punch_display_label(entity) == '30/11/2020 Â· 24:00 Â· Uscita (U)'
+    assert punch_display_label(entity) == '30/11/2020 · 24:00 · Uscita (U)'
     entity['value']['event_ts'] = None
     assert punch_display_label(entity) is None
 

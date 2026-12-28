@@ -207,7 +207,7 @@ class ReviewIndex:
             if q.get('employee_unassigned') == '1' and raw.get('employee_id'):
                 continue
             row = self.reviewed_row(raw, reviews)
-            canonical_queue = (review or source == 'review') and 'page_state_policy' in row
+            canonical_queue = (review or source == 'review') and 'operational_queue_eligible' in row
             if canonical_queue and not row['operational_queue_eligible']:
                 continue
             manual = q.get('manual', 'all')

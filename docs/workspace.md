@@ -317,3 +317,13 @@ The existing local-generation API remains available, but has no browser
 button; there is no remote Drive publication endpoint. Generation and publication
 never run automatically after manual review. Use --dry-run, --json,
 --verbose, or --quiet; local operation reports are stored in .delivery-state.
+
+## Explorer · autorità e accesso
+
+Il [contratto di stato](workspace_page_state.md) governa filtri, conteggi e coda. La consultazione dello storico e delle diagnostiche è disponibile anche per le pagine protette nei blocchi supportati. Il recupero richiede Effective corrente, profilo ordinario e idoneità esplicita. Una proposta richiede ancora verifica prima della pubblicazione. L’applicazione ricontrolla revisione, fonti, identità e idoneità. Le prove e le revisioni accettate restano nelle generazioni originarie.
+
+### Coordinate e identità in Explorer
+
+La pagina fisica è identificata dall’impronta del PDF e dal numero di pagina. Il layout è identificato dalla sua impronta. Un indice di token vale solo nel layout di origine. Gli ancoraggi normalizzati hanno origine in alto a sinistra. Il canvas usa i bordi dei pixel del layout. Per mostrare il PDF originale si inverte la rotazione OCR applicata dopo quella nativa.
+
+Il campo `frame_status` distingue `verified`, `unknown`, `mismatch` e `unsupported`. L’overlay richiede sorgente e layout corrispondenti, dimensioni positive finite e rotazione esplicita di 0, 90, 180 o 270 gradi. Un raddrizzamento aggiuntivo richiede una trasformazione supportata. Lo storico verifica inoltre lavoro, pagina, passaggio e versione delle prove. Le immagini dello storico sono richieste con entrambe le impronte. Le prove non allineate rimangono consultabili nello schema.

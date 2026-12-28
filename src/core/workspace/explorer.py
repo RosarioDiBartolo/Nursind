@@ -10,7 +10,7 @@ from core.explorer.page_comparison import compare_layers
 from core.semantic.inspection import page_projection
 from core.semantic.diagnostics import diagnose
 from core.semantic.gap_diagnostics import classify_gaps
-from core.semantic.delivery_gaps import page_selection, failures
+from core.semantic.delivery_gaps import failures
 from core.semantic.issue_priorities import observation_priority, page_issue_priority
 from core.workspace.composition import Profile, enabled_sources
 from core.workspace.profile_projection import projection_for, project_preview_rows
@@ -19,7 +19,7 @@ from core.workspace.page_state_evidence import inspector_selection
 from core.workspace.profile_settings import profile_from_query
 from core.workspace.delivery_state import describe_delivery
 from core.workspace.strategy_projection import event_strategies, strategy_counts, matches_strategy
-from core.semantic.page_classification import is_classification, classification, closed_classification
+from core.semantic.page_classification import classification, closed_classification
 from core.tools.inspector_pdf import SourcePDFError
 from core.workspace.semantic_geometry import view_layout
 from core.workspace.expected_punch_gaps import attach as attach_geometry, page_gaps, items as geometry_items
@@ -137,11 +137,8 @@ def explore(workspace, catalog, q, box):
             semantic['effective']['items'].extend(geometry_items(geometry_gaps,semantic_layout,semantic['effective']['layout_matches']))
         semantic['effective']['geometry_gaps']=geometry_gaps
         coverage=result['coverage']
-        if 'page_state_policy' in row:
-            selected = inspector_selection(row, coverage)
-        else:
-            reviews={ref for s in sources if s['kind']=='review' and not is_classification(s['payload'])}
-            selected=page_selection(current,classify_gaps(current,reviewed=reviews),reviews,coverage)
+        selected = inspector_selection(row, coverage) if 'page_state_policy' in row else dict(
+            gap_ids=[], unrecovered=[], counts={})
         residual={i['input_index']:dict(i,priority=observation_priority(i)) for i in selected['unrecovered']}
         issues={k:v for k,v in selected['counts'].items() if k not in ('critical','ai_not_recovered')}
         issues.update({i['kind']:i['count'] for i in row.get('operational_issues') or [] if i['kind']=='extraction_error'})
@@ -152,7 +149,7 @@ def explore(workspace, catalog, q, box):
         semantic['effective']['event_coverage']=coverage
         semantic['effective']['strategy_counts']=strategy_counts(current)
         can_recover = (profile==Profile() and stage=='effective'
-                       and row.get('operational_queue_eligible', True))
+                       and row.get('operational_queue_eligible') is True)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
             geometry_gap_status=geometry_status,geometry_gap_count=len(geometry_gaps),preview=profile!=Profile(),page_reprocess_supported=can_recover,page_reprocess_review_supported=can_recover,sources=result['sources'],manual_period=result['period'],
             manual_classification=classification(current),
@@ -160,10 +157,10 @@ def explore(workspace, catalog, q, box):
             comparison=compare_layers(semantic),delivery_comparison=None,
             delivery_selection=dict(gap_ids=selected['gap_ids'],unrecovered=list(residual.values()),
                 page_issues=issues,page_priorities={k:page_issue_priority(k) for k in issues}),
-            overlays=[dict(id=i,kind='words',label=w.get('text',''),bbox=box(w),
+            overlays=[dict(id=f"{layout_status['layout_revision']}:{i}",kind='words',layout_revision=layout_status['layout_revision'],label=w.get('text',''),bbox=box(w),
                            word_index=w.get('word_index',i),confidence=w.get('confidence'))
                       for i,w in enumerate(layout.get('words',[]))],
-            width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw',0) if layout else None,
+            width=layout.get('width'),height=layout.get('height'),rotation_ccw=layout.get('rotation_ccw'),
             **layout_status,
             source_sha256=payload.get('extraction',{}).get('source_sha256'),source_link=payload.get('source',{}).get('file_link'))
 
@@ -192,22 +189,17 @@ def overview(workspace, lot, root, *, db=None):
     recovery=set(tuple(row) for row in db.execute("""
         SELECT json_extract(payload,'$.source_file_id'),json_extract(payload,'$.page')
         FROM explorer_projection WHERE lot=? AND stage='effective'
-            AND coalesce(json_extract(payload,'$.operational_queue_eligible'),
-                         json_array_length(payload,'$.operational_issues')>0)
+            AND json_extract(payload,'$.operational_queue_eligible')=1
     """,(lot,)))
     employees,pages=db.execute("""SELECT count(DISTINCT nullif(employee,'')),count(*)
         FROM pages WHERE lot=?""",(lot,)).fetchone()
     failed=failures(root)
-    from core.workspace.page_state_storage import enabled
-    canonical = enabled(db)
     missing=0
     for fid,entry in failed.items():
         if not entry['pages']:
             missing+=1
             counts[page_issue_priority('extraction_error')]+=1
         for number in set(entry['pages']):
-            if not canonical:
-                recovery.add((fid,number))
             counts[page_issue_priority('extraction_error')]+=1
     return dict(status='current',stage='effective',pending_periods=0,
         counts=dict(employees=employees,

@@ -29,6 +29,13 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     assert report['counts']['imported']==2 and report['counts']['missing_parsed']==1
     catalog = detached_fixture_catalog(tmp_path)
     data = catalog.block_overview('Block')
+    # A pre-activation import cannot authorize automatic recovery from issue counts.
+    assert data['totals']['recovery_pages'] == 0
+    with ws.transaction(write=True) as db:
+        db.execute("""UPDATE explorer_projection SET payload=json_set(payload,
+            '$.operational_queue_eligible',json('true'))
+            WHERE lot='Block/A/artifacts' AND stage='effective'""")
+    data = catalog.block_overview('Block')
     expected = published_summary(a, info)
     by_name = {r['name']:r for r in data['lots']}
     first = by_name['A']
@@ -49,8 +56,8 @@ def test_block_counts_follow_delivery_and_refresh_after_manual_review(tmp_path):
     doc = next(read_documents(a,'effective'))
     ws.set_review('Block/A/artifacts',doc['pages'][0]['page_ref'],True)
     updated = catalog.block_overview('Block')
-    assert updated['totals']['recovery_pages'] == 1
-    assert updated['lots'][0]['counts']['recovery_pages'] == 1
+    assert updated['totals']['recovery_pages'] == 0
+    assert updated['lots'][0]['counts']['recovery_pages'] == 0
 
     with TestClient(create_app(tmp_path, tmp_path / "state", SecuritySettings(), catalog=catalog),
                     base_url="http://localhost") as client:

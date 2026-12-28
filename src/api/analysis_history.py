@@ -80,8 +80,8 @@ def assert_thumbnail_binding(payload,q,layout_source,orientation):
     if not _digest(source) or not _digest(layout) or layout_source!='semantic' or orientation!='ocr':_fail(400,'analysis_thumbnail_binding_invalid')
     pages=payload.get('layout',{}).get('pages',[])
     if payload.get('extraction',{}).get('source_sha256')!=source or len(pages)!=1 or fingerprint(pages[0])!=layout:_fail(409,'analysis_thumbnail_identity_changed')
-    rotation=pages[0].get('rotation_ccw')
-    if type(rotation) is not int or rotation not in (0,90,180,270):_fail(409,'analysis_thumbnail_geometry_unknown')
+    from core.workspace.semantic_geometry import frame_status
+    if frame_status(pages[0]) != 'verified':_fail(409,'analysis_thumbnail_geometry_unknown')
 
 
 def _obj(value):
@@ -199,7 +199,8 @@ class AnalysisHistory:
                         orientation_known=type(rotation) is int and rotation in (0,90,180,270))
                 exact=all(verdict[k] for k in ('source_match','layout_match','page_match','composition_match','projection_match','manifest_match'))
                 usable=p['status'] in {'COMPLETE_ANALYSIS','HOLD'} and exact
-                allowed=usable and verdict['orientation_known']
+                from core.workspace.semantic_geometry import verified_page_frame
+                allowed=usable and verified_page_frame(live)
                 verdict.update(status='exact_current_page' if allowed else 'orientation_unverified' if usable else 'historical_or_changed',overlay_allowed=allowed)
             except (TypeError,ValueError,KeyError,zlib.error):verdict['status']='unavailable'
         return verdict

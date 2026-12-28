@@ -155,8 +155,8 @@ def get(workspace,block,catalog_revision,q):
         rev=int(r[0]);row=live.execute('select p.doc,d.payload from pages p join detail_projection d using(lot,ref) where p.lot=? and p.ref=?',(lot,ref)).fetchone()
         if row is None:_fail(404,'analysis_page_not_found')
         detail=unpack(row[1]);page=detail['page'];identity=cov.binding(lot,ref,page);detail_sha=sha256(row[1]).hexdigest()
-        layout=(page.get('integration_context') or {}).get('spatial_context') or {};geom=page.get('geometry') or {}
-        frame=identity['frame']==FRAME and not ((page.get('integration_context') or {}).get('page') or {}).get('source_mismatch') and not any(layout.get(k) or geom.get(k) for k in ('ocr_deskew_degrees','deskew_angle','deskew_degrees','deskew'))
+        from core.workspace.semantic_geometry import verified_page_frame
+        frame=identity['frame']==FRAME and verified_page_frame(page)
         visual,vseal,allowed=safe_read(root,diag/f'visual-coverage-v1-rev{rev}'/'all.sqlite',lambda db:visual_summary(db,rev,block,identity,detail_sha,frame))
         parser,rseal,_=safe_read(root,diag/'global-parser-replay'/('b1.sqlite' if block=='Blocco 1' else 'b2.sqlite'),lambda db:replay_summary(db,rev,block,identity,row[0],detail,live))
         obligations,_,_=safe_read(root,diag/'coverage-obligations-v1'/'full.sqlite',lambda db:obligation_summary(db,rev,block,identity,detail_sha,allowed,vseal,rseal))

@@ -140,6 +140,13 @@ A leading undated exit in a movement list can show a link to the previous page
 of the same document. This is a review suggestion only. No date or punch is
 inserted by that suggestion.
 
+
+### Stato e storico della pagina
+
+Explorer mostra lo stato del layer selezionato e la copertura separatamente. “Stato non disponibile” indica una proiezione assente. Per cercare le pagine da revisionare selezionare lo stato e, se serve, la motivazione. La coda operativa seleziona solo le pagine abilitate al recupero.
+
+Nei blocchi supportati lo storico si apre dal riepilogo anche con una revisione protetta. Le azioni di recupero richiedono l’idoneità della pagina. Se il frame è incerto consultare lo schema e il PDF originale. Le regole di [identità e coordinate](workspace.md#coordinate-e-identità-in-explorer) valgono anche per lo storico.
+
 ### Orientamento delle pagine
 
 Griglia, anteprima, lente e Inspector mostrano per impostazione predefinita

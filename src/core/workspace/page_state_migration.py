@@ -11,7 +11,7 @@ from core.pipeline.progress import progress_operation
 from core.semantic.delivery_gaps import failures
 from core.workspace.canonical_page_state import POLICY, stored_page_state
 from core.workspace.canonical_projection_materializer import project_state_row
-from core.workspace.delivery_state import legacy_delivery_state
+from core.workspace.preactivation_delivery import legacy_delivery_state
 from core.workspace.page_state_storage import archive_history, enabled, history_context, source_history
 
 logger = logging.getLogger(__name__)

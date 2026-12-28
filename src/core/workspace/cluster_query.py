@@ -137,8 +137,7 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     manual=q.get('manual','all')
     if manual=='closed':add("json_extract(payload,'$.manual_reviewed')=1")
     if manual=='open':add("(coalesce(json_extract(payload,'$.manual_reviewed'),0)=0 OR coalesce(json_extract(payload,'$.manual_remaining'),0)>0 OR json_array_length(payload,'$.operational_issues')>0)")
-    if review and stage=='parsed' and manual!='closed':add("(operational_queue_eligible IS NOT NULL OR state='REVIEW_REQUIRED')")
-    if review:add('coalesce(operational_queue_eligible,1)=1')
+    if review:add('operational_queue_eligible=1')
     if q.get('zero')=='1':add("coalesce(json_extract(payload,'$.events'),0)=0")
     strategy=q.get('strategy')
     if strategy:
@@ -154,8 +153,6 @@ def cluster_query(db,lots,q,revision,sidecar,block,search=None,preview=None):
     count="(SELECT coalesce(sum(json_extract(value,'$.count')),0) FROM json_each(payload,?)"+(' WHERE '+' AND '.join(issue_conditions) if issue_conditions else '')+")"
     sql+=f", counted AS (SELECT clustered.*, {count} AS issue_count FROM clustered), visible_all AS (SELECT * FROM counted WHERE "
     args.extend([issue_path,*issue_args]);minimum=max(0,int(q.get('min',0)))
-    if review and stage=='effective' and manual!='closed' and not minimum and not q.get('kind'):
-        add('(operational_queue_eligible IS NOT NULL OR issue_count>=1)')
     if review and stage=='effective' and q.get('kind'):minimum=max(1,minimum)
     if review and stage=='parsed' and q.get('kind'):minimum=max(1,minimum)
     if minimum:add('issue_count>=?',minimum)

@@ -55,6 +55,8 @@ def test_frozen_semantic_detail_and_thumbnail_raw_original_are_separate(tmp_path
         assert (d['width'],d['height'],d['rotation_ccw'])==(100,200,0)
         assert any(w['label']=='E07:30' for w in d['overlays'])
         token=next(w for w in d['overlays'] if w['label']=='E07:30')
+        assert d['frame_status']=='verified' and token['layout_revision']==d['layout_revision']
+        assert api.get('/api/pdf',params=dict(query(),expected_source_sha256='0'*64)).status_code==409
         assert token['word_index']==20 and token['confidence'] is None
         raw_view=api.get('/api/explorer',params=dict(query(),layout_source='raw')).json()
         assert raw_view['layout_source']=='raw' and raw_view['semantic_layout_verified'] and not raw_view['raw_layout_matches_semantic']
@@ -62,6 +64,7 @@ def test_frozen_semantic_detail_and_thumbnail_raw_original_are_separate(tmp_path
         assert not any(i['boxes'] for i in raw_view['semantic']['effective']['items'])
         assert any(w['label']=='OCR_UNCORRECTED' for w in raw_view['overlays'])
         raw_token=next(w for w in raw_view['overlays'] if w['label']=='OCR_UNCORRECTED')
+        assert raw_view['frame_status']=='mismatch' and raw_token['id']!=token['id']
         assert raw_token['word_index']==20 and raw_token['confidence']==41.5
         assert (raw_view['width'],raw_view['height'],raw_view['rotation_ccw'])==(200,100,90)
         params=dict(query(),width=320);semantic=api.get('/api/thumbnail',params=params);raw_thumb=api.get('/api/thumbnail',params=dict(params,layout_source='raw'));original=api.get('/api/thumbnail',params=dict(params,orientation='original'))
@@ -174,3 +177,14 @@ def test_nonempty_corrupt_context_never_falls_back_to_matching_raw(tmp_path):
     with client(tmp_path) as api:
         d=api.get('/api/explorer',params=query()).json();assert not d['semantic_layout_verified'] and not d['overlays']
         assert api.get('/api/thumbnail',params=dict(query(),width=320)).status_code==409
+
+
+@pytest.mark.parametrize('change,status', [
+    ({'rotation_ccw':None}, 'unknown'), ({'rotation_ccw':False}, 'unsupported'),
+    ({'deskew_angle':1.5}, 'unsupported'), ({'width':0}, 'unknown'),
+])
+def test_unverified_coordinate_frames(change, status):
+    from core.workspace.semantic_geometry import frame_status
+    layout = dict(width=100, height=200, rotation_ccw=0)
+    layout.update(change)
+    assert frame_status(layout) == status

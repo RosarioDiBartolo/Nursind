@@ -15,6 +15,10 @@ def fixture(db):
         db.execute('insert into documents values(?,?,?)',(lot,doc,'{}'))
         if i!=3:db.execute('insert into lots values(?,?)',(lot,json.dumps({'parser':{'parser_fingerprint':'parser'}})))
         payload={'doc':doc+'.json','page':1,'name':doc,'employee':'X','state':'READY' if i==0 else 'REVIEW_REQUIRED','events':i,'calendar':[{'period':'2026-03'}] if i<2 else [],'issues':[],'operational_issues':[]}
+        payload.update(page_state_policy='nursind.page_state.v2',page_state_stage='effective',
+                       page_state=payload['state'],coverage_basis='user_attested',
+                       page_state_reason='no_operational_gap' if i==0 else 'operational_gap',
+                       diagnostic_only=False,operational_queue_eligible=False)
         db.execute('insert into explorer_projection values(?,?,?,?,?,?,?,?)',(lot,ref,'effective',i,0,0,0,json.dumps(payload)))
     db.commit()
 

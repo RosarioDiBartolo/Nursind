@@ -2,8 +2,8 @@
 import json
 
 from core.integration.review_page_identity import physical_page
-from core.workspace.delivery_state import sql_state, describe_delivery
-from core.workspace.canonical_page_state import LEGACY_REASONS, sql_reason
+from core.workspace.delivery_state import describe_delivery
+from core.workspace.canonical_page_state import filter_clause, sql_reason, sql_state
 
 GROUPS = {
     "lot": ("lot",),
@@ -22,11 +22,11 @@ COUNTS = """count(*) AS pages, coalesce(sum(ready), 0) AS ready_events,
     coalesce(sum(delivery_gap), 0) AS delivery_gap_pages,
     coalesce(sum(review_status='ok'), 0) AS reviewed_pages,
     coalesce(sum(delivery_state='READY'),0) AS delivery_ready_pages,
-    coalesce(sum(delivery_state IN ('NEEDS_REVIEW','REVIEW_REQUIRED')),0) AS delivery_review_pages,
+    coalesce(sum(delivery_state='REVIEW_REQUIRED'),0) AS delivery_review_pages,
     coalesce(sum(delivery_state='BLOCKED'),0) AS delivery_blocked_pages,
     coalesce(sum(delivery_state='EXCLUDED'),0) AS delivery_excluded_pages,
     coalesce(sum(delivery_state='CLOSED_WITH_LIMITATIONS'),0) AS delivery_limited_pages,
-    coalesce(sum(delivery_state='NOT_EVALUATED' OR page_state_reason='coverage_unknown'),0) AS delivery_not_evaluated_pages,
+    coalesce(sum(page_state_reason='coverage_unknown'),0) AS delivery_not_evaluated_pages,
     coalesce(sum(coverage_basis='unknown'),0) AS coverage_unknown_pages,
     coalesce(sum(operational_queue_eligible),0) AS operational_queue_pages"""
 ORDER = "employee, filename, doc, ordinal, lot, ref"
@@ -41,7 +41,7 @@ FILTERS = {
     "page_state": "s.delivery_state",
     "page_state_reason": "s.page_state_reason",
     "legacy_functional_state": "s.legacy_functional_state",
-    "recovery_eligible": "CAST(coalesce(s.operational_queue_eligible,1) AS TEXT)",
+    "recovery_eligible": "CAST(coalesce(s.operational_queue_eligible,0) AS TEXT)",
     "page_kind": "s.page_kind",
     "exclude_page_kind": "s.page_kind",
     "employee_id": "s.employee_id",
@@ -66,7 +66,7 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
         "instr(casefold(coalesce(json_extract(s.payload,'$.employee'), '')), casefold(?)) > 0",
         "instr(casefold(coalesce(json_extract(s.payload,'$.name'), s.doc)), casefold(?)) > 0",
         "(NOT ? OR s.period_eligible=1)",
-        "(NOT ? OR coalesce(s.operational_queue_eligible,json_array_length(s.payload,'$.operational_issues')>0))",
+        "(NOT ? OR s.operational_queue_eligible=1)",
     ]
     args = [stage, *lots, employee, name, missing_period, open_only]
     for key, values in (filters or {}).items():
@@ -76,16 +76,9 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
             if not isinstance(value, str):
                 raise ValueError("Invalid page filter value")
         if key in ("state", "delivery_state", "page_state"):
-            choices = []
-            for value in values:
-                choices.append(f"{FILTERS[key]}=?")
-                args.append(value)
-                if value in LEGACY_REASONS:
-                    choices.append("(s.state='REVIEW_REQUIRED' AND s.page_state_reason=?)")
-                    args.append(LEGACY_REASONS[value])
-                elif value == "REVIEW_REQUIRED" and key in ("delivery_state", "page_state"):
-                    choices.append("s.delivery_state IN ('NEEDS_REVIEW','NOT_EVALUATED')")
-            clauses.append("(" + " OR ".join(choices) + ")")
+            clause, bindings = filter_clause(values, FILTERS[key])
+            clauses.append(clause)
+            args.extend(bindings)
             continue
         placeholders = ",".join("?" for _ in values)
         if key in MULTIVALUED:
@@ -112,11 +105,11 @@ def _selection(lots, *, employee, name, missing_period, open_only, filters, stag
             SELECT {identity_fields},
                    q.ready, q.open_gaps, q.ai_missing, q.period_eligible, q.payload,
                    json_extract(q.payload,'$.employee_id') AS employee_id,
-                   coalesce(json_extract(q.payload,'$.page_state'),json_extract(q.payload,'$.state')) AS state,
+                   {sql_state()} AS state,
                    coalesce(json_extract(q.payload,'$.legacy_functional_state'),json_extract(q.payload,'$.state')) AS legacy_functional_state,
                    {sql_reason()} AS page_state_reason,
                    json_extract(q.payload,'$.coverage_basis') AS coverage_basis,
-                   json_extract(q.payload,'$.operational_queue_eligible') AS operational_queue_eligible,
+                   coalesce(json_extract(q.payload,'$.operational_queue_eligible'),0) AS operational_queue_eligible,
                    coalesce(json_extract(q.payload,'$.page_kind'),'unknown') AS page_kind,
                    json_extract(q.payload,'$.review_status') AS review_status,
                    coalesce(json_extract(q.payload,'$.delivery_gap'),0) AS delivery_gap,

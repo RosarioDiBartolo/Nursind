@@ -181,8 +181,6 @@ def test_sql_list_group_facets_aliases_use_one_persisted_field():
     assert set(facets) == STATES and facets["REVIEW_REQUIRED"] == 3
     for value, expected in [
         ("REVIEW_REQUIRED", 3),
-        ("NEEDS_REVIEW", 2),
-        ("NOT_EVALUATED", 1),
         ("READY", 1),
     ]:
         clause, args = filter_clause([value])

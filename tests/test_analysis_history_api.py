@@ -17,7 +17,9 @@ BASE='/api/workspace/analysis/'
 
 def fixture(tmp_path,*,sidecar=True):
     workspace=tmp_path/'.workspace.sqlite';source='a'*64;layout='b'*64;manifest={'parser':'test'};composition='c'*64;projection='d'*64
-    page={'page_ref':REF,'page_record':{'source_digest':source},'geometry':{'layout_revision':layout,'rotation_ccw':0},'integration_context':{'page':{'source_digest':source}},'entities':[],'gaps':[]}
+    spatial=dict(page_no=1,width=100,height=200,rotation_ccw=0)
+    layout=fingerprint(spatial)
+    page={'page_ref':REF,'page_record':{'source_digest':source,'page_no':1},'geometry':{'layout_revision':layout,**spatial},'integration_context':{'spatial_context':spatial,'page':{'source_digest':source}},'entities':[],'gaps':[]}
     with closing(sqlite3.connect(workspace)) as db:
         db.executescript('CREATE TABLE metadata(key,value); CREATE TABLE lots(id,artifacts,manifest); CREATE TABLE pages(lot,ref,doc); CREATE TABLE detail_projection(lot,ref,payload); CREATE TABLE document_projection(lot,doc,composition_key,projection_key);')
         db.execute("INSERT INTO metadata VALUES('revision',7)");db.execute('INSERT INTO lots VALUES(?,?,?)',(LOT,str(tmp_path/LOT),json.dumps(manifest)));db.execute('INSERT INTO pages VALUES(?,?,?)',(LOT,REF,DOC));db.execute('INSERT INTO detail_projection VALUES(?,?,?)',(LOT,REF,zlib.compress(json.dumps({'page':page}).encode())));db.execute('INSERT INTO document_projection VALUES(?,?,?,?)',(LOT,DOC,composition,projection));db.commit()
