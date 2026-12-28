@@ -55,6 +55,13 @@ def test_group_delivery_reuses_reports_and_detects_manual_change(tmp_path):
     skipped=build_group(ws,tmp_path,block,group,target=target)
     assert skipped['status']=='unchanged' and skipped['employees_recomputed']==0
     before=read_receipt(target)
+    # A revision in another scope does not invalidate this delivery group.
+    with ws.transaction(write=True) as db:
+        ws._record(db,'unrelated_fixture_change','unrelated/lot')
+    assert status_group(ws,tmp_path,block,group)['local']=='current'
+    unrelated=build_group(ws,tmp_path,block,group,target=target)
+    assert unrelated['status']=='unchanged' and unrelated['employees_recomputed']==0
+    assert read_receipt(target)['fingerprint']==before['fingerprint']
     doc,=read_documents(roots[0],'parsed')
     ref=doc['pages'][0]['page_ref']
     ws.set_page_state(lot,ref,'COMPLETE')

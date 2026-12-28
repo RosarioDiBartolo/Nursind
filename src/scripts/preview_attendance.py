@@ -1,0 +1,70 @@
+"""Preview one bounded document with selected recovery pages; never publish LIVE changes."""
+import argparse
+import json
+import logging
+from pathlib import Path
+
+from _bootstrap import bootstrap
+bootstrap()
+
+from core.drive.logging_utils import setup_logging
+from core.workspace.attendance_preview import build_preview
+from core.workspace.attendance_queue import run_pass
+from core.workspace.attendance_discovery import discover
+
+logger = logging.getLogger(__name__)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--workspace', type=Path, required=True)
+    parser.add_argument('--lot')
+    parser.add_argument('--document', help='Exact existing Workspace document identity')
+    parser.add_argument('--ref', action='append', help='Exact page identity; bounded document scope')
+    parser.add_argument('--medium-archive', type=Path, help='Immutable Medium archive with verified exclusion ledger')
+    parser.add_argument('--discover-medium', action='store_true', help='One resumable pass over new eligible receipts')
+    parser.add_argument('--discover-scans', action='store_true', help='Expectations on all census-proven non-native pages')
+    parser.add_argument('--census', type=Path, help='Existing source-hash/page census with native_chars')
+    parser.add_argument('--limit', type=int, default=3, help='Documents per discovery pass (1-10); one worker')
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--verbose', action='store_true')
+    args = parser.parse_args(argv)
+    setup_logging(args.verbose)
+    try:
+        if args.discover_scans:
+            if not args.census or args.discover_medium or args.lot or args.document or args.ref or args.medium_archive:
+                raise ValueError('scan_discovery_requires_only_workspace_and_census')
+            report, output = discover(args.workspace,args.census,limit=args.limit)
+            report = dict(report,status=report['counts']['status'])
+        elif args.discover_medium:
+            if not args.medium_archive or args.lot or args.document or args.ref:
+                raise ValueError('discovery_requires_only_workspace_and_medium_archive')
+            report, output = run_pass(args.workspace,args.medium_archive,limit=args.limit)
+        else:
+            if not args.lot or not args.document or not args.ref:
+                raise ValueError('exact_document_and_page_scope_required')
+            report, output = build_preview(args.workspace, args.lot, args.document, args.ref, medium_archive=args.medium_archive)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).replace('_','').isalnum() else type(exc).__name__
+        logger.error('Attendance preview | failure | %s', reason)
+        if args.verbose:
+            logger.debug('Preview failure details', exc_info=True)
+        print(json.dumps(dict(status='FAILED', error=type(exc).__name__)) if args.json
+              else 'Anteprima non completata; consultare la diagnostica su stderr.')
+        return 1
+    if args.json:
+        print(json.dumps(dict(report, report_path=str(output)), ensure_ascii=False))
+    else:
+        if args.discover_scans:
+            c = report['counts']
+            print(f'{report["status"]}: {c["pages"]} pagine senza testo nativo, {c["processed"]} gruppi elaborati, {c["reused"]} riusati, {c["pending"]} in attesa. Report: {output}')
+        elif args.discover_medium:
+            print(f'{report["status"]}: {report["processed"]} documenti, {report["reused"]} riusati, {report["held"]} sospesi, {report["pending"]} in attesa. Report: {output}')
+        else:
+            c = report['counts']
+            print(f'{report["status"]}: {c["succeeded"]}/{c["selected"]} pagine; {c["failed"]} limitate. Report: {output}')
+    return 0 if report['status']=='COMPLETE' else 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

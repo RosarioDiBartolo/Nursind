@@ -407,3 +407,13 @@ Scan reports it separately, live included/filtered entries take precedence,
 and Collect/Extract never call Drive to recover a missing retained object.
 The existing OCR receipt can be rebound without modifying its bytes.
 Regression: tests/test_retained_sources.py.
+
+Attendance recovery proposals use `workspace/attendance_preview.py` and the
+`src/scripts/preview_attendance.py` CLI. They reuse frozen canonical parsing,
+Effective composition and immutable Medium receipts; monthly inventory and 12h
+pairing are diagnostics only. `workspace/attendance_review.py` stages an exact
+page in the existing `page_reprocess_review` / derived admission / rollback
+workflow without OCR or automatic approval. Discovery uses a separate
+revision/policy journal and excludes usable native text. Scope, pending gates
+and commands: `docs/attendance_recovery_plan.md`; regressions:
+`tests/test_attendance_*.py`. Operational pairing and delivery writers are unchanged.

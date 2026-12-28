@@ -936,6 +936,9 @@ class InspectorService:
                     return error_reply(409,'Review incomplete, stale or ineligible')
             if route == '/api/workspace/page-reprocess':
                 try:
+                    if 'attendance_preview' in payload:
+                        from core.workspace.attendance_review import stage_review
+                        return Reply(202,stage_review(self.page_reprocess,payload))
                     return Reply(202,self.page_reprocess.start(payload))
                 except (KeyError, ValueError, OSError):
                     return error_reply(409,'Page reprocess unavailable or stale; refresh')

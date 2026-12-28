@@ -8,6 +8,8 @@ import re
 import sqlite3
 import zlib
 
+from api.attendance_preview import summary as attendance_summary
+from api.attendance_discovery import summary as attendance_discovery_summary
 from api.analysis_history import _digest, _fail, _lot_scope, _read_db, _text
 from core.pipeline.fingerprints import code_digest, file_digest, fingerprint
 from core.punch_coverage.contract import FRAME, check_box
@@ -158,4 +160,6 @@ def get(workspace,block,catalog_revision,q):
         visual,vseal,allowed=safe_read(root,diag/f'visual-coverage-v1-rev{rev}'/'all.sqlite',lambda db:visual_summary(db,rev,block,identity,detail_sha,frame))
         parser,rseal,_=safe_read(root,diag/'global-parser-replay'/('b1.sqlite' if block=='Blocco 1' else 'b2.sqlite'),lambda db:replay_summary(db,rev,block,identity,row[0],detail,live))
         obligations,_,_=safe_read(root,diag/'coverage-obligations-v1'/'full.sqlite',lambda db:obligation_summary(db,rev,block,identity,detail_sha,allowed,vseal,rseal))
-        return dict(schema=SCHEMA,workspace_revision=rev,page=dict(lot=lot,ref=ref,doc=row[0],number=identity['page_no'],source_digest=identity['source_digest'],layout_revision=identity['layout_revision']),freshness=dict(overlay_allowed=allowed,coordinate_space=FRAME if allowed else None),visual=visual,replay=parser,obligations=obligations,coverage_complete_claimed=False,publication='PROPOSAL_ONLY')
+        attendance=attendance_summary(workspace,live,rev,lot,row[0])
+        attendance['discovery']=attendance_discovery_summary(workspace,live,rev,lot,ref)
+        return dict(schema=SCHEMA,workspace_revision=rev,page=dict(lot=lot,ref=ref,doc=row[0],number=identity['page_no'],source_digest=identity['source_digest'],layout_revision=identity['layout_revision']),freshness=dict(overlay_allowed=allowed,coordinate_space=FRAME if allowed else None),visual=visual,replay=parser,obligations=obligations,attendance=attendance,coverage_complete_claimed=False,publication='PROPOSAL_ONLY')
