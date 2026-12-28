@@ -27,6 +27,10 @@ Le occorrenze mensili restano riferite al gruppo: un giorno atteso può
 localizzare più pagine e non prova una riga mancante. La disponibilità di
 `delivery_counts` e `gap_counts` è conteggiata separatamente; un campo assente
 non viene sostituito con zero. Le protezioni storiche non vengono riscritte.
+Le tipologie disponibili vengono inoltre lette da `residual_gaps` (motivi,
+anche multipli separati da punto e virgola) e `gap_evidence` (tipo e stato).
+Le occorrenze e il numero di pagine per categoria sono distinti; gli stati
+dell'evidenza restano separati, senza sommare risolto e aperto come lavoro residuo.
 
 Risultato verificato rev3541: 11.801 pagine, 232 gruppi, 9.628 protette,
 11.801 flag operativi false, 105 origini HOLD. `gap_counts` assente su tutte;

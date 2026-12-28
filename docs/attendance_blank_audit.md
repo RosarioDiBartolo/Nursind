@@ -41,3 +41,10 @@ frame verificati. Il nuovo controllo rileva 75 raster con pixel visibili e
 In totale 100 pagine contengono vettori, 5 risultano WHITE_RASTER senza gli
 oggetti controllati; nessuna contiene testo estratto, immagini, annotazioni o
 widget. I 105 HOLD sono preservati, comprese le cinque osservazioni bianche.
+
+Per Explorer, `core.workspace.attendance_blank_summary.summary(workspace,
+revision,lot,ref,page)` verifica producer, ricevuta, identità del journal e
+binding SHA/pagina prima di esporre `visible_content` e
+`vectors_on_white_raster`. Un risultato non verificato restituisce `null`,
+mai `false` come supposizione di bianco. `frame_pdf` è distinto dal frame OCR;
+`operational_state_unchanged=true` e `status=HOLD` restano sempre espliciti.

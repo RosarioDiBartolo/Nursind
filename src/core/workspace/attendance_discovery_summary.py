@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import logging
 from pathlib import Path
+import re
 
 from core.drive.io_json import write_json
 from core.pipeline.fingerprints import fingerprint
@@ -13,6 +14,35 @@ from core.workspace.global_parser_replay import ro, revision, unpack
 from core.workspace.page_state_storage import enabled, source_history, archive_history, history_context
 
 logger = logging.getLogger(__name__)
+
+
+def gap_categories(row, totals):
+    """Stored reasons/items only; retain page counts separately from occurrences."""
+    result={}
+    for field in ('residual_gaps','gap_evidence'):
+        value=row.get(field)
+        if not isinstance(value,list):
+            totals[field]['unavailable_pages']+=1
+            continue
+        totals[field]['available_pages']+=1
+        totals[field]['records']+=len(value)
+        categories=Counter()
+        for item in value:
+            if not isinstance(item,dict):
+                categories['UNAVAILABLE']+=1
+                continue
+            if field=='residual_gaps':
+                values=str(item.get('reason') or '').split(';')
+            else:
+                values=[f"{item.get('type','UNAVAILABLE')}:{item.get('status','UNAVAILABLE')}"]
+            for label in values:
+                label=label.strip()
+                categories[label if re.fullmatch(r'[A-Za-z0-9_:.-]{1,128}',label) else 'UNAVAILABLE']+=1
+        for label,count in categories.items():
+            totals[field]['occurrences:'+label]+=count
+            totals[field]['pages:'+label]+=1
+        result[field]=dict(categories)
+    return result
 
 
 def aggregate(workspace, journal, output, *, expected_revision, expected_policy):
@@ -59,6 +89,7 @@ def aggregate(workspace, journal, output, *, expected_revision, expected_policy)
             canonical_enabled = enabled(db)
             counts, blocks, fields, diagnostics = Counter(), defaultdict(Counter), defaultdict(Counter), Counter()
             breakdown = defaultdict(Counter)
+            gap_totals = defaultdict(Counter)
             output.mkdir(parents=True, exist_ok=True)
             drilldown = output/'pages.jsonl'
             temporary = output/'pages.jsonl.tmp'
@@ -117,7 +148,8 @@ def aggregate(workspace, journal, output, *, expected_revision, expected_policy)
                                 block=block, group_id=item['group_id'], source_kind=item['kind'], source_status=item['status'],
                                 source_reason=item['reason'], page_state=state, protected=protected,
                                 history_scope=context.get('history_scope'), stored_history_scope=row.get('history_scope'),
-                                operational_queue_eligible=eligible, reasons=notes, diagnostics=locators, **gap_values)
+                                operational_queue_eligible=eligible, reasons=notes, diagnostics=locators,
+                                gap_categories=gap_categories(row,gap_totals), **gap_values)
                             stream.write(json.dumps(safe, ensure_ascii=False)+'\n')
                             progress.advance()
                 temporary.replace(drilldown)
@@ -127,9 +159,11 @@ def aggregate(workspace, journal, output, *, expected_revision, expected_policy)
                 publication='PROPOSAL_ONLY', coverage_complete_claimed=False, counts=dict(counts), groups=groups,
                 blocks={k:dict(v) for k,v in blocks.items()}, field_availability={k:dict(v) for k,v in fields.items()},
                 breakdown={k:dict(v) for k,v in breakdown.items()},
+                gap_types={k:dict(v) for k,v in gap_totals.items()},
                 diagnostic_occurrences=dict(diagnostics), month_day_occurrences=dict(month_days),
                 candidates=[], candidate_status='NONE_CANONICALLY_ELIGIBLE' if not counts['operational_flag_true'] else 'EXCLUSION_LEDGER_REQUIRED',
                 notes=['Monthly missing days are group locators, not verified missing rows.',
+                       'Residual reasons and gap evidence type:status are separate; occurrences are not page counts or newly missing events.',
                        'Operational eligibility is the validated stored flag; no inferred admission.',
                        'No candidate selected without independent source-exclusion validation.'],
                 drilldown_path=str(drilldown))

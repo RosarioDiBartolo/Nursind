@@ -26,7 +26,9 @@ def fixture(tmp_path):
     journal.with_name('summary.json').write_text(json.dumps(dict(identity=identity,counts=dict(groups=1,pages=1,pending=0,failed=0))))
     row=dict(ref='private-person-ref',source_sha256='a'*64,page=1,page_state_policy=POLICY,page_state_stage='effective',
         page_state='REVIEW_REQUIRED',page_state_reason='coverage_unknown',coverage_basis='unknown',diagnostic_only=False,
-        operational_queue_eligible=False,review_history_present=False,history_scope='unknown',delivery_counts={'review_pending':2})
+        operational_queue_eligible=False,review_history_present=False,history_scope='unknown',delivery_counts={'review_pending':2},
+        residual_gaps=[{'reason':'unresolved_period; missing_daily_row'},{'reason':'unresolved_period'}],
+        gap_evidence=[{'type':'unresolved_event','status':'OPEN'},{'type':'unresolved_event','status':'RESOLVED'}])
     with sqlite3.connect(workspace) as db:
         db.executescript('create table metadata(key,value); create table explorer_projection(lot,ref,stage,payload); create table sources(lot,ref,id,kind); create table detached_sources(lot,id,reason,payload); create table canonical_review_history(lot,ref,status,digest,page,reasons);')
         db.executemany('insert into metadata values(?,?)',[('revision','7'),('canonical_page_state',POLICY)])
@@ -45,6 +47,10 @@ def test_aggregate_reuses_only_diagnostics_and_canonical_flag(tmp_path,caplog):
     assert report['field_availability']['gap_counts']['unavailable_pages']==1
     assert report['field_availability']['delivery_counts']['items:review_pending']==2
     assert report['breakdown']['page_state_reason']=={'coverage_unknown':1}
+    assert report['gap_types']['residual_gaps']['occurrences:unresolved_period']==2
+    assert report['gap_types']['residual_gaps']['pages:unresolved_period']==1
+    assert report['gap_types']['gap_evidence']['occurrences:unresolved_event:OPEN']==1
+    assert report['gap_types']['gap_evidence']['occurrences:unresolved_event:RESOLVED']==1
     assert before==(workspace.read_bytes(),journal.read_bytes())
     assert 'private-person' not in path.read_text()+(output/'pages.jsonl').read_text()
     assert 'inizio' in caplog.text and 'fine | stato=success' in caplog.text
