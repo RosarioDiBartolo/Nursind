@@ -1,0 +1,121 @@
+"""Supplemental printed dates for tables with a missing or bordered day heading."""
+from collections import Counter
+from datetime import date
+import re
+from statistics import median
+
+from core.parsing import calendar_dow, infer_year_month_from_text
+from .punch_columns import compact_clock
+
+
+def _literal_pair(words, left, right):
+    if len(words) < 3:
+        return False
+    day, entry, exit_, *rest = words
+    if not (day["x1"] < left <= entry["x0"] < entry["x1"] < exit_["x0"] < exit_["x1"] < right):
+        return False
+    if any(w["x0"] < right or re.match(r"[EU]\d", w["text"], re.I) for w in rest):
+        return False
+    for word, kind in ((entry, "E"), (exit_, "U")):
+        raw = word["text"]
+        if not (re.fullmatch(kind + r"[0-9]{4}", raw) and int(raw[1:3]) < 24
+                and compact_clock(raw[1:]) and word["y0"] < day["y1"] and day["y0"] < word["y1"]):
+            return False
+    return True
+
+
+def table_body(lines):
+    """Bound the headerless day lane without using row numbers or row pitch."""
+    heads = [i for i, line in enumerate(lines) if line.words
+             and line.words[0]["text"].casefold() == "timbrature"]
+    if len(heads) != 1:
+        return range(0)
+    head, = heads
+    header = lines[head].words
+    stop = next((i for i in range(head+1, len(lines))
+                 if re.match(r"^\s*(?:ore di turno totali|totali|riepilogo)\b", lines[i].text, re.I)), None)
+    if stop is None or len(header) < 2:
+        return range(0)
+    return range(head+1, stop)
+
+
+def numeric_pairs(lines, period):
+    """Treat duplicates, including decorated numbers, only as vetoes."""
+    body = table_body(lines)
+    if not body:
+        return {}
+    head = body.start - 1
+    header = lines[head].words
+    titles = [line for line in lines if re.search(r"\bmese\b", line.text, re.I)
+              and all(infer_year_month_from_text(line.text))]
+    if (len(titles) != 1 or titles[0] not in lines[:head]
+            or infer_year_month_from_text(titles[0].text) != period):
+        return {}
+    left, right = header[0]["x0"] - 2, header[1]["x0"]
+    counts = Counter()
+    cells = []
+    for i in body:
+        lane = [w for w in lines[i].words if w["x0"] < left]
+        for digits in re.findall(r"[0-9]+", "".join(w["text"] for w in lane)):
+            if len(digits) <= 2:
+                counts[int(digits)] += 1
+        if len(lane) != 1 or not re.fullmatch(r"[0-9]{2}", lane[0]["text"]):
+            continue
+        w = lane[0]
+        if not (0 <= w["x0"] < w["x1"] < left and header[0]["y1"] < w["y0"] < w["y1"]):
+            continue
+        try:
+            cells.append((i, date(*period, int(w["text"])).day, w))
+        except ValueError:
+            continue
+    unique = [(i, n, w) for i, n, w in cells if counts[n] == 1]
+    if len(unique) < 3:
+        return {}
+    width = median(w["x1"] - w["x0"] for _, _, w in unique)
+    xs = [w["x0"] for _, _, w in unique]
+    if max(xs) - min(xs) > width:
+        return {}
+    for (_, a, first), (_, b, second) in zip(unique, unique[1:]):
+        if a >= b or first["y1"] >= second["y0"]:
+            return {}
+    return {i: (n, "") for i, n, _ in unique if _literal_pair(lines[i].words, left, right)}
+
+
+def bordered_days(lines, period, daily_table_header, summary_line):
+    """An isolated i can occupy the same narrow outer lane as repeated bars."""
+    heads = [i for i, line in enumerate(lines) if daily_table_header(line.text)
+             and [w["text"] for w in line.words[:2]] == ["|", "Data"]]
+    if len(heads) != 1:
+        return {}
+    head, = heads
+    bar, label = lines[head].words[:2]
+    width = bar["x1"] - bar["x0"]
+    if not 0 < width < (label["x0"] - bar["x1"]) / 3:
+        return {}
+    days = {}
+    supports = 0
+    for i in range(head+1, len(lines)):
+        line = lines[i]
+        if summary_line(line.text.lstrip("| ")) or daily_table_header(line.text):
+            break
+        if len(line.words) < 3:
+            continue
+        mark, number, weekday = line.words[:3]
+        if not (mark["text"] in ("|", "i") and abs(mark["x0"] - bar["x0"]) <= width
+                and 0 < mark["x1"] - mark["x0"] <= 2 * width
+                and mark["x1"] < number["x0"] < number["x1"] <= weekday["x0"]
+                and abs(number["x0"] - label["x0"]) <= (number["x1"] - number["x0"]) / 2
+                and re.fullmatch(r"[0-9]{1,2}", number["text"])
+                and re.fullmatch(r"(?:lune|marte|mercole|giove|vener)d[iì]|sabato|domenica",
+                                 weekday["text"], re.I)):
+            continue
+        try:
+            value = date(*period, int(number["text"]))
+        except ValueError:
+            return {}
+        if calendar_dow(value) != weekday["text"][:2].upper():
+            return {}
+        days[i] = value.day, calendar_dow(value)
+        supports += mark["text"] == "|"
+    sequence = [day for day, _ in days.values()]
+    return days if supports >= 2 and sequence == sorted(set(sequence)) else {}

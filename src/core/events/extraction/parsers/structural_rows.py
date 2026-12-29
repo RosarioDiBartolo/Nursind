@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_text, coerce_year
 from .common import iter_preferred_lines
+from .printed_day_lanes import bordered_days, numeric_pairs
 from .short_date_rows import SHORT_DAY, date_rows as short_date_rows
 from .weekday_short_date import date_rows as weekday_short_dates
 from .weekday_only_grid import prove as weekday_grid_proof
@@ -315,7 +316,11 @@ def _day_column_anchors(lines,boxes,period,*,proven_footer=None):
                 except ValueError:
                     continue
             proposals[i].add((day,dow))
-    return {**_clipped_day_column_anchors(lines, boxes, period),
+    supplemental = {}
+    if all(period):
+        supplemental = numeric_pairs(lines, period)
+        supplemental.update(bordered_days(lines, period, daily_table_header, summary_line))
+    return {**supplemental, **_clipped_day_column_anchors(lines, boxes, period),
             **{i:next(iter(values)) for i,values in proposals.items() if len(values)==1}}
 
 _DATE_CELL = re.compile(

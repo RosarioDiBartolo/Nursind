@@ -5,8 +5,8 @@ from collections import defaultdict
 from statistics import median
 from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
-from .column_geometry import calendar_header, inspect_header
-from .punch_columns import parse_time
+from .column_geometry import body_lines, calendar_header, inspect_header
+from .punch_columns import compact_clock, parse_time
 from .delimited_punches import scan
 from .structural_rows import pages, daily_rows, summary_regions, daily_table_header
 from .weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
@@ -32,7 +32,7 @@ def _read(word):
     if re.fullmatch(r"\d{1,2}[:.,]\d{2}[oO]", clean):
         clean = clean[:-1]
     if re.fullmatch(r"\d{3,4}", clean):
-        clean = clean[:-2] + ":" + clean[-2:]
+        return compact_clock(clean)
     return parse_time(clean)
 
 SUFFIX_NORMALIZATION = "ocr_card_marker_zero_suffix"
@@ -77,7 +77,7 @@ def _suffix_clock(word, observed_columns):
     if re.fullmatch(r"\d{1,2}[:.,]\d{2}0", raw):
         return parse_time(raw[:-1])
     if re.fullmatch(r"\d{4}0", raw):
-        return parse_time(raw[:2] + ":" + raw[2:4])
+        return compact_clock(raw[:4])
     return None
 
 
@@ -254,6 +254,20 @@ def weekday_grid_clock_groups(line, columns, pitch, left_support=None):
         if slot is None:
             i += 1
             continue
+        if re.fullmatch(r"[0-9]{4}", text):
+            # A bare HHMM needs the entire cell. Never displace a reading,
+            # join a detached qualifier or strip an extra character.
+            x = columns[slot][0]
+            gap = min(abs(x-c[0]) for j,c in enumerate(columns) if j != slot)
+            left, right = x-gap/2, x+gap/2
+            if (float(word.get("confidence") or 0) >= 90 and left <= word["x0"] < word["x1"] <= right
+                    and not any(j != ordinal and w["x0"] < right and w["x1"] > left
+                                for j,w in words)):
+                parsed = compact_clock(text)
+                if parsed:
+                    yield [(ordinal,word)], parsed[0], "weekday_grid_compact_hhmm"
+            i += 1
+            continue
         hit = _GRID_CLOCK.fullmatch(text)
         if hit:
             parsed = parse_time(hit["clock"].replace(";",":"))
@@ -288,6 +302,7 @@ class ColumnPunchesEngine(BaseFormatParser):
     def parse_document(self, document):
         rows = []
         for lines in pages(document):
+            body = body_lines(lines)
             daily = {id(line):(day,dow,printed) for line, day, dow, printed in daily_rows(lines)}
             weekday_cells = {id(lines[i]) for i in weekday_short_dates(lines)}
             weekday_grid = weekday_grid_proof(lines)
@@ -302,7 +317,7 @@ class ColumnPunchesEngine(BaseFormatParser):
                 if id(line) in summaries:
                     columns = observed_columns = ()
                     continue
-                found = (grid_header if grid_header and line is lines[weekday_grid["header_index"]] else inspect_header(line))
+                found = (grid_header if grid_header and line is lines[weekday_grid["header_index"]] else inspect_header(line, body=body))
                 if found:
                     columns = found.columns
                     observed_columns = columns if found.geometry == "observed" else ()

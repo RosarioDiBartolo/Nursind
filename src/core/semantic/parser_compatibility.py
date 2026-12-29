@@ -286,7 +286,14 @@ def _approved_clipped_day_lane_target(layout):
         return True
 
 
-SELECTORS = {'approved_visual_literal.v1': lambda layout: True,  # explicit approval only; all other pages held
+def _printed_lane_target(layout):
+    if _weekday_context_target(layout):
+        return True
+    return any(w["text"].casefold() in {"timbrature", "data"} for w in layout["words"])
+
+
+SELECTORS = {'printed_punch_lanes.v1': _printed_lane_target,
+             'approved_visual_literal.v1': lambda layout: True,  # explicit approval only; all other pages held
              'approved_regional_evidence.v1': _approved_clipped_day_lane_target,
              'approved_clipped_day_lane.v1': _approved_clipped_day_lane_target,
              'calendar_footer_scope.v1': _calendar_footer_target,

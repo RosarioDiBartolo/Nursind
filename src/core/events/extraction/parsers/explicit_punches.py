@@ -4,10 +4,10 @@ import re
 from .base import BaseFormatParser
 from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
 from ..models import ParsedEvent, ParsedRow
-from .punch_columns import parse_time
+from .punch_columns import compact_clock, parse_time
 from .structural_rows import pages, daily_rows, summary_regions, _spatial_text, _observed_day_lane
 from .short_date_rows import SHORT_DAY, PUNCH as SHORT_DATE_PUNCH, CLOCK_TOKEN as SHORT_DATE_CLOCK
-from .column_geometry import inspect_header
+from .column_geometry import body_lines, inspect_header
 from .column_punches import accounting_event
 from .punch_regions import accounting_box, labelled_region, centered_punch_region
 
@@ -19,9 +19,7 @@ _COMPACT = re.compile(r"(?:-\d+)?[|!]*(?P<kind>[EU])(?P<clock>\d{3,4}|(?:[0-2]?\
 
 def _clock(raw):
     token = str(raw).strip()
-    if re.fullmatch(r"\d{3,4}", token):
-        token = token[:-2] + ":" + token[-2:]
-    result = parse_time(token)
+    result = compact_clock(token) if re.fullmatch(r"\d{3,4}", token) else parse_time(token)
     return result[0] if result else None
 
 def _direction(raw):
@@ -318,6 +316,7 @@ class ExplicitPunchesEngine(BaseFormatParser):
     def parse_document(self, document):
         rows = []
         for lines in pages(document):
+            body = body_lines(lines)
             daily = {id(line): (day, dow, printed) for line, day, dow, printed in daily_rows(lines)}
             summaries = summary_regions(lines)
             repairs = extra_o_repairs(lines, daily)
@@ -326,7 +325,7 @@ class ExplicitPunchesEngine(BaseFormatParser):
                 if id(line) in summaries:
                     columns = ()
                     continue
-                found = inspect_header(line)
+                found = inspect_header(line, body=body)
                 if found:
                     columns = found.columns
                     continue

@@ -42,6 +42,10 @@ def parse_time(token: str) -> tuple[str, int] | None:
     minutes = hour * 60 + minute
     return hhmm, minutes
 
+def compact_clock(raw):
+    return parse_time(raw[:-2] + ":" + raw[-2:])
+
+
 def column_events(
     *, parser_id: str, day: int, dow: str, line: DocumentLine, columns: tuple[float, ...],
     centered: bool = False, roll_overnight: bool = True, annotated_times: bool = False,

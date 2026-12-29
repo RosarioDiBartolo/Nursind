@@ -104,3 +104,26 @@ Only Pisa p24 was identified as newly recoverable in this bounded sample;
 the other cases are controls, not new candidates. No global discovery, OCR,
 GPU, AI review, Workspace write or publication was performed. These results
 do not establish recall on untested families or authorize replacing LIVE data.
+
+## Compact clocks and printed day lanes (1.1.18)
+
+After proof of the complete weekday grid, a single four-digit HHMM token
+can use the same clock conversion as explicit punches. Require an observed
+E/U slot, a fully contained box, no competing word in the cell and the
+same minimum confidence (90) as for two digit fragments. Preserve the raw
+word and record weekday_grid_compact_hhmm. Five-character compact cells
+remain unresolved in this grid. The earlier D9 rules outside this grid
+are unchanged.
+
+In a bounded Timbrature table, long E/U numbers in the body are not
+column labels. E1 and U1 retain their meaning. Without a printed day
+heading, require a monthly title, an ordered aligned lane of at least
+three unique printed days and a complete literal pair inside the punch
+region. Decorated duplicates veto a day. Never interpolate a missing day.
+For a bordered Data column, require repeated outside bars and agreement
+between the weekday and the known period before accepting an isolated i
+at that same border. No period is transferred between pages.
+
+The printed_punch_lanes.v1 selector combines weekday_only_grid.v2 with
+Data and Timbrature tokens before rejection. It does not declare a
+compatible transition or authorize replacement of Effective events.

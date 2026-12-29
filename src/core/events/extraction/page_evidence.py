@@ -9,7 +9,7 @@ import re
 from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
-from .parsers.column_geometry import calendar_header, inspect_header, punch_bands
+from .parsers.column_geometry import body_lines, calendar_header, inspect_header, punch_bands
 from .parsers.weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
 from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
@@ -153,6 +153,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     if not lines:
         lines = [{"text": v.text} for v in views]
     movement = has_movement_record("\n".join(view.text for view in views))
+    body = body_lines(views)
     structural = {id(view): (day,dow,printed) for view,day,dow,printed in daily_rows(views)}
     weekday_cells = {id(views[i]): value for i,value in weekday_short_dates(views).items()}
     prefix_repairs = extra_o_repairs(views, structural)
@@ -208,7 +209,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 elif re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
-        detected = None if centered else (grid_header if grid_header and view is views[weekday_grid["header_index"]] else inspect_header(view))
+        detected = None if centered else (grid_header if grid_header and view is views[weekday_grid["header_index"]] else inspect_header(view, body=body))
         if detected:
             columns = detected.columns
             column_bands = punch_bands(detected)

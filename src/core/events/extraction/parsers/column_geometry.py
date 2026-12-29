@@ -5,6 +5,7 @@ from statistics import median
 import re
 
 from .structural_rows import daily_header
+from .printed_day_lanes import table_body
 
 
 _LABEL = re.compile(r"(ent(?:r(?:ata)?)?|ingresso|usc(?:ita)?|[eu])([0-9]+|i|l)?[abcd]?$")
@@ -54,7 +55,11 @@ def _exit_two(words):
     return pitch > 0 and all(.8*pitch <= b-a <= 1.2*pitch for a,b in zip(anchors, anchors[1:]))
 
 
-def _labels(line, weekday_context=False):
+def body_lines(lines):
+    return {id(lines[i]) for i in table_body(lines)}
+
+
+def _labels(line, weekday_context=False, *, body=False):
     if daily_header(line.text):
         return ()
     result = []
@@ -65,6 +70,9 @@ def _labels(line, weekday_context=False):
         # A printed event is not a numbered column label.
         if re.match(r"^[EU]\d{1,2}[:.,]\d{2}|^[EU]\d{3,4}(?:\[|-)",
                     str(word.get("text", "")).strip(), re.I):
+            i += 1
+            continue
+        if body and re.match(r"^[EU]\d{4}", str(word.get("text", "")).strip(), re.I):
             i += 1
             continue
         token = _ALIASES.get(_token(word), _token(word))
@@ -143,9 +151,12 @@ def _repair(labels):
     return repaired
 
 
-def inspect_header(line, *, weekday_context=False):
+def inspect_header(line, *, weekday_context=False, body=()):
     """Return semantic labels and observed/reconstructed/ambiguous geometry."""
-    labels = _labels(line, weekday_context)
+    if id(line) in body:
+        labels = _labels(line, body=True)
+    else:
+        labels = _labels(line, True) if weekday_context else _labels(line)
     if not labels:
         return None
     if not _collapsed(labels):
