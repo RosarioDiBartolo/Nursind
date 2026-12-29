@@ -42,7 +42,18 @@ COMPACT_NORMALIZATION = "ocr_compact_card_marker_zero_suffix"
 FRAGMENT_NORMALIZATION = "ocr_split_punch_clock"
 
 
-_QUALIFIED_CARD = re.compile(r"(\d{1,2}[:,.]\d{2})(?:[paisB]|a!)")
+_QUALIFIED_CARD = re.compile(r"(\d{1,2}[:,.]\d{2})(?![ap]m!?$)[a-z]{1,2}!?", re.I)
+
+
+def _opposite_marker(line, index, direction):
+    """Leave a conflicting, explicitly prefixed punch to the explicit parser."""
+    if not index:
+        return False
+    previous, current = line.words[index-1:index+1]
+    if previous["text"] != ("U" if direction == "E" else "E"):
+        return False
+    distance = float(current["x0"]) - float(previous["x1"])
+    return 0 <= distance <= float(current["y1"]) - float(current["y0"])
 
 
 def _qualified_cells(line, columns, slots):
@@ -56,6 +67,8 @@ def _qualified_cells(line, columns, slots):
         if slot is None or slots.get(slot):
             continue
         _, direction, number = columns[slot]
+        if _opposite_marker(line, index, direction):
+            continue
         if not number or sum(n == number and d == direction for _, d, n in columns) != 1:
             continue
         if not any(n == number and d == ("U" if direction == "E" else "E")
@@ -376,6 +389,8 @@ class ColumnPunchesEngine(BaseFormatParser):
                     x, direction, number = columns[slot]
                     gap = min(abs(x-other[0]) for j,other in enumerate(columns) if j != slot)
                     if direction and abs(x-center) < .48*gap:
+                        if _opposite_marker(line, group[0][0], direction):
+                            continue
                         slots[slot].append((group,time))
                     elif (len(group)==1 and _repair_group(group,observed_columns)
                           and re.fullmatch(r"\d{4}0",str(group[0][1]["text"]))):

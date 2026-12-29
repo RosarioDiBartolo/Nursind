@@ -254,6 +254,16 @@ def _parse_tokenized_day_header(line: str) -> tuple[int, str] | None:
     if not dow_chunks:
         return None
 
+    # A doubled native layer prints both cells twice, character by character.
+    # Prefer 01/02 over the otherwise valid integers 0011/0022 only when
+    # the weekday independently confirms the same duplication.
+    digits = "".join(day_chunks)
+    weekday = dow_chunks[0]
+    if (len(digits) == len(weekday) == 4 and digits[::2] == digits[1::2]
+            and weekday[::2] == weekday[1::2] and weekday[::2].upper() in VALID_DOW):
+        day = _coerce_day_prefix(digits[::2])
+        if day is None:
+            return None
     dow = to_dow("".join(dow_chunks))
     if dow not in VALID_DOW:
         return None

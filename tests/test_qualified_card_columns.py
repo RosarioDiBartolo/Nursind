@@ -1,5 +1,13 @@
 from core.events.extraction.parsers.column_punches import ColumnPunchesEngine
 from tests.test_structural_engines import document
+from core.parsing import parse_day_header
+
+
+def test_doubled_day_and_weekday_do_not_move_events_to_the_eleventh_or_twenty_second():
+    assert parse_day_header("0011 DDoo 8,00p") == (1, "DO")
+    assert parse_day_header("0022 DDoo 8,00p") == (2, "DO")
+    assert parse_day_header("11 Do 8,00p") == (11, "DO")
+    assert parse_day_header("22 Do 8,00p") == (22, "DO")
 
 
 def parse(*rows):
@@ -27,13 +35,23 @@ def test_observed_card_cells_keep_markers_and_skip_empty_columns():
 def test_qualified_cells_never_replace_a_clock_or_resolve_competing_values():
     events = parse(
         [(0, "10"), (20, "Lu"), (55, "8,00"), (56, "8,01p"), (95, "26,71p")],
-        [(0, "11"), (20, "Ma"), (55, "8,00a"), (56, "8,01a"), (95, "12,00z")],
+        [(0, "11"), (20, "Ma"), (55, "8,00a"), (56, "8,01a"), (95, "12,00pm")],
         [(0, "12"), (20, "Me"), (75, "12,30p"), (230, "6,30i")],
     )
     assert [event.event_raw for event in events] == ["8,00"]
+
+
+def test_unknown_marker_is_not_a_direction_or_a_reason_to_drop_a_clock():
+    events = parse([(0, "11"), (20, "Ma"), (95, "12,00z"), (135, "13,01Fw!")])
+    assert [(e.event_kind, e.event_time_hhmm) for e in events] == [("U", "12:00"), ("E", "13:01")]
 
 
 def test_same_minute_in_different_columns_keeps_both_directions():
     events = parse([(0, "10"), (20, "Lu"), (95, "14,34"), (135, "14,34a")])
     assert [(e.source_slot, e.event_kind, e.event_time_hhmm) for e in events] == [
         ("usc_1", "U", "14:34"), ("ent_2", "E", "14:34")]
+
+
+def test_column_does_not_reverse_an_explicit_exit():
+    assert not parse([(0, "10"), (20, "Lu"), (43, "U"), (55, "07:11")],
+                     [(0, "11"), (20, "Ma"), (43, "U"), (55, "07:11p")])
