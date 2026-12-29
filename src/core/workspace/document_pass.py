@@ -4,6 +4,7 @@ from collections import defaultdict, Counter
 from copy import deepcopy
 import gzip
 import json
+from time import perf_counter
 from pathlib import Path
 
 from core.pipeline.fingerprints import fingerprint, file_digest
@@ -102,7 +103,15 @@ def regional(root, targets):
     return history
 
 
-def document(db, rows, archive, history, run, guard, manifest, truth, simulate):
+def document(db, rows, archive, history, run, guard, manifest, truth, simulate, *, profile=None):
+    def timed(stage, fn, *args):
+        start = perf_counter()
+        try:
+            return fn(*args)
+        finally:
+            if profile is not None:
+                profile[stage] += perf_counter() - start
+
     first = rows[0]
     lot, doc, sha = first["lot"], first["doc"], first["sha"]
     (original,) = replay.Workspace._baseline(None, db, lot, doc, parsed=manifest)[0]
@@ -121,12 +130,29 @@ def document(db, rows, archive, history, run, guard, manifest, truth, simulate):
     replay.need(
         set(current) == {r["ref"] for r in rows} and original["source_digest"] == sha, "scope"
     )
-    payload = replay.frozen_input(json.loads(Path(doc).read_bytes()), original)
+    raw = json.loads(Path(doc).read_bytes())
+    try:
+        payload = replay.frozen_input(raw, original)
+    except ValueError as exc:
+        if str(exc) == "frozen_layout_unbound":
+            layouts = {int(x["page_no"]): x for x in raw.get("layout", {}).get("pages", [])}
+            exc.unbound = []
+            for page in original["pages"]:
+                number = int(page["page_record"]["page_no"])
+                rev = page.get("geometry", {}).get("layout_revision")
+                context = page.get("integration_context", {}).get("spatial_context")
+                if not any(
+                    x and fingerprint(x) == rev and int(x["page_no"]) == number
+                    for x in (context, layouts.get(number))
+                ):
+                    exc.unbound.append(number)
+        raise
     baseline = {p["page_ref"]: p for p in original["pages"]}
-    published = parse(doc, original, payload, run, current)
+    published = timed("parse", parse, doc, original, payload, run, current)
     variants = [{}, {}]
     proofs = {}
     errors = {}
+    alternate = {}
     for j, r in enumerate(rows):
         n = r["page"]
         old = payload["layout"]["pages"][j]
@@ -145,7 +171,6 @@ def document(db, rows, archive, history, run, guard, manifest, truth, simulate):
             variants[n % 2][j] = layout
         except (ValueError, OSError) as exc:
             errors[n] = type(exc).__name__
-    alternate = {}
     # Adjacent-period proof always needs the published predecessor.
     for changes in variants:
         if not changes:
@@ -156,7 +181,11 @@ def document(db, rows, archive, history, run, guard, manifest, truth, simulate):
         data["document"]["full_text"] = "\n".join(
             str(l["text"]) for x in data["layout"]["pages"] for l in x["lines"]
         )
-        parsed = parse(doc, original, data, run, current)
+        parsed = (
+            published
+            if fingerprint(data) == fingerprint(payload)
+            else timed("parse", parse, doc, original, data, run, current)
+        )
         for j in changes:
             ref = rows[j]["ref"]
             alternate[ref] = parsed[ref]
@@ -171,12 +200,19 @@ def document(db, rows, archive, history, run, guard, manifest, truth, simulate):
         metrics = Counter()
         if (lot, ref) in truth or (simulate and not r["diagnostic"] and not r["hold"]):
             try:
-                metrics = trials(baseline[ref], truth.get((lot, ref)), simulate)
+                metrics = timed(
+                    "simulations", trials, baseline[ref], truth.get((lot, ref)), simulate
+                )
                 if metrics["simulated_pages"]:
                     simulate = False
             except (TypeError, KeyError, ValueError, IndexError, AttributeError):
                 metrics["unscorable"] = 1
-        traces = {k: trace_page(lot, p, effective, guard, prior) for k, p in readings.items()}
+        traces = {}
+        for k, p in readings.items():
+            if k == "medium" and p is published[ref]:
+                traces[k] = traces["published"]
+            else:
+                traces[k] = timed("expectations", trace_page, lot, p, effective, guard, prior)
         for k, t in traces.items():
             t.update(
                 parsed=sum(counts(readings[k]).values()),
