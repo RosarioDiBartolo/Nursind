@@ -5,6 +5,9 @@ import pytest
 from core.events.extraction.bologna_layout import decode_bologna_layout
 from core.integration.catalog import catalogue_records
 from core.pipeline.fingerprints import fingerprint
+from core.semantic.anchors import geometry
+from core.workspace.canonical_page_state import POLICY
+from core.workspace.saved_layout_delivery import check_aliases, prior_delivery
 
 
 def example():
@@ -65,3 +68,55 @@ def test_reject_unproven_cid_context(tmp_path, case):
     else:
         page["page_no"] = "2"
     assert catalog(tmp_path, raw, page, evidence) is None
+
+
+def delivery():
+    raw, record, diagnostic = example()
+    sha, ref = diagnostic["source_digest"], record["page_ref"]
+    record["source_digest"] = sha
+    old = dict(ref=ref, page=1, source_sha256=sha, delivery_gap=False, state="READY")
+    current = dict(old, page_state="READY", page_state_stage="effective",
+                   page_state_policy=POLICY, legacy_functional_state="READY",
+                   page_state_reason="published_delivery", published_delivery=True,
+                   operational_queue_eligible=False, diagnostic_only=False, coverage_basis="unknown")
+    page = dict(page_ref=ref, page_record=record, diagnostics=diagnostic, geometry=geometry({}),
+                integration_context={}, entities=[{"time": "11:30"}], gaps=[])
+    frame = decode_bologna_layout(raw)["layout"]["pages"][0]
+    after = dict(deepcopy(page), geometry=geometry(frame), integration_context={"spatial_context": frame})
+    return dict(archived_row=old, archived_page=page, archived_ready=[("e", "11:30")],
+                current_row=current, current_page=deepcopy(page), current_ready=[("e", "11:30")],
+                candidate_page=after, raw=raw)
+
+
+def test_conserve_only_prior_publication():
+    proof = delivery()
+    bound = prior_delivery(**proof)
+    assert bound.pop("published_delivery_binding")[2] == proof["archived_page"]["diagnostics"]["layout_revision"]
+    assert bound == proof["current_row"] and bound["coverage_basis"] == "unknown"
+
+
+@pytest.mark.parametrize("key,delta", [
+    ("archived_row", {"delivery_gap": True}), ("current_row", {"page_state": "REVIEW_REQUIRED"}),
+    ("current_row", {"manual_reviewed": True}), ("current_page", {"gaps": ["stale"]}),
+    ("candidate_page", {"entities": [{"time": "11:31"}]}),
+    ("candidate_page", {"geometry": geometry({})}), ("archived_row", {"page": 2}),
+])
+def test_refuse_unproven_continuity(key, delta):
+    proof = delivery()
+    proof[key].update(delta)
+    with pytest.raises(ValueError):
+        prior_delivery(**proof)
+
+
+def test_delivery_tuple_and_alias_set_are_exact():
+    proof = delivery()
+    proof["current_ready"].append(("e", "11:30"))
+    with pytest.raises(ValueError, match="preimage"):
+        prior_delivery(**proof)
+    a = prior_delivery(**delivery())
+    b = dict(a, ref="second#p1")
+    refs = [a["ref"], b["ref"]]
+    check_aliases(refs, [a, b])
+    for rows in ([a], [a, a], [a, dict(b, published_delivery_binding=["other"])]):
+        with pytest.raises(ValueError, match="aliases"):
+            check_aliases(refs, rows)
