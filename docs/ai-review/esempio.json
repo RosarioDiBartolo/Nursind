@@ -1,0 +1,63 @@
+{
+  "schema": "nursind.review.visual_inventory.v1",
+  "page_id": "demo-01",
+  "status": "partial",
+  "classification": "attendance",
+  "rotation_cw": 0,
+  "continuation": "none",
+  "periods": [
+    {"id": "m1", "raw": "Marzo 2022", "month": "2022-03", "bbox": [0.1, 0.05, 0.3, 0.1]}
+  ],
+  "legend": [],
+  "tables": [{
+    "id": "t1",
+    "layout": "grid",
+    "bbox": [0.1, 0.2, 0.9, 0.7],
+    "columns": [
+      {"index": 1, "heading": "Entrata", "role": "E", "bbox": [0.3, 0.2, 0.5, 0.3]},
+      {"index": 2, "heading": "Uscita", "role": "U", "bbox": [0.5, 0.2, 0.7, 0.3]},
+      {"index": 3, "heading": "Tot.", "role": "other", "bbox": [0.7, 0.2, 0.9, 0.3]}
+    ],
+    "rows": [
+      {
+        "id": "r1", "bbox": [0.1, 0.3, 0.9, 0.5],
+        "date_raw": "14", "weekday": "Lun", "day": 14, "date": "2022-03-14",
+        "date_method": "day_and_header", "period_id": "m1", "state": "partial",
+        "cells": [
+          {
+            "id": "c1", "column": 1, "state": "punch", "bbox": [0.3, 0.3, 0.5, 0.5],
+            "events": [{
+              "id": "e1", "literal": "07.30", "time_raw": "07.30", "time": "07:30",
+              "direction_raw": null, "direction": "E", "direction_method": "header",
+              "qualifiers": [], "legend_ids": [], "status": "observed", "alternatives": [],
+              "bbox": [0.33, 0.37, 0.45, 0.43]
+            }]
+          },
+          {
+            "id": "c2", "column": 2, "state": "uncertain", "bbox": [0.5, 0.3, 0.7, 0.5],
+            "events": [{
+              "id": "e2", "literal": "U13:55*", "time_raw": "13:55", "time": "13:55",
+              "direction_raw": "U", "direction": "U", "direction_method": "explicit",
+              "qualifiers": ["*"], "legend_ids": [], "status": "qualifier_unresolved", "alternatives": [],
+              "bbox": [0.52, 0.37, 0.68, 0.43]
+            }]
+          },
+          {"id": "c3", "column": 3, "state": "other", "bbox": [0.7, 0.3, 0.9, 0.5], "events": []}
+        ]
+      },
+      {
+        "id": "r2", "bbox": [0.1, 0.5, 0.9, 0.7],
+        "date_raw": "15", "weekday": "Mar", "day": 15, "date": "2022-03-15",
+        "date_method": "day_and_header", "period_id": "m1", "state": "empty",
+        "cells": [
+          {"id": "c4", "column": 1, "state": "empty", "bbox": [0.3, 0.5, 0.5, 0.7], "events": []},
+          {"id": "c5", "column": 2, "state": "empty", "bbox": [0.5, 0.5, 0.7, 0.7], "events": []},
+          {"id": "c6", "column": 3, "state": "empty", "bbox": [0.7, 0.5, 0.9, 0.7], "events": []}
+        ]
+      }
+    ]
+  }],
+  "open_regions": [
+    {"target": "e2", "bbox": [0.52, 0.37, 0.68, 0.43], "reason": "qualifier"}
+  ]
+}

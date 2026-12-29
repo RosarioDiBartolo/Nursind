@@ -1,0 +1,26 @@
+{
+  "schema": "nursind.observations.v2",
+  "source": {"type": "ai", "agent": "synthetic-reader", "run_id": "demo-inventory-01"},
+  "pages": [{
+    "page_ref": "docs/synthetic.json#p1",
+    "revision": "demo-parser-01",
+    "source_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "partial",
+    "observations": [
+      {"type": "period", "value": "2022-03", "bbox": [0.1, 0.05, 0.3, 0.1]},
+      {"type": "daily_row", "day": 14, "bbox": [0.1, 0.3, 0.9, 0.5]},
+      {"type": "event", "day": 14, "date": "2022-03-14", "time": "07:30", "direction": "E", "bbox": [0.33, 0.37, 0.45, 0.43]},
+      {"type": "daily_row", "day": 15, "bbox": [0.1, 0.5, 0.9, 0.7]}
+    ],
+    "metadata": {
+      "diagnostic_only": true,
+      "document_classification": "attendance",
+      "visual_inventory": {
+        "page_id": "demo-01", "artifact": "esempio.json",
+        "observation_ids_in_order": ["m1", "r1", "e1", "r2"],
+        "held_occurrences": ["e2"],
+        "coverage": {"tables": 1, "rows": 2, "cells": 6, "empty_rows": 1, "observed_events": 1, "open_occurrences": 1, "open_regions": 1, "status": "PARTIAL"}
+      }
+    }
+  }]
+}
