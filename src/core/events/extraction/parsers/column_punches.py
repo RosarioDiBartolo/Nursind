@@ -42,6 +42,33 @@ COMPACT_NORMALIZATION = "ocr_compact_card_marker_zero_suffix"
 FRAGMENT_NORMALIZATION = "ocr_split_punch_clock"
 
 
+_QUALIFIED_CARD = re.compile(r"(\d{1,2}[:,.]\d{2})(?:[paisB]|a!)")
+
+
+def _qualified_cells(line, columns, slots):
+    """Keep the original marker and require a unique printed, numbered E/U cell."""
+    candidates = defaultdict(list)
+    for index, word in enumerate(line.words):
+        match = _QUALIFIED_CARD.fullmatch(str(word["text"]))
+        if not match:
+            continue
+        slot = _observed_slot(word, columns)
+        if slot is None or slots.get(slot):
+            continue
+        _, direction, number = columns[slot]
+        if not number or sum(n == number and d == direction for _, d, n in columns) != 1:
+            continue
+        if not any(n == number and d == ("U" if direction == "E" else "E")
+                   for _, d, n in columns):
+            continue
+        clock = parse_time(match[1])
+        if clock:
+            candidates[slot].append(([(index, word)], clock[0]))
+    for slot, readings in candidates.items():
+        if len(readings) == 1:
+            yield slot, readings[0]
+
+
 def _observed_slot(word, observed_columns, *, compact_left=False):
     if len(observed_columns) < 2:
         return None
@@ -370,6 +397,10 @@ class ColumnPunchesEngine(BaseFormatParser):
                         punch = candidates[0]
                         slots[slot].append(([(punch.index, line.words[punch.index])], punch.clock))
                         repairs[punch.index] = punch.normalization
+                if observed_columns and not continuation and id(line) not in inferred_day_lines:
+                    for slot, (group, clock) in _qualified_cells(line, observed_columns, slots):
+                        slots[slot].append((group, clock))
+                        repairs[group[0][0]] = "qualified_column_clock"
                 events = []
                 errors = []
                 counts = defaultdict(int)
