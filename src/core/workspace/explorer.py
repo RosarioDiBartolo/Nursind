@@ -114,6 +114,13 @@ def explore(workspace, catalog, q, box):
         _annotate_failure(row, failed)
         row.update(describe_delivery(row,stage))
         payload=catalog.cache.layout(root/'documents/docs'/row['doc'])
+        from core.workspace.semantic_geometry import raw_page_layout
+        from core.events.extraction.page_relevance import native_layout
+        from core.pipeline.fingerprints import fingerprint as layout_digest
+        raw = raw_page_layout(payload, row['page'])
+        meta = next((p for p in payload.get('extraction', {}).get('pages', [])
+                     if str(p.get('page_no')) == str(row['page'])), {})
+        extraction = 'native' if native_layout(meta) else 'published' if meta.get('method') == 'ocr' else 'unknown'
         layout,semantic_layout,layout_status=view_layout(
             payload,result['parsed'],current,ref,row['page'],q.get('layout_source','semantic'),
             workspace_path=workspace.path)
@@ -153,6 +160,7 @@ def explore(workspace, catalog, q, box):
         can_recover = (profile==Profile() and stage=='effective'
                        and row.get('operational_queue_eligible') is True)
         return dict(row=row,generation=ident,workspace=True,workspace_revision=revision,
+            extraction_source=extraction, extraction_layout=layout_digest(raw) if raw else None,
             geometry_gap_status=geometry_status,geometry_gap_count=len(geometry_gaps),preview=profile!=Profile(),page_reprocess_supported=can_recover,page_reprocess_review_supported=can_recover,sources=result['sources'],manual_period=result['period'],
             manual_classification=classification(current),
             pending_periods=0,historical=False,decisions=decisions,semantic=semantic,

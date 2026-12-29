@@ -87,6 +87,8 @@ def _parser(root,lot,doc,ref,number,sha,receipt_id,layout_revision,w,h):
             key=(v.get('event_ts','')[:10],v.get('event_time_hhmm'),v.get('event_kind'))
             new=kind=='semantic_event' and plus.get(key,0)>0 and events[key]==1
             label=(f"{v.get('event_ts','')} {v.get('event_kind','')}" if kind=='semantic_event' else str(v.get('date') or v.get('expected_date') or v.get('label') or kind))
+            if kind == 'semantic_period' and v.get('year') and isinstance(v.get('month'), int):
+                label = f"{v['year']}-{v['month']:02d}"
             result['items'].append(dict(id=e['id'],kind=kind,label=label[:180],boxes=boxes,new_candidate=new))
         for g in page.get('gaps',[]):
             a=g.get('anchor',{});boxes=[b for raw in a.get('boxes',[]) if (b:=_box(raw,True))]
@@ -96,7 +98,7 @@ def _parser(root,lot,doc,ref,number,sha,receipt_id,layout_revision,w,h):
     return result
 
 
-def get(workspace,block,revision,q):
+def _reading(workspace,block,revision,q):
     lot,ref=q.get('lot'),q.get('ref')
     if not isinstance(lot,str) or not lot.startswith(block+'/') or not isinstance(ref,str) or len(ref)>4096:raise ValueError('invalid_page')
     root=workspace.parent/'diagnostics'/'ocr-v6-medium-20261228'
@@ -130,3 +132,11 @@ def get(workspace,block,revision,q):
         parser=_parser(root,lot,row['doc'],ref,number,sha,seal,digest,w,h)
         return dict(base,status='AVAILABLE',engine='PP-OCRv6 Medium',receipt_sha256=seal,layout_revision=digest,rotation_ccw=rot,width=w,height=h,source_scope=scope.get('decisions',{}).get(f'{sha}-{number}',{}).get('scope','unknown'),ocr_revision=value['binding'].get('revision'),items=items,parser=parser)
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error,zlib.error):return dict(base,status='UNAVAILABLE')
+
+
+def get(workspace,block,revision,q):
+    reading = _reading(workspace,block,revision,q)
+    if 'page' in reading and q.get('evidence') == 'all' and q.get('reconstruction_id') == 'saved':
+        from api.inspector_evidence import display
+        reading['evidence'] = display(workspace, reading, _db)
+    return reading
