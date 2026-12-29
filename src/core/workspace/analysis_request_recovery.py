@@ -17,6 +17,7 @@ from core.documents.pdf_sources import PDFSources
 from core.pipeline.fingerprints import fingerprint, file_digest
 from core.pipeline.task_store import run_lease
 from core.tools.ocr_region_diagnostics import _glyphs
+from core.tools.expected_punch_region import lane_is_terminal_safe
 from core.workspace import analyze_documents as analysis
 from core.workspace.analysis_recovery import iter_recovery_receipts, collision
 from core.workspace.geometry_recovery import need, seal, verify, write, page_eligibility
@@ -75,10 +76,14 @@ def _unconsumed(searches,identity,layout,candidates):
     words={w['word_index']:w for w in layout['words']}
     for s in searches.values():
         ids=s.get('word_indices',[])
-        if (s.get('status') not in ('TOKENS_FOUND_NO_GEOMETRY_CANDIDATE','UNRESOLVED_GEOMETRY_CANDIDATE')
+        if (s.get('kind') != 'expected_punch_lane' or s.get('status') not in ('TOKENS_FOUND_NO_GEOMETRY_CANDIDATE','UNRESOLVED_GEOMETRY_CANDIDATE')
                 or len(ids)!=1 or ids[0] not in words):
             continue
         w=words[ids[0]]
+        if lane_is_terminal_safe(str(w['text']).strip()) or any(
+                link.get('parsed_event_ids') or link.get('effective_event_ids')
+                for link in s.get('occurrences', [])):
+            continue
         bbox=norm_bbox(w,layout)
         if not box(bbox):
             continue

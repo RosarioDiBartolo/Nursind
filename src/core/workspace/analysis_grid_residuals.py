@@ -6,17 +6,44 @@ from core.pipeline.fingerprints import fingerprint
 from core.workspace.weekday_replay_compare import document, iter_preferred_lines
 
 
-def rejected_cells(layout):
-    """Diagnostic lane searches, never a replacement for the signed Analyze trace."""
+def observed_calendar(layout):
+    """Reuse the parser proof even on a reading without any emitted events."""
+    if not layout.get('lines') or not layout.get('page_no'):
+        return None, 'HOLD_CALENDAR'
     lines = list(iter_preferred_lines(document(layout)))
     proof = grid.weekday_grid_proof(lines)
     if not proof:
-        return [], 'HOLD_CALENDAR'
+        return None, 'HOLD_CALENDAR'
     header = (grid.calendar_header(lines, proof) if proof.get('interpretations')
               else grid.inspect_header(lines[proof['header_index']]))
     if not header or header.geometry != 'observed':
-        return [], 'HOLD_HEADER'
-    columns = header.columns
+        return None, 'HOLD_HEADER'
+    return (lines, proof, header.columns), 'DIAGNOSTIC_ONLY'
+
+
+def calendar_geometry(calendar):
+    lines, proof, columns = calendar
+    dates = {lines[i].line_id: (day.isoformat(), min(lines[i].words, key=lambda w: w['x0']))
+             for i, day in proof['rows'].items()}
+    lanes = []
+    for j, (x, direction, number) in enumerate(columns):
+        if direction not in ('E', 'U'):
+            continue
+        bounded = 0 < j < len(columns)-1
+        lanes.append(dict(x=x, direction=direction, number=number, kind='observed_header',
+                          header_line=lines[proof['header_index']].line_id,
+                          support='weekday_calendar', bounded=bounded,
+                          left=(columns[j-1][0]+x)/2 if bounded else x,
+                          right=(columns[j+1][0]+x)/2 if bounded else x))
+    return dates, lanes
+
+
+def rejected_cells(layout, *, calendar=None):
+    if calendar is None:
+        calendar, status = observed_calendar(layout)
+        if not calendar:
+            return [], status
+    lines, proof, columns = calendar
     support = grid.weekday_grid_slot_support(lines, columns, proof)
     revision = fingerprint(layout)
     searches = []
@@ -55,3 +82,23 @@ def rejected_cells(layout):
                              right/layout['width'], word['y1']/layout['height']],
                 observed_header=[direction, number], row_pitch=proof['pitch']))
     return searches, 'DIAGNOSTIC_ONLY'
+
+
+def calendar_searches(layout, lanes):
+    """Retain detector links while using the parser's observed column boundaries."""
+    try:
+        calendar, status = observed_calendar(layout)
+        if not calendar:
+            return {}, {}, lanes, status
+        dates, columns = calendar_geometry(calendar)
+        rejected, _ = rejected_cells(layout, calendar=calendar)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, ZeroDivisionError):
+        return {}, {}, lanes, 'HOLD_MALFORMED_CALENDAR'
+    residuals = {(r['line_id'], tuple(r['word_indices'])): r for r in rejected}
+    original = {(c.get('header_line'), c['x'], c['direction']): c for c in lanes}
+    for c in columns:
+        prior = original.get((c['header_line'], c['x'], c['direction']))
+        if prior:
+            c['detector_key'] = fingerprint(prior)
+            c['header_box'] = prior.get('header_box')
+    return dates, residuals, columns, status

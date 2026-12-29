@@ -95,7 +95,9 @@ def policy_identity(evaluator, receipt_adapter=None):
     if not path:
         raise ValueError('unknown_analysis_evaluator')
     from core.workspace import recovery_plan, missing_row_detection, geometry_recovery
-    dependencies=[file_digest(Path(module.__file__)) for module in (recovery_plan,missing_row_detection,geometry_recovery)]
+    from core.workspace import analysis_grid_residuals, analysis_region_links
+    dependencies = [file_digest(Path(module.__file__)) for module in (
+        recovery_plan, missing_row_detection, geometry_recovery, analysis_grid_residuals, analysis_region_links)]
     adapter=inspect.getsourcefile(receipt_adapter) if receipt_adapter else None
     return fingerprint([SCHEMA, file_digest(Path(__file__)), file_digest(Path(path)),dependencies,file_digest(Path(adapter)) if adapter else None])
 
@@ -270,7 +272,8 @@ def evaluate(evaluator, parsed, effective, layout, cache):
 
 def items_from(result, cache):
     items = []
-    for field in ('identity','geometry','confidence','hypotheses','searches','observed_tokens','stop_reasons'):
+    for field in ('identity','geometry','confidence','hypotheses','searches','observed_tokens','stop_reasons',
+                  'grid_status','unlocated_events','unassigned_word_indices','inventory_schema'):
         value = result.get(field)
         if value is not None:
             items.append((field,value))

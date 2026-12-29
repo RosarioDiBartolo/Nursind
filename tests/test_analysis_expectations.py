@@ -100,3 +100,56 @@ def test_invalid_checkpoint_holds_and_no_candidates():
     p=page_fixture()
     r=expectations.evaluate_page(p,p,checkpoint_sha256='invalid')
     assert r['status']=='HOLD_UNBOUND_CHECKPOINT' and not r['searches']
+
+
+def test_layout_inventory_without_parser_or_invented_days(monkeypatch):
+    p = page_fixture()
+    p['entities'] = []
+    p['diagnostics'] = dict(source_digest=SOURCE, layout_revision=p['geometry']['layout_revision'])
+    before = fingerprint(p)
+    def reject_projection(_):
+        raise AssertionError('unexpected projection')
+    monkeypatch.setattr(expectations, 'detect_missing_rows', reject_projection)
+    r = expectations.evaluate_page(p, p, physical_inventory=True)
+    assert fingerprint(p) == before
+    rows = r['hypotheses']['rows']
+    assert {row['line_id'] for row in rows} == {'header', 'r3', 'r4'}
+    assert all(row['date_status'] == 'UNKNOWN' and row['resolved_date'] is None for row in rows)
+    assert all(row['search_status'] == 'NOT_SEARCHED' and row['reasons'] == ['ROW_DATE_UNBOUND'] for row in rows)
+    assert len({row['physical_row_id'] for row in rows}) == 3
+    assert r['confidence']['semantic']['lane_searches'] == 0
+    assert r['confidence']['coverage']['status'] == 'NOT_MEASURED'
+    assert all(s['search_bbox'] is None for s in r['searches'] if s['kind'] == 'expected_punch_lane')
+    assert len(r['observed_tokens']) == 8
+
+
+def test_inventory_repeated_date_and_unlocated_event():
+    p = page_fixture()
+    p['diagnostics']['row_date_evidence'][1]['date'] = '2024-01-03'
+    next(e for e in p['entities'] if e['id'] == 'date-r4')['value']['date'] = '2024-01-03'
+    p['entities'].append(dict(type='event', id='integration', parent_id='row-r4',
+                              anchor=dict(method='none', boxes=[]), value={}))
+    baseline = expectations.evaluate_page(p, p, physical_inventory=False)
+    r = expectations.evaluate_page(p, p, physical_inventory=True)
+    assert r['candidates'] == baseline['candidates']
+    assert r['confidence']['semantic']['distinct_dates'] == 1
+    assert r['confidence']['semantic']['observed_rows'] == 3
+    assert r['confidence']['semantic']['bound_rows'] == 2
+    assert r['confidence']['semantic']['lane_searches'] == 4
+    assert [x['entity_id'] for x in r['unlocated_events']] == ['integration']
+    rows = {x['line_id']: x for x in r['hypotheses']['rows']}
+    assert rows['r3']['physical_row_id'] != rows['r4']['physical_row_id']
+    assert rows['r1']['row_status'] == 'EVIDENCE_ONLY' and rows['r1']['physical_row_id'] is None
+    assert rows['r4']['search_status'] == 'SEARCHED' and not rows['r4']['anchored_event_ids']
+    assert 'header' not in {x['line_id'] for x in baseline['hypotheses']['rows']}
+
+
+def test_inventory_no_supported_lanes_and_stale_layout():
+    p = page_fixture()
+    p['diagnostics'].update(columns=[], punches=[])
+    r = expectations.evaluate_page(p, p, physical_inventory=True)
+    assert r['confidence']['semantic']['lane_searches'] == 0
+    assert [x['reasons'] for x in r['hypotheses']['rows'] if x['date_bound']] == [['NO_SUPPORTED_LANES']] * 2
+    p['integration_context']['spatial_context']['words'][0]['line_id'] = 'different'
+    held = expectations.evaluate_page(p, p, physical_inventory=True)
+    assert held['status'] == 'HOLD_UNBOUND_LAYOUT' and not held['searches']
