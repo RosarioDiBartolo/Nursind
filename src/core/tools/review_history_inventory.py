@@ -67,8 +67,20 @@ def historical_binding(runs, detached):
     if receipt.get('generation') != generation or not isinstance(receipt.get('files'), dict):
         raise ValueError('historical_generation_receipt_mismatch')
     rel = 'docs/' + fingerprint(doc) + '.json'
-    old, document_sha = _read(_safe_under(root, rel))
-    if receipt['files'].get(rel) != document_sha or old.get('document_id') != doc:
+    # Large multipage Parsed files have a sealed byte digest. Never spend the
+    # larger decoding budget on an unverified document or a generic receipt.
+    path = _safe_under(root, rel)
+    if path.stat().st_size > 96_000_000:
+        raise ValueError('artifact_size_budget')
+    with path.open('rb') as stream:
+        raw = stream.read(96_000_001)
+    if len(raw) > 96_000_000:
+        raise ValueError('artifact_size_budget')
+    document_sha = _sha(raw)
+    if receipt['files'].get(rel) != document_sha:
+        raise ValueError('historical_document_seal_mismatch')
+    old = json.loads(raw)
+    if old.get('document_id') != doc:
         raise ValueError('historical_document_seal_mismatch')
     pages = [p for p in old.get('pages', []) if p.get('page_ref') == ref]
     if len(pages) != 1:

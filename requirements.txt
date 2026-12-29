@@ -18,3 +18,5 @@ rapidocr>=3.10,<4
 onnxruntime>=1.20,<2
 
 psutil>=5.9,<8
+jsonschema>=4.21,<5
+Pillow>=10

@@ -18,7 +18,7 @@ from test_distributed_review import setup_lot
 
 
 @pytest.fixture
-def registered_review(tmp_path):
+def imported_review(tmp_path):
     root, _ = setup_lot(tmp_path, 'A')
     duplicate = tmp_path / 'B' / 'artifacts'
     copytree(root, duplicate)
@@ -27,6 +27,52 @@ def registered_review(tmp_path):
     ws.import_lot('B/artifacts', duplicate)
     source_store(root).publish_file(root.parent / 'source.pdf')
     return ws, tmp_path
+
+
+def project_fixture(ws, scope):
+    """Provide canonical synthetic rows, without relaxing the production selector."""
+    from core.workspace.canonical_page_state import POLICY
+    from core.workspace.canonical_projection_materializer import project_state_row
+    with ws.transaction(write=True) as db:
+        db.execute("INSERT INTO metadata VALUES('canonical_page_state',?)", (POLICY,))
+        db.execute("CREATE TABLE canonical_review_history(lot,ref,status,digest,page,reasons)")
+        for lot, ref, stage, raw in db.execute("SELECT lot,ref,stage,payload FROM explorer_projection").fetchall():
+            row = project_state_row(json.loads(raw), stage, history_scope=scope)
+            db.execute("UPDATE explorer_projection SET payload=? WHERE lot=? AND ref=? AND stage=?",
+                       (json.dumps(row), lot, ref, stage))
+
+
+@pytest.fixture
+def registered_review(imported_review):
+    project_fixture(imported_review[0], 'verified_clear')
+    return imported_review
+
+
+def test_unknown_history_never_generates_a_package(imported_review):
+    ws, run = imported_review
+    assert preview_run(run)['candidates'] == 0
+    project_fixture(ws, 'unknown')
+    assert preview_run(run)['candidates'] == 0
+    with pytest.raises(ValueError, match='Nessuna pagina'):
+        prepare_package(run, run / 'hold.zip')
+    assert not (run / 'hold.zip').exists()
+    with pytest.raises(ValueError,match='clearance'):
+        ws.stage_ai('A/artifacts',dict(pages=[dict(page_ref='docs/card.json#p1')]),ingest=True)
+
+
+def test_diagnostic_proposal_cannot_be_staged_or_imported(registered_review):
+    ws, run = registered_review
+    package = run / 'review.zip'
+    prepare_package(run, package, limit=1)
+    page, = package_manifest(package)['pages']
+    payload = reading(page)
+    payload['pages'][0]['metadata'] = {'diagnostic_only':True}
+    before = preview_run(run)['revision']
+    with pytest.raises(ValueError, match='diagnostica'):
+        ws.stage_ai('A/artifacts',payload,ingest=True)
+    with pytest.raises(ValueError, match='diagnostica'):
+        ws.import_ai('A/artifacts',payload,expected=before)
+    assert preview_run(run)['revision'] == before
 
 
 def reading(page):

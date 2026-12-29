@@ -44,11 +44,23 @@ def test_reopened_parser_page_exports_accepts_addition_and_protects_parser(tmp_p
         reader = csv.DictReader(stream)
         fields = reader.fieldnames
         pages = list(reader)
+    # A legacy COMPLETE label alone cannot close an unresolved physical punch.
     pages[0]['quality_state'] = 'COMPLETE'
     with path.open('w', newline='', encoding='utf-8') as stream:
         writer = csv.DictWriter(stream, fields)
         writer.writeheader()
         writer.writerows(pages)
+    publish_parsed(root)
+    assert snapshot(root)['pages']
+    pages[0]['quality_reasons'] = ''
+    with path.open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.DictWriter(stream, fields)
+        writer.writeheader()
+        writer.writerows(pages)
+    evidence_path = root / 'events/page_evidence.jsonl'
+    evidence = json.loads(evidence_path.read_text(encoding='utf-8'))
+    evidence['punches'] = []
+    evidence_path.write_text(json.dumps(evidence) + '\n', encoding='utf-8')
     publish_parsed(root)
     assert not snapshot(root)['pages']
     original = next(read_documents(root, 'parsed'))['pages'][0]
@@ -89,6 +101,18 @@ def test_reopened_parser_page_exports_accepts_addition_and_protects_parser(tmp_p
         writer.writerows(pages)
     publish_parsed(root)
     assert snapshot(root)['history'][0]['status'] == 'conflicting'
+    # The new quality reason itself opens a gap. A changed sealed row with
+    # no open gap must also invalidate the old, page-specific permission.
+    assert snapshot(root)['pages']
+    pages[0]['quality_reasons'] = ''
+    with (root / 'events/pages.csv').open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.DictWriter(stream, fields)
+        writer.writeheader()
+        writer.writerows(pages)
+    evidence['rows'][0]['text'] = '12 E07:30  U14:00'
+    evidence_path.write_text(json.dumps(evidence) + '\n', encoding='utf-8')
+    publish_parsed(root)
+    assert snapshot(root)['history'][0]['status'] == 'conflicting'
     assert not snapshot(root)['pages']
 
 
@@ -103,3 +127,18 @@ def test_closed_page_rejects_observations(tmp_path):
          'spatial_anchor': {'coordinate_space': 'pdf_rendered_normalized_top_left',
                             'bbox': [.5, .1, .7, .125]}}]}))
     assert submit(root, path, ingest=True)['counts'] == {'PAGE_NOT_ALLOWED': 1}
+
+
+def test_v2_manual_close_blocks_receipt_before_merge(tmp_path):
+    root, _ = setup_lot(tmp_path, 'LOT')
+    view, = snapshot(root)['pages']
+    path = tmp_path / 'answer.json'
+    page = dict(page_ref=REF, revision=view['revision'], source_digest=view['page']['source_digest'],
+                status='ok', observations=[dict(type='event', time='14:00', direction='U')])
+    path.write_text(json.dumps(dict(schema='nursind.observations.v2', source=dict(type='ai'), pages=[page])))
+    assert submit(root, path, ingest=False)['accepted'] == 2
+    change(root, 'COMPLETE')
+    report = submit(root, path, ingest=True)
+    assert report['counts'] == {'PAGE_NOT_ALLOWED': 2} and not report['persisted']
+    change(root, None, reset=True)
+    assert submit(root, path, ingest=False)['accepted'] == 2

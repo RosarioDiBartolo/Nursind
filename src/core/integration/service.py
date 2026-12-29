@@ -198,7 +198,7 @@ def submission_session(root):
                     raise ValueError('Observations require canonical Parsed Documents')
                 payload = load_json(str(path))
                 if payload.get('schema') == 'nursind.observations.v2':
-                    report, pending = evaluate_v2(payload, pages, history, origin, authorized)
+                    report, pending = evaluate_v2(payload, pages, history, origin, authorized, policies=policies)
                 else:
                     report, pending = evaluate_observations(payload, pages, history, origin, authorized, policies=policies)
                 total = len(report['results'])

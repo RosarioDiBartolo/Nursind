@@ -77,7 +77,7 @@ def normalize_observation(raw):
     return result
 
 
-def evaluate_v2(payload, views, history, origin, authorized=None):
+def evaluate_v2(payload, views, history, origin, authorized=None, *, policies=None):
     if (not isinstance(payload, dict) or payload.get('schema') != SCHEMA or
             set(payload) - {'schema','source','pages'} or not isinstance(payload.get('pages'), list)):
         raise ValueError('Contratto osservazioni v2 non valido')
@@ -104,6 +104,10 @@ def evaluate_v2(payload, views, history, origin, authorized=None):
             error = 'Revisione orchestratore richiesta'
         elif authorized is not None and (ref,page['revision']) not in authorized:
             error, code = 'Pagina fuori perimetro del batch', 'PAGE_NOT_AUTHORIZED'
+        elif policies is not None and policies[ref].get('manual_closed'):
+            error, code = 'Pagina chiusa alla revisione', 'PAGE_NOT_ALLOWED'
+        elif policies is not None and diagnostic_reading(page):
+            error, code = 'Lettura diagnostica non importabile', 'PAGE_NOT_ALLOWED'
         elif page['status'] in {'error','skipped'} and observations:
             error = 'Una pagina error/skipped non puo dichiarare osservazioni'
         # A page receipt persists NONE/error/truncated independently of event count.
@@ -150,3 +154,8 @@ def evaluate_v2(payload, views, history, origin, authorized=None):
                     record.update(code='INVALID',reason=str(exc))
             records.append(record)
     return dict(results=records, counts=dict(Counter(r['code'] for r in records)), schema=SCHEMA, source=source), pending
+
+
+def diagnostic_reading(page):
+    metadata = page.get('metadata')
+    return isinstance(metadata, dict) and (metadata.get('diagnostic_only') is True or 'visual_inventory' in metadata)

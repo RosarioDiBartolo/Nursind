@@ -582,6 +582,9 @@ class Workspace:
             return dict(revision=revision,**result)
 
     def _insert_ai(self, db, lot, payload, docs, *, views=None, activate=True):
+        from core.integration.observation_contract import diagnostic_reading
+        if any(diagnostic_reading(p) for p in payload['pages']):
+            raise ValueError('Lettura diagnostica non importabile')
         validate_review(payload,canonical_views(docs) if views is None else views)
         refs = [p['page_ref'] for p in payload['pages']]
         if len(set(refs)) != len(refs):
@@ -602,8 +605,14 @@ class Workspace:
 
     def stage_ai(self, lot, payload, *, ingest):
         """Validate an authorized reading and stage it for explicit activation."""
+        from core.integration.observation_contract import diagnostic_reading
+        from core.workspace.page_state_storage import require_recovery_eligible
         with self.transaction(write=ingest) as db:
             self._require_projection(db, lot)
+            for page in payload['pages']:
+                if diagnostic_reading(page):
+                    raise ValueError('Lettura diagnostica non importabile')
+                require_recovery_eligible(db, lot, page['page_ref'])
             docs, _ = self._baseline(db, lot)
             if not ingest:
                 validate_review(payload, canonical_views(docs))

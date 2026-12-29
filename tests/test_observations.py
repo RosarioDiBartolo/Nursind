@@ -52,7 +52,10 @@ def test_undated_event_is_retained_but_not_exported(tmp_path):
     page['entities'].append(event)
     validate_document(doc)
     assert event_pairing_status(event)=='UNRESOLVED_DATE'
-    publish_generation(tmp_path,'effective',[doc],{'test':'undated'}, {})
+    from core.semantic.gap_summary import summarize
+    publish_generation(tmp_path,'effective',[doc],{
+        'test':'undated', 'parsed_generation': generation(tmp_path,'parsed').name,
+        'merge_algorithm':'synthetic'}, {'gap_states':summarize([doc])['gap_states']})
     effective = next(read_documents(tmp_path,'effective'))
     assert any(e['id']=='event:undated' for e in effective['pages'][0]['entities'])
     assert (generation(tmp_path,'effective')/'events.csv').read_bytes()==(generation(tmp_path,'parsed')/'events.csv').read_bytes()

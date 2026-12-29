@@ -86,7 +86,7 @@ def apply_revisions(page, entries, observations, view):
             (e['value'].get('event_ts'),e['value'].get('event_kind'))==(stamp,direction)
             for e in entities.values()):
             item.update(status='conflicting',conflict_reasons=['DUPLICATE_EVENT']); continue
-        if 'row_id' not in item['changes'] and (action=='CREATE' or action=='UPDATE' and 'date' in item['changes']):
+        if (action=='CREATE' or action=='UPDATE' and 'date' in item['changes']) and 'row_id' not in item['changes']:
             full=changed['value'].get('date')
             rows={e['parent_id'] for e in entities.values() if e['type']=='date' and e['value'].get('date')==full}
             if full and len(rows)==1:
