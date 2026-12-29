@@ -7,6 +7,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from core.events.extraction.parsers.common import get_layout_pages
+from core.events.extraction.bologna_layout import decode_bologna_layout
+from core.events.extraction.saved_frame import valid_frame
 from core.events.extraction.parsers.structural_rows import probable_daily_prefix
 from core.events.extraction.versioning import MANIFEST_NAME, page_parser_run
 from core.events.extraction.source_context import build_source_file_ref
@@ -57,6 +59,30 @@ def occupies(candidate, event, *, allow_time_fallback=True):
     if col and candidate.get("char_start") is not None:
         return int(col[1]) == candidate["char_start"] + 1
     return bool(allow_time_fallback and candidate.get("time") and candidate["time"] == event["event_time_hhmm"])
+
+
+def decoded_frame(payload, physical, page, evidence):
+    """Bind only the exact CID frame already fingerprinted by the parser."""
+    digest = payload.get("extraction", {}).get("source_sha256")
+    number = physical.get("page_no")
+    doc = page.get("source_doc_json")
+    file_id = payload.get("source", {}).get("file_id")
+    if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+            or page.get("source_mismatch") or page.get("source_digest") != digest
+            or not file_id or file_id != page.get("source_file_id")
+            or evidence.get("source_digest") != digest or not doc
+            or evidence.get("page_ref") != f"{doc}#p{number}"
+            or page.get("page_ref") != evidence["page_ref"]
+            or str(number) != page.get("page_no")
+            or [p for p in get_layout_pages(payload) if str(p.get("page_no")) == str(number)] != [physical]
+            or not valid_frame(physical)
+            or any(not isinstance(line.get("text"), str) for line in physical.get("lines", []))):
+        return None
+    decoded = decode_bologna_layout({"layout": {"pages": [physical]}, "document": {}})
+    frame = decoded["layout"]["pages"][0]
+    if frame != physical and fingerprint(frame) == evidence.get("layout_revision"):
+        return frame
+    return None
 
 
 def page_catalog(page, evidence, events, layout):
@@ -208,6 +234,10 @@ def catalogue_records(root, manifest, pages, grouped, records, include_semantic=
                                        if page["page_year"] and page["page_month"] else None))
         physical = layouts.get(page["page_no"], {})
         layout_matches = physical and evidence.get("layout_revision") == fingerprint(physical)
+        if physical and not layout_matches and evidence.get("layout_revision"):
+            rebound = decoded_frame(payload, physical, page, evidence)
+            if rebound is not None:
+                physical, layout_matches = rebound, True
         if physical and not evidence.get("layout_revision") and legacy_layout_match is None:
             ctx = {k: page.get(k) or None for k in ("source_doc_json", "source_file_id", "source_file_name",
                     "source_employee", "source_drive_path", "source_file_link")}
