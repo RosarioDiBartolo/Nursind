@@ -20,6 +20,8 @@ from core.events.extraction.workflow_header import workflow_year_month, is_workf
 
 from core.pipeline.fingerprints import fingerprint
 
+from .adjacent_period import continuation
+from .structural_orientation import orientation
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
@@ -452,6 +454,25 @@ def parse_document_pages(
             if recovered:
                 page_year, page_month, year_month_source = recovered
 
+        if page_no not in extraction_errors and approved_replay is None:
+            frame = orientation(layouts.get(page_no, {}))
+            if frame:
+                evidence["structural_orientation"] = frame
+            if page_no - 1 not in extraction_errors and not weekday_grid:
+                printed = continuation(
+                    layouts, page_no, page_text, source_context,
+                    document, page_rows_input,
+                    (page_year, page_month) if page_year and year_month_source != "filename" else None,
+                    evidence,
+                )
+                if printed:
+                    page_year, page_month = printed
+                    year_month_source = "adjacent_printed_summary"
+                    rows_considered = len(page_rows_input)
+                    page_kind = classify_page_kind(page_text=page_text, rows_considered=rows_considered)
+                elif "adjacent_period" in evidence and year_month_source == "filename":
+                    page_year, page_month, year_month_source = None, None, "none"
+
         evidence["row_dates"] = []
         evidence["layout_revision"] = fingerprint(layouts[page_no]) if page_no in layouts else None
         evidence["event_row_links"] = {}
@@ -653,7 +674,7 @@ def parse_document_pages(
 
         evidence["page_date"], evidence["row_date_evidence"] = locate_dates(
             layouts.get(page_no, {}), page_year, page_month, year_month_source,
-            evidence["row_dates"],
+            evidence["row_dates"], continuation=evidence.get("adjacent_period"),
         )
         evidence["parser_trace"] = [
             {"kind": "parsed_event", "line_id": event.line.line_id, "text": event.event_raw,

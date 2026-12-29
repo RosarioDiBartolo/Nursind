@@ -22,7 +22,7 @@ from core.punch_coverage.recovery_contract import (
 )
 from core.punch_coverage.validation import validate
 from core.punch_coverage.visual import render
-from core.pdf import group_words_into_lines
+from core.events.extraction.saved_frame import quarter_turn
 
 # Explicit conservative admission limits; at most one cell-sized region per call.
 ROI_MIN_WIDTH_PT = 6.4  # M1 visual group minimum 16 px at 180 DPI
@@ -35,7 +35,8 @@ ROI_REASONS = {"unrepresented_ink", "malformed_clock", "dubious_reading"}
 
 
 def strategy_version():
-    return code_digest(Path(__file__).parent / n for n in ("recovery.py", "recovery_contract.py"))
+    return code_digest([Path(__file__), Path(__file__).with_name("recovery_contract.py"),
+                        Path(__file__).parents[1] / "events/extraction/saved_frame.py"])
 
 
 def local_reader_version():
@@ -279,16 +280,8 @@ def _reused_evidence(record, request):
 
 
 def _rotate(layout, identity, delta):
-    changed = copy.deepcopy(layout)
+    changed = quarter_turn(layout, identity, delta)
     w, h = identity.width, identity.height
-    changed.update(width=h, height=w, rotation_ccw=(identity.rotation_ccw + delta) % 360)
-    for word in changed["words"]:
-        x, y, r, b = (word[k] for k in ("x0", "y0", "x1", "y1"))
-        coords = (y, w - r, b, w - x) if delta == 90 else (h - b, x, h - y, r)
-        word.update(dict(zip(("x0", "y0", "x1", "y1"), coords)))
-    changed["lines"] = group_words_into_lines(
-        changed["words"], page_index=identity.page_no, y_tolerance=3
-    )
     result_identity = Identity(
         identity.page_key,
         identity.source_digest,

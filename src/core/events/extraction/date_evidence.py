@@ -30,7 +30,7 @@ def _anchor(line, words):
                 bbox=box if valid else None)
 
 
-def locate_dates(layout, year, month, source, row_dates):
+def locate_dates(layout, year, month, source, row_dates, *, continuation=None):
     """Return page period provenance and located daily dates from the same layout."""
     by_word = {w.get("word_index"): w for w in layout.get("words", [])}
     lines = layout.get("lines", [])
@@ -68,7 +68,14 @@ def locate_dates(layout, year, month, source, row_dates):
                     daily.append({**_anchor(line, span), **row, "raw_date": None, "corrected": False})
                     break
     anchors = []
-    if year and month and source == "movement_dates":
+    if source == "adjacent_printed_summary" and continuation:
+        # Keep split summary words on their actual lines. The preceding title
+        # belongs to another frame and stays in the pair proof.
+        for witness in continuation["witnesses"][1]:
+            for index in witness["indices"]:
+                word = by_word[index]
+                anchors.append(_anchor(by_line[word["line_id"]], [word]))
+    elif year and month and source == "movement_dates":
         anchors = [item for item in daily if item.get("date") and item["date"] == item.get("raw_date")
                    and item["date"].startswith(f"{year:04d}-{month:02d}-")]
     elif year and month and source in _RESOLVERS:
