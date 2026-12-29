@@ -8,7 +8,7 @@ from pathlib import Path
 
 from core.workspace.store import Workspace
 from core.workspace.composition import Profile
-from core.integration.review_inputs import route_review
+from core.workspace.review_scope_import import integrate_review
 from core.drive.logging_utils import setup_logging
 
 LABELS={'imported':'IMPORT','refreshed':'REFRESH','synced':'SYNC','already_current':'INVARIATO',
@@ -84,6 +84,9 @@ def configure(parser):
             cmd.add_argument('--package',type=Path,required=True)
             cmd.add_argument('--run',type=Path,required=True)
             cmd.add_argument('--assignment',required=True)
+            cmd.add_argument('--approved-review-scope', nargs=2, action='append', default=[],
+                             metavar=('RECEIPT', 'SHA256'),
+                             help='Attestazione pagina e impronta JSON approvata indipendentemente, ripetibile')
     return parser
 
 
@@ -191,7 +194,10 @@ def run(args):
         result={'initialized':True}
     else:
         result=run_legacy(args,ws)
-    print(json.dumps(result,ensure_ascii=False))
+    if args.command == 'integrate' and not args.json:
+        print(f"Revisione {result['revision']} | fonti associate {len(result['sources'])} | DB {ws.path}")
+    else:
+        print(json.dumps(result,ensure_ascii=False))
     return 0
 
 
@@ -231,11 +237,7 @@ def run_legacy(args,ws):
         page = ws.set_active(args.lot,args.source_id,args.command=='activate',replace=getattr(args,'replace',False))
         result = {k:page[k] for k in ('revision','ready','coverage')}
     else:
-        routed = route_review(args.run,args.package,args.response)
-        if args.assignment not in routed['groups']:
-            raise ValueError('Assignment not in package')
-        payload = {**routed['payload'],'pages':routed['groups'][args.assignment]}
-        result = ws.import_ai(args.lot,payload)
+        result = integrate_review(ws, args)
     return result
 
 

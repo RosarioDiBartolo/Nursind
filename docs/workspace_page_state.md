@@ -8,7 +8,22 @@ Il contratto `nursind.page_state.v2` vive nelle righe di `explorer_projection`, 
 | `EXCLUDED` | Esclusione documentale già registrata |
 | `CLOSED_WITH_LIMITATIONS` | Chiusura supportata da limitazioni registrate |
 | `REVIEW_REQUIRED` | Lacuna della selezione di consegna, lacuna geometrica ammessa sulla pagina senza storico o copertura non determinata |
-| `READY` | Consegna già pubblicata, oppure copertura attestata e assenza di obblighi aperti |
+| `READY` | Consegna già pubblicata, revisione AI completa riconciliata oppure copertura attestata e assenza di obblighi aperti |
+
+### Revisione AI completata
+
+`workspace integrate` accetta `--approved-review-scope RICEVUTA SHA256` per ogni pagina con attestazione
+`nursind.historical_review_scope_attestation.v1`. Serve l’impronta canonica JSON approvata indipendentemente
+dal produttore della risposta. Gli hash degli artefatti identificano lo ZIP e il file risposta originali.
+Il comando verifica l’assegnazione, il PDF monopagina, la lettura instradata e le impronte prima di importare.
+Senza attestazione resta disponibile l’importazione ordinaria, senza promozione sulla sola presenza dell’AI.
+Il riepilogo predefinito e quello con `--verbose` mostrano revisione, numero di fonti e percorso del database.
+Per il precedente risultato strutturato con gli identificativi delle fonti usare `--json`.
+
+La transazione conserva la prova insieme alla fonte e ricalcola lo stato Effective.
+`AI_reviewed_success` richiede lettura completa e leggibile, corrispondenza delle singole timbrature,
+versione corrente e assenza di conflitti o interventi manuali. I residui automatici restano diagnostici.
+La revoca della fonte ricalcola lo stato. La motivazione non attesta copertura fisica indipendente.
 
 La proiezione conserva `page_state_reason`, `coverage_basis` e `coverage_reason`. La motivazione `published_delivery` conserva la consegnabilità già pubblicata e può coesistere con copertura sconosciuta. Una pagina Parsed con copertura sconosciuta è ricercabile tramite `coverage_unknown`. Le pagine Parsed con evidenza di blocco o esclusione conservano quella classificazione.
 
