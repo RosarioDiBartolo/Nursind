@@ -23,9 +23,24 @@ def eligible(scope, digest, number):
 
 
 def load_receipt(index, digest, number, lot, old_layout, *, reviewed=False):
-    root, rows, scope = index
-    if reviewed or not eligible(scope, digest, number):
+    if reviewed or not eligible(index[2], digest, number):
         raise ValueError('medium_page_protected_or_excluded')
+    return _verified_receipt(index, digest, number, lot, old_layout)
+
+
+def diagnostic_receipt(index, digest, number, lot, ref, old_layout):
+    """Local observations only. An uncertain history is never operational clearance."""
+    row = index[1].get((digest, number))
+    decision = index[2]['decisions'].get(f'{digest}-{number}', {})
+    if not row or row.get('blind') or decision.get('scope') not in ('eligible', 'history_uncertain'):
+        raise ValueError('medium_diagnostic_excluded')
+    if decision['scope'] == 'history_uncertain' and decision.get('current_ref') != ref:
+        raise ValueError('medium_diagnostic_reference_changed')
+    return _verified_receipt(index, digest, number, lot, old_layout)
+
+
+def _verified_receipt(index, digest, number, lot, old_layout):
+    root, rows, _ = index
     row = rows.get((digest, number))
     if row is None or lot not in {a['lot'] for a in row['aliases']}:
         raise ValueError('medium_source_alias_unbound')

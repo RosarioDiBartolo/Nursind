@@ -1,9 +1,30 @@
 """Diagnostic occurrence links for a single frozen reading. Never materialize gaps."""
 from collections import defaultdict
+import re
 
 from core.documents.ocr_recovery_policy import explicit_clock, rejected_clock_strategy
+from core.events.extraction.parsers.explicit_punches import _COMPACT
 from core.pipeline.fingerprints import fingerprint
 from core.tools.expected_punch_region import lane_is_terminal_safe
+
+
+def accessory_clock(text):
+    """A signed clock followed by exactly one delimited numeric code.
+
+    Only flag a parser association to inspect. Never strip arbitrary digits,
+    repair glyphs, interpret a qualifier, or create a new event.
+    """
+    raw = str(text).strip()
+    match = _COMPACT.fullmatch(raw)
+    if not match or match.start("kind") != 0:
+        return None
+    end = match.end("clock")
+    if not re.fullmatch(r"(?:\[[0-9]{2,4}\]|-[0-9]{2,4})", raw[end:]):
+        return None
+    clock = explicit_clock(raw[:end], exact=True)
+    if clock and clock[3] and clock[1:3] not in ((0, 0), (24, 0)):
+        return clock
+    return None
 
 
 def _link_gap(report, search, indices, reason, existing, tokens):
@@ -57,6 +78,10 @@ def annotate_regions(report):
                 link['reason'] = 'RECHECK_PARSED_ASSOCIATION'
             elif lane_is_terminal_safe(raw):
                 link['reason'] = 'ISOLATED_TERMINAL_CODE'
+            elif not matched and accessory_clock(raw):
+                link['reason'] = 'CLOCK_WITH_NUMERIC_CODE'
+                link['gap_ids'] = _link_gap(report, s, [i], link['reason'], existing[i], tokens)
+                s['proposed_strategies'] = ['REVIEW_STRUCTURAL_EVIDENCE']
             elif matched or rejected_clock_strategy(raw) != 'HOLD_NON_TEMPORAL_WORD':
                 link['reason'] = 'GEOMETRY_CANDIDATE' if matched else 'UNCONSUMED_CLOCK_SHAPE'
                 group = sorted({j for c in matched for j in c['word_indices']}) or [i]
@@ -88,7 +113,8 @@ def _outside_lanes(report, tokens, existing):
         movements = []
         for i in search['word_indices']:
             w = tokens[i]
-            if i in examined or not explicit_clock(w['text'], exact=True):
+            accessory = accessory_clock(w['text'])
+            if i in examined or not (accessory or explicit_clock(w['text'], exact=True)):
                 continue
             ids = []
             if w['effective_event_ids']:
@@ -98,7 +124,7 @@ def _outside_lanes(report, tokens, existing):
             elif search['line_id'] not in bound:
                 reason = 'ROW_DATE_UNBOUND'
             else:
-                reason = 'EXPLICIT_CLOCK_OUTSIDE_LANES'
+                reason = 'CLOCK_WITH_NUMERIC_CODE' if accessory else 'EXPLICIT_CLOCK_OUTSIDE_LANES'
                 ids = _link_gap(report, search, [i], reason, existing[i], tokens)
             movements.append(dict(word_index=i, bbox=w['bbox'], reason=reason, gap_ids=ids,
                                   effective_event_ids=w['effective_event_ids'],
