@@ -7,7 +7,7 @@ materialize_page_state. Stored rows are read, never re-derived in API or SQL.
 POLICY = "nursind.page_state.v2"
 STATES = frozenset({"READY", "REVIEW_REQUIRED", "BLOCKED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"})
 REASONS = {
-    "READY": {"no_operational_gap", "diagnostic_residual", "published_delivery"},
+    "READY": {"no_operational_gap", "diagnostic_residual", "published_delivery", "AI_reviewed_success"},
     "REVIEW_REQUIRED": {"operational_gap", "coverage_unknown", "geometry_gap"},
     "BLOCKED": {"technical_block"},
     "EXCLUDED": {"not_attendance"},
@@ -21,7 +21,7 @@ OVERLAY_FIELDS = {
     "published_delivery_binding", "selection_discrepancy", "operational_queue_eligible",
     "legacy_functional_state", "gap_evidence", "review_evidence", "selection_evidence_bound",
     "selected_gap_ids", "closure_evidence_bound", "legacy_selection_basis",
-    "projection_technical_failure", "new_operational_gap_ids", "geometry_gap_ids",
+    "projection_technical_failure", "new_operational_gap_ids", "geometry_gap_ids", "ai_review_receipt_sha",
 }
 
 
@@ -46,7 +46,7 @@ def _history(row, history_protected):
 
 
 def materialize_page_state(row, stage, assessment=None, *, history_protected=False, history_scope="unknown",
-                           published_delivery=False):
+                           published_delivery=False, ai_review_receipt_sha=None):
     """Single state derived at projection time; no profile-only READY fallback.
 
     assessment is output from the trusted coverage_assessment_shadow adapter
@@ -90,6 +90,10 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
         state, reason = "CLOSED_WITH_LIMITATIONS", "accepted_limitation"
     elif stage != "effective" or type(selection) is not bool or not valid_counts:
         state, reason = "REVIEW_REQUIRED", "coverage_unknown"
+    elif (ai_review_receipt_sha and functional in {"READY", "REVIEW_REQUIRED"}
+          and row.get("review_status") == "ok" and not row.get("manual_classification")
+          and not row.get("manual_reviewed") and set(positive) <= {"critical", "review_pending"}):
+        state, reason = "READY", "AI_reviewed_success"
     elif selection or row.get("new_operational_gap_ids"):
         state, reason = "REVIEW_REQUIRED", "operational_gap"
     elif positive:
@@ -115,6 +119,7 @@ def materialize_page_state(row, stage, assessment=None, *, history_protected=Fal
         page_state_policy=POLICY,
         page_state=state,
         page_state_reason=reason,
+        **({"ai_review_receipt_sha": ai_review_receipt_sha} if reason == "AI_reviewed_success" else {}),
         page_state_stage=stage,
         coverage_basis=basis,
         coverage_reason=assessment.get("coverage_reason")
@@ -159,7 +164,14 @@ def stored_page_state(row, stage):
         and state in STATES
         and reason in REASONS[state]
         and row.get("coverage_basis") in COVERAGE_BASES
-        and (state != "READY" or row["coverage_basis"] != "unknown"
+        and (reason != "AI_reviewed_success" or (
+            stage == "effective" and row.get("review_status") == "ok"
+            and row.get("diagnostic_only") is True
+            and isinstance(row.get("ai_review_receipt_sha"), str)
+            and len(row["ai_review_receipt_sha"]) == 64
+            and set(row["ai_review_receipt_sha"]) <= set("0123456789abcdef")
+        ))
+        and (state != "READY" or row["coverage_basis"] != "unknown" or reason == "AI_reviewed_success"
              or (reason == "published_delivery" and row.get("published_delivery") is True))
         and type(row.get("diagnostic_only")) is bool
         and type(row.get("operational_queue_eligible")) is bool

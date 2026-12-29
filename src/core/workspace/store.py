@@ -31,7 +31,9 @@ from core.semantic.manual_gap_review import reviewed_gaps
 from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail, compatible_projection_policy, proof_document
 from core.workspace.projection_schema import upgrade_page_projection
 from core.workspace.canonical_projection_materializer import document_state_rows
-from core.workspace.page_state_storage import archive_history, enabled as canonical_state_enabled, source_history
+from core.workspace.page_state_storage import (
+    approved_review_scope, archive_history, bind_review_scope, enabled as canonical_state_enabled, source_history,
+)
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
 
@@ -283,6 +285,7 @@ class Workspace:
                 if stage == 'effective':
                     previous_rows[ref] = json.loads(payload)
             result = document_state_rows(result, self._sources(db, lot, doc), keys, self._revision(db),
+                                         review_scope=lambda ident: approved_review_scope(db, ident),
                                          history_records=source_history(db, lot, doc),
                                          archived_history=archive_history(db, lot, doc),
                                          previous_rows=previous_rows,
@@ -618,13 +621,18 @@ class Workspace:
                 self._record(db, 'stage_ai', lot, detail={'sources': ids})
             return persisted
 
-    def import_ai(self, lot, payload, *, expected=None):
+    def import_ai(self, lot, payload, *, expected=None, scope_receipts=None, approved_scope_digests=frozenset()):
         """For already authorized/routed AI payloads; CLI enforces package routing."""
         with self.transaction(write=True) as db:
             self._check(db,expected)
             self._require_projection(db,lot)
             docs,_ = self._baseline(db,lot)
             ids = self._insert_ai(db,lot,payload,docs)
+            if scope_receipts:
+                for ident, reading in zip(ids, payload["pages"], strict=True):
+                    receipt = scope_receipts.get(reading["page_ref"])
+                    if receipt is not None:
+                        bind_review_scope(db, ident, reading, receipt, approved_scope_digests)
             for doc in {self._doc(db,lot,p['page_ref']) for p in payload['pages']}:
                 self._project(db,lot,self._compose(db,lot,doc=doc))
             revision = self._record(db,'import_ai',lot,detail={'sources':ids})

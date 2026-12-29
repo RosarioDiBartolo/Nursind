@@ -14,6 +14,7 @@ from core.workspace.canonical_page_state import (
 from core.workspace.page_state_evidence import classify_evidence, selection_evidence
 from core.semantic.page_state import functional_state
 from core.workspace.page_state_storage import history_context
+from core.workspace.historical_review_coverage import reconcile_complete_ai_review
 from core.workspace.coverage_assessment_shadow import (
     assess_manual_attestation,
     assess_receipt,
@@ -28,6 +29,7 @@ def document_state_rows(
     revision,
     *,
     approved_receipts=None,
+    review_scope=None,
     approved_receipt_digests=frozenset(),
     history_refs=frozenset(),
     history_records=None,
@@ -67,9 +69,15 @@ def document_state_rows(
         row.setdefault("ref", ref)
         blob = details.get((lot, ref)) if stage == "effective" else None
         old = previous_rows.get(ref) if stage == "effective" else None
+        local = sources_by_ref.get(ref, [])
+        proof = None
+        if (review_scope and stage == "effective" and keys and len(local) == 1
+                and local[0].get("kind") == "ai" and local[0].get("active")
+                and local[0].get("id") and row.get("review_status") == "ok"):
+            proof = review_scope(local[0]["id"])
         changed = ref in changed_details
         detail = blob
-        if isinstance(detail, bytes) and (needs_detail(row) or (lot, ref) in receipts
+        if isinstance(detail, bytes) and (proof or needs_detail(row) or (lot, ref) in receipts
                                          or changed and old and (old.get("published_delivery")
                                                                  or old.get("published_delivery_binding"))):
             detail = json.loads(zlib.decompress(detail))
@@ -109,6 +117,14 @@ def document_state_rows(
             binding = previous
             published = bool(old and (old.get("published_delivery") or previous))
         context = history_context(history_records, archived_history, row)
+        if (proof and page and not history_records.get(None)
+                and ref not in archived_history
+                and history_records.get(ref) == [{"id": local[0]["id"], "source": "ai"}]):
+            receipt, digest = proof
+            review = reconcile_complete_ai_review(
+                lot, ref, row, detail, local, keys, revision, receipt, {digest}, operational=True)
+            if review.get("candidate_basis") == "ai_accepted_review":
+                context["ai_review_receipt_sha"] = review["scope_receipt_sha"]
         context["history_protected"] |= ref in history
         row = project_state_row(row, stage, detail, coverage,
                                 published_delivery=published, previous_row=old,

@@ -1,8 +1,41 @@
 """Workspace activation and review exposure lookups for the page projection."""
 import json
 
+from core.pipeline.fingerprints import fingerprint
 from core.workspace.canonical_page_state import POLICY, stored_page_state
 from core.workspace.detached_history_scope import HistoryRecords, bound_targets, detached_snapshot
+from core.workspace.historical_review_coverage import SCOPE_SCHEMA
+
+
+def bind_review_scope(db, source_id, reading, receipt, approved_digests):
+    """Persist only independently approved whole-page receipts with the imported source."""
+    digest = fingerprint(receipt)
+    if (digest not in approved_digests or receipt.get("schema") != SCOPE_SCHEMA
+            or receipt.get("reading_sha") != fingerprint(reading)
+            or receipt.get("page_ref") != reading["page_ref"]
+            or receipt.get("source_digest") != reading["source_digest"]):
+        raise ValueError("unapproved_or_unbound_review_scope")
+    key = f"{SCOPE_SCHEMA}:{source_id}:{digest}"
+    db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES (?,?)",
+               (key, json.dumps(receipt, sort_keys=True)))
+    if approved_review_scope(db, source_id) != (receipt, digest):
+        raise ValueError("ambiguous_review_scope")
+
+
+def approved_review_scope(db, source_id):
+    """Only trusted Workspace metadata may authorize a scope, never a provider payload."""
+    prefix = f"{SCOPE_SCHEMA}:{source_id}:"
+    records = db.execute("SELECT key,value FROM metadata WHERE key GLOB ? LIMIT 2",
+                         (prefix + "*",)).fetchall()
+    if len(records) != 1:
+        return None
+    key, value = records[0]
+    try:
+        receipt = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(receipt, dict):
+        return receipt, key[len(prefix):]
 
 
 def enabled(db):

@@ -13,6 +13,8 @@ from core.integration.revision_values import event_attributes
 from core.pipeline.fingerprints import fingerprint
 from core.punch_coverage.contract import check_box
 from core.semantic.models import event_pairing_status
+from core.semantic.gap_diagnostics import classify_gaps
+from core.semantic.page_state import LIMITATIONS
 
 SCOPE_SCHEMA = "nursind.historical_review_scope_attestation.v1"
 CONTRACTS = {"period-position-v1", "period-position-v1-category"}
@@ -79,6 +81,8 @@ def reconcile_complete_ai_review(
     revision,
     scope_receipt=None,
     approved_scope_digests=frozenset(),
+    *,
+    operational=False,
 ):
     """Strict proposal for AI-accepted basis. Never returns confirmed.
 
@@ -126,7 +130,26 @@ def reconcile_complete_ai_review(
             or actual_review.get("source") != payload["source"]
         ):
             return _hold("current_review_source_disagrees")
-        if row.get("delivery_gap") is not False or any((row.get("delivery_counts") or {}).values()):
+        if operational:
+            if (row.get("manual_reviewed") or row.get("manual_classification")
+                    or row.get("revision_statuses")
+                    or not payload["source"].get("run_id")
+                    or any(receipt.get("diagnostic_only") or receipt.get("quarantine")
+                           or receipt.get("suspended") or receipt.get("errors")
+                           for receipt in (reading, metadata, scope_receipt or {}))
+                    or row.get("projection_technical_failure") or row.get("review_status") != "ok"
+                    or row.get("source_sha256") != binding["source_digest"]
+                    or row.get("page") != binding["page_no"]
+                    or len(active) != len(sources)
+                    or any(v and k not in {"critical", "review_pending"}
+                           for k, v in row["delivery_counts"].items())
+                    or any(g.get("status") in LIMITATIONS | {"CONFLICTING"}
+                           or g.get("status") == "OPEN" and g["type"] in {
+                               "technical_blocker", "manual_review", "ai_review"}
+                           for g in page.get("gaps", []))
+                    or any("CONFLICT" in item[0] for item in classify_gaps(page).values())):
+                return _hold("conflicting_review_or_manual_history")
+        elif row.get("delivery_gap") is not False or any((row.get("delivery_counts") or {}).values()):
             return _hold("contradictory_current_obligation")
         coverage = detail["coverage"]
         if coverage.get("review_status") != "ok" or any(
@@ -144,6 +167,9 @@ def reconcile_complete_ai_review(
         if originals != observations:
             return _hold("normalization_changed_original_observations")
         periods = {o["value"] for o in observations if o["type"] == "period"}
+        if operational and (len(periods) > 1 or any(o["type"] not in {"period", "event"}
+                                                   for o in observations)):
+            return _hold("unresolved_review_observation")
         final = {}
         for e in page["entities"]:
             if e["type"] != "event":
