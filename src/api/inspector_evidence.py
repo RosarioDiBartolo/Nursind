@@ -9,6 +9,7 @@ import zlib
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.workspace.global_parser_replay import need, unpack
+from api.inspector_frozen import frozen
 
 PLAN = 'deterministic-recovery-plan-20261229'
 C1 = '66971af19cccb8b2fbf729d19dcecfbf19b612f4624f35e1e89fe515553bcf6e'
@@ -89,6 +90,10 @@ def display(workspace, reading, connect):
         except (sqlite3.Error, ValueError, TypeError, KeyError, OSError, zlib.error):
             op.finish(status='partial', details='GET layout unavailable applied=0')
             return dict(warnings=['Layout pubblicato non verificabile'])
+        op.set_activity('E2-W | lettura diagnostica per documento')
+        result['frozen'] = frozen(root, reading, layout_id)
+        if result['frozen']['status'] == 'UNAVAILABLE':
+            result['warnings'].append('E2-W non disponibile o non verificabile')
         if str(reading['workspace_revision']) == '3563':
             for name, digest in [('OP-C1-preview', C1), ('OP-E1-report', E1)]:
                 try:
