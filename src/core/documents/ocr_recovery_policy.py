@@ -50,6 +50,19 @@ def _column_clock(text):
     return (h, m) if (h < 24 and m < 60) or (h == 24 and m == 0) else None
 
 
+def rejected_clock_strategy(text):
+    """Only for an unconsumed token inside a proven punch lane. Never repair it."""
+    raw = str(text).strip()
+    parsed = explicit_clock(raw, exact=True)
+    if parsed:
+        return 'PARSER_RECHECK_LITERAL' if parsed[3] else 'LOCAL_OCR'
+    if _column_clock(raw) or re.fullmatch(r'\d{4}', raw) and _column_clock(raw[:2]+':'+raw[2:]):
+        return 'PARSER_RECHECK_LITERAL'
+    if glyph_clock(raw) or re.fullmatch(r'\d{2}[:.,]?\d{2}[0oO]?', raw):
+        return 'LOCAL_OCR'
+    return 'HOLD_NON_TEMPORAL_WORD'
+
+
 def _low_score(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
             and math.isfinite(value) and 0 <= value < LOW_CONFIDENCE)

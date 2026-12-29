@@ -1,6 +1,7 @@
 """General bounded Analyze Documents request adapter: evidence, not publication."""
 from collections import Counter, defaultdict
 from contextlib import nullcontext
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -57,7 +58,54 @@ def intersection(a,b):
     return max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
 
 
-def atomic_requests(trace,identity):
+def bound_lane(search):
+    if not search or search.get('kind')!='expected_punch_lane' or not all(
+            search.get(k) for k in ('row_id','line_id','lane_id','expected_date')):
+        return False
+    try:
+        day=date.fromisoformat(search['expected_date'])
+    except (ValueError,TypeError):
+        return False
+    return (day.isoformat()==search['expected_date'] and not search.get('event_ids')
+            and search.get('confidence',{}).get('semantic')=='BOUND_ROW_DATE_SUPPORTED_LANE'
+            and bool(box(search.get('search_bbox'))))
+
+
+def _unconsumed(searches,identity,layout,candidates):
+    words={w['word_index']:w for w in layout['words']}
+    for s in searches.values():
+        ids=s.get('word_indices',[])
+        if (s.get('status') not in ('TOKENS_FOUND_NO_GEOMETRY_CANDIDATE','UNRESOLVED_GEOMETRY_CANDIDATE')
+                or len(ids)!=1 or ids[0] not in words):
+            continue
+        w=words[ids[0]]
+        bbox=norm_bbox(w,layout)
+        if not box(bbox):
+            continue
+        cid=fingerprint([identity['layout_revision'],s['search_id'],ids])
+        linked=[c for c in candidates.values() if ids[0] in c.get('word_indices',[])]
+        conflict=any((c.get('disposition') or {}).get(k) for c in linked
+                     for k in ('covered','event_ids','possible_value_ids'))
+        conflict |= any((c.get('disposition') or {}).get('priority') in ('LOW','HOLD')
+                        or c.get('expected_date') not in (None,s.get('expected_date'))
+                        or c.get('lane_id') not in (None,s.get('lane_id')) for c in linked)
+        conflict |= len({c['possible_direction'] for c in linked if c.get('possible_direction')})>1
+        conflict |= any(other is not s and other.get('kind')=='expected_punch_lane' and
+                        (ids[0] in other.get('word_indices',[]) or
+                         other.get('line_id')==s.get('line_id') and other.get('expected_date')
+                         and other['expected_date']!=s.get('expected_date')) for other in searches.values())
+        c=dict(kind='PARSER_RESIDUAL',candidate_id=cid,line_id=s.get('line_id'),bbox=bbox,
+               word_indices=ids,text=w['text'],ocr_confidence=w.get('confidence'),
+               expected_date=s.get('expected_date'),conflict=conflict)
+        request=dict(request_id=fingerprint([identity['source_digest'],identity['layout_revision'],bbox,ids]),
+                     source_digest=identity['source_digest'],layout_revision=identity['layout_revision'],
+                     bbox=bbox,word_indices=ids,search_ids=[s['search_id']],candidate_ids=[cid],
+                     gap_ids=s.get('gap_ids',[]),reason_codes=[s['status'],s['reason']],
+                     state='DERIVED_UNCONSUMED_LANE_TOKEN')
+        yield request,c,s
+
+
+def atomic_requests(trace,identity,*,layout=None):
     """Split aggregate lane requests, attach exact candidate and optional ink check."""
     searches={s['search_id']:s for seq in trace['searches'] for s in seq}
     candidates={c['candidate_id']:c for c in trace['candidates']}
@@ -99,6 +147,9 @@ def atomic_requests(trace,identity):
                      source_digest=identity['source_digest'],layout_revision=identity['layout_revision'],bbox=bbox,word_indices=[],
                      search_ids=[s['search_id']],candidate_ids=[],gap_ids=s.get('gap_ids',[]),reason_codes=[s['reason']],state='DERIVED_NO_TOKEN_INK_CHECK')
         result.append((request,None,s))
+    if layout is not None:
+        need(fingerprint(layout)==identity['layout_revision'],'request_layout_changed')
+        result.extend(_unconsumed(searches,identity,layout,candidates))
     return result
 
 
@@ -109,7 +160,7 @@ def decide(page,layout,request,candidate,search):
     if eligibility:return 'HOLD_PAGE_LIMITATION'
     words={w['word_index']:w for w in layout['words']}
     if candidate is None:
-        if not search or search.get('kind')!='expected_punch_lane' or search.get('status')!='NO_TOKEN_FOUND_IN_FROZEN_OCR' or not search.get('row_id') or not search.get('lane_id') or not search.get('expected_date'):return 'HOLD_UNBOUND_EMPTY_SLOT'
+        if not bound_lane(search) or search.get('status')!='NO_TOKEN_FOUND_IN_FROZEN_OCR' or search.get('word_indices'):return 'HOLD_UNBOUND_EMPTY_SLOT'
         bbox=box(search.get('search_bbox'))
         if not bbox or any(intersection(bbox,norm_bbox(w,layout))>0 for w in words.values()):
             return 'HOLD_EXISTING_TOKEN_OVERLAP'
@@ -120,6 +171,16 @@ def decide(page,layout,request,candidate,search):
     union=[min(norm_bbox(w,layout)[0] for w in ws),min(norm_bbox(w,layout)[1] for w in ws),max(norm_bbox(w,layout)[2] for w in ws),max(norm_bbox(w,layout)[3] for w in ws)]
     if not all(abs(x-y)<1e-8 for x,y in zip(union,bbox)) or any(w.get('line_id')!=candidate['line_id'] for w in ws):
         return 'HOLD_CANDIDATE_GEOMETRY'
+    if candidate.get('kind')=='PARSER_RESIDUAL':
+        if (candidate['conflict'] or not bound_lane(search) or search['word_indices']!=ids
+                or len(ids)!=1 or ws[0]['text']!=candidate['text']
+                or search['line_id']!=candidate['line_id'] or search['expected_date']!=candidate['expected_date']):
+            return 'HOLD_UNBOUND_PARSER_RESIDUAL'
+        lane=search['search_bbox']
+        if (bbox[0]<lane[0]-1e-8 or bbox[1]<lane[1]-1e-8
+                or bbox[2]>lane[2]+1e-8 or bbox[3]>lane[3]+1e-8):
+            return 'HOLD_CELL_BOUNDARY'
+        return ocr_recovery_policy.rejected_clock_strategy(candidate['text'])
     disposition=candidate.get('disposition') or {}
     if disposition.get('covered'):return 'HOLD_REPRESENTED'
     if disposition.get('possible_value_ids') or disposition.get('event_ids') or disposition.get('priority') in ('LOW','HOLD'):

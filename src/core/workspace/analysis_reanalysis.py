@@ -139,7 +139,8 @@ def _bind_general_child(raw,receipt,base,prior,trace,requests,candidates,searche
     groups={'searches':[trace['searches']],'candidates':trace['candidates'],'gaps':trace['gaps'],'recovery_request':prior.get('recovery_requests',[])}
     identities={k:base[k] for k in ('source_digest','layout_revision','page_sha','predecessor')}
     matches=[]
-    for request,candidate,search in atomic_requests(groups,identities):
+    layout=current['integration_context']['spatial_context']
+    for request,candidate,search in atomic_requests(groups,identities,layout=layout):
         if fingerprint(request)!=lineage.get('request_sha256'):continue
         predicted=make_identity(base['lot'],base['ref'],current,identities,request,candidate,search)
         claims=[dict(gap_id=g['gap_id'],gap_sha256=g.get('gap_fingerprint')) for g in trace['gaps'] if g['gap_id'] in request['gap_ids'] and box(g.get('bbox')) and intersection(predicted['bbox_normalized'],g['bbox'])>0]
@@ -160,7 +161,13 @@ def _bind_general_child(raw,receipt,base,prior,trace,requests,candidates,searche
     layout=current['integration_context']['spatial_context'];layout_words={w['word_index']:w for w in layout.get('words',[])}
     if candidate is not None:
         _need(raw.get('strategy')=='LOCAL_OCR' and ri['candidate_ids']==[candidate['candidate_id']] and _same(bbox,_box(candidate.get('bbox'))) and _ids(words)==_ids(candidate.get('word_indices')),'child_candidate_region')
-        _need(all(candidate['candidate_id'] in s.get('candidate_ids',[]) and s.get('line_id')==candidate.get('line_id') and set(words)<=set(s.get('word_indices',[])) for s in selected),'child_candidate_search_link')
+        if parent.get('state')=='DERIVED_UNCONSUMED_LANE_TOKEN':
+            from core.workspace.analysis_request_recovery import decide
+            _need(candidate['kind']=='PARSER_RESIDUAL' and len(selected)==len(lane_ids)==1
+                  and empty_search==selected[0] and decide(current,layout,parent,candidate,empty_search)=='LOCAL_OCR',
+                  'child_parser_residual_not_reproducible')
+        else:
+            _need(all(candidate['candidate_id'] in s.get('candidate_ids',[]) and s.get('line_id')==candidate.get('line_id') and set(words)<=set(s.get('word_indices',[])) for s in selected),'child_candidate_search_link')
         _need(candidate.get('expected_date') in (None,row['date']) and candidate.get('lane_id') in (None,*lane_ids),'child_candidate_date_or_lane')
         _need(bool(words) and all(i in layout_words and layout_words[i].get('line_id')==candidate.get('line_id') for i in words),'child_frozen_word_identity')
         w=[layout_words[i] for i in words];union=_norm([min(t['x0'] for t in w),min(t['y0'] for t in w),max(t['x1'] for t in w),max(t['y1'] for t in w)],geom)

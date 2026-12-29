@@ -119,3 +119,136 @@ def test_clock_context_prioritizes_dated_explicit_lane_not_metadata_or_durations
     assert 24 not in context and 27 not in context
     assert 'selection context only' in context[25]['inference_limit']
     assert p.clock_context_index({'page_record':{'page_year':'2016','page_month':'3'}},layout)=={}
+
+
+def residual(raw='06510', *, prior=(), **changes):
+    word=dict(word_index=1,text=raw,confidence=99.28,line_id='r',x0=20,y0=20,x1=40,y1=30)
+    layout=dict(words=[word] if raw else [],lines=[],width=100,height=100)
+    page=dict(page_ref='d#p1',page_record={'quality_state':'READY'},
+              integration_context=dict(page=dict(page_no=1),spatial_context=layout))
+    identity=dict(source_digest='s',page_sha='p',layout_revision=fingerprint(layout),predecessor={})
+    search=dict(search_id='a',kind='expected_punch_lane',expected_date='2023-02-02',
+                row_id='r',line_id='r',lane_id='e',search_bbox=[.1,.15,.45,.35],
+                confidence=dict(semantic='BOUND_ROW_DATE_SUPPORTED_LANE'),
+                word_indices=[1] if raw else [],reason='unresolved',
+                status='TOKENS_FOUND_NO_GEOMETRY_CANDIDATE' if raw else 'NO_TOKEN_FOUND_IN_FROZEN_OCR')
+    search.update(changes)
+    trace=dict(searches=[[search]],gaps=[],candidates=[],recovery_request=[])
+    decisions=[]
+    tasks,counts,_=p.tasks_from_trace(page,layout,identity,dict(exact_lot='lot',job_id='j'),
+                                      trace,'digest',prior,decisions=decisions)
+    return tasks,counts,decisions
+
+
+@pytest.mark.parametrize('raw',['06510','1335o','06540'])
+def test_unconsumed_high_confidence_and_prior(raw):
+    tasks,_,decisions=residual(raw)
+    task,=tasks
+    assert task['strategy']=='LOCAL_OCR' and task['direction'] is None
+    assert decisions[0]['decision']=='LOCAL_OCR'
+    i=task['identity']
+    prior=dict(layout=i['layout_revision'],words=[1],bbox=i['bbox'])
+    assert residual(raw,prior=[prior])[1]['HOLD_PRIOR_OCR_OVERLAP']==1
+    assert residual(raw,prior=[dict(prior,receipt='abc')])[2][0]['receipt_ids']==['abc']
+
+
+def test_empty_requires_bound_cell_and_never_guesses_midnight_or_direction():
+    assert residual('')[0][0]['strategy']=='CHECK_LOCAL_INK'
+    assert residual('',lane_id=None)[0]==[]
+    assert residual('',expected_date='2023-02-29')[0]==[]
+    assert residual('',confidence={})[0]==[]
+    assert residual('06540',search_bbox=[.1,.15,.39,.35])[1]['HOLD_CELL_BOUNDARY']==1
+    assert residual(line_id='other')[0]==[]
+    assert residual(event_ids=['represented'])[0]==[]
+    for raw in ('00:00','U24:00','2400','0651'):
+        assert residual(raw)[1]['PARSER_RECHECK_LITERAL']==1
+    assert residual('E/U0700')[0]==[]
+
+
+def test_grid_residual_uses_only_unconsumed_observed_slots():
+    from core.workspace.analysis_grid_residuals import rejected_cells
+    from test_weekday_only_grid import monthly_document
+    layout=monthly_document()['layout']['pages'][0]
+    for line in layout['lines']:
+        for i in line['word_indices']:
+            layout['words'][i]['line_id']=line['line_id']
+    for day in (4,5,6,7):
+        line=layout['lines'][day+1]
+        idx=len(layout['words'])
+        token='06510' if day==7 else '06:51'
+        line['word_indices'].append(idx)
+        line['text']+=' '+token
+        layout['words'].append(dict(word_index=idx,line_id=line['line_id'],text=token,
+            confidence=99,x0=94,x1=112,y0=line['y0'],y1=line['y1']))
+    before=fingerprint(layout)
+    cells,status=rejected_cells(layout)
+    assert status=='DIAGNOSTIC_ONLY' and fingerprint(layout)==before
+    assert [(s['expected_date'],s['word_indices']) for s in cells if s['reason']=='GRID_CLOCK_REJECTED']==[('2023-02-07',[idx])]
+    assert rejected_cells(monthly_document(omitted=(2,))['layout']['pages'][0])==([], 'HOLD_CALENDAR')
+
+
+def test_alias_and_inactive_review_block_f3():
+    import sqlite3
+    db=sqlite3.connect(':memory:')
+    db.executescript("""
+        CREATE TABLE documents(lot,id,payload);
+        INSERT INTO documents VALUES('l','d','{"source_digest":"s"}');
+        CREATE TABLE pages(lot,doc,ref,number);
+        INSERT INTO pages VALUES('l','d','r',1);
+        CREATE TABLE sources(lot,id,kind,ref,active);
+        CREATE TABLE detached_sources(lot,id,reason,payload);
+        CREATE TABLE canonical_review_history(lot,ref,status,digest,page,reasons);
+        INSERT INTO canonical_review_history VALUES('l','r','SCOPED_INVENTORY_NONINTERSECTION_ONLY','s',1,'[]');
+    """)
+    record=dict(source_digest='s',page_no=1,lot='l',ref='r')
+    p.check_history(db,record)
+    db.execute("INSERT INTO sources VALUES('l','i','ai','r',0)")
+    with pytest.raises(ValueError,match='history_protected'):
+        p.check_history(db,record)
+    db.execute("INSERT INTO pages VALUES('l','d','alias',1)")
+    with pytest.raises(ValueError,match='physical_alias'):
+        p.check_history(db,record)
+    db.close()
+
+
+@pytest.mark.parametrize('flags',[[],['--verbose'],['--json']])
+def test_dry_cli_no_reader(tmp_path,monkeypatch,capsys,flags,caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    out=tmp_path/'diagnostics'/'plan.json'
+    args=['f3','--runs',str(tmp_path),'--revision','1','--out',str(out)]
+    for key in ('scope','scope-sha','source-ledger','frame-report','control-receipt'):
+        args.extend(['--'+key,'fixture'])
+    monkeypatch.setattr(sys,'argv',args+flags)
+    plan=dict(status='HOLD_NO_EXECUTION',tasks=[],new_ocr_calls=0,diagnostic_regions=['detail'])
+    monkeypatch.setattr(p,'build',lambda a:(plan,None,None,None))
+    monkeypatch.setattr(p,'CellReader',lambda:pytest.fail('reader invoked'))
+    p.main()
+    stdout=capsys.readouterr().out
+    assert json.loads(out.read_bytes())==plan
+    assert 'HOLD_NO_EXECUTION' in caplog.text
+    if '--json' in flags:
+        assert json.loads(stdout)==plan
+    else:
+        assert 'detail' not in stdout and 'ROI 0' in stdout
+
+
+def test_stalled_preflight_reports_failure_without_output(tmp_path,monkeypatch,caplog):
+    import logging
+    import time
+    from functools import partial
+    caplog.set_level(logging.INFO)
+    out=tmp_path/'diagnostics'/'failed.json'
+    args=['f3','--runs',str(tmp_path),'--revision','1','--out',str(out)]
+    for key in ('scope','scope-sha','source-ledger','frame-report','control-receipt'):
+        args.extend(['--'+key,'fixture'])
+    def blocked(args):
+        time.sleep(.15)
+        raise ValueError('stale_trace')
+    monkeypatch.setattr(sys,'argv',args)
+    monkeypatch.setattr(p,'build',blocked)
+    monkeypatch.setattr(p,'progress_operation',partial(p.progress_operation,interval=.01))
+    with pytest.raises(ValueError,match='stale_trace'):
+        p.main()
+    assert 'heartbeat' in caplog.text and 'failed' in caplog.text
+    assert not out.exists()

@@ -20,12 +20,15 @@ bootstrap()
 from core.drive.logging_utils import setup_logging
 from core.pipeline.fingerprints import fingerprint,file_digest
 from core.pipeline.task_store import run_lease
+from core.pipeline.progress import progress_operation
+from core.pipeline.completion import track_progress
 from core.tools.local_ocr_resources import read_verified_source,reverify_source_before_commit
 from core.workspace import analyze_documents as analysis
 from core.workspace import analysis_request_recovery as adapter
 from core.workspace import orientation_binding as binding
+from core.workspace.page_state_storage import archive_history, history_context, source_history
 from core.documents.ocr_recovery_reader import CellReader,source_box
-from core.documents import ocr_recovery_policy
+from core.documents import ocr_recovery_policy, ocr_recovery_reader
 from core.parsing import infer_year_month_from_text
 from core.documents.pdf_sources import PDFSources
 from preflight_targeted_ocr import (require,load_scoped,geometry_guard,prior_conflict,physical_identity,
@@ -36,7 +39,7 @@ from attest_targeted_ocr_frame import SCHEMA as FRAME_SCHEMA
 LOG=logging.getLogger(__name__)
 SCHEMA='nursind.targeted_ocr.proof_aware_pilot.v1'
 CONTROL_SCHEMA='nursind.targeted_ocr.independent_geometry_controls.v1'
-MAX_REGIONS=4
+MAX_REGIONS=3
 
 
 def verified_json(path,expected_sha=None):
@@ -95,8 +98,23 @@ def read_frame(frame_path,control_path):
     return frame,control,record,proof
 
 
+def check_history(live,record):
+    aliases=live.execute("""SELECT p.lot,p.ref,p.doc FROM documents d
+        JOIN pages p ON p.lot=d.lot AND p.doc=d.id
+        WHERE json_extract(d.payload,'$.source_digest')=? AND p.number=?""",
+        (record['source_digest'],record['page_no'])).fetchall()
+    require(len(aliases)==1 and tuple(aliases[0][:2])==(record['lot'],record['ref']),
+            'physical_alias_missing_or_ambiguous')
+    lot,ref,doc=aliases[0]
+    history=history_context(source_history(live,lot,doc),archive_history(live,lot,doc),
+        dict(ref=ref,source_sha256=record['source_digest'],page=record['page_no']))
+    require(not history['history_protected'] and history['history_scope']=='scoped_nonintersection',
+            'history_protected_or_unknown')
+
+
 def current_trace(runs,live,trace_db,record,proof,revision):
     require(analysis.Workspace._revision(live)==revision,'workspace_revision_changed')
+    check_history(live,record)
     block=record['lot'].split('/')[0]
     jobs=trace_db.execute("select * from jobs where block=? and status in ('COMPLETE','COMPLETE_WITH_HOLD')",(block,)).fetchall()
     require(len(jobs)==1,'trace_job_ambiguous')
@@ -191,16 +209,37 @@ def clock_context_index(page,layout):
     return out
 
 
-def tasks_from_trace(page,layout,identity,job,trace,outcome,prior):
+def tasks_from_trace(page,layout,identity,job,trace,outcome,prior,*,decisions=None):
     counts=Counter();unique={};context=clock_context_index(page,layout)
-    for request,candidate,search in adapter.atomic_requests(trace,identity):
+    lanes=[s for group in trace['searches'] for s in group if s.get('kind')=='expected_punch_lane']
+    for request,candidate,search in adapter.atomic_requests(trace,identity,layout=layout):
+        decision=dict(request_sha256=fingerprint(request),reasons=request['reason_codes'])
+        if decisions is not None:decisions.append(decision)
         strategy=adapter.decide(page,layout,request,candidate,search)
+        if strategy=='CHECK_LOCAL_INK' and any(
+                other is not search and (
+                    other.get('line_id')==search['line_id'] and other.get('expected_date')!=search['expected_date']
+                    or other.get('expected_date')==search['expected_date'] and other.get('lane_id')==search['lane_id']
+                    or adapter.box(other.get('search_bbox')) and adapter.intersection(
+                        other['search_bbox'],search['search_bbox'])>0)
+                for other in lanes):
+            strategy='HOLD_AMBIGUOUS_EMPTY_SLOT'
+        decision['decision']=strategy
         if strategy not in ('LOCAL_OCR','CHECK_LOCAL_INK'):
             counts[strategy]+=1;continue
         i=adapter.make_identity(job['exact_lot'],page['page_ref'],page,identity,request,candidate,search)
-        reason=geometry_guard(i,layout)
-        if reason:counts[reason]+=1;continue
-        if prior_conflict({'identity':i},prior):counts['HOLD_PRIOR_REGION_OVERLAP']+=1;continue
+        decision['roi_id']=i['roi_id']
+        exact=[r['receipt'] for r in prior if r.get('receipt') and r['layout']==i['layout_revision']
+               and r['words']==i['word_indices'] and r['bbox']==i['bbox']]
+        if exact:
+            decision.update(decision='REUSE_PRIOR_RECEIPT',receipt_ids=sorted(set(exact)))
+            counts['REUSE_PRIOR_RECEIPT']+=1
+            continue
+        reason=geometry_guard(i,layout) or prior_conflict({'identity':i},prior)
+        if reason:
+            decision['decision']=reason
+            counts[reason]+=1
+            continue
         gaps=[dict(gap_id=g['gap_id'],gap_sha256=g.get('gap_fingerprint')) for g in trace['gaps']
               if g['gap_id'] in request['gap_ids'] and adapter.box(g.get('bbox')) and
                  adapter.intersection(i['bbox_normalized'],g['bbox'])>0]
@@ -216,6 +255,7 @@ def tasks_from_trace(page,layout,identity,job,trace,outcome,prior):
                 printed_date=(candidate or search or {}).get('expected_date') or (next(iter(linked)) if len(linked)==1 else None))
         rid=i['roi_id']
         if rid in unique:
+            decision['decision']='HOLD_DUPLICATE_TRACE_ROI'
             counts['HOLD_DUPLICATE_TRACE_ROI']+=1
             old=unique[rid]
             if (old['strategy'],old['direction'],old['printed_date'])!=(strategy,task['direction'],task['printed_date']):
@@ -223,9 +263,14 @@ def tasks_from_trace(page,layout,identity,job,trace,outcome,prior):
             for g in gaps:
                 if g not in old['expected_gaps']:old['expected_gaps'].append(g)
             continue
-        if len(i['word_indices'])==1:
+        if adapter.bound_lane(search):
+            task['clock_context']=dict(search_id=search['search_id'],row_id=search['row_id'],
+                lane_id=search['lane_id'],explicit_target_marker=False,
+                inference_limit='bound search only; no event or absence inferred')
+        elif len(i['word_indices'])==1:
             task['clock_context']=context.get(i['word_indices'][0])
         else:task['clock_context']=None
+        task['decision']=decision
         unique[rid]=task
     ranked=sorted(unique.values(),key=lambda t:(not bool(t.get('clock_context')),t['strategy']!='LOCAL_OCR',
         not bool((t.get('clock_context') or {}).get('explicit_target_marker')),
@@ -235,14 +280,19 @@ def tasks_from_trace(page,layout,identity,job,trace,outcome,prior):
     selected=[]
     for task in ranked:
         i=task['identity']
-        if task.get('conflict'):counts['HOLD_CONFLICTING_TRACE_ROI']+=1;continue
-        if not task.get('clock_context') or task['strategy']!='LOCAL_OCR':
-            counts['HOLD_NO_PRINTED_ROW_AND_EXPLICIT_CLOCK_LANE']+=1;continue
-        counts['CLOCK_CONTEXT_EXPLICIT' if task['clock_context']['explicit_target_marker'] else 'CLOCK_CONTEXT_UNPREFIXED_OR_MALFORMED']+=1
-        if any(set(i['word_indices'])&set(t['identity']['word_indices']) or
+        decision=task.pop('decision')
+        reason=None
+        if task.get('conflict'):reason='HOLD_CONFLICTING_TRACE_ROI'
+        elif not task.get('clock_context'):reason='HOLD_NO_PRINTED_ROW_AND_EXPLICIT_CLOCK_LANE'
+        elif any(set(i['word_indices'])&set(t['identity']['word_indices']) or
                overlap(expanded(i['bbox']),expanded(t['identity']['bbox'])) for t in selected):
-            counts['HOLD_PADDED_OVERLAP']+=1;continue
-        if len(selected)>=MAX_REGIONS:counts['HOLD_PAGE_BUDGET']+=1;continue
+            reason='HOLD_PADDED_OVERLAP'
+        elif len(selected)>=MAX_REGIONS:reason='HOLD_PAGE_BUDGET'
+        if reason:
+            counts[reason]+=1
+            decision['decision']=reason
+            continue
+        counts[task['strategy']]+=1
         selected.append(task)
     counts['unique_diagnostic_roi']=len(unique);counts['selected_smallest_disjoint']=len(selected)
     return selected,dict(counts),ranked
@@ -294,14 +344,16 @@ def build(args):
     with analysis.snapshot(args.runs/'.workspace.sqlite') as live,analysis.snapshot(trace_path) as trace_db:
         page,layout,ident,job,trace,outcome=current_trace(args.runs,live,trace_db,record,proof,args.revision)
         job=dict(job,exact_lot=record['lot'])
-        selected,counts,ranked=tasks_from_trace(page,layout,ident,job,trace,outcome,prior_rows)
+        decisions=[]
+        selected,counts,ranked=tasks_from_trace(page,layout,ident,job,trace,outcome,prior_rows,decisions=decisions)
     plan=dict(schema=SCHEMA,revision=args.revision,publication='PROPOSAL_ONLY',canonical_operational_eligible=0,
         scope_sha=args.scope_sha,scope_source_ledger_sha=scope['source_ledger_sha256'],frame_report_id=frame['id'],
         control_attestation_id=control['id'],orientation_proof=proof,source=record['source_digest'],
         page_no=record['page_no'],lot=record['lot'],ref=record['ref'],page_sha=record['page_sha'],
         predecessor=record['predecessor'],reservation_inventory_digest=reservation_digest,prior_index_sha=args.prior_seal_sha,prior_proof=prior_proof,
         adapter_policy=adapter.policy(),consumer_sha=file_digest(Path(__file__)),counts=counts,
-        diagnostic_regions=ranked,conditional_regions=selected,
+        reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
+        diagnostic_regions=ranked,conditional_regions=selected,decisions=decisions,
         tasks=selected if prior_proof['complete'] else [],new_ocr_calls=0,
         status='GUARDED_LOCAL_PROPOSAL_PLAN' if prior_proof['complete'] and selected else 'HOLD_NO_EXECUTION')
     plan['id']=fingerprint(plan)
@@ -336,7 +388,7 @@ def execute(args,plan,record,proof,trace_path):
     local_layout={**layout,'rotation_ccw':0}
     with pymupdf.open(stream=raw,filetype='pdf') as pdf:
         page=pdf[plan['page_no']-1]
-        for idx,task in enumerate(plan['tasks'],1):
+        for idx,task in enumerate(track_progress(plan['tasks'],stage='F3 regional OCR',total=len(plan['tasks'])),1):
             LOG.info('F3 proposal OCR ROI %d/%d',idx,len(plan['tasks']))
             i=task['identity'];require(not geometry_guard(i,local_layout),'geometry_guard_changed')
             clip,angle=source_box(local_layout,page,i['bbox']);require(angle==0,'frame_transform_not_zero')
@@ -356,6 +408,8 @@ def execute(args,plan,record,proof,trace_path):
                     expected_gaps=task['expected_gaps'],strategy=task['strategy'],status=status,
                     readings=readings,evidence=evidence,orientation=proof,publication='none',
                     consumer=dict(schema=SCHEMA,plan_id=plan['id'],control_attestation_id=plan['control_attestation_id'],
+                                  reader='PP-OCRv5-mobile-CPU',reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
+                                  independent_validation=False,
                                   prior_index_sha=plan['prior_index_sha'],source_clip=list(clip),clock_context=task.get('clock_context'))))
             results.append(receipt)
     reverify_source_before_commit(source_path,plan['source'])
@@ -386,17 +440,21 @@ def main():
     require(a.out.resolve().is_relative_to(root) and not a.out.exists(),'fresh diagnostic output required')
     a.out.parent.mkdir(parents=True,exist_ok=True)
     LOG.info('F3 proof-aware %s; max %d ROI, no canonical mutations','execution' if a.execute_plan else 'dry plan',MAX_REGIONS)
-    with run_lease(root/'targeted-ocr-f3.lock'):
+    with progress_operation(f'F3 revision {a.revision} | lease and preflight') as progress, run_lease(root/'targeted-ocr-f3.lock'):
+        progress.set_activity('verifying scope, frame, history and trace')
         plan,record,proof,trace_path=build(a)
         if a.execute_plan:
+            progress.set_activity('checking sealed plan and reading reserved regions')
             expected=verified_json(a.execute_plan,a.plan_sha)
             require(expected==plan,'immutable plan changed')
             result=execute(a,plan,record,proof,trace_path)
             result['id']=fingerprint(result)
         else:result=plan
+        progress.set_activity('publishing diagnostic receipt')
         with a.out.open('x',encoding='utf-8') as f:json.dump(result,f,ensure_ascii=False,indent=2)
+        progress.finish(details=f"status={result['status']} selected={len(plan['tasks'])} calls={result['new_ocr_calls']} output={a.out}")
     LOG.info('F3 %s COMPLETE %.1fs | %s',result['status'],time.monotonic()-start,a.out)
-    print(json.dumps(result,ensure_ascii=False) if a.json else f"F3 {result['status']} | {a.out}")
+    print(json.dumps(result,ensure_ascii=False) if a.json else f"F3 {result['status']} | ROI {len(plan['tasks'])} | OCR {result['new_ocr_calls']} | {a.out}")
 
 
 if __name__=='__main__':main()

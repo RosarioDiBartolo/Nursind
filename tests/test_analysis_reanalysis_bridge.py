@@ -11,7 +11,7 @@ from core.workspace.geometry_recovery import predecessor, seal
 from test_analysis_reanalysis import seal_fixture
 
 
-def base_fixture(tmp_path,count=1,*,derived=False,unlinked=False,existing=False,ink=False):
+def base_fixture(tmp_path,count=1,*,derived=False,unlinked=False,existing=False,ink=False,residual=False):
     workspace=tmp_path/'ws.sqlite';db=sqlite3.connect(workspace);lot='Blocco 1/Test/artifacts';jid='job';policy='1'*64
     db.executescript('''CREATE TABLE metadata(key,value);INSERT INTO metadata VALUES('schema',1),('revision',5);
       CREATE TABLE lots(id,manifest);CREATE TABLE pages(lot,ref,doc,payload);CREATE TABLE document_projection(lot,doc,composition_key,projection_key);
@@ -24,6 +24,9 @@ def base_fixture(tmp_path,count=1,*,derived=False,unlinked=False,existing=False,
         req=prior['recovery_requests'][0];req['reason_codes']=['test'];req['request_id']=fingerprint([req['source_digest'],req['layout_revision'],req['bbox'],req['word_indices']])
         if derived:
             c=next(c for c in trace['candidates']if c['candidate_id']==cid);c.update(kind='OCR_TOKEN_RECOVERY',reason='low_confidence',lane_id=None);prior['recovery_requests']=[];prior['summary']['recovery_request_count']=0
+        if residual:
+            prior['recovery_requests']=[]
+            prior['summary']['recovery_request_count']=0
         if unlinked:
             for search in trace['searches']:search['candidate_ids']=[c for c in search['candidate_ids']if c!=cid]
         trace['identity']['parsed_sha256']=trace['identity']['effective_sha256']=fingerprint(page)
@@ -44,8 +47,9 @@ def base_fixture(tmp_path,count=1,*,derived=False,unlinked=False,existing=False,
             items=[(k,trace[k])for k in bridge.semantic.TRACE_FIELDS]+[(k,v)for k in ('candidates','gaps')for v in trace[k]]+[('recovery_request',r)for r in prior['recovery_requests']]
             output=analysis.write_iteration(base,row,identity,policy,1,prior['summary'],items)
             groups={'searches':[trace['searches']],'candidates':trace['candidates'],'gaps':trace['gaps'],'recovery_request':prior['recovery_requests']}
-            atoms=atomic_requests(groups,identity)
-            if ink:request,candidate,search=next((q,c,s)for q,c,s in atoms if s and s['kind']=='expected_punch_lane' and not c)
+            atoms=atomic_requests(groups,identity,layout=page['integration_context']['spatial_context'] if residual else None)
+            if residual:request,candidate,search=next((q,c,s) for q,c,s in atoms if c and c['kind']=='PARSER_RESIDUAL' and c['word_indices']==[2])
+            elif ink:request,candidate,search=next((q,c,s)for q,c,s in atoms if s and s['kind']=='expected_punch_lane' and not c)
             else:request,candidate,search=next((q,c,s)for q,c,s in atoms if c and c['candidate_id']==cid)
             ri=make_identity(lot,ref,page,identity,request,candidate,search)
             gap_claims=[dict(gap_id=g['gap_id'],gap_sha256=g.get('gap_fingerprint'))for g in trace['gaps']if g['gap_id'] in request['gap_ids'] and box(g.get('bbox')) and intersection(ri['bbox_normalized'],g['bbox'])>0]
@@ -59,6 +63,21 @@ def base_fixture(tmp_path,count=1,*,derived=False,unlinked=False,existing=False,
 
 def run(tmp_path,workspace,**kwargs):
     return bridge.execute(workspace,tmp_path,'Blocco 1',**kwargs)
+
+
+def test_high_confidence_residual_reanalysis_stays_proposal(tmp_path,monkeypatch):
+    import test_analysis_reanalysis as fixture
+    original=fixture.page_fixture
+    def page_fixture():
+        page=original('06510',99)
+        page['quality']['functional_state']='REVIEW_REQUIRED'
+        return page
+    monkeypatch.setattr(fixture,'page_fixture',page_fixture)
+    workspace,base,_=base_fixture(tmp_path,residual=True)
+    report=run(tmp_path,workspace)
+    assert report['decisions']=={'PROPOSAL_NEEDS_INDEPENDENT_PROOF':1}
+    assert report['canonical_changes']==0
+    assert run(tmp_path,workspace)['counts']=={'ALREADY_REANALYZED':1}
 
 
 def test_real_trace_receipt_roundtrip_dry_run_and_append(tmp_path):
