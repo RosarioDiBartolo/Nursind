@@ -58,6 +58,11 @@ def parse_frozen(root, key, original, payload, run):
     rec=original['pages'][0]['page_record']; row={'doc_json':str(Path(key).resolve()),'file_id':rec.get('source_file_id'),'file_name':rec.get('source_file_name'),'employee':rec.get('source_employee'),'employee_id':rec.get('source_employee_id'),'drive_path':rec.get('source_drive_path'),'file_link':rec.get('source_file_link')}
     result,events,pages,_,_=_process_one_document(row,input_dir=str(root/'documents'),max_unmatched_examples_per_file=run['config']['max_unmatched_examples_per_file'],payload_override=payload)
     need(result['status']=='ok','parser_'+str(result.get('error_code','failed')))
+    return convert_frozen(root, key, original, payload, run, pages, events), result['_input_fingerprint']
+
+
+def convert_frozen(root, key, original, payload, run, pages, events):
+    rec = original['pages'][0]['page_record']
     records={p['page_ref']:columns(p,PAGE_COLUMNS) for p in pages}
     need(len(records)==len(pages) and set(records)=={p['page_ref'] for p in original['pages']},'page_identity_changed')
     grouped,order=defaultdict(list),{};offset=int(rec.get('_semantic_order',0))
@@ -68,7 +73,8 @@ def parse_frozen(root, key, original, payload, run):
     views=catalogue_records(root,run,records,grouped,(dict(p.get('_evidence',{}),page_ref=p['page_ref']) for p in pages),document_payload=payload)
     doc,=convert_views(views,order,offset)
     need(doc['document_id']==key and doc['source_digest']==original['source_digest'],'document_identity_changed')
-    validate_document(doc);return doc,result['_input_fingerprint']
+    validate_document(doc)
+    return doc
 
 def event_map(page):
     return {e['id']:e for e in page.get('entities',[]) if e['type']=='event' and event_pairing_status(e)=='READY'}
