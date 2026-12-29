@@ -2,6 +2,7 @@
 import json
 
 from core.workspace.canonical_page_state import POLICY, stored_page_state
+from core.workspace.detached_history_scope import HistoryRecords, bound_targets, detached_snapshot
 
 
 def enabled(db):
@@ -10,16 +11,18 @@ def enabled(db):
 
 
 def source_history(db, lot, doc=None):
-    records = {}
+    records = HistoryRecords()
     scope, args = _scope("s", lot, doc)
     for ref, ident, kind in db.execute(
         f"SELECT s.ref,s.id,s.kind FROM sources s WHERE {scope} AND s.kind IN ('ai','review')", args
     ):
         records.setdefault(ref, []).append(dict(id=ident, source=kind))
-    for ident, reason, payload in db.execute(
-        "SELECT id,reason,payload FROM detached_sources WHERE lot=?", (lot,)
-    ):
-        source = json.loads(payload)
+    rows = detached_snapshot(db, lot)
+    if rows:
+        records.bound = bound_targets(db, lot, rows)
+    for row in rows:
+        ident, reason = row["id"], row["reason"]
+        source = json.loads(row["payload"])
         if source.get("kind") in ("ai", "review"):
             # Without a verified binding, a detached record may refer to a page
             # whose reference changed. The lot-wide hold covers that ambiguity.
@@ -41,6 +44,10 @@ def history_context(records, archived, row):
             evidence.append(dict(source="historical_inventory", status=status, reasons=provenance))
             if status == "REVIEWED":
                 scope = "reviewed"
+            elif (scope == "detached_unknown" and not direct
+                  and status == "SCOPED_INVENTORY_NONINTERSECTION_ONLY"
+                  and getattr(records, "bound", {}).get(row["ref"]) == (digest, page)):
+                scope = "scoped_nonintersection"
             elif scope == "unknown":
                 scope = {"HOLD_UNKNOWN": "archive_unknown",
                          "SCOPED_INVENTORY_NONINTERSECTION_ONLY": "scoped_nonintersection"}[status]
