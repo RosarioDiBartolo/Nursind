@@ -9,7 +9,17 @@ from core.documents.ocr_recovery_reader import source_box
 from core.pipeline.fingerprints import fingerprint, file_digest
 from core.workspace import global_parser_replay as replay
 from core.workspace.documentary_additions import SCHEMA, OPERATION, sealed, verify, literal, validate_item
-from core.workspace.page_state_storage import source_history, archive_history
+from core.workspace.page_state_storage import source_history, archive_history, history_context
+
+
+def _protected(history, archive, ref, digest, number):
+    """Direct reviews always veto. A lot hold requires an exact scoped proof."""
+    if history.get(ref):
+        return True
+    if not history.get(None):
+        return False
+    context = history_context(history, archive, dict(ref=ref, source_sha256=digest, page=number))
+    return context["history_protected"] or context["history_scope"] != "scoped_nonintersection"
 
 
 def check_current(db, bundle):
@@ -26,7 +36,7 @@ def check_current(db, bundle):
     guards=bundle.get('duplicate_guards',[])
     for payload in [*bundle['pages'],*guards]:
         verify(payload); ref=payload['ref']; number=payload['page']; digest=payload['source_digest']
-        if history.get(None) or history.get(ref):
+        if _protected(history, archive, ref, digest, number):
             raise ValueError('documentary_review_history_protected')
         row=db.execute("select payload from explorer_projection where lot=? and ref=? and stage='effective'",(lot,ref)).fetchone()
         if row is None or json.loads(row[0]).get('history_scope') != 'scoped_nonintersection':
@@ -45,8 +55,9 @@ def check_current(db, bundle):
         for alias_lot,alias_ref in aliases:
             if db.execute('select 1 from sources where lot=? and ref=? limit 1',(alias_lot,alias_ref)).fetchone():
                 raise ValueError('documentary_existing_source_protected')
-            alias_history=source_history(db,alias_lot)
-            if alias_history.get(None) or alias_history.get(alias_ref):
+            alias_history = history if alias_lot == lot else source_history(db, alias_lot)
+            alias_archive = archive if alias_lot == lot else archive_history(db, alias_lot)
+            if _protected(alias_history, alias_archive, alias_ref, digest, number):
                 raise ValueError('documentary_alias_review_protected')
             alias_row=db.execute("select payload from explorer_projection where lot=? and ref=? and stage='effective'",(alias_lot,alias_ref)).fetchone()
             if not alias_row or json.loads(alias_row[0]).get('history_scope')!='scoped_nonintersection':

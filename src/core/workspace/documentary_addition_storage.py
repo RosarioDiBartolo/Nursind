@@ -67,10 +67,14 @@ def clone_documents(workspace, destination, lot, documents):
         src.execute('BEGIN')
         for row in src.execute("select sql from sqlite_master where type='table' and name not like 'sqlite_%'"):
             dst.execute(row[0])
+        from core.workspace.detached_history_scope import ACTION, ROLLBACK
         scopes={'metadata':('1',()),'lots':('id=?',(lot,)),
             'documents':(f'lot=? and id in ({placeholders})',(lot,*documents)), 'pages':(f'lot=? and doc in ({placeholders})',(lot,*documents)),
             'document_projection':(f'lot=? and doc in ({placeholders})',(lot,*documents)),
             'detached_sources':('lot=?',(lot,))}
+        if src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='changes'").fetchone():
+            scopes['changes']=('revision=(SELECT max(revision) FROM changes WHERE lot=? AND action IN (?,?))',
+                               (lot,ACTION,ROLLBACK))
         for table in ('parsed_entities','parsed_gaps','sources','detail_projection','explorer_projection','ready_projection','canonical_review_history'):
             scopes[table]=(f'lot=? and ref in (select ref from pages where lot=? and doc in ({placeholders}))',(lot,lot,*documents))
         for table,(where,args) in scopes.items():

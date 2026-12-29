@@ -22,6 +22,58 @@ def payload(ref='doc#p1',time='08:00'):
     return sealed(dict(schema=SCHEMA,operation=OPERATION,ref=ref,page=int(ref[-1]),source_digest='a'*64,events=[event]))
 
 
+
+@pytest.mark.parametrize("failure", [None, "new", "direct", "missing", "unknown", "changed", "alias"])
+def test_scoped_documentary_writer_preserves_all_history(failure):
+    from core.workspace.detached_history_scope import ACTION, detached_snapshot
+
+    db, bundle = database()
+    db.executescript("create table changes(revision,action,lot,detail);"
+                     "alter table detached_sources add column generation;")
+    for n in range(45):
+        ref = f"old#p{n+1}"
+        raw = json.dumps(dict(kind="review", ref=ref, payload=dict(evidence="proof")))
+        db.execute("insert into detached_sources values(?,?,?,?,?,?)",
+                   (f"s{n}", "lot", ref, "page_revision_changed", raw, "g"))
+        if n < 34:
+            db.execute("insert into sources values(?,?,?,?,?,?,?)",
+                       (f"current{n}", "lot", ref, "review", "manual", "{}", 1))
+    rows = detached_snapshot(db, "lot")
+    proofs = [dict(row_digest=fingerprint(r), source_id=r["id"], generation="g",
+                   evidence="proof", sha="b"*64, page=i+1) for i, r in enumerate(rows)]
+    targets = [[p["ref"], p["source_digest"], p["page"]] for p in bundle["pages"]]
+    record = sealed(dict(lot="lot", revision=6, inventory=fingerprint(rows),
+                         proofs=proofs, targets=targets))
+    db.execute("insert into changes values(6,?,'lot',?)", (ACTION, json.dumps(record)))
+    if failure == "new":
+        db.execute("insert into detached_sources values('extra','lot','other','changed',?,'g')", (raw,))
+    if failure == "missing":
+        db.execute("delete from changes")
+    if failure == "direct":
+        db.execute("insert into sources values('new','lot','doc#p2','review','manual','{}',0)")
+    if failure == "unknown":
+        db.execute("update canonical_review_history set status='HOLD_UNKNOWN'")
+    if failure == "changed":
+        db.execute("update detached_sources set generation='different'")
+    if failure == "alias":
+        db.execute("insert into pages values('lot','doc','alias#p1',1)")
+        item = bundle["pages"][0]
+        item["aliases"].insert(0, ["lot", "alias#p1"])
+        bundle["pages"][0] = sealed({k:v for k,v in item.items() if k != "digest"})
+        bundle = sealed({k:v for k,v in bundle.items() if k != "digest"})
+    if failure:
+        with pytest.raises(ValueError):
+            check_current(db, bundle)
+    else:
+        changes = db.total_changes
+        check_current(db, bundle)
+        check_current(db, bundle)
+        assert db.total_changes == changes
+        assert detached_snapshot(db, "lot") == rows
+        assert db.execute("select count(*) from sources where active=1").fetchone()[0] == 34
+    db.close()
+
+
 def test_additive_provenance_pdf_anchor_and_layout_preservation():
     old=page();old['gaps']=[dict(gap_id='gap',type='missing',status='OPEN',reason='unresolved')]
     before=deepcopy(old);result=apply_additions(old,[payload()])
