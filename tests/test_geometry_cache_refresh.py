@@ -52,6 +52,40 @@ def test_scoped_refresh_avoids_unrelated_payloads_and_preserves_old(tmp_path,mon
     assert result['status']=='installed' and len(list((tmp_path/'.geometry-gaps-history').glob('*.sqlite')))==2
 
 
+def test_same_revision_reclassification_is_scoped_and_repeatable(tmp_path, monkeypatch):
+    from core.workspace import geometry_publication
+    workspace, old, *_ = fixture(tmp_path, monkeypatch)
+    original = file_digest(old)
+    before = file_digest(workspace)
+    def remove_one(src, dst, lot, ref):
+        assert (lot, ref) == ('A', 'p')
+        return dst.execute('DELETE FROM candidate_pages WHERE lot=? AND ref=?', (lot, ref)).rowcount
+    monkeypatch.setattr(geometry_publication, '_filter', remove_one)
+    scope = [('A', 'p')]
+    result = refresh.refresh_once(workspace, 7, scope=scope)
+    assert result['filtered'] == 1 and result['gaps'] == 2
+    assert file_digest(workspace) == before
+    archive = next((tmp_path/'.geometry-gaps-history').glob('rev7-*.sqlite'))
+    assert file_digest(archive) == original
+    with closing(sqlite3.connect(old)) as db:
+        assert set(db.execute('SELECT lot,ref FROM candidate_pages')) == {('A','q'),('B','v')}
+    current = file_digest(old)
+    assert refresh.refresh_once(workspace, 7, scope=scope)['status'] == 'current'
+    assert file_digest(old) == current
+
+
+@pytest.mark.parametrize("flags", [[], ["--verbose"], ["--json"]])
+def test_worker_output_contract(tmp_path, monkeypatch, capsys, flags):
+    workspace, *_ = fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr('sys.argv', ['worker', '--workspace', str(workspace), '--revision', '7', *flags])
+    refresh.main()
+    output = capsys.readouterr().out
+    if '--json' in flags:
+        assert json.loads(output)['status'] == 'current'
+    else:
+        assert output.startswith('Geometry current') and str(gaps.cache_path(workspace)) in output
+
+
 def test_unknown_journal_falls_back_to_full_read_only(tmp_path,monkeypatch):
     workspace,old,p,*_=fixture(tmp_path,monkeypatch);change(workspace,p,action='future_global_mutation')
     result=refresh.refresh_once(workspace,8)

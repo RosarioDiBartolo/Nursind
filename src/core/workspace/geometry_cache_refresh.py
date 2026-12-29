@@ -18,6 +18,8 @@ from uuid import uuid4
 import zlib
 
 from core.pipeline.fingerprints import file_digest, fingerprint
+from core.pipeline.progress import progress_operation
+from core.workspace.geometry_publication import filter_publication
 from core.workspace import expected_punch_gaps as gaps
 from core.tools.expected_punch_visual_receipts import VisualReceipts
 
@@ -311,7 +313,17 @@ def _archive(path,digest,metadata,config):
     data['archives'][dest.name]=digest;_atomic_json(folder/HISTORY_RECEIPT,data)
 
 
-def refresh_once(workspace,revision):
+def refresh_once(workspace,revision,*,scope=None):
+    with progress_operation(f'Geometry | publish revision={revision}',interval=10) as progress:
+        progress.set_activity("checking cache seals and writer lock")
+        result=_publish(workspace,revision,scope,progress)
+        progress.finish(status=result['status'] if result['status']=='busy' else 'success',
+                        details=f"{result['status']} gaps={result.get('gaps','-')} "
+                        f"filtered={result.get('filtered',0)} output={gaps.cache_path(workspace)}")
+        return result
+
+
+def _publish(workspace,revision,scope,progress):
     workspace=Path(workspace).resolve();path=gaps.cache_path(workspace);state_path=workspace.parent/STATE;config=_config(workspace)
     if config is None:raise RefreshError('refresh_disabled')
     if not path.is_file():raise RefreshError('geometry_cache_missing')
@@ -320,11 +332,25 @@ def refresh_once(workspace,revision):
         if _revision(workspace)!=revision:raise RefreshError('workspace_revision_changed')
         if config['visual_ledger'] and file_digest(config['visual_ledger'])!=config['visual_sha']:raise RefreshError('visual_ledger_sha_changed')
         old_sha=_trusted_previous(path,state_path,config);meta=_validate_cache(path,config['visual_sha'])
-        if int(meta['revision'])==revision:return {'status':'current','revision':revision}
+        if int(meta['revision'])==revision and scope is None:return {'status':'current','revision':revision}
+        if scope is not None and int(meta['revision'])!=revision:raise RefreshError('scope_revision_changed')
         if int(meta['revision'])>revision:raise RefreshError('cache_revision_ahead')
         output=path.with_name(f'.geometry-gaps-refresh-{uuid4().hex}.sqlite')
         try:
-            result=_refresh_scoped(workspace,path,output,revision,config)
+            progress.set_activity("preparing diagnostic overlay")
+            if scope is None:
+                result=_refresh_scoped(workspace,path,output,revision,config)
+            else:
+                # Stage only the replaceable diagnostic overlay, never the Workspace.
+                with closing(_read_db(path)) as old, closing(sqlite3.connect(output)) as dst:
+                    old.backup(dst)
+                result=dict(mode='reclassify',revision=revision,gaps=int(meta['gaps']))
+            if _revision(workspace)!=revision:raise RefreshError('workspace_revision_changed')
+            removed=filter_publication(workspace,path,output,revision,config['visual_sha'],scope=scope)
+            if scope is not None and not removed:
+                return dict(result,status='current',filtered=0)
+            result.update(filtered=removed,gaps=result['gaps']-removed)
+            progress.set_activity("verifying candidate counts and archiving previous overlay")
             newmeta=_validate_cache(output,config['visual_sha'],expected_revision=revision);new_sha=file_digest(output)
             if config['visual_ledger'] and file_digest(config['visual_ledger'])!=config['visual_sha']:raise RefreshError('visual_ledger_sha_changed')
             if file_digest(path)!=old_sha:raise RefreshError('installed_cache_changed')
@@ -333,6 +359,7 @@ def refresh_once(workspace,revision):
             # transition. A foreign replacement can never silently become base.
             state=dict(schema=SCHEMA,visual_sha=config['visual_sha'] or '',installed_sha=old_sha,pending={'from':old_sha,'to':new_sha,'revision':revision,'identity':newmeta['identity']})
             _atomic_json(state_path,state)
+            progress.set_activity("installing verified overlay")
             for i in range(20):
                 if _revision(workspace)!=revision:raise RefreshError('workspace_revision_changed')
                 if file_digest(path)!=old_sha:raise RefreshError('installed_cache_changed')
@@ -343,7 +370,7 @@ def refresh_once(workspace,revision):
                     if i==19:raise RefreshError('cache_busy') from None
                     time.sleep(.25)
             _atomic_json(state_path,dict(schema=SCHEMA,visual_sha=config['visual_sha'] or '',installed_sha=new_sha,revision=revision,identity=newmeta['identity']))
-            try:pruned=_prune_archives(path,config)
+            try:pruned=_prune_archives(path,config) if scope is None else 0
             except (OSError,ValueError,TypeError,RefreshError,sqlite3.Error):
                 LOG.warning('Geometry archive retention failed; preserving existing backups');pruned=0
             return dict(result,status='installed',sha256=new_sha,workspace_revision_after=_revision(workspace),archives_pruned=pruned)
@@ -398,7 +425,7 @@ class GeometryRefreshController:
     def _spawn(self,revision):
         env=dict(os.environ);src=str(Path(__file__).resolve().parents[2]);env['PYTHONPATH']=src+os.pathsep+env.get('PYTHONPATH','')
         flags=(getattr(subprocess,'BELOW_NORMAL_PRIORITY_CLASS',0)|getattr(subprocess,'CREATE_NO_WINDOW',0)) if os.name=='nt' else 0
-        return subprocess.Popen([sys.executable,'-m','core.workspace.geometry_cache_refresh','--workspace',str(self.workspace),'--revision',str(revision)],env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,creationflags=flags)
+        return subprocess.Popen([sys.executable,'-m','core.workspace.geometry_cache_refresh','--workspace',str(self.workspace),'--revision',str(revision),'--json'],env=env,stdout=subprocess.PIPE,text=True,creationflags=flags)
 
     def _loop(self):
         observed=None;changed_at=time.monotonic()
@@ -429,7 +456,12 @@ class GeometryRefreshController:
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--workspace',type=Path,required=True);p.add_argument('--revision',type=int,required=True);args=p.parse_args()
+    from core.drive.logging_utils import setup_logging
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--workspace',type=Path,required=True);p.add_argument('--revision',type=int,required=True)
+    p.add_argument('--json',action='store_true')
+    p.add_argument('--verbose',action='store_true')
+    args=p.parse_args()
+    setup_logging(args.verbose)
     if os.name!='nt':
         try:os.nice(10)
         except OSError:pass
@@ -437,7 +469,12 @@ def main():
     except RefreshError as exc:result={'status':'error','error':str(exc)}
     except Exception:
         LOG.exception('geometry refresh worker failed');result={'status':'error','error':'worker_failed'}
-    print(json.dumps(result),flush=True)
+    print(json.dumps(result) if args.json else
+          f"Geometry {result['status']} | revision={args.revision} gaps={result.get('gaps','-')} "
+          f"filtered={result.get('filtered',0)} | {gaps.cache_path(args.workspace)}",flush=True)
+    if result['status']=='error':
+        LOG.error('Geometry refresh failed: %s',result['error'])
+        raise SystemExit(1)
 
 
 if __name__=='__main__':main()
