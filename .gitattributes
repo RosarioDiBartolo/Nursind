@@ -16,3 +16,7 @@ src/core/workspace/parser_gap_policy_compat.py -text
 src/core/workspace/parser_gap_admission.py -text
 tests/test_parser_gap_proofs.py -text
 tests/test_parser_gap_metadata_admission.py -text
+
+# Source bytes are included in the composition policy.
+src/core/workspace/documentary_additions.py text eol=lf
+src/core/workspace/documentary_split.py text eol=lf

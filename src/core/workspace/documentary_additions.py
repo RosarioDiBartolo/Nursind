@@ -45,6 +45,10 @@ def validate_item(item):
 
 
 def apply_additions(page, payloads):
+    return _apply_additions(page, payloads, SCHEMA)
+
+
+def _apply_additions(page, payloads, schema):
     """Pure, fail-closed replay. Anchors are PDF-bound, never old OCR indices."""
     if not payloads:
         return page
@@ -54,7 +58,7 @@ def apply_additions(page, payloads):
     record = page['page_record']
     for payload in payloads:
         verify(payload)
-        if (payload.get('operation') != OPERATION or payload.get('schema') != SCHEMA
+        if (payload.get('operation') != OPERATION or payload.get('schema') != schema
                 or payload['ref'] != page['page_ref'] or payload['source_digest'] != record.get('source_digest')
                 or payload['page'] != int(record['page_no']) or record.get('source_mismatch')):
             raise ValueError('documentary_page_binding_changed')
@@ -62,7 +66,7 @@ def apply_additions(page, payloads):
             key = validate_item(item)
             if item['pdf_anchor']['source_digest'] != payload['source_digest'] or item['pdf_anchor']['page'] != payload['page']:
                 raise ValueError('documentary_event_binding_changed')
-            ident = entity_id(page['page_ref'],'event',[SCHEMA,item])
+            ident = entity_id(page['page_ref'],'event',[schema,item])
             if key in known or ident in identifiers:
                 raise ValueError('documentary_duplicate_event')
             known.add(key); identifiers.add(ident)

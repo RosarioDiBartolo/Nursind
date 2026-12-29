@@ -26,6 +26,7 @@ POLICY = fingerprint([MERGE_ALGORITHM, ALGORITHM, GAP_POLICY,
                                    Path(__file__).with_name('calendar_recovery.py'),
                                    Path(__file__).with_name('manual_evidence.py'),
                                    Path(__file__).with_name('documentary_additions.py'),
+                                   Path(__file__).with_name('documentary_split.py'),
                                    Path(__file__).with_name('parser_gap_proofs.py'),
                                    Path(__file__).with_name('missing_row_evidence.py'),
                                    Path(__file__).with_name('missing_row_detection.py'),
@@ -79,7 +80,12 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
     """No database or filesystem access; output is disposable."""
     history, ai, reviews, corrections = [], {}, {}, []
     from core.workspace.documentary_additions import OPERATION as DOCUMENTARY, apply_additions
+    from core.workspace.documentary_split import SPLIT, replay_split
     documentary = defaultdict(list)
+    sources = list(sources)
+    splits = {s['ref'] for s in sources if s['active'] and s['kind'] == 'history'
+              and s['payload'].get('schema') == SPLIT}
+    split_rows = {ref: [s for s in sources if s['ref'] == ref] for ref in splits}
     sources = list(enabled_sources(sources, profile))
     for row in sources:
         kind, value = row['kind'], row['payload']
@@ -171,7 +177,13 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
             else:
                 page, receipts = apply_parser_gap_packets(page, packets)
             page['parser_gap_proof_replay']=receipts
-        return apply_additions(page, documentary.get(page['page_ref'], []))
+        ref = page['page_ref']
+        items = documentary.get(ref, [])
+        if ref in splits and any(v.get('schema') == SPLIT for v in items):
+            if len(split_rows[ref]) != 2 or len(items) != 2:
+                raise ValueError('documentary_split_source_scope')
+            return replay_split(page, split_rows[ref])
+        return apply_additions(page, items)
     docs = [dict(doc, pages=[finalize(p) for p in doc['pages']]) for doc in docs]
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:

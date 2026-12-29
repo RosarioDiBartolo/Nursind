@@ -19,7 +19,12 @@ from core.semantic.page_state import PENDING
 from core.workspace.composition import POLICY as COMPOSITION_POLICY, compose
 from core.workspace.period_diagnostics import period_diagnostic
 from core.workspace.strategy_projection import strategy_counts
-from core.workspace.parser_gap_policy_compat import (LEGACY_COMPOSITION, LEGACY_PROJECTION, EXPECTED_COMPOSITION, EXPECTED_BASE_PROJECTION)
+from core.workspace import documentary_policy_compat as documentary
+from core.workspace.documentary_additions import SCHEMA as DOCUMENTARY
+from core.workspace.documentary_split import SPLIT
+from core.workspace.parser_gap_policy_compat import (
+    EXPECTED_BASE_PROJECTION, EXPECTED_COMPOSITION, LEGACY_COMPOSITION, LEGACY_PROJECTION,
+)
 
 CORE = Path(__file__).parent.parent
 BASE_PROJECTION_POLICY = fingerprint([DELIVERY_POLICY, code_digest([
@@ -27,16 +32,30 @@ BASE_PROJECTION_POLICY = fingerprint([DELIVERY_POLICY, code_digest([
     CORE/'semantic/page_calendar.py', CORE/'integration/manual_period.py',
     CORE/'workspace/period_diagnostics.py', CORE/'events/extraction/attendance_period.py'
 ])])
-PROJECTION_POLICY = fingerprint([BASE_PROJECTION_POLICY, file_digest(CORE/'workspace/parser_gap_policy_compat.py')])
+COMPAT_DIGEST = file_digest(CORE/'workspace/parser_gap_policy_compat.py')
+PROJECTION_POLICY = fingerprint([BASE_PROJECTION_POLICY, COMPAT_DIGEST])
+PARSER_PROOF_POLICY = fingerprint([EXPECTED_COMPOSITION, fingerprint([EXPECTED_BASE_PROJECTION, COMPAT_DIGEST])])
 POLICY = fingerprint([COMPOSITION_POLICY, PROJECTION_POLICY])
 LEGACY_POLICY = fingerprint([LEGACY_COMPOSITION,LEGACY_PROJECTION])
-LEGACY_COMPATIBLE = (COMPOSITION_POLICY==EXPECTED_COMPOSITION and BASE_PROJECTION_POLICY==EXPECTED_BASE_PROJECTION)
+
+
+def _verified_extension():
+    return (PARSER_PROOF_POLICY == documentary.PREVIOUS
+            and COMPOSITION_POLICY == documentary.COMPOSITION
+            and BASE_PROJECTION_POLICY == documentary.PROJECTION
+            and PROJECTION_POLICY == documentary.FULL_PROJECTION
+            and fingerprint([documentary.V1_COMPOSITION, documentary.V1_PROJECTION]) == documentary.V1_POLICY)
+
+
+LEGACY_COMPATIBLE = _verified_extension()
+
 
 def compatible_projection_policy(policy):
-    from core.workspace import documentary_policy_compat as documentary
-    scoped_extension = (policy in (documentary.PREVIOUS, LEGACY_POLICY) and COMPOSITION_POLICY == documentary.COMPOSITION
-                        and BASE_PROJECTION_POLICY == documentary.PROJECTION)
-    return policy==POLICY or (LEGACY_COMPATIBLE and policy==LEGACY_POLICY) or scoped_extension
+    return policy == POLICY or (
+        LEGACY_COMPATIBLE and _verified_extension()
+        and policy in (LEGACY_POLICY, documentary.PREVIOUS, documentary.V1_POLICY)
+    )
+
 
 def proof_document(manifest,key):
     # Metadata proofs do not establish a new parser run. Retaining a proof
@@ -54,15 +73,22 @@ def dump(value):
 
 def identities(document_hash, sources, *, proof_packets=False):
     """The order of active sources is significant for replay; inactive ones are not."""
-    composition_policy=LEGACY_COMPOSITION if LEGACY_COMPATIBLE and not proof_packets else COMPOSITION_POLICY
-    composition = fingerprint([composition_policy, document_hash,
-                               [s['id'] for s in sources if s['active']]])
-    return composition, projection_identity(composition,proof_packets=proof_packets)
+    active = [s for s in sources if s['active']]
+    schemas = {s['payload'].get('schema') for s in active if isinstance(s.get('payload'), dict)}
+    current = proof_packets or SPLIT in schemas or not LEGACY_COMPATIBLE or not _verified_extension()
+    if current:
+        pair = COMPOSITION_POLICY, PROJECTION_POLICY
+    elif DOCUMENTARY in schemas:
+        pair = documentary.V1_COMPOSITION, documentary.V1_PROJECTION
+    else:
+        pair = LEGACY_COMPOSITION, LEGACY_PROJECTION
+    composition = fingerprint([pair[0], document_hash, [s['id'] for s in active]])
+    return composition, fingerprint([composition, pair[1]])
 
 
-def projection_identity(composition,*,proof_packets=False):
-    policy=LEGACY_PROJECTION if LEGACY_COMPATIBLE and not proof_packets else PROJECTION_POLICY
-    return fingerprint([composition,policy])
+def projection_identity(composition, *, proof_packets=False):
+    legacy = LEGACY_COMPATIBLE and _verified_extension() and not proof_packets
+    return fingerprint([composition, LEGACY_PROJECTION if legacy else PROJECTION_POLICY])
 
 
 def page_detail(page, decisions, history, coverage=None):

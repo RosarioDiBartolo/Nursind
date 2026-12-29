@@ -340,9 +340,12 @@ class Workspace:
         old={r['doc']:(r['composition_key'],r['projection_key']) for r in db.execute(
             'SELECT * FROM document_projection WHERE lot=?',(lot,))} if checkpoint else {}
         active=defaultdict(list)
-        for r in db.execute('SELECT p.doc,s.id FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref '
-                            'WHERE s.lot=? AND s.active=1 ORDER BY s.rowid',(lot,)):
-            active[r['doc']].append(dict(id=r['id'],active=True))
+        # The source generation selects the key even when payloads are not loaded.
+        for r in db.execute('''SELECT p.doc,s.id,CASE WHEN s.origin='documentary_verified'
+                                THEN json_extract(s.payload,'$.schema') END AS schema
+                                FROM sources s JOIN pages p ON p.lot=s.lot AND p.ref=s.ref
+                                WHERE s.lot=? AND s.active=1 ORDER BY s.rowid''', (lot,)):
+            active[r['doc']].append(dict(id=r['id'], active=True, payload={'schema': r['schema']}))
         parsed=json.loads(db.execute('SELECT manifest FROM lots WHERE id=?',(lot,)).fetchone()[0])
         plan=[]
         stats=Counter(documents=len(hashes),recomposed=0,reprojected=0,reused=0)
