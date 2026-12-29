@@ -1,4 +1,21 @@
-# Complete weekday-only monthly cartellino grids (v1.1.12)
+# Complete weekday-only monthly cartellino grids
+
+## Contextual header and weekday evidence
+
+The ordinary parser tries the literal proof first. A second attempt requires
+an ordered day lane, Orario and Anomalie, observed alternating E/U pairs
+numbered from one, and the complete monthly evidence below. It accepts
+`iiorno`, `Glorno`, `dorno` or `5iorno` in the day lane. A single aligned
+`tun` can represent Monday between Sunday and Tuesday. Split `Lsc 2` requires
+the numbered prefix through Ent 3, non-overlapping tokens and regular spacing.
+The interpretation and original word index travel in
+`weekday_complete_grid.interpretations`. Source words and boxes stay intact.
+
+`weekday_only_grid.v2` selects potential grids before calendar rejection.
+The v1 selector retains the literal proof for previous manifests. A selector
+hit alone provides no authority to replace events or clear review history.
+Unconsumed compact cells ending in 0 or o carry center and bounding-box slot
+evidence in `uncertain[].compact`. Their marker and time remain unverified.
 
 ## Problem and admissible evidence
 

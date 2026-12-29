@@ -9,12 +9,12 @@ import re
 from collections import Counter
 from dataclasses import replace
 from core.parsing import normalize_text
-from .parsers.column_geometry import inspect_header, punch_bands
+from .parsers.column_geometry import calendar_header, inspect_header, punch_bands
 from .parsers.weekday_short_date import date_rows as weekday_short_dates, QUALIFIED_CLOCK
 from .parsers.delimited_punches import scan
 from .parsers.column_punches import _clock_groups, accounting_event, _repair_group, unresolved_clock_fragments, _observed_slot, COMPACT_NORMALIZATION
 from .parsers.weekday_only_grid import prove as weekday_grid_proof
-from .parsers.column_punches import weekday_grid_clock_groups, weekday_grid_slot_support, _grid_slot
+from .parsers.column_punches import compact_rejection, weekday_grid_clock_groups, weekday_grid_slot_support, _grid_slot
 from .parsers.structural_rows import (daily_rows, summary_line, summary_regions,
     probable_daily_prefix, daily_table_header, explicit_clock_prefix, _spatial_text, _bbox as line_bbox)
 from .parsers.movement_list import has_movement_record, labelled_movement_rows
@@ -163,7 +163,8 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
         uncertain.append(dict(kind="weekday_calendar", status="unresolved",
                               reason="weekday_calendar_"+grid_diagnostics['hold_reason']))
     inferred_day_lines = {id(views[i]) for i in weekday_grid["rows"]} if weekday_grid else set()
-    grid_left_support = weekday_grid_slot_support(views,inspect_header(views[weekday_grid["header_index"]]).columns,weekday_grid) if weekday_grid else {}
+    grid_header = calendar_header(views, weekday_grid)
+    grid_left_support = weekday_grid_slot_support(views,grid_header.columns,weekday_grid) if weekday_grid else {}
     summaries = summary_regions(views) - inferred_day_lines
     delimited = scan(views, structural, summaries)
     continuation_parents = {}
@@ -207,7 +208,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 elif re.fullmatch(r"timbr\.?|giustificativi|lavorato|mensa|assenze|ore",
                                 str(following.get("text", "")), re.I):
                     punch_region = float(label["x0"]), float(following["x0"])
-        detected = None if centered else inspect_header(view)
+        detected = None if centered else (grid_header if grid_header and view is views[weekday_grid["header_index"]] else inspect_header(view))
         if detected:
             columns = detected.columns
             column_bands = punch_bands(detected)
@@ -366,10 +367,12 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
                 joined_slots = (sum(float(word["x0"]) <= cx <= float(word["x1"]) for cx,direction,_ in suffix_columns if direction)
                                 if abs((float(word["y0"])+float(word["y1"]))/2-(float(dayword["y0"])+float(dayword["y1"]))/2) <= .40*weekday_grid["pitch"] else 0)
                 multi = joined_slots >= 2 and len(re.findall(r"\d",token)) >= 8
-                if i not in used_clock_words and (slot is not None or multi) and re.search(r"\d",token) and len(token.strip())>=2:
+                compact = compact_rejection(word, dayword, suffix_columns, weekday_grid["pitch"])
+                if i not in used_clock_words and (slot is not None or multi or compact) and re.search(r"\d",token) and len(token.strip())>=2:
                     uncertain.append(dict(kind="punch_clock_fragment", line_id=lid, line_no=view.line_no,
                         word_index=i, page_word_index=word.get("word_index"), text=token, context=raw,
-                        bbox=bbox(word), status="unresolved", reason="weekday_grid_merged_clock_cells" if multi else "weekday_grid_unresolved_clock_cell"))
+                        bbox=bbox(word), status="unresolved", **({"compact": compact} if compact else {}),
+                        reason="weekday_grid_merged_clock_cells" if multi else "weekday_grid_unresolved_clock_cell"))
         if suffix_columns:
             for group, reason in unresolved_clock_fragments(view,suffix_columns,used_clock_words):
                 boxes = [bbox(w) for w in group]
@@ -535,6 +538,7 @@ def analyze_page(layout, text, extraction_error=False, extraction_meta=None):
     return dict(relevance=relevance, rows=rows, punches=punches,
                 **({"weekday_complete_grid": {"year": weekday_grid["year"], "month": weekday_grid["month"],
                     "rows": {views[i].line_id: value.isoformat() for i,value in weekday_grid["rows"].items()},
+                    **({"interpretations": weekday_grid["interpretations"]} if weekday_grid.get("interpretations") else {}),
                     "pitch": weekday_grid["pitch"], "method": "complete_weekday_calendar_geometry"}} if weekday_grid else {}),
                 **({"continuation_parents": continuation_parents} if continuation_parents else {}),
                 uncertain=uncertain, attendance_tokens=attendance_tokens, geometry_issues=geometry_issues, labels=labels, columns=column_labels, headers=headers,

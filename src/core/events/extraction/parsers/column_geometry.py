@@ -42,7 +42,19 @@ class ColumnHeader:
         return tuple(sorted((label.center, label.direction, label.number) for label in self.labels))
 
 
-def _labels(line):
+def _exit_two(words):
+    """Only the split second exit in a physically numbered three-pair prefix."""
+    if [str(w["text"]).casefold() for w in words[3:12]] != [
+            "ent", "1", "usc1", "ent", "2", "lsc", "2", "ent", "3"]:
+        return False
+    if any(a["x1"] > b["x0"] for a, b in zip(words[3:11], words[4:12])):
+        return False
+    anchors = [float(words[i]["x0"]) for i in (3, 5, 6, 8, 10)]
+    pitch = (anchors[-1] - anchors[0]) / 4
+    return pitch > 0 and all(.8*pitch <= b-a <= 1.2*pitch for a,b in zip(anchors, anchors[1:]))
+
+
+def _labels(line, weekday_context=False):
     if daily_header(line.text):
         return ()
     result = []
@@ -56,6 +68,8 @@ def _labels(line):
             i += 1
             continue
         token = _ALIASES.get(_token(word), _token(word))
+        if weekday_context and i == 8 and _exit_two(words):
+            token = "usc"
         match = _LABEL.fullmatch(token)
         center = (float(word["x0"]) + float(word["x1"])) / 2
         if match and (len(match[1]) > 1 or match[2]):
@@ -129,15 +143,21 @@ def _repair(labels):
     return repaired
 
 
-def inspect_header(line):
+def inspect_header(line, *, weekday_context=False):
     """Return semantic labels and observed/reconstructed/ambiguous geometry."""
-    labels = _labels(line)
+    labels = _labels(line, weekday_context)
     if not labels:
         return None
     if not _collapsed(labels):
         return ColumnHeader(labels, "observed")
     repaired = _repair(labels)
     return ColumnHeader(repaired, "reconstructed") if repaired else ColumnHeader(labels, "ambiguous")
+
+
+def calendar_header(lines, proof):
+    if proof:
+        return inspect_header(lines[proof["header_index"]], weekday_context=bool(proof.get("interpretations")))
+    return None
 
 
 def punch_bands(header):

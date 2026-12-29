@@ -5,7 +5,7 @@ from collections import defaultdict
 from statistics import median
 from ..models import ParsedEvent, ParsedRow
 from .base import BaseFormatParser
-from .column_geometry import inspect_header
+from .column_geometry import calendar_header, inspect_header
 from .punch_columns import parse_time
 from .delimited_punches import scan
 from .structural_rows import pages, daily_rows, summary_regions, daily_table_header
@@ -195,6 +195,20 @@ def _grid_slot(word, dayword, columns, pitch, left_support=None):
     return None
 
 
+def compact_rejection(word, dayword, columns, pitch):
+    """Trace ambiguous five-character cells without deriving a time or marker."""
+    if not re.fullmatch(r"\d{4}[0oO]", str(word.get("text", ""))):
+        return None
+    if abs(float(word["y0"])+float(word["y1"])-float(dayword["y0"])-float(dayword["y1"])) > .8*pitch:
+        return None
+    center = _observed_slot(word, columns)
+    if center is None:
+        return None
+    return dict(column=columns[center][1], pair=columns[center][2], center_slot=center,
+                bounded_slot=_observed_slot(word, columns, compact_left=True),
+                syntax="missing_separator", marker="unverified", confirmed=False)
+
+
 def weekday_grid_slot_support(lines, columns, proof):
     witnesses = defaultdict(list)
     for i in proof["rows"]:
@@ -278,7 +292,8 @@ class ColumnPunchesEngine(BaseFormatParser):
             weekday_cells = {id(lines[i]) for i in weekday_short_dates(lines)}
             weekday_grid = weekday_grid_proof(lines)
             inferred_day_lines = {id(lines[i]) for i in weekday_grid["rows"]} if weekday_grid else set()
-            grid_left_support = weekday_grid_slot_support(lines,inspect_header(lines[weekday_grid["header_index"]]).columns,weekday_grid) if weekday_grid else {}
+            grid_header = calendar_header(lines, weekday_grid)
+            grid_left_support = weekday_grid_slot_support(lines,grid_header.columns,weekday_grid) if weekday_grid else {}
             columns = ()
             observed_columns = ()
             summaries = summary_regions(lines) - inferred_day_lines
@@ -287,7 +302,7 @@ class ColumnPunchesEngine(BaseFormatParser):
                 if id(line) in summaries:
                     columns = observed_columns = ()
                     continue
-                found = inspect_header(line)
+                found = (grid_header if grid_header and line is lines[weekday_grid["header_index"]] else inspect_header(line))
                 if found:
                     columns = found.columns
                     observed_columns = columns if found.geometry == "observed" else ()
