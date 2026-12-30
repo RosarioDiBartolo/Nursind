@@ -31,6 +31,7 @@ from core.semantic.manual_gap_review import reviewed_gaps
 from core.workspace.projection import POLICY, identities, projection_identity, build_document, project_document, page_detail, compatible_projection_policy, proof_document
 from core.workspace.projection_schema import upgrade_page_projection
 from core.workspace.canonical_projection_materializer import document_state_rows
+from core.workspace.documentary_page_coverage import document_receipts
 from core.workspace.page_state_storage import (
     approved_review_scope, archive_history, bind_review_scope, enabled as canonical_state_enabled, source_history,
 )
@@ -285,6 +286,7 @@ class Workspace:
                 if stage == 'effective':
                     previous_rows[ref] = json.loads(payload)
             result = document_state_rows(result, self._sources(db, lot, doc), keys, self._revision(db),
+                                         documentary_receipts=document_receipts(db, lot, doc),
                                          review_scope=lambda ident: approved_review_scope(db, ident),
                                          history_records=source_history(db, lot, doc),
                                          archived_history=archive_history(db, lot, doc),

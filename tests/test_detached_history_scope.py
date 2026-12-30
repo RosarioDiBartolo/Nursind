@@ -16,7 +16,7 @@ def test_scoped_history(change):
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript("""
         CREATE TABLE changes(revision,action,lot,detail);
-        CREATE TABLE sources(lot,ref,id,kind);
+        CREATE TABLE sources(lot,ref,id,kind,origin);
         CREATE TABLE detached_sources(id,lot,generation,reason,payload);
         """)
         src = dict(kind="review", ref="old", payload={"evidence": "original"})
@@ -36,7 +36,7 @@ def test_scoped_history(change):
         if change == "rollback":
             db.execute("INSERT INTO changes VALUES(3,?,'lot','{}')", (ROLLBACK,))
         if change == "direct":
-            db.execute("INSERT INTO sources VALUES('lot','candidate','s2','review')")
+            db.execute("INSERT INTO sources VALUES('lot','candidate','s2','review','manual')")
         history = source_history(db, "lot")
         assert history.get(None) and history["old"]
         ref = "other" if change == "unbound" else "candidate"

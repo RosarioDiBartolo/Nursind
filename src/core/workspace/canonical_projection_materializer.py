@@ -15,6 +15,7 @@ from core.workspace.page_state_evidence import classify_evidence, selection_evid
 from core.semantic.page_state import functional_state
 from core.workspace.page_state_storage import history_context
 from core.workspace.historical_review_coverage import reconcile_complete_ai_review
+from core.workspace.documentary_page_coverage import assess_documentary_page
 from core.workspace.coverage_assessment_shadow import (
     assess_manual_attestation,
     assess_receipt,
@@ -29,6 +30,7 @@ def document_state_rows(
     revision,
     *,
     approved_receipts=None,
+    documentary_receipts=None,
     review_scope=None,
     approved_receipt_digests=frozenset(),
     history_refs=frozenset(),
@@ -77,7 +79,8 @@ def document_state_rows(
             proof = review_scope(local[0]["id"])
         changed = ref in changed_details
         detail = blob
-        if isinstance(detail, bytes) and (proof or needs_detail(row) or (lot, ref) in receipts
+        documentary = (documentary_receipts or {}).get((lot, ref))
+        if isinstance(detail, bytes) and (proof or documentary or needs_detail(row) or (lot, ref) in receipts
                                          or changed and old and (old.get("published_delivery")
                                                                  or old.get("published_delivery_binding"))):
             detail = json.loads(zlib.decompress(detail))
@@ -107,6 +110,10 @@ def document_state_rows(
                         "coverage_assessment": "unknown",
                         "coverage_reason": "unbound_source_layout_projection",
                     }
+            if documentary and not receipt:
+                verified = assess_documentary_page(documentary, lot, ref, page, keys, row)
+                if verified:
+                    coverage = verified
         previous = old.get("published_delivery_binding") if old else None
         if changed:
             binding = publication_binding(row, detail)
@@ -116,8 +123,11 @@ def document_state_rows(
         else:
             binding = previous
             published = bool(old and (old.get("published_delivery") or previous))
+        if (coverage or {}).get("withdraw_publication"):
+            published = False
         context = history_context(history_records, archived_history, row)
-        if (proof and page and not history_records.get(None)
+        if (proof and page and not (coverage or {}).get("withdraw_publication")
+                and not history_records.get(None)
                 and ref not in archived_history
                 and history_records.get(ref) == [{"id": local[0]["id"], "source": "ai"}]):
             receipt, digest = proof

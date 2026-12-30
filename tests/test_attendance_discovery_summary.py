@@ -30,7 +30,7 @@ def fixture(tmp_path):
         residual_gaps=[{'reason':'unresolved_period; missing_daily_row'},{'reason':'unresolved_period'}],
         gap_evidence=[{'type':'unresolved_event','status':'OPEN'},{'type':'unresolved_event','status':'RESOLVED'}])
     with sqlite3.connect(workspace) as db:
-        db.executescript('create table metadata(key,value); create table explorer_projection(lot,ref,stage,payload); create table sources(lot,ref,id,kind); create table detached_sources(lot,id,reason,payload); create table canonical_review_history(lot,ref,status,digest,page,reasons);')
+        db.executescript('create table metadata(key,value); create table explorer_projection(lot,ref,stage,payload); create table sources(lot,ref,id,kind,origin); create table detached_sources(lot,id,reason,payload); create table canonical_review_history(lot,ref,status,digest,page,reasons);')
         db.executemany('insert into metadata values(?,?)',[('revision','7'),('canonical_page_state',POLICY)])
         db.execute('insert into explorer_projection values(?,?,?,?)',('Blocco 1/test/artifacts',row['ref'],'effective',json.dumps(row)))
     return workspace,journal,tmp_path/'out'
@@ -83,7 +83,7 @@ def test_stored_true_is_reported_but_review_conflict_never_admits(tmp_path):
         row=json.loads(db.execute('select payload from explorer_projection').fetchone()[0])
         row['operational_queue_eligible']=True
         db.execute('update explorer_projection set payload=?',(json.dumps(row),))
-        db.execute('insert into sources values(?,?,?,?)',('Blocco 1/test/artifacts','private-person-ref','review-id','review'))
+        db.execute('insert into sources values(?,?,?,?,?)',('Blocco 1/test/artifacts','private-person-ref','review-id','review','manual'))
     report,_=module.aggregate(workspace,journal,output,expected_revision=7,expected_policy='frozen')
     assert report['status']=='PARTIAL' and report['counts']['operational_flag_true']==1
     assert report['counts']['protected']==1 and report['candidates']==[]

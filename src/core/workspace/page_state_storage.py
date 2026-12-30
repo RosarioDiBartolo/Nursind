@@ -47,7 +47,8 @@ def source_history(db, lot, doc=None):
     records = HistoryRecords()
     scope, args = _scope("s", lot, doc)
     for ref, ident, kind in db.execute(
-        f"SELECT s.ref,s.id,s.kind FROM sources s WHERE {scope} AND s.kind IN ('ai','review')", args
+        f"SELECT s.ref,s.id,CASE WHEN s.origin='documentary_correction' THEN s.origin ELSE s.kind END "
+        f"FROM sources s WHERE {scope} AND (s.kind IN ('ai','review') OR s.origin='documentary_correction')", args
     ):
         records.setdefault(ref, []).append(dict(id=ident, source=kind))
     rows = detached_snapshot(db, lot)
@@ -56,7 +57,7 @@ def source_history(db, lot, doc=None):
     for row in rows:
         ident, reason = row["id"], row["reason"]
         source = json.loads(row["payload"])
-        if source.get("kind") in ("ai", "review"):
+        if source.get("kind") in ("ai", "review") or source.get("origin") == "documentary_correction":
             # Without a verified binding, a detached record may refer to a page
             # whose reference changed. The lot-wide hold covers that ambiguity.
             records.setdefault(None, []).append(dict(id=ident, source="detached", reason=reason))
