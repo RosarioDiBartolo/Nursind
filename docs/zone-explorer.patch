@@ -1,0 +1,24 @@
+--- a/src/frozen-evidence.js
++++ b/src/frozen-evidence.js
+@@ -12,7 +12,7 @@
+ const inside=(b,w,h)=>b?.length===4&&b.every(Number.isFinite)&&b[0]>=0&&b[1]>=0&&b[2]<=w&&b[3]<=h&&b[0]<b[2]&&b[1]<b[3]
+
+ export function frozenEvidence({add,events,rows,model,data,published,project,frozen}){
+- for(const t of frozen?.traces||[]){
++ for(const t of [...(frozen?.traces||[]),...(frozen?.checks||[])]){
+   const medium=t.source==='medium',source=medium?'medium':published
+   const frame=medium?model?.frame:data
+   const aligned=frame&&t.aligned&&t.frame===frame.layout_revision&&
+@@ -49,7 +49,11 @@
+   for(const r of t.regions){
+    const label=[explain(r.decision),r.guard,r.prior&&'Precedente disponibile'].filter(Boolean).join(' · ')
+    const item=overlay(r.id,'semantic_column',label,[r.bbox])
+-   add('expected',t.frame+':'+r.id,label,{...proof,item,depends:r.gaps})
++   const c=r.check
++   const rule=c?[c.source,c.stage,t.historical&&'storico',c.zone.date,c.zone.line_id,c.zone.column,
++    ...Object.values(c.versions).map(v=>typeof v==='object'?JSON.stringify(v):v),
++    c.observed_at,c.event,c.receipt].filter(v=>v!=null&&v!==false).join(' · '):proof.rule
++   add('expected',t.frame+':'+r.id,label,{...proof,rule,item,depends:r.gaps})
+   }
+  }
+ }

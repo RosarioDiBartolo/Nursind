@@ -1,0 +1,34 @@
+--- a/src/api/inspector_evidence.py
++++ b/src/api/inspector_evidence.py
+@@ -92,6 +92,9 @@
+             return dict(warnings=['Layout pubblicato non verificabile'])
+         op.set_activity('E2-W | lettura diagnostica per documento')
+         result['frozen'] = frozen(root, reading, layout_id)
++        from api.inspector_zones import display_zones
++        op.set_activity('Inspector | controlli A2 e inchiostro salvati')
++        result['frozen']['checks'] = display_zones(root, reading, page, layout_id, result['warnings'])
+         if result['frozen']['status'] == 'UNAVAILABLE':
+             result['warnings'].append('E2-W non disponibile o non verificabile')
+         if str(reading['workspace_revision']) == '3563':
+--- a/src/api/inspector_frozen.py
++++ b/src/api/inspector_frozen.py
+@@ -32,6 +32,11 @@
+          and row["sha"] == reading["source_sha256"], "identity")
+     if row["diagnostic"] or page["diagnostic"]:
+         return dict(status="PROTECTED")
++    from core.workspace.zone_index import ZoneIndex
++    from core.workspace.zone_receipts import document
++    index = ZoneIndex(row["sha"], number)
++    document(index, record)
++    checks = {(c["source"], c["zone"]["roi"]): c for c in index.entries.values()}
+     traces = []
+     for source, trace in page["traces"].items():
+         need(source in ("medium", "published"), "source")
+@@ -44,6 +49,7 @@
+                        and receipt["layout"] == trace["frame"] == reading.get("layout_revision"))
+         regions = [dict(id=r["roi"], decision=r["decision"], guard=r["guard"],
+                         prior=bool(r["history"]), bbox=r["bbox"] if aligned else None,
++                        check=checks.get(("E2/" + source, r["roi"])),
+                         gaps=r["gaps"]) for r in trace["regions"]]
+         candidates = []
+         for proposal in page["proposals"]:
