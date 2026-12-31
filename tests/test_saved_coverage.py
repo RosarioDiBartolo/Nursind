@@ -148,3 +148,157 @@ def test_progress_during_wait(caplog):
         for _ in track_progress([1], total=1, stage="coverage wait", interval=0.02):
             time.sleep(0.12)
     assert sum("coverage wait" in r.message for r in caplog.records) >= 3
+
+
+@pytest.fixture
+def current_workspace(tmp_path):
+    from core.workspace.canonical_page_state import POLICY
+
+    root = tmp_path / "diagnostics/saved-coverage/accepted"
+    root.mkdir(parents=True)
+    sha = "a" * 64
+    lot = "Block/A/artifacts"
+    (root / "pages.csv").write_text(
+        "key;lot;reason;current_events\n"
+        f"{sha}-1;{lot};open_residual;9\n"
+        f"{sha}-2;{lot};bound_rows;0\n"
+        f"{sha}-3;{lot};bound_rows;9\n"
+        f"{sha}-4;{lot};bound_rows;\n"
+        f"{sha}-5;{lot};archived_discrepancy;1\n")
+    (root / "summary.json").write_text(json.dumps(dict(
+        revision=1, pages=5, reasons=dict(open_residual=1, bound_rows=3, archived_discrepancy=1))))
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        db.executescript("""
+            CREATE TABLE metadata(key,value);
+            INSERT INTO metadata VALUES('revision',5);
+            CREATE TABLE explorer_projection(lot,stage,payload);
+        """)
+
+        def add(page, directory=lot, stage="effective", **changes):
+            row = dict(source_sha256=sha, page=page, employee_id="private-id", events=0,
+                       page_state_policy=POLICY, page_state_stage="effective", page_state="READY",
+                       page_state_reason="no_operational_gap", coverage_basis="user_attested",
+                       independent_coverage_confirmed=False, review_status="not_reviewed",
+                       diagnostic_only=False, operational_queue_eligible=False, residual_gaps=[])
+            row.update(changes)
+            db.execute("INSERT INTO explorer_projection VALUES(?,?,?)",
+                       (directory, stage, json.dumps(row)))
+
+        add(1, events=9, page_state="REVIEW_REQUIRED", page_state_reason="operational_gap",
+            review_status="ok", residual_gaps=[dict(reason="open"), dict(reason="open")])
+        add(1, "Other/B/artifacts", employee_id="other", events=9)
+        add(2, review_status="partial")
+        add(3, events=2)
+        add(4)
+        add(5, events=1)
+        add(6, coverage_reason="printed_repetition_shortfall")
+        add(7, review_status="partial", independent_coverage_confirmed=True,
+            coverage_basis="independent_whole_page")
+        add(8, page_state="EXCLUDED", page_state_reason="not_attendance")
+        add(9, page_state="CLOSED_WITH_LIMITATIONS", page_state_reason="accepted_limitation")
+        add(10, stage="parsed")
+        add(11, ":parse:staging")
+        db.commit()
+    finally:
+        db.close()
+    return ["--runs", str(tmp_path), "--current"]
+
+
+@pytest.mark.parametrize("flags", [[], ["--verbose"], ["--json"]])
+def test_current_coverage_lookup(current_workspace, tmp_path, flags, capsys, caplog):
+    path = tmp_path / ".workspace.sqlite"
+    before = path.read_bytes()
+    with caplog.at_level(logging.INFO):
+        assert cli.main(current_workspace + flags) == 0
+    assert before == path.read_bytes() and not list(tmp_path.glob("*.sqlite-*"))
+    assert "private-id" not in caplog.text and "output=stdout" in caplog.text
+    out = capsys.readouterr().out
+    if not flags or flags[0] != "--json":
+        assert "9 physical pages (10 references)" in out and "outside=2" in out
+        assert "archived=5, cumulative=not supplied" in out
+        assert "private-id" not in out and len(out.splitlines()) == 1
+        return
+    result = json.loads(out)
+    assert result["revision"] == 5 and result["archive_revision"] == 1
+    assert result["attendance"] == dict(confirmed=2, conditional=1, incomplete=1, undetermined=3)
+    assert result["events"] == 12 and result["by_state"]["mixed"] == dict(confirmed=1)
+    assert result["pages_with_gaps"] == 1 and result["outside_attendance"] == 2
+    assert [r["reason"] for r in result["items"][:6]] == [
+        "ai_review_success", "archive_count_only", "archive_count_changed",
+        "archive_count_unavailable", "historical_archived_discrepancy", "printed_repetition_shortfall"]
+    assert result["items"][1]["archive_reason"] == "bound_rows"
+
+
+def test_current_filter_retains_cross_lot_aliases(current_workspace, capsys):
+    args = current_workspace + ["--json", "--block", "Other", "--lot", "B",
+                                "--employee", "other", "--page", "1", "--sha256", "a" * 64]
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["pages"] == result["mixed_aliases"] == 1
+    assert result["references"] == 2 and result["events"] == 9
+    assert result["coverage"] == dict(confirmed=1)
+    refs = result["items"][0]["references"]
+    assert {r["selected"] for r in refs} == {True, False}
+    assert next(r for r in refs if not r["selected"])["residual_gaps"] == {"open": 2}
+
+
+def test_current_empty_and_invalid_selection(current_workspace, tmp_path, capsys):
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        db.execute("UPDATE explorer_projection SET payload=json_remove(payload,'$.page_state') "
+                   "WHERE lot='Other/B/artifacts'")
+        db.commit()
+    finally:
+        db.close()
+    args = current_workspace + ["--json", "--page"]
+    assert cli.main(args + ["35"]) == 0
+    assert json.loads(capsys.readouterr().out)["items"] == []
+    assert cli.main(args + ["2"]) == 0
+    assert json.loads(capsys.readouterr().out)["invalid_references"] == 0
+    assert cli.main(args + ["1", "--block", "Other"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["invalid_references"] == result["pages"] == 1
+    assert result["references"] == 2
+
+
+def test_current_cumulative_count_never_proves_unchanged_values(current_workspace, tmp_path, capsys):
+    path = tmp_path / "cumulative.csv"
+    path.write_text(f"key;eventi\n{'a'*64}-5;1\n")
+    args = current_workspace + ["--cumulative", str(path), "--page", "5", "--json"]
+    assert cli.main(args) == 0
+    item, = json.loads(capsys.readouterr().out)["items"]
+    assert (item["coverage"], item["reason"]) == ("conditional", "cumulative_count_only")
+    path.write_text(path.read_text() + f"{'a'*64}-5;0\n")
+    assert cli.main(args) == 1
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--output", str(tmp_path / "no")])
+    assert not (tmp_path / "no").exists()
+
+
+def test_current_stalled_partial_snapshot(current_workspace, tmp_path, caplog, capsys, monkeypatch):
+    from core.workspace import saved_coverage_current as lookup
+
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.events',8) "
+                   "WHERE lot='Other/B/artifacts'")
+        db.execute("INSERT INTO explorer_projection VALUES('Other','effective','{}')")
+        db.commit()
+    finally:
+        db.close()
+    monitor = lookup.progress_operation
+    monkeypatch.setattr(lookup, "progress_operation",
+                        lambda *a, **kw: monitor(*a, **kw, interval=0.02))
+    project = lookup._reference
+
+    def stalled(lot, row):
+        if row["page"] == 9:
+            time.sleep(0.10)
+        return project(lot, row)
+
+    monkeypatch.setattr(lookup, "_reference", stalled)
+    with caplog.at_level(logging.INFO):
+        assert cli.main(current_workspace) == 2
+    assert "heartbeat" in caplog.text and "stato=partial" in caplog.text
+    assert "unknown pages=1" in capsys.readouterr().out

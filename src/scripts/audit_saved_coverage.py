@@ -1,10 +1,16 @@
-"""Audit archived coverage without publishing any page decisions."""
+"""Show the historical archive by default. Use --current for Effective metadata only.
+
+--current prints a summary, or physical pages and all their aliases with --json.
+Filters select keys by matching any reference. Each alias shows whether it matched.
+Count-only matches are conditional. No page is reopened and no report is written.
+"""
 import argparse
 from collections import Counter, defaultdict
 import csv
 import json
 import logging
 from pathlib import Path
+import re
 import time
 
 from core.drive.logging_utils import setup_logging
@@ -15,15 +21,64 @@ from core.workspace.saved_coverage_io import pending_scope
 logger = logging.getLogger(__name__)
 
 
+def _show_current(args, accepted, report, filters):
+    from core.workspace.saved_coverage_current import current
+
+    start = time.monotonic()
+    logger.info("Coverage | current Effective, filters=%s, output=stdout", ",".join(filters) or "all")
+    with progress_operation("Coverage | current metadata") as progress:
+        result = current(args.runs, accepted, report, cumulative=args.cumulative,
+                         details=args.json, **filters)
+        coverage = result["attendance"]
+        counts = ", ".join(f"{key}={coverage[key]}" for key in
+                           ("confirmed", "conditional", "undetermined", "incomplete"))
+        invalid = result["invalid_references"]
+        unknown = result["event_counts_unknown"]
+        cumulative = result["cumulative_matches"] if result["cumulative_supplied"] else "not supplied"
+        status = "partial" if invalid or unknown else "success"
+        progress.phase("Coverage | stdout", total=1)
+        print(json.dumps(result, sort_keys=True) if args.json else
+              f"Effective {result['revision']}, archive {result['archive_revision']}, "
+              f"{result['pages']} physical pages ({result['references']} references), "
+              f"archived={result['archived']}, cumulative={cumulative}, "
+              f"READY + REVIEW_REQUIRED ({sum(coverage.values())}): {counts}, "
+              f"outside={result['outside_attendance']}, mixed aliases={result['mixed_aliases']}, "
+              f"all events={result['events']} (unknown pages={unknown}), "
+              f"pages with gaps={result['pages_with_gaps']}, invalid references={invalid}.")
+        progress.advance()
+        progress.finish(status=status, details=f"pages={result['pages']} archived={result['archived']} "
+                        f"invalid={invalid} unknown counts={unknown} elapsed={time.monotonic()-start:.1f}s "
+                        "output=stdout")
+    return 2 if status == "partial" else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("scope", "archive", "output"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
     parser.add_argument("--compare", type=Path, help="Recheck an existing audit against live detail and AI receipts")
+    lookup = parser.add_argument_group("Read-only Effective lookup (requires --current)")
+    lookup.add_argument("--current", action="store_true", help="Consult current metadata without replay or export")
+    lookup.add_argument("--block", help="Exact block directory")
+    lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
+    lookup.add_argument("--employee", help="Exact employee_id, not a name")
+    lookup.add_argument("--page", type=int, help="One-based document page, combine with --sha256 for one key")
+    lookup.add_argument("--sha256", help="Lowercase SHA-256 of the source PDF")
+    lookup.add_argument("--cumulative", type=Path, help="Optional semicolon CSV (key, eventi), counts only")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
+    filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
+               if vars(args)[k] is not None}
+    if not args.current and (filters or args.cumulative):
+        parser.error("lookup options require --current")
+    if args.current and any((args.scope, args.archive, args.output, args.compare)):
+        parser.error("--current cannot be combined with incremental audit options")
+    if args.page is not None and args.page < 1:
+        parser.error("--page must be positive")
+    if args.sha256 is not None and not re.fullmatch("[0-9a-f]{64}", args.sha256):
+        parser.error("invalid --sha256")
     setup_logging(args.verbose)
     start = time.monotonic()
     try:
@@ -36,6 +91,8 @@ def main(argv=None):
             if not args.scope and any((args.compare, args.archive, args.output)):
                 parser.error("--scope required for incremental audit")
             pending, reused = pending_scope(args.scope, accepted) if args.scope else ({}, set())
+        if args.current:
+            return _show_current(args, accepted, report, filters)
         if not pending:
             count = len(reused) if args.scope else report["pages"]
             if not count:
