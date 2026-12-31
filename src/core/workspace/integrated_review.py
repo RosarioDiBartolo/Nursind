@@ -1,0 +1,183 @@
+"""Operational acceptance of integrated readings, independent of visual coverage."""
+
+from core.pipeline.fingerprints import fingerprint
+
+SCHEMA = "nursind.integrated_review.v1"
+
+
+def decision(source, detail, keys, revision, archive=None):
+    """Bind the user's decision to one reading and the exact Effective snapshot."""
+    return dict(schema=SCHEMA, lot=source["lot"], ref=source["ref"], source=source["id"],
+                payload=fingerprint(source["payload"]), detail=fingerprint(detail),
+                keys=list(keys), revision=revision, archive=fingerprint(archive))
+
+
+def matches_decision(receipt, approved, source, detail, keys, revision):
+    if not receipt or receipt.get("schema") != SCHEMA or fingerprint(receipt) not in approved:
+        return False
+    version = receipt.get("revision")
+    if type(version) is not int or not 0 <= version <= revision:
+        return False
+    reading, = source["payload"]["pages"]
+    meta = reading["metadata"]
+    if (not reading.get("revision") or meta.get("held_occurrences") or meta.get("open_regions")
+            or meta.get("notebook_page", {}).get("open_regions")):
+        return False
+    if receipt.get("archive") != fingerprint(None) and not (
+        meta.get("terminal_sha256") and meta.get("receipt_sha256")
+        and meta.get("open_regions") == 0 and meta.get("held_occurrences") == []
+    ):
+        return False
+    expected = decision(source, detail, keys, version)
+    expected["archive"] = receipt.get("archive")
+    return receipt == expected
+
+
+def permits_history(receipt, archive, row):
+    if receipt.get("schema") != SCHEMA:
+        return archive is None
+    if fingerprint(archive) != receipt.get("archive"):
+        return False
+    return archive is None or (
+        archive[:3] == ("HOLD_UNKNOWN", row.get("source_sha256"), row.get("page"))
+        and receipt.get("revision") is not None
+    )
+
+
+def unresolved_conflict(page, diagnostics, integrated):
+    # Open parser discrepancies stay visible. A signed-off reading can supersede
+    # these only if all subsequent bijection checks pass.
+    residual = {
+        g["gap_id"] for g in page.get("gaps", [])
+        if integrated and g["status"] == "OPEN"
+        and g["type"] in {"unresolved_date", "unresolved_event"}
+    }
+    return any("CONFLICT" in item[0] and not (
+        key in residual and item[0] in {"DATE_CONFLICT", "EVENT_CONFLICT"}
+    ) for key, item in diagnostics.items())
+
+
+def checked_revisions(db, lot, ref, page, reading, source_id, additions, corrections, version):
+    """Build only explicitly approved additions and time edits on existing IDs."""
+    import json
+    from core.events.extraction.versioning import utc_now
+    from core.integration.revision_engine import OPERATION
+    from core.integration.revision_values import event_attributes, validate_changes
+    from core.semantic.models import event_pairing_status
+
+    view = page["integration_context"]
+    if (view["page"].get("source_mismatch") or reading["revision"] != view["revision"]
+            or reading["source_digest"] != view["page"]["source_digest"] or reading["page_ref"] != ref):
+        raise ValueError("Reading does not identify this Parsed page")
+    emp, = db.execute("SELECT employee FROM pages WHERE lot=? AND ref=?", (lot, ref)).fetchone()
+    if not emp:
+        raise ValueError("Missing employee")
+    existing = set()
+    for raw, in db.execute(
+        "SELECT r.payload FROM pages p CROSS JOIN ready_projection r ON p.lot=r.lot AND p.ref=r.ref "
+        "WHERE p.lot=? AND p.employee=?", (lot, emp)
+    ):
+        event = json.loads(raw)
+        existing.add((event["event_ts"][:10], event["event_kind"], event["event_time_hhmm"]))
+    observed = {(e["date"], e["direction"], e["time"]) for e in reading["observations"]}
+    changes = [(None, dict(date=day, direction=kind, time=clock)) for day, kind, clock in additions]
+    targets = set()
+    for ident, old_time, new_time in corrections:
+        target, = [e for e in page["entities"] if e["id"] == ident and e["type"] == "event"
+                   and not e.get("excluded") and event_pairing_status(e) == "READY"]
+        attrs = event_attributes(target)
+        if (ident in targets or attrs["time"] != old_time or old_time in {"00:00", "24:00"}
+                or target["provenance"]["origin"] not in {"parser", "ai_integration"}
+                or target.get("attribute_provenance", {}).get("time", {}).get("origin")
+                not in {None, "parser", "ai_integration"}):
+            raise ValueError("Protected, repeated or stale time correction")
+        targets.add(ident)
+        changes.append((target, dict(time=new_time)))
+    items = []
+    for target, change in changes:
+        validate_changes(change)
+        fields = event_attributes(target) if target else change
+        stamp = fields["date"], fields["direction"], change["time"]
+        if stamp not in observed or stamp in existing or change["time"] in {"00:00", "24:00"}:
+            raise ValueError("Duplicate, unverified or boundary time requires separate review")
+        existing.add(stamp)
+        item = dict(operation=OPERATION, source_origin="ai_integration", workspace_after_ai=True,
+                    page_ref=ref, revision=view["revision"], source_digest=reading["source_digest"],
+                    action="UPDATE" if target else "CREATE", changes=change,
+                    reason="Verified coordinator reading " + source_id, accepted_at=utc_now(),
+                    target_id=target["id"] if target else None,
+                    expected_entity=fingerprint(target) if target else None, review_source_id=source_id)
+        item["revision_id"] = fingerprint([item, version])
+        items.append(item)
+    return items
+
+
+def verify_composition(before, after, ref, items):
+    """No new conflicts, losses, changes of authority or edits to other pages."""
+    from core.semantic.models import event_pairing_status
+
+    def pages(result):
+        document, = result["documents"]
+        return {p["page_ref"]: p for p in document["pages"]}
+
+    old, new = pages(before), pages(after)
+    left, right = old.pop(ref), new.pop(ref)
+    if old != new:
+        raise ValueError("An adjacent page changed")
+    active = {i["revision_id"] for i in right.get("entity_revisions", []) if i["status"] == "active"}
+    required = {i["revision_id"] for i in left.get("entity_revisions", []) if i["status"] == "active"}
+    if not (required | {i["revision_id"] for i in items}) <= active:
+        raise ValueError("Conflict with an existing revision")
+    changed = {i["target_id"] for i in items if i["action"] == "UPDATE"}
+    current = {e["id"]: e for e in right["entities"]}
+    for event in left["entities"]:
+        if event["type"] != "event":
+            continue
+        new_event = current.get(event["id"])
+        if (not new_event or (event["id"] not in changed and new_event != event)
+                or event["id"] in changed and event_pairing_status(new_event) != "READY"):
+            raise ValueError("An existing event was lost or changed unexpectedly")
+
+
+def decide_checked_page(ws, db, lot, ref, source_id, reading, previous):
+    """Make a fresh, journalled operational decision only on the exact new page."""
+    import json
+    import zlib
+    from core.integration.workspace_review_receive import matches_effective
+    from core.semantic.gap_diagnostics import classify_gaps
+    from core.workspace.saved_reading_state import ACTION, POLICY, accepted_row, decision_prefix, page_binding
+
+    doc = ws._doc(db, lot, ref)
+    row = json.loads(db.execute("SELECT payload FROM explorer_projection "
+                                "WHERE lot=? AND ref=? AND stage='effective'", (lot, ref)).fetchone()[0])
+    raw, = db.execute("SELECT payload FROM detail_projection WHERE lot=? AND ref=?", (lot, ref)).fetchone()
+    page = json.loads(zlib.decompress(raw))["page"]
+    context = page["integration_context"]
+    if (context["revision"] != reading["revision"] or context["page"].get("source_mismatch")
+            or context["page"]["source_digest"] != reading["source_digest"]
+            or not matches_effective(db, lot, ref, reading) or row.get("selected_gap_ids")
+            or row.get("history_scope") != "reviewed" or row.get("manual_closed")
+            or any(item.get("status") in {"conflicting", "stale"} for item in page.get("entity_revisions", ()))
+            or any(g["status"] == "OPEN" and g["type"] in {"technical_blocker", "manual_review", "ai_review"}
+                   for g in page.get("gaps", ())) or unresolved_conflict(page, classify_gaps(page), True)):
+        raise ValueError("Operational review remains unresolved")
+    keys = db.execute("SELECT composition_key,projection_key FROM document_projection "
+                      "WHERE lot=? AND doc=?", (lot, doc)).fetchone()
+    proof = dict(kind="coordinator_stage", source_id=source_id, reading=fingerprint(reading), status="ok")
+    fresh = dict(schema=POLICY, target="READY", binding=page_binding(db, lot, row, keys),
+                 revision=ws._revision(db) + 1, proof=proof)
+    updated = accepted_row(db, lot, row, keys, fresh)
+    if updated is row:
+        raise ValueError("Operational state guard prevented acceptance")
+    key = decision_prefix(lot, doc) + fingerprint(ref)
+    prior = db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
+    if (json.loads(prior[0]) if prior else None) != previous:
+        raise ValueError("Previous review decision changed")
+    if previous:
+        from core.workspace.saved_reading_state import _journal
+        _journal(db, lot, previous)
+    ws._record(db, ACTION, lot, detail=dict(decisions=[fingerprint(fresh)], previous=previous,
+                                            review_source_id=source_id))
+    db.execute("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (key, json.dumps(fresh, separators=(",", ":"))))
+    return updated

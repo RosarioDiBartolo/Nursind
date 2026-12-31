@@ -35,6 +35,7 @@ from core.workspace.documentary_page_coverage import document_receipts
 from core.workspace.page_state_storage import (
     approved_review_scope, archive_history, bind_review_scope, enabled as canonical_state_enabled, source_history,
 )
+from core.workspace.saved_reading_state import apply_recorded_decisions
 from core.workspace import saved_coverage_intake
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
@@ -294,6 +295,7 @@ class Workspace:
                                          previous_rows=previous_rows,
                                          changed_details={ref for _, ref, _ in details},
                                          previous_details={ref: payload for (ref,), (payload,) in previous_details.items()})
+            result = apply_recorded_decisions(db, lot, result, keys)
         rows=[row for row in result['rows'] if current.get((row[1],row[2]))!=tuple(row[3:])]
         db.executemany("""INSERT INTO explorer_projection
             (lot,ref,stage,payload,ready,open_gaps,ai_missing,period_eligible) VALUES(?,?,?,?,?,?,?,?)

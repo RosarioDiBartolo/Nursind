@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import date
 
 from core.integration.observation_contract import normalize_observation
+from core.workspace.integrated_review import matches_decision, unresolved_conflict
 from core.integration.revision_values import event_attributes
 from core.pipeline.fingerprints import fingerprint
 from core.punch_coverage.contract import check_box
@@ -114,7 +115,10 @@ def reconcile_complete_ai_review(
             or reading.get("source_digest") != binding["source_digest"]
         ):
             return _hold("original_review_source_mismatch")
-        if reading.get("revision") != binding["integration_revision"]:
+        integrated = operational and matches_decision(
+            scope_receipt, approved_scope_digests, active[0], detail, keys, revision
+        )
+        if not integrated and reading.get("revision") != binding["integration_revision"]:
             return _hold("historical_review_rebind_required")
         if not (
             reading.get("status") == "ok"
@@ -147,7 +151,7 @@ def reconcile_complete_ai_review(
                            or g.get("status") == "OPEN" and g["type"] in {
                                "technical_blocker", "manual_review", "ai_review"}
                            for g in page.get("gaps", []))
-                    or any("CONFLICT" in item[0] for item in classify_gaps(page).values())):
+                    or unresolved_conflict(page, classify_gaps(page), integrated)):
                 return _hold("conflicting_review_or_manual_history")
         elif row.get("delivery_gap") is not False or any((row.get("delivery_counts") or {}).values()):
             return _hold("contradictory_current_obligation")
@@ -226,6 +230,11 @@ def reconcile_complete_ai_review(
             or coverage.get("represented") != len(mapped)
         ):
             return _hold("review_not_bijective_with_final_occurrences")
+        if integrated:
+            result = _hold("integrated_review_exact_bijection")
+            result.update(candidate_basis="integrated_operational_review", occurrences=len(mapped),
+                          scope_receipt_sha=fingerprint(scope_receipt))
+            return result
         if not scope_receipt:
             result = _hold("full_page_batch_scope_receipt_missing")
             result.update(
