@@ -1,0 +1,74 @@
+import json
+import logging
+import time
+
+import pytest
+
+from core.workspace.saved_coverage import adjacent_issues, digest, reconcile_rows, verify_regions
+from scripts import audit_saved_coverage as cli
+
+
+def test_midnight_and_limit():
+    events = [("2026-01-31 20:00", "E", "a"), ("2026-02-01 08:00", "U", "b")]
+    assert not adjacent_issues(events)
+    assert adjacent_issues([events[0], ("2026-02-01 08:01", "U", "b")]) == {"a": 1, "b": 1}
+    assert adjacent_issues(events[:1]) == {"a": 1}
+
+
+def test_negative_is_bound_to_physical_page_and_frame():
+    task = dict(date="2026-01-01", roi="r", bbox=[1, 2, 3, 4])
+    receipt = dict(key="k", source="s", frame="f", policy="p", task=task,
+                   ink=dict(glyph_like_ink=False, raster_sha256="hash"), status="no_glyph_unverified")
+    receipt["checksum"] = digest(receipt)
+    region = dict(**task, search="a", status=receipt["status"], receipt=receipt)
+    payload = dict(frame="f", regions=[region])
+    def check(key):
+        return verify_regions(("s", "p", "complete", digest(payload), payload), key, "f", "2026-01")
+    assert check("k") == ("", 1)
+    assert check("other")[0]
+    receipt["ink"]["glyph_like_ink"] = True
+    assert check("k")[0]
+
+
+def test_two_occurrences_in_one_zone_and_equal_count_conflicts():
+    common = dict(expected_date="2026-01-01", line_id="l", gap_ids=[])
+    searches = [dict(common, kind="observed_daily_row", event_ids=["a", "b"]),
+                dict(common, kind="expected_punch_lane", search_id="x", event_ids=["a"])]
+    checkpoint = dict(search_sha=digest(searches), regions=[dict(search="x", status="anchored")])
+    ready = {"a": ("2026-01-01 07:00:00", "E"), "b": ("2026-01-01 13:00:00", "U")}
+    entities, tokens = [], []
+    for i, (eid, (ts, direction)) in enumerate(ready.items()):
+        value = dict(event_id=eid, event_ts=ts, event_kind=direction)
+        entities.append(dict(id=eid, type="event", anchor=dict(boxes=[[1, 2, 3, 4]]), value=value))
+        tokens.append(dict(status="matched", event_id=eid, line_id="l", time=ts[11:16],
+                           direction=direction, page_word_index=i))
+    page = dict(entities=entities, diagnostics=dict(punches=tokens))
+    assert not reconcile_rows(searches, checkpoint, page, ready)
+    for conflict in [("2026-01-02 13:00:00", "U"), ("2026-01-01 13:01:00", "U"),
+                     ("2026-01-01 13:00:00", "E")]:
+        assert reconcile_rows(searches, checkpoint, page, dict(ready, b=conflict))
+    assert reconcile_rows(searches, checkpoint, page, {"a": ready["a"], "c": ready["b"]})
+    searches[0]["event_ids"] = ["a", "a"]
+    checkpoint["search_sha"] = digest(searches)
+    assert reconcile_rows(searches, checkpoint, page, ready) == "row_multiplicity"
+
+
+@pytest.mark.parametrize("flags,reason,code", [([], "bound_rows", 0), (["--verbose"], "alias_changed", 2),
+                                               (["--json"], "open_zones", 0)])
+def test_cli(monkeypatch, tmp_path, capsys, flags, reason, code):
+    monkeypatch.setattr(cli, "run", lambda *args: (5, [dict(reason=reason, lot="l", eu=0)]))
+    args = ["--archive", ".", "--scope", "test", "--output", str(tmp_path / "out"), *flags]
+    assert cli.main(args) == code
+    printed = capsys.readouterr().out
+    if "--json" in flags:
+        assert json.loads(printed)["reasons"] == {reason: 1}
+    else:
+        assert printed == f"Revision 5, 1 pages, {int(code == 2)} changed. {tmp_path / 'out'}\n"
+
+
+def test_progress_during_wait(caplog):
+    from core.pipeline.completion import track_progress
+    with caplog.at_level(logging.INFO):
+        for _ in track_progress([1], total=1, stage="coverage wait", interval=0.02):
+            time.sleep(0.12)
+    assert sum("coverage wait" in r.message for r in caplog.records) >= 3
