@@ -6,6 +6,7 @@ import zlib
 
 from core.pipeline.completion import track_progress
 from core.workspace import saved_coverage_io as io
+from core.workspace.saved_coverage_audit import update_pairing
 from core.workspace.historical_review_coverage import reconcile_complete_ai_review
 from core.workspace.page_state_storage import approved_review_scope
 
@@ -73,4 +74,5 @@ def refresh(runs, scope, archive, prior):
                 if (not source or source["key"] != key or io.detail(db, ref)[0] != source["detail"]
                         or row["manual_reviewed"] or row["residual_gaps"]):
                     item["reason"] = "detail_changed"
+        update_pairing(db, refs, rows)
     return revision, rows

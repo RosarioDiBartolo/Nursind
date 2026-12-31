@@ -1,6 +1,5 @@
 """Advisory coverage only. No state transition or delivery filter."""
 from collections import Counter
-from datetime import datetime
 import hashlib
 import json
 
@@ -96,19 +95,37 @@ def reconcile_rows(searches, checkpoint, page, effective):
     return ""
 
 
-def adjacent_issues(events):
-    """Return diagnostic counts per page. Never synthesize a complementary event."""
-    items = sorted((datetime.fromisoformat(ts), direction, key) for ts, direction, key in events)
-    issues = Counter()
-    for i, (ts, direction, key) in enumerate(items):
-        step = 1 if direction == "E" else -1
-        j = i + step
-        if not 0 <= j < len(items):
-            issues[key] += 1
-            continue
-        other, kind, _ = items[j]
-        if (direction, kind) not in {("E", "U"), ("U", "E")} or not (
-            0 < step * (other - ts).total_seconds() <= 43200
-        ):
-            issues[key] += 1
-    return issues
+def pairing_issues(history):
+    """Count unmatched or zero-duration representatives, or return None for invalid input."""
+    import pandas as pd
+    from core.events.filtering.service import _clean_events_df
+    from core.shift_logic import PairsCloser
+    from core.shifts.pairing.event_normalization import (
+        dedupe_events, events_to_partial_pairs, normalize_events_file,
+    )
+    from core.shifts.pairing.options import DEFAULT_MAX_GAP_HOURS
+    from core.shifts.pairing.output_formatting import dedupe_closed_pairs
+
+    if not history:
+        return Counter()
+    history.sort(key=lambda e: (e.get("_semantic_order", 10**30), e.get("event_id", "")))
+    cleaned, _, _ = _clean_events_df(pd.DataFrame(history))
+    events, stats = normalize_events_file(
+        cleaned, source_events_csv="effective", file_id=None, file_name=None, source_employee=None,
+    )
+    if stats["events_valid"] != len(cleaned):
+        return None
+    if events.empty:
+        return Counter()
+    events, _ = dedupe_events(events)
+    # The closer propagates both raw fields. Carry page refs there in this
+    # private frame so printed order and documentary source refs stay intact.
+    events = events.assign(event_raw=events["_coverage_ref"])
+    partial = events_to_partial_pairs(events)
+    issues = Counter(partial.entry_raw.dropna()) + Counter(partial.exit_raw.dropna())
+    closer = PairsCloser(max_gap_hours=DEFAULT_MAX_GAP_HOURS, preserve_exit_raw=True)
+    closed, _ = dedupe_closed_pairs(closer.close(partial))
+    positive = closed.loc[closed.exit_ts > closed.entry_ts]
+    issues.subtract(positive.entry_raw)
+    issues.subtract(positive.exit_raw)
+    return +issues

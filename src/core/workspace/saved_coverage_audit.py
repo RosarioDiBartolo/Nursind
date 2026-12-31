@@ -2,14 +2,17 @@
 from collections import Counter, defaultdict
 from contextlib import ExitStack
 import json
+import logging
 import zlib
 
 from core.pipeline.completion import track_progress
 from core.workspace import saved_coverage_io as io
-from core.workspace.saved_coverage import adjacent_issues, reconcile_rows, verify_regions
+from core.workspace.saved_coverage import pairing_issues, reconcile_rows, verify_regions
+
+logger = logging.getLogger(__name__)
 
 
-def assess(key, base, aliases, inventories, workspace, a2, analysis, result, occurrences):
+def assess(key, base, aliases, inventories, workspace, a2, analysis, result):
     if len(aliases) != int(base["aliases"]) or not aliases:
         return "alias_changed"
     if all(r["independent_coverage_confirmed"] or r["page_state_reason"] == "AI_reviewed_success"
@@ -75,18 +78,57 @@ def assess(key, base, aliases, inventories, workspace, a2, analysis, result, occ
         if reason:
             return reason
         evidence = "bound_rows"
-    person = row.get("employee_id")
-    group = (ref[0], person or key)
-    occurrences[group].extend((ts, d, key) for ts, d in ready.values())
-    result["pair_scope"] = "lot_employee" if person else "page"
     return evidence
+
+
+def update_pairing(db, refs, output):
+    """Read Effective histories in the same snapshot. Emit only pending page results."""
+    targets = defaultdict(lambda: defaultdict(dict))
+    for item in output:
+        item.update(pair_scope="", eu="")
+        if not item["reason"].startswith("bound_"):
+            continue
+        ((lot, ref), row), = refs[item["key"]]
+        person = row.get("employee_id")
+        if not person:
+            item["pair_scope"] = "unknown_employee"
+            continue
+        targets[lot][str(person)][ref] = item
+
+    identities = """
+        SELECT CAST(json_extract(payload,'$.employee_id') AS TEXT), ref
+        FROM explorer_projection WHERE lot=? AND stage='effective'
+    """
+    events = """
+        SELECT ref, payload FROM ready_projection
+        WHERE lot=? AND ref IN (SELECT value FROM json_each(?))
+    """
+    for lot, people in track_progress(targets.items(), total=len(targets), stage="E/U histories by lot"):
+        documents = defaultdict(list)
+        for person, ref in db.execute(identities, (lot,)):
+            if person in people:
+                documents[person].append(ref)
+        for person, pages in track_progress(people.items(), total=len(people), stage="E/U 16h by employee"):
+            history = [dict(json.loads(raw), _coverage_ref=ref)
+                       for ref, raw in db.execute(events, (lot, json.dumps(documents[person])))]
+            counts = Counter(event["_coverage_ref"] for event in history)
+            if any(counts[ref] != int(item["events"]) for ref, item in pages.items()):
+                raise ValueError("inconsistent Effective pairing history")
+            issues = pairing_issues(history)
+            for ref, item in pages.items():
+                if issues is None:
+                    item["pair_scope"] = "invalid_history"
+                else:
+                    item.update(pair_scope="lot_employee_16h", eu=issues[ref])
+    skipped = sum(item["pair_scope"] in {"unknown_employee", "invalid_history"} for item in output)
+    if skipped:
+        logger.warning("E/U unavailable for %d pages: missing employee or invalid history", skipped)
 
 
 def run(runs, scope, archive):
     pages, inventories = io.inventories(scope, archive)
     diagnostics = runs / "diagnostics"
     output = []
-    occurrences = defaultdict(list)
     with ExitStack() as stack:
         a2 = io.readonly(stack, diagnostics / "deterministic-recovery-plan-20261229" /
                          "OP-E2-W/A2-night/checkpoint.sqlite")
@@ -99,12 +141,7 @@ def run(runs, scope, archive):
             item = dict(key=key, lot=base["lot"], baseline=base["state"], events=base["events"],
                         calendar=base["calendar"], previous=base["reason"], zones="", negatives="",
                         anchors="", pair_scope="", eu="", explorer=base["Explorer"])
-            item["reason"] = assess(key, base, refs[key], inventories, workspace, a2, analysis, item, occurrences)
+            item["reason"] = assess(key, base, refs[key], inventories, workspace, a2, analysis, item)
             output.append(item)
-    issues = Counter()
-    for group in track_progress(occurrences.values(), total=len(occurrences), stage="E/U within 12 hours"):
-        issues.update(adjacent_issues(group))
-    for item in output:
-        if item["pair_scope"]:
-            item["eu"] = issues[item["key"]]
+        update_pairing(workspace, refs, output)
     return revision, output

@@ -1,18 +1,69 @@
 import json
+import sqlite3
 import logging
 import time
 
 import pytest
 
-from core.workspace.saved_coverage import adjacent_issues, digest, reconcile_rows, verify_regions
+from core.workspace.saved_coverage import digest, pairing_issues, reconcile_rows, verify_regions
 from scripts import audit_saved_coverage as cli
 
 
-def test_midnight_and_limit():
-    events = [("2026-01-31 20:00", "E", "a"), ("2026-02-01 08:00", "U", "b")]
-    assert not adjacent_issues(events)
-    assert adjacent_issues([events[0], ("2026-02-01 08:01", "U", "b")]) == {"a": 1, "b": 1}
-    assert adjacent_issues(events[:1]) == {"a": 1}
+def event(ts, kind, ref, **extra):
+    return dict(event_ts=ts, event_kind=kind, _coverage_ref=ref, **extra)
+
+
+@pytest.mark.parametrize("clock,expected", [
+    ("08:01", {}), ("12:00", {}), ("12:01", {"a": 1, "b": 1}),
+])
+def test_midnight_and_limit(clock, expected):
+    events = [event("2025-12-31 20:00", "E", "a"), event("2026-01-01 " + clock, "U", "b")]
+    assert pairing_issues(events) == expected
+    assert pairing_issues(events[:1]) == {"a": 1}
+
+
+def test_duplicates_midnight_and_zero_duration():
+    start = event("2026-01-01 08:00", "E", "a")
+    assert not pairing_issues([start, start.copy(), event("2026-01-01 16:00", "U", "b"),
+                               event("2026-01-02 00:00", "E", "c")])
+    assert pairing_issues([start, event("2026-01-01 08:00", "U", "b")]) == {"a": 1, "b": 1}
+
+
+def test_employee_history_excludes_other_people_and_lots():
+    from core.workspace.saved_coverage_audit import update_pairing
+
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE explorer_projection(lot,ref,stage,payload)")
+        db.execute("CREATE TABLE ready_projection(lot,ref,payload)")
+        def add(lot, person, ref, ts, kind):
+            db.execute("INSERT INTO explorer_projection VALUES(?,?,'effective',?)",
+                       (lot, ref, json.dumps(dict(employee_id=person))))
+            db.execute("INSERT INTO ready_projection VALUES(?,?,?)",
+                       (lot, ref, json.dumps(event(ts, kind, ref))))
+        add("L", "P", "a", "2026-01-31 20:00", "E")
+        add("L", "Q", "q", "2026-02-01 08:00", "U")
+        add("X", "P", "x", "2026-02-01 08:00", "U")
+        refs = {"k": [(("L", "a"), {"employee_id": "P"})]}
+        row = dict(key="k", events="1", reason="bound_rows", eu=99)
+        update_pairing(db, refs, [row])
+        assert row["eu"] == 1
+        add("L", "P", "outside", "2026-02-01 09:00", "U")
+        update_pairing(db, refs, [row])
+        assert row["eu"] == 0 and row["reason"] == "bound_rows"
+        with pytest.raises(ValueError, match="inconsistent Effective"):
+            update_pairing(db, refs, [dict(row, events=2)])
+        stale = dict(row, reason="detail_changed", eu=4)
+        update_pairing(db, refs, [stale])
+        assert stale["eu"] == "" and stale["pair_scope"] == ""
+        add("L", "P", "invalid", "invalid", "U")
+        update_pairing(db, refs, [row])
+        assert row["eu"] == "" and row["pair_scope"] == "invalid_history"
+        refs["k"][0][1].clear()
+        update_pairing(db, refs, [row])
+        assert row["eu"] == "" and row["pair_scope"] == "unknown_employee"
+    finally:
+        db.close()
 
 
 def test_negative_is_bound_to_physical_page_and_frame():
