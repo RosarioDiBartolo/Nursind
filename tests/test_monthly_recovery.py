@@ -5,10 +5,49 @@ import pandas as pd
 from core.events.extraction.monthly_header import monthly_title_year_month
 from core.events.extraction.attendance_period import recover_attendance_period, reconsider_attendance_period
 from types import SimpleNamespace
-from core.events.extraction.page_analysis import parse_document_pages
+from core.events.extraction.page_analysis import parse_document_pages, resolve_page_year_month
 from core.events.extraction.service import process_many_text_rows
 from core.parsing import extract_events
 from core.shifts.pairing.service import process_many_employee_events
+
+
+def test_numeric_month_title_keeps_printed_anchors_and_precedes_filename():
+    from tests.test_structural_engines import document
+
+    doc = document([[(10, "Mese"), (45, "03/2021")],
+                    [(10, "01"), (30, "LU"), (60, "E08:00"), (120, "U14:00")]],
+                   title="Cartellino")
+    _, events, pages, _, _ = parse_document_pages(
+        document=doc, source_context={"source_doc_json": "synthetic.json"},
+        source_path=Path("2017-09.pdf"), max_unmatched_examples_per_file=0,
+    )
+    assert [e["event_ts"][:10] for e in events] == ["2021-03-01"] * 2
+    title = pages[0]["_evidence"]["page_date"]
+    assert title["source"] == "header"
+    assert [a["word_indices"] for a in title["anchors"]] == [[0, 1]]
+    for text in ("MESE DI: 3 / 2021", "Mese 03/2021\nData stampa 01/01/2022"):
+        assert resolve_page_year_month(page_text=text, source_path=Path("2017-09.pdf")) == (
+            2021, 3, "header")
+    for suffix in ("", " Altre colonne"):
+        assert resolve_page_year_month(
+            page_text="Marzo 2021\nMese 03/2021" + suffix, source_path=Path("2017-09.pdf")
+        ) == (2021, 3, "text")
+
+
+def test_conflicting_numeric_month_never_uses_filename_or_weaker_calendar():
+    for text in ("Mese 13/2021", "Mese 12/03/2021", "Mese 03/2021\nMese 05/2021",
+                 "Mese 03/2021 Altre colonne", "Aprile 2021\nMese 03/2021 Altre colonne",
+                 "Mese 03/2021\nMese di Aprile 2021", "01 LU E08:00\nMese 03/2021"):
+        assert resolve_page_year_month(page_text=text, source_path=Path("2017-09.pdf")) == (
+            None, None, "numeric_header_conflict")
+    text = "Mese 03/2021\nAprile 2021\n01 GI E08:00\n02 VE E08:00\n03 SA E08:00"
+    _, events, pages, _, _ = parse_document_pages(
+        document={"document": {"full_text": text}},
+        source_context={"source_doc_json": "synthetic.json"},
+        source_path=Path("2017-09.pdf"), max_unmatched_examples_per_file=0,
+    )
+    assert pages[0]["year_month_source"] == "numeric_header_conflict"
+    assert not events
 
 
 def test_title_recovers_only_supported_tokens_and_never_footer():

@@ -1,11 +1,15 @@
 """Require one complete calendar before exposing a derived reading frame."""
 
 from calendar import monthrange
+from dataclasses import replace
 from datetime import date
 import re
+from statistics import median
 from core.parsing import DOW_BY_WEEKDAY, calendar_dow, infer_year_month_from_text
 from core.pipeline.fingerprints import fingerprint
 from .parsers.common import iter_preferred_lines
+from .parsers.explicit_punches import explicit_signals
+from .parsers.structural_rows import summary_regions
 from .parsers.punch_regions import centered_punch_region
 from .parsers.punch_columns import parse_time
 from .saved_frame import valid_frame, turn
@@ -126,3 +130,124 @@ def orientation(layout):
         direction=None,
         rows=rows,
     )
+
+
+def _center(word):
+    return (word["x0"] + word["x1"]) / 2, (word["y0"] + word["y1"]) / 2
+
+
+def _printed_grid(rows, year, month):
+    """Require a regular OCR day column with matching weekdays and at most one gap."""
+    last = monthrange(year, month)[1]
+    anchors = {}
+    for row in rows:
+        if row.printed_date or row.unresolved_reason:
+            return
+        words = row.line.words
+        if not words or not re.fullmatch(r"\d{1,2}", words[0]["text"]):
+            continue
+        day = row.day
+        if (words[0].get("confidence") is None or day in anchors or not 1 <= day <= last
+                or int(words[0]["text"]) != day or row.dow != calendar_dow(date(year, month, day))):
+            return
+        anchors[day] = (*_center(words[0]), row)
+    if len(anchors) < last - 1 or 1 not in anchors or last not in anchors:
+        return
+    left, top, _ = anchors[1]
+    pitch = (anchors[last][1] - top) / (last - 1)
+    if pitch <= 0 or any(abs(x - left) > pitch / 2 or abs(y - top - (day - 1) * pitch) > pitch / 4
+                         for day, (x, y, _) in anchors.items()):
+        return
+    return anchors, pitch, set(range(1, last + 1)) - anchors.keys()
+
+
+def _clock_cells(layout, rows):
+    """Keep the original source line and ordinal even when the daily row changes."""
+    lines = iter_preferred_lines({"layout": {"pages": [layout]}})
+    ids = {line.line_id for line in lines}
+    parsed = {row.line.line_id for row in rows}
+    if not all(ids) or len(ids) != len(lines) or len(parsed) != len(rows) or not parsed <= ids:
+        return
+    cells = []
+    for row in rows:
+        for index, event in enumerate(row.events):
+            j = event.source_word_start
+            if (event.event_pattern not in ("explicit_punches:compact_word", "explicit_punches:compact")
+                    or event.normalization_kind or j is None or event.source_word_end not in (None, j)
+                    or not 0 <= j < len(event.line.words) or event.line.line_id != row.line.line_id
+                    or event.line.words[j].get("confidence") is None):
+                return
+            cells.append((*_center(event.line.words[j]), event, index))
+    isolated = []
+    blocked = summary_regions(lines)
+    for line in lines:
+        if line.line_id in parsed or id(line) in blocked or len(line.words) != 1:
+            continue
+        word = line.words[0]
+        if (word.get("confidence") is not None
+                and re.fullmatch(r"[EU]\d\d[:.]\d\d(?:\[\d*\])?", line.text.strip(), re.I)):
+            isolated.append((*_center(word), line))
+    if len(isolated) >= 2:
+        return cells, isolated
+
+
+def _near_slope(anchors, pitch, points):
+    # Fit only the near column. Farther away, the nearest day can be a whole row off.
+    slopes = {}
+    for x, y, *_ in points:
+        a, b, row = min(anchors.values(), key=lambda p: abs(p[1] - y))
+        if 2 * pitch < x - a < 7 * pitch and abs(b - y) < .35 * pitch:
+            slopes.setdefault(row.day, []).append((b - y) / (x - a))
+    if len(slopes) >= 5:
+        slope = median(median(values) for values in slopes.values())
+        if .015 <= abs(slope) <= .05:
+            return slope
+
+
+def tilted_rows(layout, rows, year, month):
+    """Reconcile isolated and misaligned OCR clocks without changing the saved frame."""
+    if not year or not month or len(rows) < 27 or not layout or not valid_frame(layout):
+        return
+    grid = _printed_grid(rows, year, month)
+    if not grid:
+        return
+    anchors, pitch, missing = grid
+    clocks = _clock_cells(layout, rows)
+    if not clocks:
+        return
+    cells, isolated = clocks
+    slope = _near_slope(anchors, pitch, cells + isolated)
+    if slope is None:
+        return
+    by_day, ordinals, unresolved = {}, {}, []
+    moved = recovered = 0
+    for x, y, item, *ordinal in cells + isolated:
+        a, b, row = min(anchors.values(), key=lambda p: abs(y + slope * (x - p[0]) - p[1]))
+        if not 2 * pitch < x - a < 20 * pitch:
+            return
+        projected = y + slope * (x - a)
+        if abs(projected - b) > .2 * pitch:
+            # A gap can explain the clock's position, but cannot prove its date.
+            if not any(abs(projected - anchors[1][1] - (d - 1) * pitch) < .2 * pitch for d in missing):
+                return
+            unresolved.append(item.line.line_id if ordinal else item.line_id)
+            continue
+        target = by_day.setdefault(row.day, [])
+        if any(abs(x - px) < pitch for px, _ in target):
+            return
+        if ordinal:
+            moved += item.day != row.day
+            event = replace(item, day=row.day, dow=row.dow)
+        else:
+            events = explicit_signals(item, row.day, row.dow)
+            if len(events) != 1 or events[0].source_word_start != 0:
+                return
+            event = events[0]
+            recovered += 1
+        target.append((x, event))
+        ordinals[(event.line.line_id, event.source_word_start)] = ordinal[0] if ordinal else 0
+    if moved < 2 or recovered < 2:
+        return
+    aligned = [replace(row, events=tuple(e for _, e in sorted(by_day.get(d, []))))
+               for d, (_, _, row) in sorted(anchors.items())]
+    return aligned, ordinals, dict(slope=slope, moved=moved, recovered=recovered, unresolved=unresolved)

@@ -12,6 +12,7 @@ from core.parsing import (
     infer_year_month_from_header_date,
     infer_year_month_from_text,
     normalize_text,
+    numeric_month_header,
 )
 
 from core.events.extraction.monthly_header import monthly_title_year_month
@@ -21,7 +22,7 @@ from core.events.extraction.workflow_header import workflow_year_month, is_workf
 from core.pipeline.fingerprints import fingerprint
 
 from .adjacent_period import continuation
-from .structural_orientation import orientation
+from .structural_orientation import orientation, tilted_rows
 from .bologna_layout import decode_bologna_layout
 from .models import ParsedEvent, ParsedRow
 from .page_evidence import analyze_page, validate_page
@@ -201,6 +202,9 @@ def resolve_page_year_month(
         return None, None, "workflow_missing_header"
 
     year, month = infer_year_month_from_text(page_text)
+    numeric = numeric_month_header(page_text, printed=(year, month))
+    if numeric is not None and (not numeric[0] or (year and (year, month) != numeric)):
+        return None, None, "numeric_header_conflict"
     if year is not None and month is not None:
         return year, month, "text"
 
@@ -442,7 +446,11 @@ def parse_document_pages(
             # A print date is not an attendance period.
             page_year, page_month, year_month_source = None, None, "none"
         weekday_grid = evidence.get("weekday_complete_grid")
-        if weekday_grid:
+        period_conflict = year_month_source == "numeric_header_conflict"
+        if period_conflict:
+            # Do not replace incompatible printed titles with a weaker fallback.
+            weekday_grid = None
+        elif weekday_grid:
             page_year, page_month, year_month_source = weekday_grid["year"], weekday_grid["month"], "weekday_complete_grid"
         elif page_year is None and page_rows_input:
             recovered = recover_attendance_period(page_texts, page_no, page_rows_input)
@@ -458,7 +466,7 @@ def parse_document_pages(
             frame = orientation(layouts.get(page_no, {}))
             if frame:
                 evidence["structural_orientation"] = frame
-            if page_no - 1 not in extraction_errors and not weekday_grid:
+            if page_no - 1 not in extraction_errors and not weekday_grid and not period_conflict:
                 printed = continuation(
                     layouts, page_no, page_text, source_context,
                     document, page_rows_input,
@@ -472,6 +480,15 @@ def parse_document_pages(
                     page_kind = classify_page_kind(page_text=page_text, rows_considered=rows_considered)
                 elif "adjacent_period" in evidence and year_month_source == "filename":
                     page_year, page_month, year_month_source = None, None, "none"
+
+        source_ordinals = {}
+        if (approved_replay is None and year_month_source == "text" and not page_parser_error
+                and not comparison.get("disagreement") and not evidence.get("continuation_parents")
+                and page_no not in extraction_errors):
+            fit = tilted_rows(layouts.get(page_no), page_rows_input, page_year, page_month)
+            if fit:
+                page_rows_input, source_ordinals, evidence["tilted_rows"] = fit
+                rows_considered = len(page_rows_input)
 
         evidence["row_dates"] = []
         evidence["layout_revision"] = fingerprint(layouts[page_no]) if page_no in layouts else None
@@ -574,7 +591,8 @@ def parse_document_pages(
                             page_no=page_no,
                             page_year=resolved_year,
                             page_month=resolved_month,
-                            event_index=event_index,
+                            event_index=source_ordinals.get((event.line.line_id, event.source_word_start),
+                                                            event_index),
                             event=event,
                         )
                         if (event_row is None or event.event_kind not in {"E", "U"}

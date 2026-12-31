@@ -445,6 +445,18 @@ def _observed_day_lane(line):
                 or _DELIMITED_DAY.match(text) or _SHORT_DAY.match(text))
 
 
+def _clear_wrap_lane(parent, child, box, height):
+    """Allow right-hand overhang only when the day and punch area is clear."""
+    columns = _explicit_positions(parent)
+    starts = _explicit_positions(child)
+    if not columns or not starts or any(
+            min(abs(x - c) for c in columns) > height for x in starts):
+        return False
+    right = max(box[2], max(columns)) + height
+    return all(float(w["x0"]) > right or float(w["y1"]) <= box[1]
+               for w in parent.words)
+
+
 def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
     """Prove a complete continuation run between consecutive printed dates.
 
@@ -466,7 +478,9 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
         if height <= 0 or abs(before[0] - after[0]) > height:
             continue
         if any(not (0 < boxes[i + 1][1] - boxes[i][1] <= 2.5 * height)
-               or boxes[i][3] > boxes[i + 1][1] + .2 * height
+               or (boxes[i][3] > boxes[i + 1][1] + .2 * height
+                   and not (i == left and not _same_baseline(before, boxes[i + 1])
+                            and _clear_wrap_lane(lines[i], lines[i + 1], boxes[i + 1], height)))
                for i in range(left, right)):
             continue
         columns = _explicit_positions(lines[left]) + _explicit_positions(lines[right])

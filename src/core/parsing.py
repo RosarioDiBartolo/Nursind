@@ -366,7 +366,37 @@ def _coerce_year_from_header_token(value: str) -> int | None:
     return coerce_year(collapsed)
 
 
+def numeric_month_header(text: str, *, printed=None) -> tuple[int | None, int | None] | None:
+    """Return None for an absent label, (None, None) for unsafe numeric titles."""
+    if "mese" not in text.lower():
+        return None
+    lines = text.splitlines()[:16]
+    periods = set()
+    prefix = r"mese(?: di)?(?: *: *| +)"
+    for index, line in enumerate(lines):
+        value = normalize_text(line)
+        if not re.match(prefix + r"[0-9]+ */", value):
+            continue
+        match = re.match(prefix + r"([0-9]{1,2}) */ *([0-9]{4})(?= |$)", value)
+        if not match or any(parse_day_header(s) for s in lines[:index]):
+            return None, None
+        month, year = map(int, match.groups())
+        if not 1 <= month <= 12 or not 1900 <= year <= date.today().year:
+            return None, None
+        # OCR can put unrelated columns after the label. Such a line may
+        # corroborate a printed title, but cannot supply a period on its own.
+        if match.end() != len(value) and printed != (year, month):
+            return None, None
+        periods.add((year, month))
+    if not periods:
+        return None
+    return periods.pop() if len(periods) == 1 else (None, None)
+
+
 def infer_year_month_from_header(text: str) -> tuple[int | None, int | None]:
+    numeric = numeric_month_header(text)
+    if numeric is not None:
+        return numeric
     for raw_line in text.splitlines()[:16]:
         norm_line = normalize_text(raw_line)
         match = HEADER_MESI_PATTERN.search(norm_line)

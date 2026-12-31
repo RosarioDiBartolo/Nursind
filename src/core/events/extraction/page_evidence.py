@@ -560,7 +560,9 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
     parsed_ids = {row.line.line_id or row.line.line_no for row in parsed_rows}
     parsed_by_line = {}
     for row in parsed_rows:
-        parsed_by_line.setdefault(row.line.line_id or row.line.line_no, []).extend(getattr(row, "events", ()))
+        for event in getattr(row, "events", ()):
+            source = getattr(event, "line", row.line)
+            parsed_by_line.setdefault(source.line_id or source.line_no, []).append(event)
     for row in evidence["rows"]:
         row["status"] = ("matched" if (row["line_id"] or row.get("line_no")) in parsed_ids
                          else "unresolved")
@@ -663,6 +665,10 @@ def validate_page(evidence, parsed_rows, events, legacy_decision, extraction_err
         state = "EMPTY_VALID"
     else:
         state = "PARTIAL" if events else "UNRECOGNIZED"
+    if evidence.get("tilted_rows", {}).get("unresolved"):
+        if state in {"COMPLETE", "EMPTY_VALID"}:
+            state = "PARTIAL"
+        reasons.append("missing_tilted_row_date")
     if evidence.get("weekday_complete_grid"):
         # Complete positional calendar proof establishes dates, not complete
         # recognition of printed clocks. The OCR may have omitted a whole cell.
