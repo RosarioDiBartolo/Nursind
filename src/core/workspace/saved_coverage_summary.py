@@ -6,7 +6,7 @@ import os
 import re
 
 from core.pipeline.fingerprints import file_digest
-from core.workspace.saved_coverage_delta import approved_keys
+from core.workspace.saved_coverage_delta import approved_keys, comparison_keys
 from core.workspace.saved_coverage_io import readonly
 
 
@@ -47,6 +47,12 @@ def _line(label, counts):
         _n(counts[key]) for key in _COLUMNS) + " | " + _n(sum(counts.values())) + " |"
 
 
+def _shares(counts):
+    total = sum(counts.values())
+    values = [f"{100 * counts[k] / total:.2f}%".replace(".", ",") if total else "—" for k in _COLUMNS]
+    return "| Quota sulle presenze | " + " | ".join(values) + (" | 100% |" if total else " | — |")
+
+
 def _render(result):
     states, by_state = result["states"], result["by_state"]
     active = result["attendance"]
@@ -55,6 +61,7 @@ def _render(result):
     confirmed, conditional = totals["confirmed"], totals["conditional"]
     table = [_line("READY", ready), _line("REVIEW_REQUIRED", review)]
     table.append(_line("**Totale presenze**", active))
+    table.append(_shares(active))
     unresolved = totals["undetermined"]
     principal = [(label, unresolved[key]) for key, label in _REASONS.items() if unresolved[key]]
     principal.sort(key=lambda item: -item[1])
@@ -78,16 +85,17 @@ def _render(result):
         f"Fuori dal perimetro presenze · {_n(result['outside_attendance'])} · "
         f"Escluse · {_n(states['EXCLUDED'])} · Chiuse con limitazioni · {_n(states['CLOSED_WITH_LIMITATIONS'])}",
         "",
-        f"Timbrature Effective sulle presenze · {_n(result['attendance_events'])} · "
-        f"Pagine con anomalie residue · {_n(result['attendance_with_gaps'])}",
+        f"Pagine di presenza con anomalie residue · {_n(result['attendance_with_gaps'])}",
         "",
-        "Questi conteggi riguardano le pagine e le singole timbrature. I turni consegnati si calcolano separatamente.",
+        "Le quote si riferiscono alle pagine READY e REVIEW_REQUIRED. Il validatore considera incomplete "
+        "dimostrate solo le pagine in cui manca una ripetizione stampata e documentata.",
         "",
         "## Fonti delle prove sulle presenze",
         "",
         f"- Revisioni AI attuali riuscite · {_n(confirmed['ai_review_success'])}",
         f"- Revisioni AI archiviate con portata integrale verificata · {_n(confirmed['ai_archive_success'])}",
         f"- Letture integrali di archivio da indici approvati · {_n(confirmed['ai_whole_page_delta'])}",
+        f"- Letture integrali da confronti approvati · {_n(confirmed['ai_whole_page_comparison'])}",
         f"- Conferme indipendenti · {_n(confirmed['independent_whole_page'])}",
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
@@ -103,12 +111,15 @@ def _render(result):
         "Le anomalie residue da sole non invalidano una revisione AI completa riuscita.",
         "Una lettura integrale di archivio conferma la copertura. L’integrazione delle timbrature "
         "e le decisioni operative restano separate.",
+        *(["La segnalazione sulle 24:00 riguarda i dati già presenti e lascia valida la lettura integrale."]
+          if result["comparison_midnight"] else []),
         *(f"<!-- whole-page-delta {digest} -->" for digest in result["whole_page_digests"]),
+        *(f"<!-- whole-page-comparison {digest} -->" for digest in result["comparison_digests"]),
         "",
     ])
 
 
-def publish(result, runs, accepted, cumulative, stamps, deltas):
+def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
     """Exclusive sibling staging prevents two publishers from passing the revision check."""
     if (not result["pages"] or not result["cumulative_supplied"] or result["invalid_references"]
             or result["mixed_aliases"] or result["event_counts_unknown"]
@@ -128,12 +139,15 @@ def publish(result, runs, accepted, cumulative, stamps, deltas):
             os.fsync(stream.fileno())
         if staging.read_bytes() != content or verified_inputs(accepted, cumulative) != stamps:
             raise ValueError("coverage inputs or staged report changed")
-        if len(approved_keys(deltas)) != result["whole_page_matches"]:
+        if (len(approved_keys(deltas)) != result["whole_page_matches"]
+                or len(comparison_keys(comparisons)) != result["comparison_matches"]):
             raise ValueError("whole-page evidence changed")
         if path.exists():
             prior = path.read_text(encoding="utf-8")
             seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
-            if not seals.issubset(result["whole_page_digests"]):
+            comparison_seals = set(re.findall(r"<!-- whole-page-comparison ([a-f0-9]{64}) -->", prior))
+            if (not seals.issubset(result["whole_page_digests"])
+                    or not comparison_seals.issubset(result["comparison_digests"])):
                 raise ValueError("whole-page evidence missing from summary update")
             previous = re.search(_REVISION, prior, flags=re.M)
             if (not previous or int(previous[1]) > result["revision"]

@@ -388,6 +388,8 @@ def test_verified_latest_snapshot_replaced_only_on_request(snapshot, capsys):
     assert "private-id" not in text and "doc#p" not in text and "CRITERI.md" in text
     assert "Workspace **5** · Archivio **1**" in text
     assert "| **Totale presenze** | 2 | 3 | 1 | 1 | 7 |" in text
+    assert "| Quota sulle presenze | 28,57% | 42,86% | 14,29% | 14,29% | 100% |" in text
+    assert "ripetizione stampata" in text and "Timbrature Effective" not in text
     path.write_text(text.replace("Workspace **5**", "Workspace **4**"), encoding="utf-8")
     assert cli.main(args + ["--json"]) == 0
     assert json.loads(capsys.readouterr().out)["summary"] == str(path)
@@ -507,3 +509,96 @@ def test_invalid_delta_cannot_replace_report(snapshot, tmp_path, issue):
     flags = _sealed_delta(tmp_path / "one", issue=issue)
     assert cli.main(args + flags) == 1
     assert path.read_bytes() == before
+
+
+def _comparison(root, case=None):
+    import hashlib
+    from core.pipeline.fingerprints import file_digest
+
+    def digest(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    campaign = root / "campaign"
+    receipts = campaign / "receipts"
+    receipts.mkdir(parents=True)
+    pid = "AI-" + "c"*12
+    scope = dict(model="synthetic", provider="test", revision=2, pages=[c*64 for c in "abdc"])
+    if case == "scope":
+        scope["pages"][-1] = "e"*64
+    (campaign / "scope.json").write_text(json.dumps(scope))
+    schema = {"$schema": "test", "type": "object"}
+    prompt = "Full page\n" + json.dumps(schema) + "\n"
+    (campaign / "prompt-integrale.txt").write_text(prompt, encoding="utf-8")
+    receipt = dict(page_id=pid, page=3, index=4, model="synthetic", provider="test",
+                   revision=3, source_sha="a"*64, sha256="d"*64, response_sha256="b"*64,
+                   state="RECEIVED", ended=1, exit_code=0, masked=False,
+                   request_sha256=digest((prompt + pid).encode()), diagnostic_only=True)
+    if case == "request":
+        receipt["request_sha256"] = "0"*64
+    if case == "exit":
+        receipt["exit_code"] = 1
+    if case == "masked_receipt":
+        receipt["masked"] = True
+    if case == "index":
+        receipt["index"] = 1
+    (receipts / (pid + ".json")).write_text(json.dumps(receipt))
+    seal = digest(json.dumps(receipt, sort_keys=True).encode() + json.dumps(schema).encode() + b"R5v1")
+    row = dict(receipt=seal, page=3, index=4, revision=3, lot="Block/A/artifacts", inventory="ok",
+               masked=False, schema_hold=None, partial=False, aliases=[[digest(b"doc#p3"), "a"*64]])
+    if case in {"midnight_24", "other_hold"}:
+        row["hold"] = case
+        del row["partial"]
+    if case == "ambiguous_midnight":
+        row["hold"] = "midnight_24"
+    if case == "partial":
+        row["partial"] = True
+    if case == "schema":
+        row["schema_hold"] = "invalid"
+    if case == "masked":
+        row["masked"] = True
+    if case == "signature":
+        row["receipt"] = "1"*64
+    if case == "alias":
+        row["aliases"][0][0] = "f"*64
+    if case == "lot":
+        row["lot"] = "Other/B/artifacts"
+    path = root / "comparison.json"
+    path.write_text(json.dumps({pid: row}))
+    return ["--whole-page-comparison", str(path), file_digest(path), str(campaign)]
+
+
+@pytest.mark.parametrize("case", [None, "midnight_24", "other_hold", "ambiguous_midnight",
+                                  "partial", "masked", "schema"])
+def test_comparison_counts_only_full_pages(snapshot, tmp_path, capsys, case):
+    args, path = snapshot
+    flags = _comparison(tmp_path / "approval", case)
+    assert cli.main(args + flags + flags + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    admitted = int(case in (None, "midnight_24"))
+    assert result["comparison_matches"] == admitted
+    assert result["attendance_reasons"]["confirmed"].get("ai_whole_page_comparison", 0) == admitted
+    assert ("24:00" in path.read_text(encoding="utf-8")) == (case == "midnight_24")
+
+
+@pytest.mark.parametrize("case", ["signature", "lot", "alias", "scope", "request",
+                                  "masked_receipt", "exit", "index"])
+def test_comparison_identity_errors_preserve_report(snapshot, tmp_path, case):
+    args, path = snapshot
+    flags = _comparison(tmp_path / "broken", case)
+    assert cli.main(args) == 0
+    before = path.read_bytes()
+    assert cli.main(args + flags) == 1 and path.read_bytes() == before
+
+
+def test_comparison_overlap_and_retention(snapshot, tmp_path, capsys):
+    args, path = snapshot
+    delta = _sealed_delta(tmp_path / "delta")
+    comparison = _comparison(tmp_path / "comparison")
+    assert cli.main(args + delta + comparison + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["attendance"]["confirmed"] == 3
+    before = path.read_bytes()
+    assert cli.main(args + delta) == 1 and cli.main(args + comparison) == 1
+    assert path.read_bytes() == before
+    with pytest.raises(SystemExit):
+        cli.main(comparison)

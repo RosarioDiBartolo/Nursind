@@ -7,7 +7,7 @@ import re
 from core.pipeline.progress import progress_operation
 from core.workspace import saved_coverage_io as io
 from core.workspace.canonical_page_state import stored_page_state
-from core.workspace.saved_coverage_delta import approved_keys
+from core.workspace.saved_coverage_delta import approved_keys, comparison_keys, verify_comparison_aliases
 from core.workspace.saved_coverage_receipts import archived_review
 
 
@@ -56,7 +56,7 @@ def _reference(lot, row):
                 geometry_gaps=len(row["geometry_gap_ids"] or []))
 
 
-def _snapshot(db, filters, approved):
+def _snapshot(db, filters, approved, compared, revision):
     pages = defaultdict(list)
     aliases = defaultdict(set)
     invalid = 0
@@ -71,7 +71,7 @@ def _snapshot(db, filters, approved):
             if not _KEY.fullmatch(key) or type(row["page"]) is not int:
                 invalid += int(selected)
                 continue
-            if key in approved:
+            if key in approved or key in compared:
                 aliases[key].add((lot, ref_id))
             try:
                 ref = _reference(lot, row)
@@ -81,8 +81,9 @@ def _snapshot(db, filters, approved):
                            review_status=None, independent=False, coverage_reason="invalid_projection",
                            residual_gaps={}, geometry_gaps=0)
             pages[key].append(dict(ref, selected=selected))
-        if aliases != approved:
+        if any(aliases.get(key) != expected for key, expected in approved.items()):
             raise ValueError("whole-page aliases no longer match Effective")
+        verify_comparison_aliases(compared, aliases, revision)
         pages = {key: refs for key, refs in pages.items() if any(r["selected"] for r in refs)}
         invalid += sum(r["state"] == "invalid" for refs in pages.values() for r in refs)
         if invalid:
@@ -100,7 +101,7 @@ def _assess(refs, archive, cumulative, count, whole_page):
     if "ai_archive_success" in saved:
         return "confirmed", "ai_archive_success"
     if whole_page:
-        return "confirmed", "ai_whole_page_delta"
+        return "confirmed", whole_page
     if any(r["coverage_reason"] == "printed_repetition_shortfall" for r in refs):
         return "incomplete", "printed_repetition_shortfall"
     if any(r["state"] == "invalid" for r in refs):
@@ -128,7 +129,7 @@ def _assess(refs, archive, cumulative, count, whole_page):
     return "undetermined", refs[0]["coverage_reason"] or "no_current_evidence"
 
 
-def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), **filters):
+def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(), **filters):
     """Filters select physical keys. Keep other aliases visible, especially disagreements."""
     history = _index(accepted / "pages.csv", summary["pages"])
     if Counter(r["reason"] for r in history.values()) != summary["reasons"]:
@@ -137,15 +138,19 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
     if any(n < 0 for n in prior.values()):
         raise ValueError("invalid cumulative count")
     approved = approved_keys(deltas)
+    compared = comparison_keys(comparisons)
     with ExitStack() as stack:
         db = io.readonly(stack, runs / ".workspace.sqlite")
         revision, = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
-        pages, invalid = _snapshot(db, filters, approved)
+        pages, invalid = _snapshot(db, filters, approved, compared, int(revision))
     result = dict(revision=int(revision), archive_revision=summary["revision"],
                   pages=len(pages), references=sum(map(len, pages.values())),
                   invalid_references=invalid, coverage=Counter(), reasons=Counter(),
                   whole_page_digests=sorted({digest for _, digest in deltas}),
                   whole_page_matches=len(approved.keys() & pages.keys()),
+                  comparison_digests=sorted({digest for _, digest, _ in comparisons}),
+                  comparison_matches=len(compared.keys() & pages.keys()),
+                  comparison_midnight=sum(compared[k][-1] == "midnight_24" for k in compared.keys() & pages.keys()),
                   states=Counter(), by_state=defaultdict(Counter), archived=0,
                   attendance=Counter(), outside_attendance=0, mixed_aliases=0,
                   attendance_reasons=defaultdict(Counter), attendance_events=0,
@@ -164,7 +169,9 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             count = counts.pop() if len(counts) == 1 else None
             states = {r["state"] for r in refs}
             state = next(iter(states)) if len(states) == 1 else "mixed"
-            status, reason = _assess(refs, old, prior.get(key), count, key in approved)
+            source = ("ai_whole_page_delta" if key in approved else
+                      "ai_whole_page_comparison" if key in compared else None)
+            status, reason = _assess(refs, old, prior.get(key), count, source)
             has_gaps = any(r["residual_gaps"] or r["geometry_gaps"] for r in refs)
             if states & {"READY", "REVIEW_REQUIRED"}:
                 result["attendance"][status] += 1
