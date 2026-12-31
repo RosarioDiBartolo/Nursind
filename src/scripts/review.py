@@ -27,7 +27,7 @@ def main(argv=None):
     source.add_argument("--db", type=Path)
     source.add_argument("--run", type=Path)
     preview.add_argument("--lot", nargs="+", help="ID dei lotti Workspace o nomi relativi alla run")
-    add_selection_options(preview)
+    add_selection_options(preview, allow_ready=True)
     preview.add_argument("--verbose", action="store_true")
     add_json_option(preview)
     for name in ("generate", "status", "collect"):
@@ -50,6 +50,8 @@ def main(argv=None):
     args = cli.parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.action in {'preview', 'prepare'} and args.selection.get('ready') and not args.lot:
+            raise ValueError('--ready richiede un solo --lot esplicito')
         if args.action in {'prepare','receive','apply'}:
             return execute_simple(args)
         if args.action in {'adapt','revise'}:

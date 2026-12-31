@@ -1,9 +1,35 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture
+def review_projection(tmp_path):
+    """Supply the canonical state used by review queries on synthetic imported lots."""
+    from core.workspace.canonical_page_state import POLICY, materialize_page_state
+
+    def publish(workspace):
+        assert workspace.path.resolve().is_relative_to(tmp_path.resolve())
+        with workspace.transaction(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO metadata VALUES('canonical_page_state',?)", (POLICY,))
+            db.execute("CREATE TABLE IF NOT EXISTS canonical_review_history("
+                       "lot,ref,status,digest,page,reasons,PRIMARY KEY(lot,ref))")
+            rows = db.execute("SELECT lot,ref,payload FROM explorer_projection WHERE stage='effective'").fetchall()
+            for lot, ref, payload in rows:
+                row = json.loads(payload)
+                if 'page_state_policy' in row:
+                    continue
+                proof = (dict(coverage_assessment='confirmed', coverage_basis_detail='user_attested')
+                         if row['state'] == 'READY' else None)
+                row.update(materialize_page_state(row, 'effective', proof, history_scope='verified_clear'))
+                db.execute("UPDATE explorer_projection SET payload=? WHERE lot=? AND ref=? AND stage='effective'",
+                           (json.dumps(row), lot, ref))
+
+    return publish
 
 
 @pytest.fixture

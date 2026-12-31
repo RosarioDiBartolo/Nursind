@@ -23,7 +23,7 @@ from test_semantic_pipeline import publish, publish_parsed
 
 
 @pytest.fixture
-def c5_workspace(tmp_path):
+def c5_workspace(tmp_path, review_projection):
     docs = []
     kinds = ('events_table', 'unknown', 'cover', 'summary', 'events_table')
     for i, kind in enumerate(kinds):
@@ -48,6 +48,7 @@ def c5_workspace(tmp_path):
     workspace = Workspace(tmp_path / 'workspace.sqlite')
     workspace.import_lot('block/a', root)
     workspace.import_lot('block/b', other)
+    review_projection(workspace)
     return workspace
 
 

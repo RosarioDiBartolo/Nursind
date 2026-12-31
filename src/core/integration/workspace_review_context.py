@@ -15,12 +15,15 @@ def workspace_snapshot(selection):
             raise ValueError('Workspace changed during review export')
         effective = detail['page']
         view = canonical_views([{'pages': [detail['parsed']]}])[ref]
+        # READY was verified against the canonical index at this exact revision.
+        # A diagnostic residual can still have a legacy functional state of REVIEW_REQUIRED.
+        state = functional_state(effective)
         if (view['revision'] != row['page_revision'] or view['page'].get('source_digest') != row['source_digest']
                 or int(view['page']['page_no']) != row['original_page']
-                or functional_state(effective) != 'REVIEW_REQUIRED'):
+                or state not in (('READY', 'REVIEW_REQUIRED') if selection.ready else ('REVIEW_REQUIRED',))):
             raise ValueError('Identità o stato della pagina cambiati durante la selezione')
         closed = {gap.get('integration_target') for gap in effective['gaps'] if gap['status'] != 'OPEN'}
-        policies = dict(can_review=True, effective_state='REVIEW_REQUIRED',
+        policies = dict(can_review=True, effective_state='READY' if selection.ready else 'REVIEW_REQUIRED',
                         parser_state=view['page']['quality_state'], authorization=None)
         pages.append(dict(view, review_policy=policies, review_quality=effective['quality'],
                           workspace_decisions=detail['decisions'],

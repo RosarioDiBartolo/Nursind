@@ -17,8 +17,12 @@ def _selection(value):
     return selection
 
 
-def add_selection_options(parser):
+def add_selection_options(parser, *, allow_ready=False):
     parser.add_argument('--expected', type=int, help='Revisione Workspace attesa')
     parser.add_argument('--page', action='append', default=[])
-    parser.add_argument('--selection', type=_selection, default={},
-                        help='Selezione C5 in JSON con group_by, group e filters')
+    mode = parser.add_mutually_exclusive_group() if allow_ready else parser
+    mode.add_argument('--selection', type=_selection, default={},
+                      help='Selezione C5 in JSON con group_by, group e filters')
+    if allow_ready:
+        mode.add_argument('--ready', dest='selection', action='store_const', const={'ready': True},
+                          help='Solo READY esplicite. Richiede --expected, un --lot e uno o più --page')

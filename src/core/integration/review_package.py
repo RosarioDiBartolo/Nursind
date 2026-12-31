@@ -73,6 +73,9 @@ def _pending_selections(run, roots, selections, limit, locks):
 
 def prepare_package(run, output, *, lot=None, limit=None, expected=None, refs=(), criteria=None):
     run, output = Path(run).resolve(), Path(output).resolve()
+    ready = bool(criteria and criteria.get('ready'))
+    if ready and (not lot or limit is not None):
+        raise ValueError('--ready richiede un lotto esplicito e non ammette --limit')
     if output.exists():
         raise ValueError('Output gia esistente: scegliere un nuovo ZIP; gli input non vengono sovrascritti')
     if output.suffix.lower() != '.zip' or limit is not None and limit < 1:
@@ -89,6 +92,8 @@ def prepare_package(run, output, *, lot=None, limit=None, expected=None, refs=()
             progress.phase('Prepare Review | verifica assegnazioni e limite pagine')
             progress.set_activity('acquisizione lock e lettura manifest distribuiti')
             selections, skipped = _pending_selections(run, roots, selections, limit, locks)
+            if ready and skipped:
+                raise ValueError('Pagine READY già assegnate, nessun pacchetto creato')
 
         def exported():
             nonlocal skipped, raw_count
@@ -115,12 +120,17 @@ def prepare_package(run, output, *, lot=None, limit=None, expected=None, refs=()
                 # Stream PDF bytes directly; RAM retains only the small manifest.
                 unique = unique_pages(exported(),on_new=write_page,keep_pdf=False)
                 if errors:
+                    if ready:
+                        raise ValueError(f'Esportazione READY incompleta, errori={len(errors)}, nessun pacchetto creato')
                     write_json(str(output.with_suffix('.errors.json')), {'errors':errors})
                     raise ValueError(f'Esportazione incompleta: errori={len(errors)}; consultare {output.with_suffix(".errors.json")}')
                 if not unique:
                     raise ValueError('Nessuna pagina selezionata; nessun ZIP pubblicato')
+                if ready and (skipped or raw_count != len(refs)):
+                    raise ValueError('Selezione READY incompleta, nessun pacchetto creato')
                 pages = [item['context'] for item in unique]
-                manifest = dict(schema=SCHEMA,run=str(run),selection='review_required',pages=pages)
+                manifest = dict(schema=SCHEMA, run=str(run), selection='ready' if ready else 'review_required',
+                                pages=pages)
                 manifest['package_id'] = fingerprint([manifest['run'],pages])
                 if selections:
                     next(iter(selections.values())).check()

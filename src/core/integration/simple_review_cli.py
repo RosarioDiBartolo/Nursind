@@ -13,7 +13,7 @@ def add_simple_commands(ops):
     add_scope(prepare)
     prepare.add_argument('--out',required=True,type=Path)
     prepare.add_argument('--limit',type=int)
-    add_selection_options(prepare)
+    add_selection_options(prepare, allow_ready=True)
     receive = ops.add_parser('receive', help='Acquisisci observations.json da Colab, senza approvare correzioni')
     receive.add_argument('--run',required=True,type=Path,help='Run locale originale del pacchetto')
     receive.add_argument('input',type=Path)

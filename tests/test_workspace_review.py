@@ -18,13 +18,15 @@ from test_distributed_review import setup_lot
 
 
 @pytest.fixture
-def registered_review(tmp_path):
+def registered_review(tmp_path, review_projection):
+    tmp_path = tmp_path / 'runs'
     root, _ = setup_lot(tmp_path, 'A')
     duplicate = tmp_path / 'B' / 'artifacts'
     copytree(root, duplicate)
     ws = Workspace(tmp_path / '.workspace.sqlite')
     ws.import_lot('A/artifacts', root)
     ws.import_lot('B/artifacts', duplicate)
+    review_projection(ws)
     source_store(root).publish_file(root.parent / 'source.pdf')
     return ws, tmp_path
 
