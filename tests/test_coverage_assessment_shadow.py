@@ -1,5 +1,6 @@
 from collections import Counter
 from copy import deepcopy
+from datetime import date
 
 import pytest
 
@@ -9,11 +10,86 @@ from core.workspace.coverage_assessment_shadow import (
     SCHEMA,
     assess_manual_attestation,
     assess_receipt,
+    native_empty,
     page_binding,
     stream_assessments,
 )
 
 LOT, REF, REV = "Blocco 1/L/artifacts", "r", 9
+
+
+def _zero_month(columns=False, detached=False, missing_right=False):
+    layout = dict(page_no=1, width=200, height=400, words=[], lines=[])
+    rows, dates = [], []
+
+    def line(key, top, cells):
+        indexes = []
+        for x, text in cells:
+            index = len(layout["words"])
+            indexes.append(index)
+            layout["words"].append(dict(word_index=index, line_id=key, text=text,
+                                        x0=x, x1=x + 10, y0=top, y1=top + 6))
+        layout["lines"].append(dict(line_id=key, word_indices=indexes))
+
+    header = [(2, "GG"), (40, "Timbrature"), (150, "Giustificativi")]
+    lanes = []
+    if columns:
+        header = [(2, "Data"), (40, "_E_n_t_-_1_"), (90, "Usc-1"), (150, "Mens")]
+        lanes = [dict(line_id="head", direction=d, center=x, geometry="observed")
+                 for d, x in (("E", 45), ("U", 95))]
+    line("head", 0, header)
+    for day in range(1, 30):
+        when = date(2024, 2, day)
+        key = str(day)
+        dow = ("LU", "MA", "ME", "GI", "VE", "SA", "DO")[when.weekday()]
+        cells = [(2, f"{day:02d}"), (20, dow)]
+        if not (missing_right and day == 14):
+            cells.append((150, "GG:ASSENZA"))
+        line(key, day * 10, cells)
+        rows.append(dict(line_id=key))
+        dates.append(dict(line_id=key, day=day, date=when.isoformat(), dow=dow, weekday_mismatch=False))
+    if detached:
+        line("fragment", 107, [(74, "0?:3?")])
+    digest = fingerprint(layout)
+    rec = dict(page_kind="events_table", source_digest="b" * 64, page_ref=REF, page_no="1",
+               page_year="2024", page_month="2", year_month_source="header",
+               events_extracted="0", events_dropped_missing_year_month="0", parse_error="")
+    return dict(page_ref=REF, page_record=rec,
+                geometry=dict(layout_revision=digest, width=200, height=400),
+                integration_context=dict(page=dict(rec), spatial_context=layout),
+                diagnostics=dict(layout_revision=digest, rows=rows, row_dates=dates,
+                                 signals=dict(native_text=True), columns=lanes,
+                                 punches=[], uncertain=[], geometry_issues=[]))
+
+
+@pytest.mark.parametrize("columns,lanes", [(False, 1), (True, 2)])
+def test_native_empty_requires_whole_band_with_two_witnesses(columns, lanes):
+    sample = _zero_month(columns)
+    before = deepcopy(sample)
+    assert native_empty(sample, []) == dict(status="empty_supported", reason="native_grid_bounded",
+                                             basis="native_layout", days=29, lanes=lanes)
+    assert sample == before
+    assert native_empty(_zero_month(columns, detached=True), [])["reason"] == "occupied_native_band"
+    assert native_empty(_zero_month(columns, missing_right=True), [])["reason"] == "missing_row_witness"
+    assert native_empty(sample, [{}])["reason"] == "events_not_empty"
+
+
+@pytest.mark.parametrize("damage", [
+    lambda p: p["diagnostics"]["signals"].update(native_text=False),
+    lambda p: p["integration_context"]["page"].update(source_digest="f" * 64),
+    lambda p: p["integration_context"]["spatial_context"]["words"].pop(),
+    lambda p: p["diagnostics"]["row_dates"].pop(),
+    lambda p: p["diagnostics"]["row_dates"][0].update(date=None),
+    lambda p: p["diagnostics"]["columns"][0].update(geometry="inferred"),
+    lambda p: p["diagnostics"]["columns"][0].update(direction="U"),
+    lambda p: p["diagnostics"]["punches"].append({"status": "unresolved"}),
+    lambda p: p["page_record"].update(events_dropped_missing_year_month="1"),
+    lambda p: p.clear(),
+])
+def test_native_empty_fails_closed(damage):
+    sample = _zero_month(columns=True)
+    damage(sample)
+    assert native_empty(sample, [])["status"] == "hold"
 
 
 def fixture():

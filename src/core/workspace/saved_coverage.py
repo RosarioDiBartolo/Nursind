@@ -336,6 +336,8 @@ def document_stamps(events):
 
 def native_proposals(page, events):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
+    from core.integration.validation import event_minute
+
     try:
         cells, method = _native_grid(page)
     except ValueError as exc:
@@ -356,6 +358,12 @@ def native_proposals(page, events):
     amendments = []
     used = set()
     printed = Counter(t for _, t in cells)
+    # A printed 24:00 and the next day's 00:00 can share a minute and even
+    # a direction. The identity here is the printed occurrence, not a shift.
+    midnight = {t: event_minute(dict(date=t[0], time=t[2]))
+                for t in printed if t[2] in {"00:00", "24:00"}}
+    instants = Counter((minute, t[1]) for t, minute in midnight.items())
+    positions = Counter(k for indices, _ in cells for k in indices) if midnight else {}
     for indices, stamp in cells:
         hits = {by_word[k] for k in indices if k in by_word}
         if len(hits) > 1:
@@ -372,10 +380,17 @@ def native_proposals(page, events):
                 return dict(status="hold", reason="conflict", changes=[])
         else:
             ident = old = None
-        if stamp in actual or printed[stamp] != 1 or stamp[2] in {"00:00", "24:00"}:
+        if stamp in actual or printed[stamp] != 1 or (stamp in midnight and old):
             return dict(status="hold", reason="repetition_or_boundary", changes=[])
-        amendments.append(dict(action="date" if old else "add", target=ident,
-                               before=old, after=stamp, words=indices))
+        change = dict(action="date" if old else "add", target=ident,
+                      before=old, after=stamp, words=indices)
+        if stamp in midnight:
+            if not layout or not indices or any(k < 0 or positions[k] != 1 for k in indices):
+                return dict(status="hold", reason="midnight_anchor", changes=[])
+            minute = midnight[stamp]
+            change.update(documentary_only=True, effective_minute=minute,
+                          same_minute_direction=instants[minute, stamp[1]] > 1)
+        amendments.append(change)
     if len(used) != len(events):
         return dict(status="hold", reason="unmatched_event", changes=[])
     return dict(status="proposal" if amendments else "text_match", method=method,

@@ -779,7 +779,8 @@ def test_native_unlabelled_rows_keep_printed_directions(parts, clocks):
 
 
 @pytest.mark.parametrize("raw,expected", [
-    ("07:20", "proposal"), ("U07:20", "hold"), ("24:00", "hold"), ("25:15", "hold"),
+    ("07:20", "proposal"), ("U07:20", "hold"), ("24:00", "proposal"), ("00:00", "proposal"),
+    ("U24:00", "hold"), ("24:01", "hold"), ("25:15", "hold"),
 ])
 def test_native_column_direction_requires_containment(raw, expected):
     from core.workspace.saved_coverage import native_proposals
@@ -791,7 +792,9 @@ def test_native_column_direction_requires_containment(raw, expected):
     result = read(30)
     assert result["status"] == expected
     if expected == "proposal":
-        assert [c["after"] for c in result["changes"]] == [("2024-01-01", "E", "07:20")]
+        change, = result["changes"]
+        assert change["after"] == ("2024-01-01", "E", raw)
+        assert bool(change.get("documentary_only")) == (raw in {"00:00", "24:00"})
     assert read(45)["status"] == "hold"
 
 
@@ -886,6 +889,62 @@ def test_native_sample_is_explicit_and_disjoint(change, monkeypatch):
         io.native_scope(None, "missing" if change == "other_seed" else "dev", 1 if change == "wrong_count" else 2)
 
 
+@pytest.mark.parametrize("direction", ["E", "U"])
+@pytest.mark.parametrize("omitted", [0, 1, None])
+def test_native_midnight_preserves_printed_identity_and_minute(direction, omitted):
+    from core.workspace.saved_coverage_audit import _score_native
+
+    page = _native_fixture([(0, "lu01"), (20, "U2400")],
+                           [(0, "ma02"), (20, direction + "00:00")])
+    events = [_native_event(1, 2, "U", "00:00"), _native_event(3, 2, direction, "00:00")]
+    events[0]["value"]["event_time_hhmm"] = "24:00"
+    truth = [dict(date="2024-01-01", direction="U", time="24:00"),
+             dict(date="2024-01-02", direction=direction, time="00:00")]
+    assert _score_native(page, events, truth)["status"] == "text_match"
+    kept = [] if omitted is None else [events[1 - omitted]]
+    result = _score_native(page, kept, truth)
+    assert result["status"] == "proposal" and not result["before_exact"] and result["after_exact"]
+    expected = [0, 1] if omitted is None else [omitted]
+    assert result["changes"] == [
+        dict(action="add", target=None, before=None, words=(1 + 2*i,),
+             after=(truth[i]["date"], truth[i]["direction"], truth[i]["time"]),
+             documentary_only=True, effective_minute="2024-01-02 00:00",
+             same_minute_direction=direction == "U") for i in expected]
+
+
+@pytest.mark.parametrize("month,first,last,following", [
+    (2, "me28", "gi29", "2024-03-01"), (12, "lu30", "ma31", "2025-01-01"),
+])
+def test_native_midnight_bound_to_split_words_at_period_end(month, first, last, following):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _native_fixture([(0, first)], [(0, last), (20, "U"), (22, "24"), (25, ":"), (27, "00")])
+    page["page_record"]["page_month"] = month
+    page["integration_context"]["period"] = f"2024-{month:02}"
+    change, = native_proposals(page, [])["changes"]
+    assert change["words"] == (2, 3, 4, 5)
+    assert change["after"] == (f"2024-{month:02}-{last[2:]}", "U", "24:00")
+    assert change["effective_minute"] == following + " 00:00" and change["documentary_only"]
+
+
+@pytest.mark.parametrize("issue", ["duplicate", "shared", "missing_layout", "direction", "date", "reused"])
+def test_native_midnight_rejects_unproven_or_duplicate_additions(issue):
+    from core.workspace.saved_coverage import native_proposals
+
+    raw = {"shared": "E0000U2400", "direction": "00:00"}.get(issue, "E0000")
+    head = [(0, "lu01"), (20, raw)]
+    if issue == "duplicate":
+        head.append((40, "E00:00"))
+    page = _native_fixture(head, [(0, "ma02")])
+    if issue == "missing_layout":
+        page["geometry"]["layout_revision"] = ""
+    events = [_native_event(1, 2, "E", "00:00")] if issue == "date" else []
+    if issue == "reused":
+        events = [_native_event(8, 1, "E", "00:00")]
+    result = native_proposals(page, events)
+    assert result["status"] == "hold" and result["changes"] == []
+
+
 def test_native_baseline_requires_the_signed_values_and_source_page(monkeypatch):
     from contextlib import closing
     from hashlib import sha256
@@ -921,3 +980,93 @@ def test_native_baseline_requires_the_signed_values_and_source_page(monkeypatch)
         db.execute("UPDATE parsed_entities SET payload=?", (json.dumps(event),))
         with pytest.raises(ValueError):
             io.native_case(db, item)
+
+
+def test_omission_masks_are_distinct_and_day_aware():
+    from core.workspace.saved_coverage_audit import _masked_sets
+
+    stamps = [("2024-01-01", "E", "08:00"), ("2024-01-01", "U", "14:00"),
+              ("2024-01-02", "E", "09:00"), ("2024-01-04", "U", "06:00")]
+    trials = list(_masked_sets(stamps))
+    assert len(trials) == len({frozenset(mask) for _, mask in trials})
+    assert ("day", {0, 1}) in trials and ("two_days", {0, 1, 2}) in trials
+    assert ("direction", {1, 3}) in trials and ("page", {0, 1, 2, 3}) in trials
+    assert ("two_days", {2, 3}) not in trials
+    assert sum(kind == "single" for kind, _ in trials) == 4
+
+
+def test_recovery_modes_and_partial_sources(current_workspace, tmp_path, monkeypatch, capsys, caplog):
+    from core.workspace import saved_coverage_io as io
+    from core.workspace import coverage_positive_rule_probe as probe
+
+    args = ["--runs", str(tmp_path), "--simulate-recovery", "development", "1", "3"]
+    scope = [dict(id="B0"+str(i), tipo="nativo" if i == 1 else "OCR",
+                  lettura="parziale" if i == 4 else "integrale", copertura_prima="undetermined",
+                  revisione_iniziale="1") for i in range(1, 5)]
+
+    def select(path, seed, expected, *, ocr):
+        assert seed == "development" and (expected, ocr) == (1, 3)
+        return scope
+
+    def case(db, row):
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        assert row["id"] != "B04"
+        page = _native_fixture([(0, "lu01"), (20, "E0715"), (36, "U1410")], [(0, "ma02")])
+        events = [_native_event(1, 1, "E", "07:15"), _native_event(2, 1, "U", "14:10")]
+        observed = [dict(date="2024-01-01", direction=s, time=t) for s, t in [("E", "07:15"), ("U", "14:10")]]
+        if row["id"] == "B02":
+            events.pop()
+        return page, events, observed
+
+    def ocr(page, events):
+        return dict(status="hold", changes=[], review=[dict(action="inspect", direction=None, time="14:10")])
+
+    monkeypatch.setattr(io, "native_scope", select)
+    monkeypatch.setattr(io, "native_case", case)
+    monkeypatch.setattr(probe, "ocr_proposals", ocr)
+    for mode in [[], ["--verbose"], ["--json"]]:
+        with caplog.at_level(logging.INFO):
+            assert cli.main(args + mode) == 0
+        out = capsys.readouterr().out
+        if mode == ["--json"]:
+            obj = json.loads(out)
+            assert obj["summary"]["ocr_partial"] == 1
+            assert obj["summary"]["ocr_unresolved"] == 1
+            assert obj["items"][3]["status"] == "partial_reading"
+            assert obj["omissions"]["page"] == {"exact": 1}
+            assert obj["ocr_omissions"]["page"] == {"held": 1}
+            assert "omissions" not in obj["items"][1]
+        else:
+            assert "multiple=1/1" in out and "ocr_additions=0" in out and "B01" not in out
+    assert "Native recovery" in caplog.text and "Saved OCR recovery" in caplog.text
+    for invalid in [["--current"], ["--simulate-native", "another", "1"], ["--update-summary"],
+                    ["--output", str(tmp_path)]]:
+        with pytest.raises(SystemExit):
+            cli.main(args + invalid)
+    monkeypatch.setattr(probe, "ocr_proposals", lambda *a: dict(
+        status="proposal", changes=[dict(action="add", before=None, after=("2024-01-01", "E", "19:00"))]))
+    assert cli.main(args + ["--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["summary"]["errors"] > 0
+
+
+def test_ocr_prior_rejects_active_review_and_protected_history():
+    from contextlib import closing
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.saved_coverage_io import _ocr_baseline
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE sources(lot,ref,id,kind,origin,payload,active);
+            CREATE TABLE parsed_entities(lot,ref,ordinal,payload);
+            CREATE TABLE parsed_gaps(lot,ref,ordinal,payload);
+        """)
+        source = dict(review_source_id="test", operation="ENTITY_REVISION")
+        sid = fingerprint(["lot", "page", "history", source])
+        db.execute("INSERT INTO sources VALUES('lot','page',?,'history','ai',?,1)", (sid, json.dumps(source)))
+        assert _ocr_baseline(db, {}, "lot", "page", "test") == []
+        for rid in (sid, "other"):
+            with pytest.raises(ValueError):
+                _ocr_baseline(db, {}, "lot", "page", rid)
+        db.execute("UPDATE sources SET origin='manual'")
+        with pytest.raises(ValueError):
+            _ocr_baseline(db, {}, "lot", "page", "test")

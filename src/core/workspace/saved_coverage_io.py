@@ -168,23 +168,60 @@ def searches(db, ref):
     return json.loads(zlib.decompress(hit[0])) if hit else []
 
 
-def native_scope(report, seed, expected):
-    """Select only the explicitly requested, already reviewed development cohort."""
-    if not seed or expected < 1:
+def native_scope(report, seed, expected, *, ocr=0):
+    """Bounds are separate so a missing native page cannot be replaced by an OCR one."""
+    if not seed or expected < 1 or ocr < 0:
         raise ValueError("invalid native scope")
-    selected = [r for r in records(report) if r["seme"] == seed and r["tipo"] == "nativo"
-                and r["copertura_prima"] in {"undetermined", "conditional"}]
-    if (len(selected) != expected or len({r["revisione_iniziale"] for r in selected}) != 1
-            or any(len({r[k] for r in selected}) != expected for k in ("id", "chiave", "rif_sha", "prova"))
-            or len({r["chiave"].split("-")[0] for r in selected}) != expected
-            or any(r["lettura"] != "integrale" or r["stato"] != "READY"
+    selected = [r for r in records(report) if r["seme"] == seed and (
+        r["tipo"] == "nativo" and r["copertura_prima"] in {"undetermined", "conditional"}
+        or ocr and r["tipo"] == "OCR")]
+    size = expected + ocr
+    if (len(selected) != size or sum(r["tipo"] == "OCR" for r in selected) != ocr
+            or len({r["revisione_iniziale"] for r in selected}) != 1
+            or any(len({r[k] for r in selected}) != size for k in ("id", "chiave", "rif_sha", "prova"))
+            or len({r["chiave"].split("-")[0] for r in selected}) != size
+            or any((r["lettura"] != "integrale" and (r["tipo"], r["lettura"]) != ("OCR", "parziale"))
+                   or r["stato"] != "READY"
                    or not re.fullmatch(r"[A-Z]\d{2,5}", r["id"]) for r in selected)):
-        raise ValueError("native scope, receipts or distinct documents changed")
+        raise ValueError("development scope, receipts or distinct documents changed")
     return selected
 
 
+def _ocr_baseline(db, page, lot, ref, review):
+    """Replay only the selected page's sealed earlier sources, never the reviewed delta."""
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.documentary_additions import apply_additions
+
+    ai, documents = [], []
+    for sid, kind, origin, raw in db.execute(
+            "SELECT id,kind,origin,payload FROM sources WHERE lot=? AND ref=? AND active=1 ORDER BY rowid",
+            (lot, ref)):
+        source = json.loads(raw)
+        if sid == review or fingerprint([lot, ref, kind, source]) != sid:
+            raise ValueError("active review or unbound source")
+        if (kind, origin) == ("ai", "ai") and [x["page_ref"] for x in source["pages"]] == [ref]:
+            ai.append(source)
+        elif (kind, origin) == ("history", "documentary_verified"):
+            documents.append(source)
+        elif (kind, origin) != ("history", "ai") or source.get("review_source_id") != review:
+            raise ValueError("unsupported protected source")
+    parsed = dict(page)
+    for table, field in (("parsed_entities", "entities"), ("parsed_gaps", "gaps")):
+        parsed[field] = [json.loads(r[0]) for r in db.execute(
+            f"SELECT payload FROM {table} WHERE lot=? AND ref=? ORDER BY ordinal", (lot, ref))]
+    if ai:
+        from core.integration.ai_review_materialization import merge_ai_sources
+        from core.pipeline.progress import compact_progress
+        with compact_progress():
+            merged, _ = merge_ai_sources([dict(document_id=page["page_ref"], pages=[parsed])], ai,
+                                         adjacent_recovery=False)
+        parsed, = merged[0]["pages"]
+    prior = apply_additions(parsed, documents)
+    return [e for e in prior["entities"] if e["type"] == "event" and not e.get("excluded")]
+
+
 def native_case(db, item):
-    """Use Parsed only when it exactly reconstructs the sealed Effective inputs."""
+    """Reconstruct the signed starting inventory without using the review as input."""
     from core.integration.workspace_review_receive import checked_reading, events_signature
 
     source_id = item["prova"]
@@ -200,15 +237,27 @@ def native_case(db, item):
     (raw,), = db.execute("SELECT payload FROM pages WHERE lot=? AND ref=?", (lot, ref))
     page = json.loads(raw)
     ctx = page["integration_context"]
+    if "tipo" in item:
+        from core.pipeline.fingerprints import fingerprint
+        layout = ctx["spatial_context"]
+        scanned = any(w.get("confidence") is not None for w in layout["words"])
+        if (fingerprint(layout) != page["geometry"]["layout_revision"]
+                or item["tipo"] != ("OCR" if scanned else "nativo")):
+            raise ValueError("layout or extraction method changed")
     if (page["page_ref"] != ref or ctx["revision"] != reading["revision"]
             or page["page_record"]["source_digest"] != reading["source_digest"]
             or ctx["page"].get("source_mismatch") or ctx["page"]["source_digest"] != reading["source_digest"]
             or str(ctx["page"]["page_no"]) != str(meta["page_no"])
             or str(ctx["spatial_context"]["page_no"]) != str(meta["page_no"])):
         raise ValueError("native layout identity changed")
-    events = [json.loads(row[0]) for row in db.execute(
-        "SELECT payload FROM parsed_entities WHERE lot=? AND ref=? AND kind='event'", (lot, ref))]
-    if (any(e.get("excluded") or e["page_ref"] != ref or e["provenance"]["origin"] != "parser" for e in events)
+    if item.get("tipo") == "OCR":
+        events = _ocr_baseline(db, page, lot, ref, source_id)
+    else:
+        events = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM parsed_entities WHERE lot=? AND ref=? AND kind='event'", (lot, ref))]
+        if any(e["provenance"]["origin"] != "parser" for e in events):
+            raise ValueError("native inventory has protected sources")
+    if (any(e.get("excluded") or e["page_ref"] != ref for e in events)
             or len({e["id"] for e in events}) != len(events)
             or len(events) != int(item["eventi_prima"])
             or events_signature(e["value"] for e in events) != item["firma_prima"]

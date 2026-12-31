@@ -1,7 +1,8 @@
 """Fixed exploratory positive coverage rules; no publication/automatic readiness."""
 
 import calendar
-from collections import Counter
+from collections import Counter, defaultdict
+from datetime import date, timedelta
 import re
 from statistics import median
 
@@ -13,6 +14,157 @@ CLOCK = re.compile(r"^(\d{1,2})[:.](\d{2})$")
 # Compact bare numbers can be employee IDs or codes. Never infer them as
 # clocks without an explicit E/U prefix in this exploratory positive rule.
 CLOCKLIKE_EXPLICIT = re.compile(r"^[EU]\s*\d", re.I)
+
+_OCR_STAMP = re.compile(r"([EUeu£€0-9])\s*([0-2l][0-9])[:.]?([0-5][0-9])[*+sSpP]?")
+_DAY = re.compile(r"(lu|ma|me|gi|ve|sa|do)\*?([0-3])\.?([0-9])", re.I)
+_WEEK = ("lu", "ma", "me", "gi", "ve", "sa", "do")
+
+
+def _dated_rows(ctx, rows, width):
+    """Require a printed day. A broken date also needs two adjacent dated rows."""
+    dates = {}
+    period = ctx["period"]
+    for line, item in ctx["row_dates"].items():
+        if line not in rows or item.get("weekday_mismatch") is not False:
+            continue
+        day = date.fromisoformat(item["date"])
+        if day.isoformat()[:7] != period or item.get("day", day.day) != day.day:
+            continue
+        if item.get("dow") and item["dow"].lower()[:2] != _WEEK[day.weekday()]:
+            continue
+        for w in rows[line][:3]:
+            if w["x0"] > width * 0.12:
+                break
+            text = w["text"].strip()
+            marker = _DAY.fullmatch(text)
+            if text == f"{day.day:02}" or (
+                marker and marker[1].lower() == _WEEK[day.weekday()]
+                and marker[2] + marker[3] == f"{day.day:02}"
+            ):
+                dates[line] = day
+                break
+    order = sorted(rows, key=lambda k: rows[k][0]["y0"])
+    for prev, line, nxt in zip(order, order[1:], order[2:]):
+        if line in ctx["row_dates"] or prev not in dates or nxt not in dates:
+            continue
+        day = dates[prev] + timedelta(days=1)
+        first = rows[line][0]
+        marker = _DAY.fullmatch(first["text"].strip())
+        if (dates[nxt] == day + timedelta(days=1) and first["x0"] <= width * 0.12
+                and marker and marker[1].lower() == _WEEK[day.weekday()]
+                and marker[2] + marker[3] == f"{day.day:02}"):
+            dates[line] = day
+    unique = Counter(dates.values())
+    return {k: v.isoformat() for k, v in dates.items() if unique[v] == 1}
+
+
+def _ocr_cells(ctx):
+    layout = ctx["spatial_context"]
+    width = layout["width"]
+    rows = defaultdict(list)
+    indices = set()
+    for w in layout["words"]:
+        i = w["word_index"]
+        if not isinstance(i, int) or i < 0 or i in indices or not w.get("line_id"):
+            raise ValueError("invalid_index")
+        indices.add(i)
+        rows[w["line_id"]].append(w)
+    for row in rows.values():
+        row.sort(key=lambda w: w["x0"])
+    for line, day in _dated_rows(ctx, rows, width).items():
+        row = rows[line]
+        origin = row[0]
+        for w in row:
+            match = _OCR_STAMP.fullmatch(w["text"].strip())
+            if not match or not (origin["x1"] <= w["x0"] < w["x1"] <= width):
+                continue
+            if max(origin["y0"], w["y0"]) >= min(origin["y1"], w["y1"]):
+                continue
+            direction = match[1].upper()
+            if direction not in ("E", "U"):
+                direction = None
+            uncertain = "l" in match[2]
+            if uncertain and not direction:
+                continue
+            clock = _clock(match[2].replace("l", "1"), match[3])
+            if clock:
+                yield (day, direction, clock), w, uncertain or not direction
+
+
+def ocr_proposals(page, events):
+    """Local additions only. Even text_match never establishes OCR page coverage.
+
+    Review hypotheses (damaged digit or direction) never enter changes.
+    """
+    def result(reason, status="hold", changes=None, review=None):
+        return dict(status=status, reason=reason, changes=changes or [], review=review or [])
+
+    try:
+        ctx = page["integration_context"]
+        cells = list(_ocr_cells(ctx))
+        width = ctx["spatial_context"]["width"]
+        revision = page["geometry"]["layout_revision"]
+        actual = Counter()
+        occupied = set()
+        for event in events:
+            a = event_attributes(event)
+            anchor = event["anchor"]
+            if not a["date"] or a["direction"] not in ("E", "U") or not a["time"]:
+                return result("ambiguous_event")
+            actual[a["date"], a["direction"], a["time"]] += 1
+            if anchor.get("word_indices"):
+                if not revision or anchor.get("layout_revision") != revision:
+                    return result("stale_anchor")
+                occupied.update(anchor["word_indices"])
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return result("invalid_ocr_context")
+    if not cells or not actual:
+        return result("no_supported_cells")
+    printed = Counter(s for s, _, uncertain in cells if not uncertain)
+    # Establish direction and column from two other dates, never by alternation.
+    supported = [(s, w["x0"]) for s, w, uncertain in cells
+                 if not uncertain and printed[s] == actual[s] == 1]
+    unmatched_days = {s[0] for s in actual - printed}
+    candidates = []
+    for stamp, w, uncertain in cells:
+        day, direction, time = stamp
+        if (stamp in actual or day in unmatched_days
+                or w["word_index"] in occupied or time in {"00:00", "24:00"}):
+            continue
+        lane = [(s[0], s[1]) for s, x in supported
+                if s[0] != day and abs(w["x0"] - x) <= 0.012 * width]
+        directions = {v for _, v in lane}
+        if len({d for d, _ in lane}) < (2 if direction else 3) or len(directions) != 1:
+            continue
+        if direction and direction not in directions:
+            continue
+        # A first punch can be an exit. A consistent column is useful for
+        # locating a damaged prefix, never for reconstructing that direction.
+        if (not direction and any((day, s, time) in actual for s in ("E", "U"))
+                and not any(s[0] == day and s[2] == time and abs(w["x0"] - x) > 0.012 * width
+                            for s, x in supported)):
+            continue
+        candidates.append((stamp, w, uncertain))
+    multiplicity = Counter(s for s, _, _ in candidates)
+    changes, review = [], []
+    for stamp, w, uncertain in candidates:
+        if multiplicity[stamp] != 1 or printed[stamp] > 1:
+            continue
+        if uncertain:
+            day, sign, clock = stamp
+            review.append(dict(action="inspect", date=day, direction=sign,
+                               time=clock if not sign else "?" + clock[1:],
+                               issue="digit" if sign else "direction", words=[w["word_index"]]))
+        else:
+            changes.append(dict(action="add", target=None, before=None, after=stamp,
+                                words=[w["word_index"]]))
+    if changes:
+        return result("partial_explicit_ocr", "proposal", changes, review)
+    if review:
+        return result("ambiguous_token", review=review)
+    if printed == actual and len(cells) == sum(actual.values()):
+        return result("explicit_tokens_only", "text_match")
+    return result("unsupported_cells")
 
 
 def _clock(hour, minute):
