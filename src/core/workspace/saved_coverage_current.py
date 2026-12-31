@@ -7,13 +7,14 @@ import re
 from core.pipeline.progress import progress_operation
 from core.workspace import saved_coverage_io as io
 from core.workspace.canonical_page_state import stored_page_state
+from core.workspace.saved_coverage_receipts import archived_review
 
 
 _KEY = re.compile(r"[0-9a-f]{64}-[1-9][0-9]*")
 _FIELDS = """source_sha256 page employee_id events residual_gaps review_status
 page_state_policy page_state_stage page_state page_state_reason coverage_basis
 coverage_reason independent_coverage_confirmed diagnostic_only operational_queue_eligible
-ai_review_receipt_sha published_delivery review_history_present geometry_gap_ids""".split()
+ai_review_receipt_sha published_delivery review_history_present geometry_gap_ids review_evidence""".split()
 _PATHS = ",".join("'$." + field + "'" for field in _FIELDS)
 _FROM = "FROM explorer_projection WHERE stage='effective' AND lot NOT GLOB ':parse:*'"
 
@@ -60,7 +61,7 @@ def _snapshot(db, filters):
     with progress_operation("Coverage | Effective projection") as progress:
         total, = db.execute("SELECT COUNT(*) " + _FROM).fetchone()
         progress.phase("Coverage | Effective metadata", total=total)
-        for lot, payload in db.execute(f"SELECT lot,json_extract(payload,{_PATHS}) " + _FROM):
+        for lot, ref_id, payload in db.execute(f"SELECT lot,ref,json_extract(payload,{_PATHS}) " + _FROM):
             progress.advance()
             row = dict(zip(_FIELDS, json.loads(payload), strict=True))
             selected = _matches(lot, row, filters)
@@ -70,6 +71,7 @@ def _snapshot(db, filters):
                 continue
             try:
                 ref = _reference(lot, row)
+                ref["archived_review"] = archived_review(db, lot, ref_id, row)
             except (TypeError, ValueError, KeyError):
                 ref = dict(lot=lot, employee_id=row["employee_id"], state="invalid", events=None,
                            review_status=None, independent=False, coverage_reason="invalid_projection",
@@ -88,6 +90,9 @@ def _assess(refs, archive, cumulative, count):
         return "confirmed", "ai_review_success"
     if any(r["independent"] for r in refs):
         return "confirmed", "independent_whole_page"
+    saved = {r.get("archived_review") for r in refs} - {None}
+    if "ai_archive_success" in saved:
+        return "confirmed", "ai_archive_success"
     if any(r["coverage_reason"] == "printed_repetition_shortfall" for r in refs):
         return "incomplete", "printed_repetition_shortfall"
     if any(r["state"] == "invalid" for r in refs):
@@ -106,6 +111,8 @@ def _assess(refs, archive, cumulative, count):
         if cumulative == count:
             return "conditional", "cumulative_count_only"
         return "undetermined", "cumulative_count_changed"
+    if saved:
+        return "undetermined", min(saved)
     if any(r["review_status"] == "partial" for r in refs):
         return "undetermined", "partial_review"
     if archive:
@@ -119,6 +126,8 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, **filter
     if Counter(r["reason"] for r in history.values()) != summary["reasons"]:
         raise ValueError("archive summary mismatch")
     prior = {key: int(row["eventi"]) for key, row in _index(cumulative).items()} if cumulative else {}
+    if any(n < 0 for n in prior.values()):
+        raise ValueError("invalid cumulative count")
     with ExitStack() as stack:
         db = io.readonly(stack, runs / ".workspace.sqlite")
         revision, = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
@@ -128,6 +137,9 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, **filter
                   invalid_references=invalid, coverage=Counter(), reasons=Counter(),
                   states=Counter(), by_state=defaultdict(Counter), archived=0,
                   attendance=Counter(), outside_attendance=0, mixed_aliases=0,
+                  attendance_reasons=defaultdict(Counter), attendance_events=0,
+                  attendance_with_gaps=0, missing_archived=len(history.keys() - pages.keys()),
+                  missing_cumulative=len(prior.keys() - pages.keys()),
                   events=0, event_counts_unknown=0,
                   pages_with_gaps=0, cumulative_supplied=cumulative is not None,
                   cumulative_matches=0)
@@ -142,8 +154,12 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, **filter
             states = {r["state"] for r in refs}
             state = next(iter(states)) if len(states) == 1 else "mixed"
             status, reason = _assess(refs, old, prior.get(key), count)
+            has_gaps = any(r["residual_gaps"] or r["geometry_gaps"] for r in refs)
             if states & {"READY", "REVIEW_REQUIRED"}:
                 result["attendance"][status] += 1
+                result["attendance_reasons"][status][reason] += 1
+                result["attendance_events"] += count or 0
+                result["attendance_with_gaps"] += has_gaps
             else:
                 result["outside_attendance"] += 1
             result["mixed_aliases"] += len(refs) > 1 and (state == "mixed" or count is None)
@@ -155,7 +171,7 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, **filter
             result["cumulative_matches"] += count is not None and prior.get(key) == count
             result["events"] += count or 0
             result["event_counts_unknown"] += count is None
-            result["pages_with_gaps"] += any(r["residual_gaps"] or r["geometry_gaps"] for r in refs)
+            result["pages_with_gaps"] += has_gaps
             if details:
                 result["items"].append(dict(
                     key=key, coverage=status, reason=reason, state=state, events=count,

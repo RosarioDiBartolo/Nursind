@@ -172,7 +172,7 @@ def current_workspace(tmp_path):
         db.executescript("""
             CREATE TABLE metadata(key,value);
             INSERT INTO metadata VALUES('revision',5);
-            CREATE TABLE explorer_projection(lot,stage,payload);
+            CREATE TABLE explorer_projection(lot,stage,payload,ref);
         """)
 
         def add(page, directory=lot, stage="effective", **changes):
@@ -182,8 +182,8 @@ def current_workspace(tmp_path):
                        independent_coverage_confirmed=False, review_status="not_reviewed",
                        diagnostic_only=False, operational_queue_eligible=False, residual_gaps=[])
             row.update(changes)
-            db.execute("INSERT INTO explorer_projection VALUES(?,?,?)",
-                       (directory, stage, json.dumps(row)))
+            db.execute("INSERT INTO explorer_projection VALUES(?,?,?,?)",
+                       (directory, stage, json.dumps(row), f"doc#p{page}"))
 
         add(1, events=9, page_state="REVIEW_REQUIRED", page_state_reason="operational_gap",
             review_status="ok", residual_gaps=[dict(reason="open"), dict(reason="open")])
@@ -283,7 +283,7 @@ def test_current_stalled_partial_snapshot(current_workspace, tmp_path, caplog, c
     try:
         db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.events',8) "
                    "WHERE lot='Other/B/artifacts'")
-        db.execute("INSERT INTO explorer_projection VALUES('Other','effective','{}')")
+        db.execute("INSERT INTO explorer_projection VALUES('Other','effective','{}','missing')")
         db.commit()
     finally:
         db.close()
@@ -302,3 +302,133 @@ def test_current_stalled_partial_snapshot(current_workspace, tmp_path, caplog, c
         assert cli.main(current_workspace) == 2
     assert "heartbeat" in caplog.text and "stato=partial" in caplog.text
     assert "unknown pages=1" in capsys.readouterr().out
+
+
+def _saved_receipt(db, *, scope=True, modified=None):
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.saved_coverage_receipts import _POLICY, SCOPE_SCHEMA
+
+    lot, ref = "Block/A/artifacts", "doc#p3"
+    db.executescript("""
+        CREATE TABLE changes(lot,revision,action,detail);
+        CREATE TABLE pages(lot,ref,doc);
+        CREATE TABLE document_projection(lot,doc,composition_key,projection_key);
+        INSERT INTO pages VALUES('Block/A/artifacts','doc#p3','doc');
+        INSERT INTO document_projection VALUES('Block/A/artifacts','doc','c','p');
+    """)
+    binding = dict(sha="a"*64, page=3, lot=lot, ref=ref, projection=["c", "p"])
+    proof = dict(kind="archive", status="ok", reading="c"*64, artifact="d"*64, receipt="b"*64)
+    if modified == "stale":
+        binding["projection"][1] = "stale"
+    if modified == "partial":
+        proof["status"] = "partial"
+    decision = dict(schema=_POLICY, revision=2, target="READY", binding=binding, proof=proof)
+    key = f"{_POLICY}:{fingerprint([lot, 'doc'])}:{fingerprint(ref)}"
+    db.execute("INSERT INTO metadata VALUES(?,?)", (key, json.dumps(decision)))
+    digest = fingerprint(decision)
+    action = "accept_saved_reading_state"
+    if modified != "missing_journal":
+        db.execute("INSERT INTO changes VALUES(?,?,?,?)",
+                   (lot, 2, action, json.dumps(dict(decisions=[digest]))))
+    entry = dict(source=action, status="ok", digest="f"*64 if modified == "digest" else digest)
+    db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.review_evidence',json(?)) "
+               "WHERE lot=? AND ref=?", (json.dumps([entry]), lot, ref))
+    if scope:
+        receipt = dict(schema=SCOPE_SCHEMA, contract="period-position-v1", scope="whole_source_page",
+                       page_no=3, page_ref=ref, source_digest="a"*64, reading_sha=proof["reading"],
+                       assignment_artifact_sha256="b"*64, response_artifact_sha256="f"*64,
+                       response_complete=True, explicit_limit=modified == "limited")
+        key = f"{SCOPE_SCHEMA}:source:{fingerprint(receipt)}"
+        db.execute("INSERT INTO metadata VALUES(?,?)", (key, json.dumps(receipt)))
+
+
+@pytest.mark.parametrize("case", ["whole", "limited", "no_scope", "digest", "partial", "stale", "missing_journal"])
+def test_archived_review_requires_bound_full_scope(current_workspace, tmp_path, capsys, case):
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        _saved_receipt(db, scope=case != "no_scope", modified=case)
+        db.commit()
+    finally:
+        db.close()
+    assert cli.main(current_workspace + ["--page", "3", "--json"]) == 0
+    item, = json.loads(capsys.readouterr().out)["items"]
+    assert item["coverage"] == ("confirmed" if case == "whole" else "undetermined")
+    assert item["references"][0]["archived_review"] == (
+        "ai_archive_success" if case == "whole" else
+        "ai_archive_scope_unproven" if case in {"limited", "no_scope"} else "ai_archive_binding_unproven")
+
+
+@pytest.fixture
+def snapshot(current_workspace, tmp_path):
+    from core.pipeline.fingerprints import file_digest
+
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.page_state','REVIEW_REQUIRED',"
+                   "'$.page_state_reason','operational_gap') WHERE lot='Other/B/artifacts'")
+        db.commit()
+    finally:
+        db.close()
+    csv = tmp_path / "cumulative.csv"
+    csv.write_text(f"key;eventi\n{'a'*64}-5;1\n")
+    (tmp_path / "impronte.json").write_text(json.dumps({"sha256": {csv.name: file_digest(csv)}}))
+    path = tmp_path / "diagnostics/saved-coverage/ULTIMA_RUN.md"
+    archive = path.parent / "accepted/pages.csv"
+    archive.write_text(archive.read_text().replace(";bound_rows;\n", ";bound_rows;0\n"))
+    return current_workspace + ["--cumulative", str(csv), "--update-summary"], path
+
+
+def test_verified_latest_snapshot_replaced_only_on_request(snapshot, capsys):
+    args, path = snapshot
+    assert cli.main(args[:-1]) == 0 and not path.exists()
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert str(path) in capsys.readouterr().out
+    text = path.read_text(encoding="utf-8")
+    assert "private-id" not in text and "doc#p" not in text and "CRITERI.md" in text
+    assert "Workspace **5** · Archivio **1**" in text
+    assert "| **Totale presenze** | 2 | 3 | 1 | 1 | 7 |" in text
+    path.write_text(text.replace("Workspace **5**", "Workspace **4**"), encoding="utf-8")
+    assert cli.main(args + ["--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"] == str(path)
+    assert "Workspace **5**" in path.read_text(encoding="utf-8")
+    assert {p.name for p in path.parent.iterdir()} == {"accepted", "ULTIMA_RUN.md"}
+
+
+@pytest.mark.parametrize("case", ["partial", "truncated", "newer", "bad_archive", "missing_keys",
+                                  "mixed_states", "missing_count", "write_error"])
+def test_bad_lookup_preserves_previous_snapshot(snapshot, tmp_path, case, monkeypatch):
+    args, path = snapshot
+    previous = b"Workspace **9** \xc2\xb7 Archivio **2**" if case == "newer" else b"Workspace **4** \xc2\xb7 Archivio **1**"
+    path.write_bytes(previous)
+    if case == "truncated":
+        (tmp_path / "cumulative.csv").write_text("key;eventi\n")
+    if case == "bad_archive":
+        (path.parent / "accepted/pages.csv").write_text("key;reason\n")
+    if case == "missing_count":
+        archive = path.parent / "accepted/pages.csv"
+        archive.write_text(archive.read_text().replace(";bound_rows;0\n", ";bound_rows;\n"))
+    if case in {"partial", "missing_keys", "mixed_states"}:
+        db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+        try:
+            if case == "partial":
+                db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.events',-1)")
+            elif case == "mixed_states":
+                db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.page_state','READY',"
+                           "'$.page_state_reason','no_operational_gap') WHERE lot='Other/B/artifacts'")
+            else:
+                db.execute("DELETE FROM explorer_projection WHERE ref='doc#p3'")
+            db.commit()
+        finally:
+            db.close()
+    if case == "write_error":
+        def fail(*args):
+            raise OSError("test replace failed")
+
+        monkeypatch.setattr("core.workspace.saved_coverage_summary.os.replace", fail)
+    assert cli.main(args) == (2 if case == "partial" else 1)
+    assert path.read_bytes() == previous and not (path.parent / ".ULTIMA_RUN.md.part").exists()
+    for rejected in (args + ["--page", "2"], args[:-3] + ["--update-summary"], args[3:]):
+        with pytest.raises(SystemExit):
+            cli.main(rejected)
+    assert path.read_bytes() == previous

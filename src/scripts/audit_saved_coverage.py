@@ -2,7 +2,8 @@
 
 --current prints a summary, or physical pages and all their aliases with --json.
 Filters select keys by matching any reference. Each alias shows whether it matched.
-Count-only matches are conditional. No page is reopened and no report is written.
+Count-only matches are conditional. No page is reopened. Only --update-summary writes
+the aggregate ULTIMA_RUN.md, using the cumulative CSV sealed by adjacent impronte.json.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -21,7 +22,7 @@ from core.workspace.saved_coverage_io import pending_scope
 logger = logging.getLogger(__name__)
 
 
-def _show_current(args, accepted, report, filters):
+def _show_current(args, accepted, report, filters, stamps):
     from core.workspace.saved_coverage_current import current
 
     start = time.monotonic()
@@ -36,6 +37,16 @@ def _show_current(args, accepted, report, filters):
         unknown = result["event_counts_unknown"]
         cumulative = result["cumulative_matches"] if result["cumulative_supplied"] else "not supplied"
         status = "partial" if invalid or unknown else "success"
+        destination = "stdout"
+        suffix = ""
+        if args.update_summary and status == "success":
+            from core.workspace.saved_coverage_summary import publish
+
+            progress.phase("Coverage | validate and replace ULTIMA_RUN.md", total=1)
+            path = publish(result, args.runs, accepted, args.cumulative, stamps)
+            result["summary"] = destination = str(path)
+            suffix = f" {path}"
+            progress.advance()
         progress.phase("Coverage | stdout", total=1)
         print(json.dumps(result, sort_keys=True) if args.json else
               f"Effective {result['revision']}, archive {result['archive_revision']}, "
@@ -44,11 +55,11 @@ def _show_current(args, accepted, report, filters):
               f"READY + REVIEW_REQUIRED ({sum(coverage.values())}): {counts}, "
               f"outside={result['outside_attendance']}, mixed aliases={result['mixed_aliases']}, "
               f"all events={result['events']} (unknown pages={unknown}), "
-              f"pages with gaps={result['pages_with_gaps']}, invalid references={invalid}.")
+              f"pages with gaps={result['pages_with_gaps']}, invalid references={invalid}.{suffix}")
         progress.advance()
         progress.finish(status=status, details=f"pages={result['pages']} archived={result['archived']} "
                         f"invalid={invalid} unknown counts={unknown} elapsed={time.monotonic()-start:.1f}s "
-                        "output=stdout")
+                        f"output={destination}")
     return 2 if status == "partial" else 0
 
 
@@ -66,6 +77,8 @@ def main(argv=None):
     lookup.add_argument("--page", type=int, help="One-based document page, combine with --sha256 for one key")
     lookup.add_argument("--sha256", help="Lowercase SHA-256 of the source PDF")
     lookup.add_argument("--cumulative", type=Path, help="Optional semicolon CSV (key, eventi), counts only")
+    lookup.add_argument("--update-summary", action="store_true",
+                        help="Replace saved-coverage/ULTIMA_RUN.md only after a complete, unfiltered lookup")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -73,6 +86,8 @@ def main(argv=None):
                if vars(args)[k] is not None}
     if not args.current and (filters or args.cumulative):
         parser.error("lookup options require --current")
+    if args.update_summary and (not args.current or not args.cumulative or filters):
+        parser.error("--update-summary requires --current and --cumulative without filters")
     if args.current and any((args.scope, args.archive, args.output, args.compare)):
         parser.error("--current cannot be combined with incremental audit options")
     if args.page is not None and args.page < 1:
@@ -85,6 +100,11 @@ def main(argv=None):
         accepted = args.runs / "diagnostics/saved-coverage/accepted"
         logger.info("Saved coverage: loading archived results from %s", accepted)
         with progress_operation("Load closed cohort", total=None):
+            stamps = None
+            if args.update_summary:
+                from core.workspace.saved_coverage_summary import verified_inputs
+
+                stamps = verified_inputs(accepted, args.cumulative)
             report = json.loads((accepted / "summary.json").read_bytes())
             if not (accepted / "pages.csv").is_file():
                 raise FileNotFoundError("missing closed cohort")
@@ -92,7 +112,7 @@ def main(argv=None):
                 parser.error("--scope required for incremental audit")
             pending, reused = pending_scope(args.scope, accepted) if args.scope else ({}, set())
         if args.current:
-            return _show_current(args, accepted, report, filters)
+            return _show_current(args, accepted, report, filters, stamps)
         if not pending:
             count = len(reused) if args.scope else report["pages"]
             if not count:

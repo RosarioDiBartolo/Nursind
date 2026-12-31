@@ -1,0 +1,140 @@
+"""Publish one verified, aggregate-only coverage snapshot at a fixed path."""
+from contextlib import ExitStack
+from datetime import datetime
+import json
+import os
+import re
+
+from core.pipeline.fingerprints import file_digest
+from core.workspace.saved_coverage_io import readonly
+
+
+_REVISION = r"^Workspace \*\*(\d+)\*\* · Archivio \*\*(\d+)\*\*"
+_COLUMNS = ("confirmed", "conditional", "undetermined", "incomplete")
+_REASONS = {
+    "historical_open_zones": "Zone senza verifica sufficiente",
+    "historical_unresolved_inventory": "Inventario non risolto",
+    "historical_calendar_repeat": "Giorni ripetuti",
+    "historical_calendar_gap": "Salti di calendario",
+    "historical_open_residual": "Anomalie residue",
+    "historical_missing_inventory": "Corrispondenza mancante nel raccordo storico",
+    "historical_calendar_or_hold": "Periodo o altro vincolo da chiarire",
+    "historical_frame_or_binding": "Collegamento alla pagina da verificare",
+    "historical_alias_review": "Riferimenti multipli",
+    "ai_archive_scope_unproven": "Lettura archiviata senza prova di pagina intera",
+    "ai_archive_binding_unproven": "Lettura archiviata senza vincolo attuale",
+    "partial_review": "Revisione parziale",
+}
+
+
+def verified_inputs(accepted, cumulative):
+    """The cumulative producer seals the exact CSV in its adjacent manifest."""
+    manifest = cumulative.with_name("impronte.json")
+    files = (accepted / "summary.json", accepted / "pages.csv", manifest, cumulative)
+    hashes = tuple(file_digest(path) for path in files)
+    if json.loads(manifest.read_bytes())["sha256"][cumulative.name] != hashes[-1]:
+        raise ValueError("cumulative CSV digest mismatch")
+    return hashes
+
+
+def _n(value):
+    return format(value, ",").replace(",", ".")
+
+
+def _line(label, counts):
+    return "| " + label + " | " + " | ".join(
+        _n(counts[key]) for key in _COLUMNS) + " | " + _n(sum(counts.values())) + " |"
+
+
+def _render(result):
+    states, by_state = result["states"], result["by_state"]
+    active = result["attendance"]
+    ready, review = by_state["READY"], by_state["REVIEW_REQUIRED"]
+    totals = result["attendance_reasons"]
+    confirmed, conditional = totals["confirmed"], totals["conditional"]
+    table = [_line("READY", ready), _line("REVIEW_REQUIRED", review)]
+    table.append(_line("**Totale presenze**", active))
+    unresolved = totals["undetermined"]
+    principal = [(label, unresolved[key]) for key, label in _REASONS.items() if unresolved[key]]
+    principal.sort(key=lambda item: -item[1])
+    reasons = [f"- {label} · {_n(count)}" for label, count in principal[:5]]
+    rest = active["undetermined"] - sum(count for _, count in principal[:5])
+    if rest:
+        reasons.append(f"- Altri motivi · {_n(rest)}")
+    return "\n".join([
+        "# Copertura documentale · ultima verifica",
+        "",
+        f"Workspace **{result['revision']}** · Archivio **{result['archive_revision']}** · "
+        + datetime.now().astimezone().strftime("%d/%m/%Y alle %H:%M:%S %z") + " · [Criteri](CRITERI.md)",
+        "",
+        f"**Pagine fisiche · {_n(result['pages'])}** · Riferimenti · {_n(result['references'])} · "
+        f"Riferimenti aggiuntivi alle stesse pagine · {_n(result['references'] - result['pages'])} · "
+        f"Pagine in archivio · {_n(result['archived'])}",
+        "",
+        "| Stato operativo | Confermate | Condizionali | Indeterminate | Incomplete dimostrate | Totale |",
+        "|---|---:|---:|---:|---:|---:|", *table,
+        "",
+        f"Fuori dal perimetro presenze · {_n(result['outside_attendance'])} · "
+        f"Escluse · {_n(states['EXCLUDED'])} · Chiuse con limitazioni · {_n(states['CLOSED_WITH_LIMITATIONS'])}",
+        "",
+        f"Timbrature Effective sulle presenze · {_n(result['attendance_events'])} · "
+        f"Pagine con anomalie residue · {_n(result['attendance_with_gaps'])}",
+        "",
+        "Questi conteggi riguardano le pagine e le singole timbrature. I turni consegnati si calcolano separatamente.",
+        "",
+        "## Fonti delle prove sulle presenze",
+        "",
+        f"- Revisioni AI attuali riuscite · {_n(confirmed['ai_review_success'])}",
+        f"- Revisioni AI archiviate con portata integrale verificata · {_n(confirmed['ai_archive_success'])}",
+        f"- Conferme indipendenti · {_n(confirmed['independent_whole_page'])}",
+        f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
+        f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
+        f"- Letture archiviate prive di prova della portata integrale, incluse nelle indeterminate · "
+        f"{_n(unresolved['ai_archive_scope_unproven'])}",
+        "",
+        "## Principali motivi delle pagine indeterminate",
+        "",
+        *(reasons or ["Nessuna pagina indeterminata."]),
+        "",
+        "I motivi storici indicano il primo ostacolo rilevato allora. Il problema potrebbe essere già risolto. "
+        "Un conteggio coincidente non dimostra che orari e versi siano invariati. "
+        "Le anomalie residue da sole non invalidano una revisione AI completa riuscita.",
+        "",
+    ])
+
+
+def publish(result, runs, accepted, cumulative, stamps):
+    """Exclusive sibling staging prevents two publishers from passing the revision check."""
+    if (not result["pages"] or not result["cumulative_supplied"] or result["invalid_references"]
+            or result["mixed_aliases"] or result["event_counts_unknown"]
+            or result["missing_archived"] or result["missing_cumulative"]
+            or result["reasons"]["archive_count_unavailable"] or result["revision"] < result["archive_revision"]
+            or sum(result["coverage"].values()) != result["pages"]
+            or sum(result["attendance"].values()) + result["outside_attendance"] != result["pages"]):
+        raise ValueError("incomplete coverage snapshot")
+    path = accepted.parent / "ULTIMA_RUN.md"
+    staging = path.with_name(".ULTIMA_RUN.md.part")
+    content = _render(result).encode("utf-8")
+    stream = staging.open("xb")
+    try:
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if staging.read_bytes() != content or verified_inputs(accepted, cumulative) != stamps:
+            raise ValueError("coverage inputs or staged report changed")
+        if path.exists():
+            previous = re.search(_REVISION, path.read_text(encoding="utf-8"), flags=re.M)
+            if (not previous or int(previous[1]) > result["revision"]
+                    or int(previous[2]) > result["archive_revision"]):
+                raise ValueError("newer or unrecognized coverage summary")
+        with ExitStack() as stack:
+            db = readonly(stack, runs / ".workspace.sqlite")
+            revision, = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
+            if int(revision) != result["revision"]:
+                raise ValueError("Workspace revision changed")
+            os.replace(staging, path)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+    return path
