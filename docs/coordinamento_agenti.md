@@ -10,6 +10,8 @@
 
 ## Quali file sono ammessi
 
+- **Prima di ogni sessione** indica nella voce del registro cosa leggere, dove guardare l’esito e quali percorsi saranno creati o modificati, anche se la risposta è «nessuno». Alla fine conferma i percorsi effettivi, l’ingombro e cosa è eliminabile. Segnala gli scostamenti prima di scrivere.
+- **Un solo spazio eliminabile** per i materiali temporanei autorizzati di un incarico, `runs/diagnostics/<ID>/temporanei/`. Crealo solo se serve. Deve poter essere rimosso in blocco a lavoro fermo senza perdere risultati, prove o possibilità di ripresa. Non cancellare l’intera cartella delle diagnosi.
 - **Di norma, nessun nuovo file.** Lavora in memoria. Controlla prima le scritture automatiche dei comandi. Il divieto comprende esportazioni intermedie, copie, script di prova, log su disco e cartelle per sessione.
 - **Rettifica o sostituzione.** Verifica il risultato prima di sostituire il file previsto dall’incarico, nello stesso percorso. Niente versioni numerate o datate. Preserva originali, ricevute e dati di ripristino.
 - **Solo il report finale può essere creato senza conferma.** Se basta il registro, usa quello. Altrimenti mantieni un solo report per risultato, condiviso fra persone e agenti. Aggiornalo sul posto e collegalo alla voce. Usa `runs/<nome>/` per i conteggi o `runs/diagnostics/<attività>/` per le diagnosi.
