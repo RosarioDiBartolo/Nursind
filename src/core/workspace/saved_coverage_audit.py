@@ -13,7 +13,7 @@ from core.workspace.saved_coverage import pairing_issues, reconcile_rows, verify
 logger = logging.getLogger(__name__)
 
 
-def _population_case(db, item, aliases):
+def _population_case(db, item, aliases, *, require_native=False):
     """Read only one unarchived, unambiguous Effective projection."""
     from core.pipeline.fingerprints import fingerprint
     from core.workspace.coverage_assessment_shadow import native_empty
@@ -40,6 +40,14 @@ def _population_case(db, item, aliases):
                    for source in (page["page_record"], ctx["page"]))
             or fingerprint(layout) != page["geometry"]["layout_revision"]):
         return dict(status="invalid", reason="unbound_source_or_layout")
+    if require_native:
+        diag, geo, rec = page.get("diagnostics") or {}, page["geometry"], page["page_record"]
+        if (diag.get("signals", {}).get("native_text") is not True
+                or diag.get("layout_revision") != geo["layout_revision"]
+                or rec.get("page_kind") != "events_table" or rec.get("parse_error")
+                or rec.get("extraction_method") == "ocr" or layout.get("method") == "ocr"
+                or any(geo.get(k) != layout.get(k) for k in ("rotation_ccw", "width", "height"))):
+            return dict(status="hold", reason="native_provenance")
     events = [e for e in page["entities"] if e["type"] == "event"]
     ready = {i: json.loads(payload) for i, payload in db.execute(
         "SELECT entity_id,payload FROM ready_projection WHERE lot=? AND ref=?", (lot, ref))}
@@ -51,6 +59,30 @@ def _population_case(db, item, aliases):
             or {e["id"]: e["value"] for e in events} != ready):
         return dict(status="invalid", reason="unbound_event")
     return native_proposals(page, events) if events else native_empty(page, events)
+
+
+def confirmed_native_text(db, candidates):
+    """Recompute evidence inside the caller's read transaction, without retaining layouts."""
+    from core.pipeline.progress import progress_operation
+
+    matches = set()
+    counts = Counter()
+    with progress_operation("Coverage | native text", total=len(candidates)) as progress:
+        progress.set_activity("checking physical aliases before reading layouts")
+        aliases = io.projection(db, candidates)
+        for key, item in candidates.items():
+            progress.set_activity(f"checking saved text, matched={len(matches)}")
+            score = _population_case(db, item, aliases.pop(key, ()), require_native=True)
+            if score["status"] == "invalid":
+                raise ValueError("Invalid native evidence: " + score["reason"])
+            if score["status"] == "text_match":
+                if not item["events"] or score["occurrences"] != item["events"] or score["changes"]:
+                    raise ValueError("Invalid native occurrence count")
+                matches.add(key)
+            counts[score.get("reason", score["status"])] += 1
+            progress.advance()
+        progress.finish(details=f"matched={len(matches)} retained={len(candidates)-len(matches)} output=memory")
+    return matches, counts
 
 
 def simulate_population(runs, current, *, details=False):

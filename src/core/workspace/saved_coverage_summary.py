@@ -98,6 +98,8 @@ def _render(result):
         f"- Letture integrali di archivio da indici approvati · {_n(confirmed['ai_whole_page_delta'])}",
         f"- Letture integrali da confronti approvati · {_n(confirmed['ai_whole_page_comparison'])}",
         f"- Conferme indipendenti · {_n(confirmed['independent_whole_page'])}",
+        *([f"- Riscontro puntuale sul testo nativo · {_n(confirmed['native_text_match'])} "
+           f"su {_n(result['native_text']['checked'])} controllate"] if "native_text" in result else []),
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
         f"- Letture archiviate prive di prova della portata integrale, incluse nelle indeterminate · "
@@ -116,6 +118,7 @@ def _render(result):
           if result["comparison_midnight"] else []),
         *(f"<!-- whole-page-delta {digest} -->" for digest in result["whole_page_digests"]),
         *(f"<!-- whole-page-comparison {digest} -->" for digest in result["comparison_digests"]),
+        *(["<!-- native-text v1 -->"] if "native_text" in result else []),
         "",
     ])
 
@@ -145,6 +148,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
             raise ValueError("whole-page evidence changed")
         if path.exists():
             prior = path.read_text(encoding="utf-8")
+            if "<!-- native-text v1 -->" in prior and "native_text" not in result:
+                raise ValueError("Repeat --native-text to preserve the published coverage criteria")
             seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
             comparison_seals = set(re.findall(r"<!-- whole-page-comparison ([a-f0-9]{64}) -->", prior))
             if (not seals.issubset(result["whole_page_digests"])

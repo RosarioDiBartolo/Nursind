@@ -134,8 +134,26 @@ def _assess(refs, archive, cumulative, count, whole_page):
     return "undetermined", refs[0]["coverage_reason"] or "no_current_evidence"
 
 
-def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(), **filters):
+def _native_candidates(pages, history, prior, approved, compared):
+    for key, refs in pages.items():
+        if len(refs) != 1 or key in history or key in approved or key in compared:
+            continue
+        ref, = refs
+        count = ref["events"]
+        if (ref["state"] == "READY" and count and ref["review_status"] != "partial"
+                and _assess(refs, None, prior.get(key), count, None) == ("conditional", "cumulative_count_only")):
+            yield key, dict(events=count, state="READY", references=refs)
+
+
+def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(),
+            native_text=False, **filters):
     """Filters select physical keys. Keep other aliases visible, especially disagreements."""
+    if native_text:
+        from core.workspace.saved_coverage_summary import verified_inputs
+
+        if not cumulative:
+            raise ValueError("Native confirmation requires a sealed index")
+        seals = verified_inputs(accepted, cumulative)
     history = _index(accepted / "pages.csv", summary["pages"])
     if Counter(r["reason"] for r in history.values()) != summary["reasons"]:
         raise ValueError("archive summary mismatch")
@@ -144,10 +162,20 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
         raise ValueError("invalid cumulative count")
     approved = approved_keys(deltas)
     compared = comparison_keys(comparisons)
+    matches = set()
     with ExitStack() as stack:
         db = io.readonly(stack, runs / ".workspace.sqlite")
         revision, = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
         pages, invalid = _snapshot(db, filters, approved, compared, int(revision))
+        if native_text:
+            from core.workspace.saved_coverage_audit import confirmed_native_text
+
+            if invalid:
+                raise ValueError("Native confirmation requires valid references")
+            candidates = dict(_native_candidates(pages, history, prior, approved, compared))
+            matches, audit = confirmed_native_text(db, candidates)
+            if seals != verified_inputs(accepted, cumulative):
+                raise ValueError("Native confirmation inputs changed")
     result = dict(revision=int(revision), archive_revision=summary["revision"],
                   pages=len(pages), references=sum(map(len, pages.values())),
                   invalid_references=invalid, coverage=Counter(), reasons=Counter(),
@@ -164,6 +192,8 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
                   events=0, event_counts_unknown=0,
                   pages_with_gaps=0, cumulative_supplied=cumulative is not None,
                   cumulative_matches=0)
+    if native_text:
+        result["native_text"] = dict(checked=len(candidates), confirmed=len(matches), outcomes=audit)
     if details:
         result["items"] = []
     with progress_operation("Coverage | physical pages", total=len(pages)) as progress:
@@ -177,6 +207,8 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             source = ("ai_whole_page_delta" if key in approved else
                       "ai_whole_page_comparison" if key in compared else None)
             status, reason = _assess(refs, old, prior.get(key), count, source)
+            if key in matches:
+                status, reason = "confirmed", "native_text_match"
             has_gaps = any(r["residual_gaps"] or r["geometry_gaps"] for r in refs)
             if states & {"READY", "REVIEW_REQUIRED"}:
                 result["attendance"][status] += 1

@@ -467,6 +467,74 @@ def snapshot(current_workspace, tmp_path):
     return current_workspace + ["--cumulative", str(csv), "--update-summary"], path
 
 
+@pytest.mark.parametrize("kind", ["match", "partial", "alias", "provenance", "proposal", "invalid", "empty"])
+def test_native_text_counts_only_nonempty_eligible_current_matches(
+        snapshot, tmp_path, caplog, capsys, monkeypatch, kind):
+    from contextlib import closing
+    from core.pipeline.fingerprints import file_digest
+    from core.workspace import saved_coverage_audit as audit
+
+    args, report = snapshot
+    lookup = args[:-1]
+    with pytest.raises(SystemExit):
+        cli.main(lookup + ["--native-text", "--simulate-native-population"])
+    path = tmp_path / ".workspace.sqlite"
+    key = "a"*64 + "-12"
+    n = 0 if kind == "empty" else 1
+    with closing(sqlite3.connect(path)) as db:
+        lot, stage, raw, _ = db.execute("SELECT * FROM explorer_projection WHERE ref='doc#p5'").fetchone()
+        row = dict(json.loads(raw), page=12, events=n, review_status="partial" if kind == "partial" else "not_reviewed")
+        for owner in ([lot, "Other"] if kind == "alias" else [lot]):
+            db.execute("INSERT INTO explorer_projection VALUES(?,?,?,?)", (owner, stage, json.dumps(row), "doc#p12"))
+        db.commit()
+    before = path.read_bytes()
+    index = tmp_path / "cumulative.csv"
+    index.write_text(index.read_text() + f"{key};{n}\n")
+    assert cli.main(lookup + ["--native-text"]) != 0
+    (tmp_path / "impronte.json").write_text(json.dumps({"sha256": {index.name: file_digest(index)}}))
+    eligible = kind not in {"alias", "partial", "empty"}
+
+    def projection(db, keys):
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        assert list(keys) == ([key] if eligible else [])
+        return {key: ["synthetic"]}
+
+    def score(db, item, aliases, *, require_native):
+        assert require_native and eligible and aliases == ["synthetic"]
+        if kind == "invalid":
+            return dict(status="invalid", reason="unbound_event")
+        if kind == "provenance":
+            return dict(status="hold", reason="native_provenance")
+        if kind == "proposal":
+            return dict(status="proposal", changes=[{"action": "date"}])
+        return dict(status="text_match", changes=[], occurrences=1)
+
+    monkeypatch.setattr(audit.io, "projection", projection)
+    monkeypatch.setattr(audit, "_population_case", score)
+    capsys.readouterr()
+    if kind == "invalid":
+        assert cli.main(args + ["--native-text"]) != 0
+        assert not report.exists()
+        return
+    with caplog.at_level("INFO"):
+        assert cli.main(args + ["--native-text"]) == 0
+    assert "Coverage | native text" in caplog.text
+    count = int(kind == "match")
+    line = capsys.readouterr().out
+    assert f"Native text matches={count}" in line and key not in line
+    assert cli.main(lookup + ["--native-text", "--verbose", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["native_text"]["confirmed"] == count
+    assert result["attendance"]["confirmed"] == 2 + count
+    assert result["attendance"]["conditional"] == 4 - count
+    item, = [i for i in result["items"] if i["key"] == key]
+    assert item["reason"] == ("native_text_match" if count else "cumulative_count_only")
+    saved = report.read_bytes()
+    assert f"Riscontro puntuale sul testo nativo · {count}" in saved.decode()
+    assert cli.main(args) != 0
+    assert report.read_bytes() == saved and path.read_bytes() == before
+
+
 def test_two_attestations_count_one_page_in_summary(snapshot, tmp_path):
     args, path = snapshot
     db = sqlite3.connect(tmp_path / ".workspace.sqlite")
@@ -741,6 +809,37 @@ def _native_event(word, day, sign, clock):
     return dict(id=f"id{word}", value=dict(event_ts=f"2024-01-{day:02d}T{clock}:00",
                                            event_kind=sign, event_time_hhmm=clock),
                 anchor=dict(method="tokens", layout_revision="layout", word_indices=[word]))
+
+
+@pytest.mark.parametrize("edge", [
+    [(0, "03"), (20, "E"), (22, "07"), (25, ":"), (27, "15")],
+    [(20, "*U1410")], [(20, "U"), (23, "13:15")], [(20, "07"), (23, ":"), (25, "15")],
+])
+def test_native_text_holds_unbound_edge_punches(edge):
+    from core.workspace.saved_coverage import native_proposals
+
+    header = [(0, "GG"), (20, "Timbrature"), (70, "Giustificativi")]
+    rows = [header, [(0, "Lu01"), (20, "E0715")], [(0, "Ma02")]]
+    for data, index in [(rows + [edge], 4), ([edge] + rows, 4 + len(edge))]:
+        if data[0] == edge and edge[0][1] == "07":
+            continue
+        score = native_proposals(_native_fixture(*data), [_native_event(index, 1, "E", "07:15")])
+        assert score["status"] == "hold" and not score["changes"]
+
+
+def test_native_summary_label_does_not_create_a_detached_entry():
+    from core.workspace.saved_coverage import native_proposals
+
+    grid = [[(0, "GG"), (20, "Timbrature"), (70, "Giustificativi")],
+            [(0, "Lu01"), (20, "E0715")], [(0, "Ma02")], [(0, "Riepilogo")]]
+    footer = [(0, "Totale"), (10, "o"), (12, "r"), (14, "e"), (35, "07.15")]
+    events = [_native_event(4, 1, "E", "07:15")]
+    assert native_proposals(_native_fixture(*grid, footer), events)["status"] == "text_match"
+    split = [(0, "R"), (1, "ID"), (3, "O"), (4, "T"), (5, "T"), (6, "E"), (20, "0")]
+    assert native_proposals(_native_fixture(*grid, split), events)["status"] == "text_match"
+    assert native_proposals(_native_fixture(*grid[:-1], split), events)["status"] == "hold"
+    footer[3] = 28, "e"
+    assert native_proposals(_native_fixture(*grid, footer), events)["status"] == "hold"
 
 
 def test_native_continuation_dates_from_words_only():

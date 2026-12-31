@@ -10,6 +10,8 @@ baseline. COUNT is the expected number of distinct development documents.
 and local candidates from saved OCR. Neither simulation changes any data.
 --current --simulate-native-population assesses unarchived native attendance
 pages in memory. --json adds group counts and anonymous native outcomes.
+--current --native-text --cumulative PATH also checks eligible nonempty READY
+pages against saved native text. Only exact occurrence matches count as confirmed.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -36,7 +38,7 @@ def _show_current(args, accepted, report, filters, stamps):
     with progress_operation("Coverage | current metadata") as progress:
         result = current(args.runs, accepted, report, cumulative=args.cumulative,
                          details=args.json or args.simulate_native_population, deltas=args.whole_page_delta,
-                         comparisons=args.whole_page_comparison, **filters)
+                         comparisons=args.whole_page_comparison, native_text=args.native_text, **filters)
         if args.simulate_native_population:
             from core.workspace.saved_coverage_audit import simulate_population
 
@@ -60,6 +62,8 @@ def _show_current(args, accepted, report, filters, stamps):
         status = "partial" if invalid or unknown else "success"
         destination = "stdout"
         suffix = ""
+        if args.native_text:
+            suffix = f" Native text matches={result['native_text']['confirmed']}."
         if args.update_summary and status == "success":
             from core.workspace.saved_coverage_summary import publish
 
@@ -67,7 +71,7 @@ def _show_current(args, accepted, report, filters, stamps):
             path = publish(result, args.runs, accepted, args.cumulative, stamps,
                            args.whole_page_delta, args.whole_page_comparison)
             result["summary"] = destination = str(path)
-            suffix = f" {path}"
+            suffix += f" {path}"
             progress.advance()
         progress.phase("Coverage | stdout", total=1)
         print(json.dumps(result, sort_keys=True) if args.json else
@@ -103,6 +107,8 @@ def main(argv=None):
     lookup.add_argument("--current", action="store_true", help="Consult current metadata without replay or export")
     lookup.add_argument("--simulate-native-population", action="store_true",
                         help="Read-only native proposals on current undetermined and conditional attendance pages")
+    lookup.add_argument("--native-text", action="store_true",
+                        help="Confirm exact native text on unique nonarchived READY pages with sealed cumulative counts")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")
@@ -122,6 +128,8 @@ def main(argv=None):
     filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
                if vars(args)[k] is not None}
     simulation = args.simulate_native or args.simulate_recovery
+    if args.native_text and (not args.current or not args.cumulative or args.simulate_native_population):
+        parser.error("--native-text requires --current and --cumulative without simulation")
     if args.simulate_native_population and (not args.current or args.update_summary):
         parser.error("--simulate-native-population requires --current without --update-summary")
     if simulation:

@@ -140,6 +140,38 @@ _DAY = re.compile(r"(\d{1,2})(?:/(\d{2})(?:/(\d{2}|\d{4}))?)?")
 _LABEL = re.compile(r"(ent(?:rata)?|usc(?:ita)?)\.?\d*", re.I)
 _STAMP = re.compile(r"([EU])?(\d{1,2}[:.,]\d{2}|\d{4})(?:\[\d*\]|-\d+|[a-z*#])*", re.I)
 _EXPLICIT = re.compile(r"[EU]\s*\d", re.I)
+_LOOSE_MARKER = re.compile(r"(?<![a-z])[EU]\W*\d", re.I)
+
+
+def _summary_label(row, end):
+    """Recognize only adjacent glyphs of labels in the area below the calendar."""
+    if end + 1 == len(row):
+        return False
+    for start in range(max(0, end - 6), end):
+        parts = row[start:end + 1]
+        if ("".join(w["text"] for w in parts).lower() in {"ore", "ridotte"}
+                and all(abs(b["x0"] - a["x1"]) <= 1 for a, b in zip(parts, parts[1:]))
+                and row[end + 1]["x0"] - row[end]["x1"] > row[end]["x1"] - row[end]["x0"]):
+            return True
+    return False
+
+
+def _unbound_marker(row, *, footer=False):
+    """A detached sign or a marked clock outside the calendar can hide a punch."""
+    for i, word in enumerate(row):
+        text = word["text"].strip()
+        if _LOOSE_MARKER.search(text):
+            return True
+        if text.strip("*#").upper() not in {"E", "U"}:
+            continue
+        if footer and _summary_label(row, i):
+            continue
+        if i + 1 == len(row):
+            return True
+        following = row[i + 1]["text"].strip()
+        if re.match(r"\W*\d", following):
+            return True
+    return False
 
 
 def _calendar_prefix(row, period):
@@ -221,7 +253,7 @@ def _native_cells(body, band):
         x, y = word["x0"], word["x1"]
         text = word["text"].strip()
         if x >= right or y <= left:
-            if _EXPLICIT.match(text) or text.upper() in ("E", "U"):
+            if _LOOSE_MARKER.search(text) or text.strip("*#").upper() in ("E", "U"):
                 raise ValueError("marker_outside_band")
             continue
         if x < left or y > right:
@@ -308,7 +340,7 @@ def _native_grid(page):
     if len(headers) > 1:
         raise ValueError("unbound_table")
     start, band = headers[0] if headers else (-1, (0, float("inf"), []))
-    if any(_EXPLICIT.match(w["text"]) for row in rows[:max(start, 0)] for w in row):
+    if any(_unbound_marker(row) for row in rows[:max(start, 0)]):
         raise ValueError("outside_table")
     days = {}
     for i, row in enumerate(rows[start+1:], start + 1):
@@ -329,9 +361,10 @@ def _native_grid(page):
             day, offset = days[i - 1][0], 0
         else:
             inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
-            if any(_EXPLICIT.match(w["text"]) for w in row):
+            if _unbound_marker(row, footer=i > last + 1):
                 raise ValueError("unbound_marker")
-            if i in (first - 1, last + 1) and any(_STAMP.fullmatch(w["text"]) for w in inside):
+            if i in (first - 1, last + 1) and any(
+                    _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
                 raise ValueError("edge_clock")
             if first < i < last and any(
                     re.search(r"\d", w["text"]) and not re.fullmatch(r"-\d{1,4}", w["text"])
