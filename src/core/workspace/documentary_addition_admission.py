@@ -30,18 +30,37 @@ def preservation(before, after, targets):
     return len(added)
 
 
-def apply_bundle(workspace, bundle, output, *, approve_digest):
+def _restore_previous(db, backup):
+    lot, document = backup['lot'], backup['document']
+    db.executemany('delete from sources where id=?', [(i,) for i in backup['source_ids']])
+    restore(db, lot, document, backup['before'])
+    if (snapshot(db, lot, document) != backup['before']
+            or source_rows(db, lot, document) != backup['prior_sources']):
+        raise ValueError('documentary_rollback_verification_failed')
+
+
+def apply_bundle(workspace, bundle, output, *, approve_digest, trial=False):
     verify(bundle)
     if approve_digest!=bundle['digest']: raise ValueError('documentary_explicit_digest_required')
-    ws=Workspace(workspace); lot=bundle['lot']; output=Path(output)
+    supplement = 'supplement' in bundle
+    if trial and not supplement:
+        raise ValueError('supplement_trial_only')
+    ws=Workspace(workspace); lot=bundle['lot']
+    if not trial:
+        output = Path(output)
     count=bundle.get('expected_count',4)
     with progress_operation('Documentary admission | declared occurrences',total=count) as progress:
-        progress.phase('Documentary admission | verify current PDF and adjudication')
-        rebuilt=prepare(workspace,bundle['adjudication'],bundle['guard'],bundle['sources'],
+        progress.phase('Documentary admission | verify evidence and scope')
+        if supplement:
+            from core.workspace.documentary_supplement import prepare_supplement
+            rebuilt = prepare_supplement(workspace, **bundle['supplement'])
+        else:
+            rebuilt=prepare(workspace,bundle['adjudication'],bundle['guard'],bundle['sources'],
             expected_count=count,document_key=bundle.get('document_key'))
         if rebuilt!=bundle: raise ValueError('documentary_prepared_bundle_changed')
         with ws.transaction(write=True) as db:
-            check_current(db,bundle); ws._require_projection(db,lot)
+            check_current(db, bundle, supplement=supplement)
+            ws._require_projection(db,lot)
             documents={ws._doc(db,lot,p['ref']) for p in bundle['pages']}
             if len(documents)!=1: raise ValueError('documentary_requires_one_document')
             document=documents.pop();before_snapshot=snapshot(db,lot,document)
@@ -51,6 +70,11 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             before={r['ref']:replay.unpack(r['payload']) for r in db.execute(
                 'select d.ref,d.payload from pages p join detail_projection d on p.lot=d.lot and p.ref=d.ref where p.lot=? and p.doc=?',(lot,document))}
             progress.phase('Documentary admission | compose exact additions',total=count)
+            previous_states = {}
+            if supplement:
+                for target in bundle['pages']:
+                    ref = target['ref']
+                    previous_states[ref] = json.loads(db.execute("select payload from explorer_projection where lot=? and ref=? and stage='effective'",(lot,ref)).fetchone()[0])
             ids=[]
             for payload in bundle['pages']:
                 ids.append(ws._add_source(db,lot,payload['ref'],'history',ORIGIN,payload))
@@ -64,6 +88,9 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             if added!=count: raise ValueError('documentary_effective_count_mismatch')
             publish_scoped(ws,db,lot,after,targets,before_snapshot)
             final_snapshot=snapshot(db,lot,document)
+            if supplement:
+                from core.workspace.documentary_supplement import verify_delta
+                verify_delta(lot, before_snapshot, final_snapshot, after, targets)
             for table,size in (('detail_projection',2),('explorer_projection',3),('ready_projection',3)):
                 prior={tuple(r[:size]):r[size:] for r in before_snapshot[table]}
                 current={tuple(r[:size]):r[size:] for r in final_snapshot[table]}
@@ -79,21 +106,45 @@ def apply_bundle(workspace, bundle, output, *, approve_digest):
             states=[]
             for ref in targets:
                 row=json.loads(db.execute("select payload from explorer_projection where lot=? and ref=? and stage='effective'",(lot,ref)).fetchone()[0])
+                if supplement:
+                    prior = previous_states[ref]
+                    if any(row.get(k)!=prior.get(k) for k in ('history_scope','page_state','canonical_state','manual_reviewed','operational_queue_eligible')):
+                        raise ValueError('supplement_state_changed')
                 if row.get('history_scope')!='scoped_nonintersection' or row.get('manual_reviewed') or row.get('operational_queue_eligible'):
                     raise ValueError('documentary_false_review_or_clearance')
                 states.append({k:row.get(k) for k in ('ref','page_state','canonical_state','history_scope','events','manual_reviewed','operational_queue_eligible')})
             backup=sealed(dict(schema='nursind.documentary_addition_backup.v1',lot=lot,document=document,
                 revision=bundle['revision'],applied_revision=bundle['revision']+1,bundle_digest=bundle['digest'],
                 source_ids=ids,prior_sources=sources,after_sources=source_rows(db,lot,document),before=before_snapshot,after=snapshot(db,lot,document)))
+            if supplement:
+                decoded = json.loads(json.dumps(backup, allow_nan=False))
+                verify(decoded)
+                if decoded != backup:
+                    raise ValueError('supplement_backup_roundtrip')
+            if trial:
+                progress.advance(count)
+                progress.phase('Documentary supplement | verify selective rollback', total=1)
+                _restore_previous(db, decoded)
+                db.rollback()
+                progress.advance()
+                progress.finish(details=f'tested={count} restored=1 added=0 output=memory')
+                return dict(status='TRIAL_VERIFIED', tested=count, added=0,
+                            revision=bundle['revision'], bundle_digest=bundle['digest'])
             output.mkdir(parents=True,exist_ok=True)
             backup_path=output/'backup.json'
             if backup_path.exists(): raise ValueError('documentary_backup_already_exists')
             write_json(str(backup_path),backup)
+            if supplement and json.loads(backup_path.read_bytes()) != backup:
+                raise ValueError('supplement_backup_readback')
             revision=ws._record(db,'verified_documentary_additions',lot,detail=dict(bundle=bundle['digest'],added=count,backup=backup['digest']))
             progress.advance(count)
         report=dict(status='APPLIED',revision=revision,added=count,removed=0,changed_previous=0,source_ids=ids,
             backup=str(backup_path),states=states)
-        write_json(str(output/'result.json'),report)
+        try:
+            write_json(str(output/'result.json'),report)
+        except OSError as exc:
+            raise RuntimeError(f'Documentary admission committed at revision {revision}, '
+                               f'receipt failed, do not retry. Backup {backup_path}') from exc
         progress.finish(details=f'added={count} removed=0 previous_changed=0 revision={revision} report={output / "result.json"}')
     return report
 
@@ -110,10 +161,7 @@ def rollback(workspace, backup_path, *, expected_revision=None):
         current=source_rows(db,lot,document)
         if current!=backup['after_sources']:
             raise ValueError('documentary_rollback_sources_changed')
-        db.executemany('delete from sources where id=?',[(i,) for i in backup['source_ids']])
-        restore(db,lot,document,backup['before'])
-        if snapshot(db,lot,document)!=backup['before'] or source_rows(db,lot,document)!=backup['prior_sources']:
-            raise ValueError('documentary_rollback_verification_failed')
+        _restore_previous(db, backup)
         revision=ws._record(db,'rollback_documentary_additions',lot,detail=dict(backup=backup['digest']))
         progress.advance();progress.finish(details=f'restored=1 revision={revision}')
     return dict(status='ROLLED_BACK',revision=revision)

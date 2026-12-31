@@ -22,7 +22,7 @@ def _protected(history, archive, ref, digest, number):
     return context["history_protected"] or context["history_scope"] != "scoped_nonintersection"
 
 
-def check_current(db, bundle):
+def check_current(db, bundle, *, supplement=False):
     verify(bundle)
     if bundle.get('schema') != SCHEMA or replay.revision(db) != bundle['revision']:
         raise ValueError('documentary_revision_changed')
@@ -34,6 +34,8 @@ def check_current(db, bundle):
         raise ValueError('documentary_declared_scope_mismatch')
     lot = bundle['lot']; history = source_history(db,lot); archive = archive_history(db,lot)
     guards=bundle.get('duplicate_guards',[])
+    if supplement and (len(refs) != 1 or guards or not bundle.get('supplement')):
+        raise ValueError('supplement_scope')
     for payload in [*bundle['pages'],*guards]:
         verify(payload); ref=payload['ref']; number=payload['page']; digest=payload['source_digest']
         if _protected(history, archive, ref, digest, number):
@@ -52,8 +54,11 @@ def check_current(db, bundle):
             "where json_extract(d.payload,'$.source_digest')=? and p.number=? order by p.lot,p.ref",(digest,number)))
         if [list(r) for r in aliases] != payload['aliases']:
             raise ValueError('documentary_alias_scope_changed')
+        if supplement:
+            from core.workspace.documentary_supplement import check_prior
+            check_prior(db, lot, payload, detail)
         for alias_lot,alias_ref in aliases:
-            if db.execute('select 1 from sources where lot=? and ref=? limit 1',(alias_lot,alias_ref)).fetchone():
+            if not supplement and db.execute('select 1 from sources where lot=? and ref=? limit 1',(alias_lot,alias_ref)).fetchone():
                 raise ValueError('documentary_existing_source_protected')
             alias_history = history if alias_lot == lot else source_history(db, alias_lot)
             alias_archive = archive if alias_lot == lot else archive_history(db, alias_lot)

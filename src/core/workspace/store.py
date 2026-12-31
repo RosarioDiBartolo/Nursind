@@ -921,6 +921,9 @@ class Workspace:
                 source=self._manual_source(db,lot,row['ref'],source_id)
                 return self._delete_manual_in_transaction(db,lot,row['ref'],doc,[source],self._compose(db,lot,doc=doc))
             if bool(row['active']) != active:
+                if row['origin'] == 'documentary_verified':
+                    from core.workspace.documentary_supplement import check_activation
+                    check_activation(db, lot, row['ref'], source_id, active)
                 if active and row['kind'] in ('ai','review'):
                     others = db.execute("SELECT id FROM sources WHERE lot=? AND ref=? AND kind=? AND active=1 AND id<>?",(lot,row['ref'],row['kind'],source_id)).fetchall()
                     if others and not replace:

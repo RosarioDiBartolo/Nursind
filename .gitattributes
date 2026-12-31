@@ -20,3 +20,7 @@ tests/test_parser_gap_metadata_admission.py -text
 # Source bytes are included in the composition policy.
 src/core/workspace/documentary_additions.py text eol=lf
 src/core/workspace/documentary_split.py text eol=lf
+
+# Keep the exact missing-row inputs to the approved documentary composition policy.
+src/core/workspace/missing_row_detection.py text eol=lf
+src/core/workspace/missing_row_evidence.py -text whitespace=cr-at-eol
