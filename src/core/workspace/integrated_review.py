@@ -58,7 +58,12 @@ def unresolved_conflict(page, diagnostics, integrated):
 
 
 def checked_revisions(db, lot, ref, page, reading, source_id, additions, corrections, version):
-    """Build only explicitly approved additions and time edits on existing IDs."""
+    """Build approved additions, time edits and explicit same-month continuation dates.
+
+    Date edits require (target_id, old_date, new_date, direction, time) from the
+    coordinator. Never infer the day from the time or the order of the punches.
+    """
+    from collections import Counter
     import json
     from core.events.extraction.versioning import utc_now
     from core.integration.revision_engine import OPERATION
@@ -72,35 +77,67 @@ def checked_revisions(db, lot, ref, page, reading, source_id, additions, correct
     emp, = db.execute("SELECT employee FROM pages WHERE lot=? AND ref=?", (lot, ref)).fetchone()
     if not emp:
         raise ValueError("Missing employee")
-    existing = set()
+    existing = Counter()
     for raw, in db.execute(
         "SELECT r.payload FROM pages p CROSS JOIN ready_projection r ON p.lot=r.lot AND p.ref=r.ref "
         "WHERE p.lot=? AND p.employee=?", (lot, emp)
     ):
         event = json.loads(raw)
-        existing.add((event["event_ts"][:10], event["event_kind"], event["event_time_hhmm"]))
-    observed = {(e["date"], e["direction"], e["time"]) for e in reading["observations"]}
+        existing[event["event_ts"][:10], event["event_kind"], event["event_time_hhmm"]] += 1
+    observed = Counter((e["date"], e["direction"], e["time"]) for e in reading["observations"])
     changes = [(None, dict(date=day, direction=kind, time=clock)) for day, kind, clock in additions]
     targets = set()
-    for ident, old_time, new_time in corrections:
+    verified = False
+    for edit in corrections:
+        if not isinstance(edit, (tuple, list)) or len(edit) not in (3, 5):
+            raise ValueError("Invalid correction scope")
+        ident = edit[0]
         target, = [e for e in page["entities"] if e["id"] == ident and e["type"] == "event"
                    and not e.get("excluded") and event_pairing_status(e) == "READY"]
         attrs = event_attributes(target)
-        if (ident in targets or attrs["time"] != old_time or old_time in {"00:00", "24:00"}
-                or target["provenance"]["origin"] not in {"parser", "ai_integration"}
-                or target.get("attribute_provenance", {}).get("time", {}).get("origin")
-                not in {None, "parser", "ai_integration"}):
-            raise ValueError("Protected, repeated or stale time correction")
+        if len(edit) == 5:
+            from core.integration.workspace_review_receive import checked_reading
+
+            if not verified:
+                if checked_reading(db, lot, ref, source_id) != reading:
+                    raise ValueError("Continuation reading changed")
+                verified = True
+            _, old, new, kind, clock = edit
+            validate_changes(dict(date=old, direction=kind, time=clock))
+            validate_changes(dict(date=new))
+            prior = old, kind, clock
+            if (ident in targets or not old or not new or not kind or old == new or old[:7] != new[:7]
+                    or (attrs["date"], attrs["direction"], attrs["time"]) != prior
+                    or target["provenance"]["origin"] != "parser" or target.get("attribute_provenance")
+                    or target.get("revision_ids") or target.get("base_value")
+                    or existing[prior] != 1 or observed[prior] or observed[new, kind, clock] != 1):
+                raise ValueError("Protected, repeated or stale date correction")
+            hit = db.execute("""
+                SELECT p.payload,r.payload FROM parsed_entities p JOIN ready_projection r
+                ON r.lot=p.lot AND r.ref=p.ref AND r.entity_id=p.id
+                WHERE p.lot=? AND p.ref=? AND p.id=? AND p.kind='event'
+            """, (lot, ref, ident)).fetchone()
+            if (not hit or json.loads(hit[0]) != target or json.loads(hit[1]) != target["value"]):
+                raise ValueError("Continuation target changed since parsing")
+            change = dict(date=new)
+        else:
+            _, old_time, new_time = edit
+            if (ident in targets or attrs["time"] != old_time or old_time in {"00:00", "24:00"}
+                    or target["provenance"]["origin"] not in {"parser", "ai_integration"}
+                    or target.get("attribute_provenance", {}).get("time", {}).get("origin")
+                    not in {None, "parser", "ai_integration"}):
+                raise ValueError("Protected, repeated or stale time correction")
+            change = dict(time=new_time)
         targets.add(ident)
-        changes.append((target, dict(time=new_time)))
+        changes.append((target, change))
     items = []
     for target, change in changes:
         validate_changes(change)
         fields = event_attributes(target) if target else change
-        stamp = fields["date"], fields["direction"], change["time"]
-        if stamp not in observed or stamp in existing or change["time"] in {"00:00", "24:00"}:
+        stamp = change.get("date", fields["date"]), fields["direction"], change.get("time", fields["time"])
+        if stamp not in observed or stamp in existing or stamp[2] in {"00:00", "24:00"}:
             raise ValueError("Duplicate, unverified or boundary time requires separate review")
-        existing.add(stamp)
+        existing[stamp] += 1
         item = dict(operation=OPERATION, source_origin="ai_integration", workspace_after_ai=True,
                     page_ref=ref, revision=view["revision"], source_digest=reading["source_digest"],
                     action="UPDATE" if target else "CREATE", changes=change,

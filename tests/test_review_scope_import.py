@@ -49,6 +49,20 @@ def single_review():
         db.close()
 
 
+@pytest.mark.parametrize("number", ["2", 2, "02", "2 ", 2.0, True, "3", None])
+def test_original_page_number_requires_exact_decimal_identity(single_review, number):
+    ws, db, request = single_review
+    raw = json.loads(db.execute("SELECT payload FROM pages").fetchone()[0])
+    raw["integration_context"]["page"]["page_no"] = number
+    db.execute("UPDATE pages SET payload=?", (json.dumps(raw),))
+    if type(number) in (str, int) and str(number) == "2":
+        assert stage_page(ws, db, "lot", "ref", **request)["revision"] == 1
+    else:
+        with pytest.raises(ValueError, match="Origine Parsed"):
+            stage_page(ws, db, "lot", "ref", **request)
+        assert ws._revision(db) == 0
+
+
 def test_single_empty_review_is_inactive_idempotent_and_reversible(single_review):
     ws, db, request = single_review
     db.execute("INSERT INTO sources VALUES('old','lot','ref','ai','ai','{}',1)")

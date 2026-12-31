@@ -195,6 +195,8 @@ def _pilot(ws, db, *, sibling=False, issue=None):
         obs[0]["direction"] = "E"
     if issue == "midnight":
         obs[0].update(date="2020-03-02", day=2, time="00:00")
+    if issue == "continuation":
+        obs[0].update(date="2020-03-05", day=5, time="18:07")
     receipt = stage_page(ws, db, LOT, ref, assignment="synthetic", pilot_id="A", agent="test",
                          expected_revision=ws._revision(db), source_digest=record["source_digest"],
                          page_no=number, before_events_sha256=before_signature(db, LOT, ref),
@@ -306,6 +308,39 @@ def _addition(ws, db, receipt, n=0, **changes):
                 review_source_id=receipt, revision_id=str(n))
     body.update(changes)
     return ws._add_source(db, LOT, "doc#p2", "history", "ai", body)
+
+
+@pytest.mark.parametrize("issue", [None, "other_time", "missing", "changed", "month", "unseen", "twice"])
+def test_sibling_continuation_needs_the_original_id_and_proof(workspace, monkeypatch, issue):
+    from contextlib import nullcontext
+    from core.workspace import projection
+    from core.workspace.documentary_addition_storage import publish_scoped, snapshot
+
+    with workspace.transaction(write=True) as db:
+        _, result, _, old, receipt = _pilot(workspace, db, sibling=True, issue="continuation")
+        ref = "doc#p2"
+        event = dict(id="original", type="event", page_ref=ref, anchor={}, provenance=dict(origin="parser"),
+                     value=dict(event_ts="2020-03-02T18:07:00", event_time_hhmm="18:07", event_kind="U"))
+        db.execute("INSERT INTO parsed_entities VALUES(?,?,?,?,?,?,?,?,?)",
+                   (LOT, ref, 0, "original", "event", "2020-03-02", "18:07", "U", dump(event)))
+        changes = dict(date={"month": "2020-04-05", "unseen": "2020-03-06"}.get(issue, "2020-03-05"))
+        if issue == "other_time":
+            changes["time"] = "18:08"
+        edit = dict(revision="parser", action="UPDATE", changes=changes,
+                    expected_entity="0"*64 if issue == "changed" else fingerprint(event),
+                    target_id="other" if issue == "missing" else "original")
+        ids = (_addition(workspace, db, receipt), _addition(workspace, db, receipt, 1, **edit))
+        if issue == "twice":
+            ids += (_addition(workspace, db, receipt, 2, **edit),)
+        monkeypatch.setattr(projection, "project_document", lambda *a, **kw: dict(result))
+        before = current(db)
+        with pytest.raises(ValueError) if issue else nullcontext():
+            with _renew(workspace, db, old, sibling_source_id=ids) as renewed:
+                assert issue is None
+                publish_scoped(workspace, db, LOT, dict(documents=[dict(document_id=DOC)], decisions=[]),
+                               {ref}, snapshot(db, LOT, DOC))
+            before["review_evidence"][-1]["digest"] = fingerprint(renewed)
+        assert current(db) == before
 
 
 @pytest.mark.parametrize("count", [1, 2])

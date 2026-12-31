@@ -212,26 +212,61 @@ def _original_row(row, binding, omit=None):
     raise ValueError("saved_reading_original_row_changed")
 
 
+def _check_sibling_date(db, lot, body, page):
+    """Only a day change of a pristine Parsed event may accompany sibling additions."""
+    from core.integration.revision_values import event_attributes, validate_changes
+
+    changes = body.get("changes")
+    if (not isinstance(changes, dict) or set(changes) != {"date"} or not changes["date"]
+            or not body.get("target_id") or body.get("revision") != page["revision"]):
+        raise ValueError("saved_reading_sibling_edit")
+    validate_changes(changes)
+    hit = db.execute("SELECT payload FROM parsed_entities WHERE lot=? AND ref=? AND id=? "
+                     "AND kind='event'", (lot, page["page_ref"], body["target_id"])).fetchone()
+    event = json.loads(hit[0]) if hit else {}
+    if (not event or fingerprint(event) != body.get("expected_entity")
+            or event.get("id") != body["target_id"] or event.get("page_ref") != page["page_ref"]
+            or event.get("provenance", {}).get("origin") != "parser" or event.get("excluded")
+            or event.get("attribute_provenance") or event.get("revision_ids") or event.get("base_value")):
+        raise ValueError("saved_reading_sibling_target")
+    attrs = event_attributes(event)
+    old, new = attrs["date"], changes["date"]
+    dates = [o["date"] for o in page["observations"]
+             if o["time"] == attrs["time"] and o["direction"] == attrs["direction"]]
+    if (not old or old[:7] != new[:7] or old in dates or dates.count(new) != 1
+            or attrs["time"] in {"00:00", "24:00"}):
+        raise ValueError("saved_reading_sibling_date")
+
+
 def _sibling_keys(ws, db, lot, doc, ref, ids, prior):
-    """Prove that removing just the declared sibling additions restores both old keys."""
+    """Removing just the declared changes on one sibling must restore both old keys."""
     from core.integration.workspace_review_receive import checked_reading
     from core.workspace.projection import identities, proof_document
 
     sources = ws._sources(db, lot, doc)
-    additions = [s for s in sources if s["id"] in ids]
-    if len(additions) != len(ids) or len({s["ref"] for s in additions}) != 1:
+    edits = [s for s in sources if s["id"] in ids]
+    if (len(edits) != len(ids) or len({s["ref"] for s in edits}) != 1
+            or len({s["payload"].get("review_source_id") for s in edits}) != 1):
         raise ValueError("saved_reading_sibling_scope")
-    for s in additions:
+    page = None
+    targets = set()
+    for s in edits:
         body = s["payload"]
         if (s["ref"] == ref or not s["active"] or s["kind"] != "history" or s["origin"] != "ai"
                 or s["id"] != fingerprint([lot, s["ref"], "history", body])
-                or body.get("operation") != "ENTITY_REVISION" or body.get("action") != "CREATE"
+                or body.get("operation") != "ENTITY_REVISION" or body.get("action") not in {"CREATE", "UPDATE"}
                 or body.get("page_ref") != s["ref"] or body.get("workspace_after_ai") is not True
                 or body.get("source_origin") != "ai_integration" or not _digest(body.get("review_source_id"))):
             raise ValueError("saved_reading_sibling_source")
-        page = checked_reading(db, lot, s["ref"], body["review_source_id"])
+        if page is None:
+            page = checked_reading(db, lot, s["ref"], body["review_source_id"])
         if body.get("source_digest") != page["source_digest"]:
             raise ValueError("saved_reading_sibling_document")
+        if body["action"] == "UPDATE":
+            _check_sibling_date(db, lot, body, page)
+            if body["target_id"] in targets:
+                raise ValueError("saved_reading_sibling_duplicate")
+            targets.add(body["target_id"])
     manifest = json.loads(db.execute("SELECT manifest FROM lots WHERE id=?", (lot,)).fetchone()[0])
     digest, packets = manifest["document_hashes"][doc], proof_document(manifest, doc)
     without = [s for s in sources if s["id"] not in ids]
@@ -296,7 +331,7 @@ def renew_saved_decision(ws, db, lot, ref, *, expected_digest, expected_revision
                          sibling_source_id=None, inactive_source_id=None):
     """Renew one pinned READY decision inside the writer transaction.
 
-    For sibling additions publish the scoped document from a fresh snapshot inside
+    For sibling edits publish the scoped document from a fresh snapshot inside
     this block. For one staged inactive reading no projection write is required.
     Retry with the original decision digest and the current Workspace revision.
     """

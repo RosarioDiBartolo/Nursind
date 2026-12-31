@@ -121,7 +121,10 @@ def stage_page(ws, db, lot, ref, *, assignment, pilot_id, agent, expected_revisi
         _identity(db, lot, ref, source_digest, page_no)
         parsed = ws._parsed_page(db, lot, ref)
         context = parsed['integration_context']
-        if (context['page'].get('page_no') != page_no or context['page'].get('source_digest') != source_digest
+        # Parsed can store the original page number as canonical decimal text.
+        original_number = context['page'].get('page_no')
+        if (type(original_number) not in (int, str) or str(original_number) != str(page_no)
+                or context['page'].get('source_digest') != source_digest
                 or context['page'].get('source_mismatch')):
             raise ValueError('Origine Parsed diversa dal mandato')
         status = 'ok' if whole_page_success else 'partial'
