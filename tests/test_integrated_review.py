@@ -209,3 +209,86 @@ def test_date_correction_rejects_unproven_or_stale_target(correction_db, issue):
     with pytest.raises(ValueError):
         checked_revisions(*args)
     assert correction_db.total_changes == before
+
+
+@pytest.mark.parametrize("issue", [None, "stale", "manual", "ambiguous", "retained", "observed", "duplicate"])
+def test_excess_requires_distinct_confirmed_replacement(issue):
+    from collections import Counter
+    from core.workspace.integrated_review import _excess_events
+
+    date = "2024-01-06"
+    events = [dict(id=clock, type="event", anchor={}, provenance=dict(origin="parser"),
+                   value=dict(event_ts=f"{date} {clock}:00", event_kind="E", event_time_hhmm=clock))
+              for clock in ["07:00", "07:01"]]
+    if issue == "manual":
+        events[0]["attribute_provenance"] = dict(time=dict(origin="manual_integration"))
+    pin = ("07:00", fingerprint(events[0]), date, "E", "07:00", "07:01")
+    if issue == "stale":
+        events[0]["value"]["daily_row_id"] = "new"
+    existing = Counter((date, "E", e["id"]) for e in events)
+    if issue == "ambiguous":
+        existing[date, "E", "07:00"] += 1
+    observed = Counter({(date, "E", "07:01"): int(issue != "retained")})
+    if issue == "observed":
+        observed[date, "E", "07:00"] = 1
+    pins = [pin] * (2 if issue == "duplicate" else 1)
+    result = _excess_events(dict(entities=events), pins, observed, existing)
+    if issue is None:
+        assert list(result) == [(events[0], {})]
+    else:
+        with pytest.raises(ValueError):
+            list(result)
+
+
+def test_new_source_identity_preserves_all_predecessor_keys():
+    from core.workspace import projection as p
+    from core.workspace import documentary_policy_compat as compat
+
+    assert p.LEGACY_COMPATIBLE and p.compatible_projection_policy(compat.V2_POLICY)
+    for schema, proof, composition, projection in [
+        (None, False, p.LEGACY_COMPOSITION, p.LEGACY_PROJECTION),
+        (p.DOCUMENTARY, False, compat.V1_COMPOSITION, compat.V1_PROJECTION),
+        (p.SPLIT, False, compat.V2_COMPOSITION, compat.V2_PROJECTION),
+        (None, True, compat.V2_COMPOSITION, compat.V2_PROJECTION),
+        (p.DOCUMENTARY_DATE, False, p.COMPOSITION_POLICY, p.PROJECTION_POLICY),
+    ]:
+        sources = [dict(id="a", active=True, payload=dict(schema=schema)),
+                   dict(id="b", active=False, payload=dict(schema=p.DOCUMENTARY_DATE))]
+        expected = fingerprint([composition, "document", ["a"]])
+        assert p.identities("document", sources, proof_packets=proof) == (expected, fingerprint([expected, projection]))
+
+
+def test_documentary_date_replays_after_the_original_packet_and_preserves_its_evidence():
+    from core.workspace.composition import _apply_documentary_date, DOCUMENTARY_DATE
+    from core.workspace.documentary_additions import apply_additions
+    from core.semantic.models import validate_document
+    from core.integration.revision_engine import OPERATION
+    from test_documentary_additions import page, payload
+
+    original, packet = page(), payload()
+    view = original["integration_context"]
+    view["page"]["source_digest"] = packet["source_digest"]
+    before = apply_additions(original, [packet])
+    target, = before["entities"]
+    item = dict(operation=OPERATION, schema=DOCUMENTARY_DATE, documentary_packet=packet["digest"],
+                action="UPDATE", review_source_id="a"*64, source_origin="ai_integration", reason="verified",
+                changes={"date": "2026-01-03"}, revision_id="c"*64, revision=view["revision"],
+                source_digest=packet["source_digest"], page_ref=before["page_ref"],
+                target_id=target["id"], expected_entity=fingerprint(target))
+    after, applied = _apply_documentary_date(before, item, [packet])
+    assert applied["status"] == "active"
+    revised, = after["entities"]
+    assert revised["id"] == target["id"] and revised["base_value"] == target["value"]
+    assert revised["documentary_evidence"] == target["documentary_evidence"] == packet["events"][0]
+    assert revised["value"]["event_ts"] == "2026-01-03 08:00:00"
+    doc = dict(document_id="doc", pages=[after])
+    validate_document(doc)
+    for change in (dict(expected_entity="bad"), dict(documentary_packet="bad"),
+                   dict(changes={"date": "2026-02-01"}), dict(revision="unexpected")):
+        with pytest.raises(ValueError):
+            _apply_documentary_date(before, dict(item, **change), [packet])
+    for field in ("base_value", "value"):
+        invalid = copy.deepcopy(doc)
+        invalid["pages"][0]["entities"][0][field]["event_ts"] = "2026-01-04 08:00:00"
+        with pytest.raises(ValueError, match="documentary entity binding"):
+            validate_document(invalid)

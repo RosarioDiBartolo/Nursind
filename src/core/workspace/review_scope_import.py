@@ -106,7 +106,7 @@ def _check_regeneration(ws, db, lot, doc, refs, composed):
         db.execute("RELEASE verify_regeneration")
 
 
-def _project_change(ws, db, lot, ref, doc, source, reading, additions, corrections, pinned, progress):
+def _project_change(ws, db, lot, ref, doc, source, reading, additions, corrections, pinned, progress, scope):
     from contextlib import ExitStack
     from core.integration.workspace_review_receive import before_signature, matches_effective
     from core.workspace.documentary_addition_storage import publish_scoped, snapshot
@@ -120,7 +120,7 @@ def _project_change(ws, db, lot, ref, doc, source, reading, additions, correctio
     progress.set_activity("recompose original document")
     before = ws._compose(db, lot, doc=doc)
     items = checked_revisions(db, lot, ref, ws._page(before, ref), reading,
-                              source, additions, corrections, version)
+                              source, additions, corrections, version, **scope)
     ids = [ws._add_source(db, lot, ref, "history", "ai", item) for item in items]
     progress.set_activity("validate proposed changes and all siblings")
     after = ws._compose(db, lot, doc=doc)
@@ -145,11 +145,13 @@ def _project_change(ws, db, lot, ref, doc, source, reading, additions, correctio
     ws._record(db, "event_revision", lot, ids[0], detail=dict(
         review_source_id=source, sources=ids, prior_revision=version, prior_signature=signature,
         effective_signature=before_signature(db, lot, ref), created=len(additions),
-        updated=len(corrections), target_ids=[c[0] for c in corrections]))
+        updated=len(corrections), target_ids=[c[0] for c in corrections],
+        excluded_ids=[pin[0] for pin in scope["exclusions"]], boundary_count=len(scope["boundaries"]),
+        documentary_source=scope["documentary"][0] if scope["documentary"] else None))
     return ids
 
 
-def _coordinate(ws, db, lot, ref, expected, source, stage, pinned, additions, corrections, decide, progress):
+def _coordinate(ws, db, lot, ref, expected, source, stage, pinned, additions, corrections, decide, progress, scope):
     from core.integration.workspace_review_receive import checked_reading, matches_effective, stage_page
     from core.workspace.canonical_page_state import stored_page_state
     from core.workspace.documentary_addition_storage import publish_scoped, snapshot
@@ -170,20 +172,22 @@ def _coordinate(ws, db, lot, ref, expected, source, stage, pinned, additions, co
         raise ValueError("Resolve status or protected history first")
     _unique_page(db, lot, ref, row)
     previous = _protected(db, lot, doc, pinned)
+    if scope["exclusions"] and (ref not in previous or initial != "READY" or not decide):
+        raise ValueError("Pin and renew the protected decision to exclude events")
     if stage is not None:
         record = stage_page(ws, db, lot, ref, **stage)
         source = record["source_id"]
         if record["status"] == "partial":
-            if ref in pinned or additions or corrections or decide:
+            if ref in pinned or additions or corrections or decide or any(scope.values()):
                 raise ValueError("A partial reading cannot renew protection or authorize a full delta")
             return dict(source_id=source, state=initial, exact=False, status="partial", sources=[])
     reading = checked_reading(db, lot, ref, source)
     exact = matches_effective(db, lot, ref, reading)
     ids = []
-    if additions or corrections:
+    if additions or corrections or any(scope.values()):
         if exact:
             raise ValueError("Already reconciled, do not repeat an edit")
-        ids = _project_change(ws, db, lot, ref, doc, source, reading, additions, corrections, pinned, progress)
+        ids = _project_change(ws, db, lot, ref, doc, source, reading, additions, corrections, pinned, progress, scope)
         exact = True
     elif ref in pinned and initial == "READY":
         if not exact:
@@ -197,6 +201,8 @@ def _coordinate(ws, db, lot, ref, expected, source, stage, pinned, additions, co
                 pass
         _check_regeneration(ws, db, lot, doc, {ref}, ws._compose(db, lot, doc=doc))
     current = _effective_row(db, lot, ref)
+    if scope["exclusions"] and stored_page_state(current, "effective") != "REVIEW_REQUIRED":
+        raise ValueError("Expected the previous decision to require renewal")
     if decide and stored_page_state(current, "effective") == "REVIEW_REQUIRED":
         projected = decide_checked_page(ws, db, lot, ref, source, reading, previous.get(ref))
         progress.set_activity("verify state by regenerating the scoped projection")
@@ -212,7 +218,8 @@ def _coordinate(ws, db, lot, ref, expected, source, stage, pinned, additions, co
 
 
 def process_review_page(ws, lot, ref, *, expected, source_id=None, stage=None, decisions=None,
-                        additions=(), corrections=(), decide=False, simulate=True):
+                        additions=(), corrections=(), decide=False, simulate=True,
+                        boundaries=(), documentary=(), exclusions=()):
     """Coordinator only. Stage one response or reuse its receipt. A dry run always rolls back."""
     from core.pipeline.progress import compact_progress
     if type(simulate) is not bool or type(decide) is not bool:
@@ -222,7 +229,8 @@ def process_review_page(ws, lot, ref, *, expected, source_id=None, stage=None, d
         with ws.transaction(write=True, interactive=True) as db, compact_progress():
             db.execute("SAVEPOINT coordinated_review")
             result = _coordinate(ws, db, lot, ref, expected, source_id, stage, decisions or {},
-                                 additions, corrections, decide, progress)
+                                 additions, corrections, decide, progress,
+                                 dict(boundaries=boundaries, documentary=documentary, exclusions=exclusions))
             result.update(simulated=simulate, revision=ws._revision(db))
             if simulate:
                 db.execute("ROLLBACK TO coordinated_review")

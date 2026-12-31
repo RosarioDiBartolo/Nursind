@@ -8,6 +8,8 @@ the aggregate ULTIMA_RUN.md, using the cumulative CSV sealed by adjacent impront
 baseline. COUNT is the expected number of distinct development documents.
 --simulate-recovery SEED NATIVE OCR also scores empty grids, omission masks
 and local candidates from saved OCR. Neither simulation changes any data.
+--current --simulate-native-population assesses unarchived native attendance
+pages in memory. --json adds group counts and anonymous native outcomes.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -33,8 +35,22 @@ def _show_current(args, accepted, report, filters, stamps):
     logger.info("Coverage | current Effective, filters=%s, output=stdout", ",".join(filters) or "all")
     with progress_operation("Coverage | current metadata") as progress:
         result = current(args.runs, accepted, report, cumulative=args.cumulative,
-                         details=args.json, deltas=args.whole_page_delta,
+                         details=args.json or args.simulate_native_population, deltas=args.whole_page_delta,
                          comparisons=args.whole_page_comparison, **filters)
+        if args.simulate_native_population:
+            from core.workspace.saved_coverage_audit import simulate_population
+
+            sim = simulate_population(args.runs, result, details=args.json)
+            summary = " ".join(f"{key}={value}" for key, value in sim["summary"].items())
+            cohorts = " ".join(f"{state}={g['undetermined']['native']}/{g['conditional']['native']}"
+                               for state, g in sim["groups"].items() if state != "mixed")
+            progress.phase("Coverage | simulated results to stdout", total=1)
+            print(json.dumps(sim, sort_keys=True) if args.json else
+                  f"Native population r{sim['revision']} | {sim['status']} | {summary} | "
+                  f"native undetermined/conditional {cohorts} | no writes")
+            progress.advance()
+            progress.finish(status=sim["status"], details=f"{summary} elapsed={time.monotonic()-start:.1f}s output=stdout")
+            return 0 if sim["status"] == "success" else 2
         coverage = result["attendance"]
         counts = ", ".join(f"{key}={coverage[key]}" for key in
                            ("confirmed", "conditional", "undetermined", "incomplete"))
@@ -85,6 +101,8 @@ def main(argv=None):
     parser.add_argument("--compare", type=Path, help="Recheck an existing audit against live detail and AI receipts")
     lookup = parser.add_argument_group("Read-only Effective lookup (requires --current)")
     lookup.add_argument("--current", action="store_true", help="Consult current metadata without replay or export")
+    lookup.add_argument("--simulate-native-population", action="store_true",
+                        help="Read-only native proposals on current undetermined and conditional attendance pages")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")
@@ -104,6 +122,8 @@ def main(argv=None):
     filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
                if vars(args)[k] is not None}
     simulation = args.simulate_native or args.simulate_recovery
+    if args.simulate_native_population and (not args.current or args.update_summary):
+        parser.error("--simulate-native-population requires --current without --update-summary")
     if simulation:
         if (args.current or args.scope or args.archive or args.output or args.compare
                 or not all(re.fullmatch(r"[1-9]\d{0,6}", n) for n in simulation[1:])):

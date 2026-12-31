@@ -182,7 +182,9 @@ def _native_band(row):
     for j, w in enumerate(row):
         if j <= 2 and w["text"].lower() in {"timbrature", "transiti"}:
             for k, tail in enumerate(row[j+1:], j+1):
-                if tail["text"].lower().startswith(("mensa", "giustific", "lavorat", "causal", "ore")):
+                label = tail["text"].lower()
+                if (label.startswith(("mensa", "giustific", "lavorat", "causal", "ore"))
+                        or label in {"giustif.", "giustif"}):
                     left = w["x0"] if w["text"].lower() == "transiti" else 0
                     if tail["text"].lower().startswith("mensa") and row[k-1]["text"].lower() == "timbr.":
                         tail = row[k-1]
@@ -264,6 +266,26 @@ def _native_cells(body, band):
         raise ValueError("unbound_direction")
 
 
+def _continued_markers(header, previous, offset, row, following):
+    """Only inherit a day for a wrapped punch row bounded by two calendar rows."""
+    if (len(header) < 2 or header[0]["text"].lower() not in {"gg", "giorno"}
+            or header[1]["text"].lower() != "timbrature" or len(previous) <= offset):
+        return False
+    first, wrapped = previous[offset], row[0]
+    if not (_EXPLICIT.match(first["text"]) and _EXPLICIT.match(wrapped["text"])):
+        return False
+    # The first punch must restart in the same column, clear of the day label.
+    column = header[1]
+    glyph = (column["x1"] - column["x0"]) / len(column["text"])
+    if (not column["x0"] <= wrapped["x0"] < column["x1"]
+            or wrapped["x0"] < previous[offset - 1]["x1"]
+            or abs(wrapped["x0"] - first["x0"]) > glyph):
+        return False
+    above = min(w["y0"] for w in row) - max(w["y1"] for w in previous)
+    below = min(w["y0"] for w in following) - max(w["y1"] for w in row)
+    return 0 <= above <= min(below, wrapped["y1"] - wrapped["y0"])
+
+
 def _native_grid(page):
     record = page["page_record"]
     ctx = page["integration_context"]
@@ -302,10 +324,9 @@ def _native_grid(page):
     for i, row in enumerate(rows[start+1:], start + 1):
         if i in days:
             day, offset = days[i]
-        elif (i-1 in days and i+1 in days and _EXPLICIT.match(row[0]["text"])
-              and row[0]["x0"] >= rows[i-1][days[i-1][1]-1]["x1"]
-              and rows[i-1][0]["y1"] <= row[0]["y0"] and row[0]["y1"] <= rows[i+1][0]["y0"]):
-            day, offset = days[i-1][0], 0
+        elif (headers and i - 1 in days and i + 1 in days
+              and _continued_markers(rows[start], rows[i - 1], days[i - 1][1], row, rows[i + 1])):
+            day, offset = days[i - 1][0], 0
         else:
             inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
             if any(_EXPLICIT.match(w["text"]) for w in row):

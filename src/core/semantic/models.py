@@ -70,6 +70,38 @@ class ParsedDocument:
     schema_version: int = SCHEMA_VERSION
 
 
+def _verified_documentary_date(page, event, evidence):
+    """Reconstruct the original entity and require the exact applied date revision."""
+    from core.integration.revision_values import revise_event
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.composition import DOCUMENTARY_DATE
+
+    original = event.get('base_value') or {}
+    entries = [r for r in page.get('entity_revisions', ()) if r.get('schema') == DOCUMENTARY_DATE
+               and r.get('target_id') == event['id'] and r.get('status') == 'active']
+    if (len(entries) != 1 or original.get('event_ts') != evidence['timestamp']
+            or original.get('event_kind') != evidence['direction']):
+        return False
+    entry, = entries
+    day = event['value'].get('date')
+    if (entry.get('action') != 'UPDATE' or not day or day[:7] != evidence['timestamp'][:7]
+            or entry.get('changes') != {'date': day} or entry.get('page_ref') != page['page_ref']
+            or entry.get('source_digest') != evidence['pdf_anchor']['source_digest']
+            or entry.get('documentary_packet') != event['provenance']['integration_id']
+            or entry.get('source_origin') != 'ai_integration' or not entry.get('review_source_id')):
+        return False
+    initial = {k: v for k, v in event.items() if k not in ('base_value', 'attribute_provenance', 'revision_ids')}
+    initial.update(value=original, parent_id=page['page_ref'])
+    if fingerprint(initial) != entry.get('expected_entity'):
+        return False
+    replay = revise_event(initial, entry, page['integration_context'])
+    rows = {e['parent_id'] for e in page['entities'] if e['type'] == 'date' and e['value'].get('date') == day}
+    if len(rows) == 1:
+        replay['parent_id'], = rows
+        replay['value']['daily_row_id'] = replay['parent_id']
+    return replay == event
+
+
 def validate_document(doc):
     """Reject dangling or cross-page relations, duplicate ids and cycles."""
     seen = {doc['document_id']}
@@ -92,7 +124,9 @@ def validate_document(doc):
                 if (e['type'] != 'event' or item['pdf_anchor']['source_digest'] != page['page_record'].get('source_digest')
                         or item['pdf_anchor']['page'] != int(page['page_record']['page_no'])
                         or e['anchor'].get('layout_revision') or e['anchor'].get('word_indices')
-                        or e['value']['event_ts'] != item['timestamp'] or e['value']['event_kind'] != item['direction']):
+                        or e['value']['event_kind'] != item['direction']
+                        or (e['value']['event_ts'] != item['timestamp']
+                            and not _verified_documentary_date(page, e, item))):
                     raise ValueError('Invalid documentary entity binding')
             parent = e['parent_id']
             expected = {'event':'daily_row','date':'daily_row','column':'table'}.get(e['type'])

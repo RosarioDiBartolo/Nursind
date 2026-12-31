@@ -764,6 +764,49 @@ def test_native_continuation_dates_from_words_only():
     assert _score_native(page, events, truth)["status"] == "text_match"
 
 
+@pytest.mark.parametrize("heading", ["Giustif.", "GIUSTIF", "Giustificativi"])
+def test_native_wrapped_punch_before_justifications(heading):
+    from core.workspace.saved_coverage_audit import _score_native
+
+    page = _native_fixture(
+        [(0, "GG"), (20, "Timbrature"), (70, heading), (95, "Lavorate")],
+        [(0, "01"), (5, "Lu"), (20, "E0715"), (42, "U1410")],
+        [(20, "E18:32[0021]-09")],
+        [(0, "02"), (5, "Ma"), (20, "U0731"), (70, "GG-ABC01"), (96, "07:31")])
+    events = [_native_event(6, 1, "E", "07:15"), _native_event(7, 1, "U", "14:10"),
+              _native_event(8, 18, "E", "18:32"), _native_event(11, 2, "U", "07:31")]
+    truth = [dict(date=f"2024-01-{day:02}", direction=e["value"]["event_kind"],
+                  time=e["value"]["event_time_hhmm"]) for day, e in zip((1, 1, 1, 2), events)]
+    score = _score_native(page, events, truth)
+    assert not score["before_exact"] and score["after_exact"]
+    assert score["changes"] == [dict(action="date", target="id8", words=(8,),
+                                    before=("2024-01-18", "E", "18:32"), after=("2024-01-01", "E", "18:32"))]
+    assert score["before_events"] == score["after_events"] == 4
+    assert _score_native(page, events, [])["changes"] == score["changes"]
+
+
+@pytest.mark.parametrize("issue", ["no_header", "no_day_heading", "no_preceding_punch",
+                                   "misaligned", "overlap", "near_following", "outside", "duplicate"])
+def test_native_continuation_holds_when_not_bound(issue):
+    from core.workspace.saved_coverage import native_proposals
+
+    header = [(0, "GG" if issue != "no_day_heading" else "Other"), (20, "Timbrature"), (70, "Giustif.")]
+    first = [(0, "Lu"), (5, "01")]
+    if issue != "no_preceding_punch":
+        first.append((20, "E0715"))
+    continuation = [(24 if issue == "misaligned" else 20, "E0715" if issue == "duplicate" else "U1410")]
+    if issue == "outside":
+        continuation.append((76, "E1715"))
+    page = _native_fixture([] if issue == "no_header" else header, first, continuation, [(0, "Ma"), (5, "02")])
+    if issue in {"overlap", "near_following"}:
+        word = page["integration_context"]["spatial_context"]["words"][-3]
+        shift = -4 if issue == "overlap" else 2
+        word["y0"] += shift
+        word["y1"] += shift
+    score = native_proposals(page, [])
+    assert score["status"] == "hold" and not score["changes"]
+
+
 @pytest.mark.parametrize("parts,clocks", [
     ([(20, "e0715I"), (35, "u1410*")], [("E", "07:15"), ("U", "14:10")]),
     ([(20, "E"), (22, "07"), (25, ":"), (27, "15")], [("E", "07:15")]),

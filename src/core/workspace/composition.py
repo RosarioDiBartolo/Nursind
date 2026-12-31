@@ -5,7 +5,9 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 
 from core.integration.ai_review_materialization import merge_ai_sources
-from core.integration.revision_engine import apply_revisions, revision_sources
+from core.integration.revision_engine import apply_revisions, revision_sources
+
+DOCUMENTARY_DATE = 'nursind.review_documentary_date.v1'
 from core.integration.service import canonical_views
 from core.semantic.ai_quality import reassess
 from core.workspace.period_recovery import derive_row_recovery
@@ -76,12 +78,40 @@ def enabled_sources(sources, profile):
             yield row
 
 
+def _apply_documentary_date(page, item, packets):
+    # Only the dated event is patched. The original, anchored evidence stays immutable.
+    from core.integration.revision_values import event_attributes, validate_changes
+    from core.semantic.page_state import functional_state
+
+    ref = page['page_ref']
+    view = page['integration_context']
+    target, = [e for e in page['entities'] if e['id'] == item['target_id'] and not e.get('excluded')]
+    packet, = [p for p in packets if p['digest'] == item['documentary_packet']]
+    changes = validate_changes(item['changes'])
+    prior = event_attributes(target)
+    if (item['action'] != 'UPDATE' or item['source_origin'] != 'ai_integration'
+            or not item.get('review_source_id') or set(changes) != {'date'} or not changes['date']
+            or changes['date'][:7] != prior['date'][:7] or changes['date'] == prior['date']
+            or target['provenance'] != dict(origin='documentary_verified', integration_id=packet['digest'])
+            or packet['events'].count(target['documentary_evidence']) != 1
+            or prior['time'] in {'00:00', '24:00'} or item['expected_entity'] != fingerprint(target)):
+        raise ValueError('Documentary correction binding changed')
+    revisions = revision_sources({ref: view}, [item])
+    result, applied = apply_revisions(page, revisions, [], view)
+    if len(applied) != 1 or applied[0]['status'] != 'active':
+        raise ValueError('Documentary correction could not be replayed')
+    result['entity_revisions'] = page.get('entity_revisions', []) + applied
+    result['quality']['functional_state'] = functional_state(result)
+    return result, applied[0]
+
+
 def compose(documents, parsed, sources, profile=Profile(), *, build_report=True):
     """No database or filesystem access; output is disposable."""
     history, ai, reviews, corrections = [], {}, {}, []
     from core.workspace.documentary_additions import OPERATION as DOCUMENTARY, apply_additions
     from core.workspace.documentary_split import SPLIT, replay_split
     documentary = defaultdict(list)
+    late_dates = {}
     sources = list(sources)
     splits = {s['ref'] for s in sources if s['active'] and s['kind'] == 'history'
               and s['payload'].get('schema') == SPLIT}
@@ -91,6 +121,12 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
         kind, value = row['kind'], row['payload']
         if kind == 'history' and value.get('operation') == DOCUMENTARY:
             documentary[row['ref']].append(value)
+        elif kind == 'history' and value.get('schema') == DOCUMENTARY_DATE:
+            ref = row['ref']
+            if (ref in late_dates or ref in splits or ref != value['page_ref'] or row['origin'] != 'ai'
+                    or row['id'] != fingerprint([row['lot'], ref, 'history', value])):
+                raise ValueError('Invalid documentary date source')
+            late_dates[ref] = value
         elif kind == 'history' and value.get('workspace_after_ai'):
             corrections.append(value)
         elif kind == 'history':
@@ -183,7 +219,11 @@ def compose(documents, parsed, sources, profile=Profile(), *, build_report=True)
             if len(split_rows[ref]) != 2 or len(items) != 2:
                 raise ValueError('documentary_split_source_scope')
             return replay_split(page, split_rows[ref])
-        return apply_additions(page, items)
+        page = apply_additions(page, items)
+        if ref in late_dates:
+            page, entry = _apply_documentary_date(page, late_dates[ref], items)
+            report.setdefault('workspace_revisions', []).append(entry)
+        return page
     docs = [dict(doc, pages=[finalize(p) for p in doc['pages']]) for doc in docs]
     pages = [p for d in docs for p in d['pages']]
     for doc in docs:

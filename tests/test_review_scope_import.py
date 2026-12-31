@@ -346,3 +346,45 @@ def test_approved_delta_rejects_non_unique_event(single_review, cause):
         reading.update(revision="changed")
     with pytest.raises(ValueError):
         checked_revisions(db, "lot", "ref", page, reading, "c"*64, args, [], 0)
+
+
+@pytest.mark.parametrize("issue", [None, "alias", "repeat", "no_pin", "period", "forged", "duplicate_pin"])
+def test_midnight_requires_pinned_occurrence_and_free_direction(single_review, issue):
+    from core.workspace.integrated_review import checked_revisions
+    from core.workspace.saved_coverage_receipts import _reading_digest
+
+    ws, db, request = single_review
+    db.execute("UPDATE pages SET employee='emp'")
+    db.execute("INSERT INTO pages VALUES('lot','next','doc',2,3,'emp',NULL,'{}')")
+    event = dict(event_ts="2024-01-01 00:00:00", event_time_hhmm="00:00",
+                 event_kind="U" if issue == "alias" else "E")
+    db.execute("INSERT INTO ready_projection VALUES('lot','next','previous',?)", (json.dumps(event),))
+    obs = [dict(type="event", date="2023-12-31", day=31, direction="U", time="24:00")]
+    if issue == "repeat":
+        obs *= 2
+    request.update(observations=obs, reading_sha256=_reading_digest(obs))
+    sid = stage_page(ws, db, "lot", "ref", **request)["source_id"]
+    reading = checked_reading(db, "lot", "ref", sid)
+    if issue == "forged":
+        reading["metadata"]["assignment"] = "other"
+    page = dict(integration_context=dict(revision="parser", period="2024-01" if issue == "period" else "2023-12",
+                                        page=dict(source_digest=request["source_digest"])))
+    args = [("2023-12-31", "U", "24:00")]
+    pins = [] if issue == "no_pin" else args * (2 if issue == "duplicate_pin" else 1)
+
+    def run():
+        return checked_revisions(db, "lot", "ref", page, reading, sid, args, [], 1, boundaries=pins)
+
+    if issue is None:
+        item, = run()
+        assert item["changes"] == dict(date="2023-12-31", direction="U", time="24:00")
+    else:
+        with pytest.raises(ValueError):
+            run()
+
+
+def test_exclusions_cannot_be_applied_to_an_unprotected_page(coordinated):
+    db, request, run = coordinated
+    with pytest.raises(ValueError, match="Pin and renew"):
+        run(stage=request, expected=0, exclusions=[("stale",)], decide=True, simulate=False)
+    assert not db.execute("SELECT id FROM sources").fetchall()

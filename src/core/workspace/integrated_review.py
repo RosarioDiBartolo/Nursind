@@ -57,7 +57,55 @@ def unresolved_conflict(page, diagnostics, integrated):
     ) for key, item in diagnostics.items())
 
 
-def checked_revisions(db, lot, ref, page, reading, source_id, additions, corrections, version):
+def _documentary_target(db, lot, ref, entity, pin):
+    """Bind the unmodified documentary event to its exact active packet."""
+    import json
+    from core.workspace.documentary_additions import ORIGIN, SCHEMA as PACKET, verify
+
+    packet_id, entity_id, digest = pin
+    row = db.execute("SELECT payload FROM sources WHERE id=? AND lot=? AND ref=? "
+                     "AND kind='history' AND origin=? AND active=1", (packet_id, lot, ref, ORIGIN)).fetchone()
+    if not row or entity_id != entity["id"] or digest != fingerprint(entity):
+        raise ValueError("Changed documentary target")
+    packet = json.loads(row[0])
+    verify(packet)
+    if (fingerprint([lot, ref, "history", packet]) != packet_id or packet["schema"] != PACKET
+            or packet["events"].count(entity.get("documentary_evidence")) != 1
+            or entity["provenance"] != dict(origin=ORIGIN, integration_id=packet["digest"])):
+        raise ValueError("Documentary evidence changed")
+    return packet["digest"]
+
+
+def _excess_events(page, pins, observed, existing):
+    """Exclude only a pinned excess with its distinct, retained reading still present."""
+    from core.integration.revision_values import event_attributes
+    from core.semantic.models import event_pairing_status
+
+    live = {e["id"]: e for e in page["entities"] if e["type"] == "event"
+            and not e.get("excluded") and event_pairing_status(e) == "READY"}
+    local = [event_attributes(e) for e in live.values()]
+    used = set()
+    for ident, digest, day, kind, clock, keep in pins:
+        target = live.get(ident)
+        if (not target or ident in used or fingerprint(target) != digest
+                or target["provenance"]["origin"] not in {"parser", "ai_integration"}
+                or target.get("ai_confirmations") or target.get("documentary_evidence")
+                or any(p.get("origin") == "manual_integration"
+                       for p in target.get("attribute_provenance", {}).values())):
+            raise ValueError("Protected or stale excess event")
+        attrs = event_attributes(target)
+        if ((attrs["date"], attrs["direction"], attrs["time"]) != (day, kind, clock)
+                or kind not in {"E", "U"} or {clock, keep} & {"00:00", "24:00"}
+                or existing[day, kind, clock] != 1 or observed[day, kind, clock]
+                or existing[day, kind, keep] != 1 or observed[day, kind, keep] != 1
+                or sum((e["date"], e["direction"], e["time"]) == (day, kind, keep) for e in local) != 1):
+            raise ValueError("Unproven excess or missing retained event")
+        used.add(ident)
+        yield target, {}
+
+
+def checked_revisions(db, lot, ref, page, reading, source_id, additions, corrections, version,
+                      *, boundaries=(), documentary=(), exclusions=()):
     """Build approved additions, time edits and explicit same-month continuation dates.
 
     Date edits require (target_id, old_date, new_date, direction, time) from the
@@ -68,6 +116,7 @@ def checked_revisions(db, lot, ref, page, reading, source_id, additions, correct
     from core.events.extraction.versioning import utc_now
     from core.integration.revision_engine import OPERATION
     from core.integration.revision_values import event_attributes, validate_changes
+    from core.integration.validation import event_minute
     from core.semantic.models import event_pairing_status
 
     view = page["integration_context"]
@@ -77,17 +126,37 @@ def checked_revisions(db, lot, ref, page, reading, source_id, additions, correct
     emp, = db.execute("SELECT employee FROM pages WHERE lot=? AND ref=?", (lot, ref)).fetchone()
     if not emp:
         raise ValueError("Missing employee")
-    existing = Counter()
+    existing, occupied = Counter(), set()
     for raw, in db.execute(
         "SELECT r.payload FROM pages p CROSS JOIN ready_projection r ON p.lot=r.lot AND p.ref=r.ref "
         "WHERE p.lot=? AND p.employee=?", (lot, emp)
     ):
         event = json.loads(raw)
-        existing[event["event_ts"][:10], event["event_kind"], event["event_time_hhmm"]] += 1
+        day = event["event_ts"][:10]
+        if event["event_time_hhmm"] == "24:00":
+            day = event_attributes({"value": event, "anchor": {}})["date"]
+        existing[day, event["event_kind"], event["event_time_hhmm"]] += 1
+        occupied.add((event["event_ts"][:16].replace("T", " "), event["event_kind"]))
     observed = Counter((e["date"], e["direction"], e["time"]) for e in reading["observations"])
     changes = [(None, dict(date=day, direction=kind, time=clock)) for day, kind, clock in additions]
     targets = set()
     verified = False
+    if boundaries or documentary or exclusions:
+        from core.integration.workspace_review_receive import checked_reading
+        if checked_reading(db, lot, ref, source_id) != reading:
+            raise ValueError("Unverified exceptional edit")
+        verified = True
+    boundary_set = {tuple(b) for b in boundaries}
+    if (len(boundary_set) != len(boundaries)
+            or boundary_set != {tuple(a) for a in additions if a[2] in {"00:00", "24:00"}}):
+        raise ValueError("Pin each printed midnight separately")
+    if exclusions:
+        if additions or corrections or documentary:
+            raise ValueError("Exclusions require an isolated review")
+        changes.extend(_excess_events(page, exclusions, observed, existing))
+    if documentary and (len(corrections) != 1 or len(corrections[0]) != 5):
+        raise ValueError("Pin one documentary date correction")
+    packet = None
     for edit in corrections:
         if not isinstance(edit, (tuple, list)) or len(edit) not in (3, 5):
             raise ValueError("Invalid correction scope")
@@ -108,16 +177,22 @@ def checked_revisions(db, lot, ref, page, reading, source_id, additions, correct
             prior = old, kind, clock
             if (ident in targets or not old or not new or not kind or old == new or old[:7] != new[:7]
                     or (attrs["date"], attrs["direction"], attrs["time"]) != prior
-                    or target["provenance"]["origin"] != "parser" or target.get("attribute_provenance")
+                    or target.get("attribute_provenance")
                     or target.get("revision_ids") or target.get("base_value")
                     or existing[prior] != 1 or observed[prior] or observed[new, kind, clock] != 1):
                 raise ValueError("Protected, repeated or stale date correction")
+            if documentary:
+                packet = _documentary_target(db, lot, ref, target, documentary)
+                changes.append((target, dict(date=new)))
+                targets.add(ident)
+                continue
             hit = db.execute("""
                 SELECT p.payload,r.payload FROM parsed_entities p JOIN ready_projection r
                 ON r.lot=p.lot AND r.ref=p.ref AND r.entity_id=p.id
                 WHERE p.lot=? AND p.ref=? AND p.id=? AND p.kind='event'
             """, (lot, ref, ident)).fetchone()
-            if (not hit or json.loads(hit[0]) != target or json.loads(hit[1]) != target["value"]):
+            if (target["provenance"]["origin"] != "parser" or not hit
+                    or json.loads(hit[0]) != target or json.loads(hit[1]) != target["value"]):
                 raise ValueError("Continuation target changed since parsing")
             change = dict(date=new)
         else:
@@ -132,18 +207,32 @@ def checked_revisions(db, lot, ref, page, reading, source_id, additions, correct
         changes.append((target, change))
     items = []
     for target, change in changes:
-        validate_changes(change)
+        if change:
+            validate_changes(change)
         fields = event_attributes(target) if target else change
         stamp = change.get("date", fields["date"]), fields["direction"], change.get("time", fields["time"])
-        if stamp not in observed or stamp in existing or stamp[2] in {"00:00", "24:00"}:
-            raise ValueError("Duplicate, unverified or boundary time requires separate review")
-        existing[stamp] += 1
+        if change:
+            if stamp not in observed or stamp in existing:
+                raise ValueError("Duplicate or unverified time")
+            if stamp[2] in {"00:00", "24:00"}:
+                if target:
+                    raise ValueError("A boundary correction requires separate review")
+                minute = event_minute(change), stamp[1]
+                if (stamp not in boundary_set or stamp[1] not in {"E", "U"}
+                        or observed[stamp] != 1 or minute in occupied
+                        or stamp[0][:7] != view.get("period")):
+                    raise ValueError("Duplicate or unverified boundary time")
+                occupied.add(minute)
+            existing[stamp] += 1
         item = dict(operation=OPERATION, source_origin="ai_integration", workspace_after_ai=True,
                     page_ref=ref, revision=view["revision"], source_digest=reading["source_digest"],
-                    action="UPDATE" if target else "CREATE", changes=change,
+                    action="DELETE" if not change else "UPDATE" if target else "CREATE", changes=change,
                     reason="Verified coordinator reading " + source_id, accepted_at=utc_now(),
                     target_id=target["id"] if target else None,
                     expected_entity=fingerprint(target) if target else None, review_source_id=source_id)
+        if target and packet:
+            from core.workspace.composition import DOCUMENTARY_DATE
+            item.update(schema=DOCUMENTARY_DATE, documentary_packet=packet)
         item["revision_id"] = fingerprint([item, version])
         items.append(item)
     return items
@@ -166,11 +255,18 @@ def verify_composition(before, after, ref, items):
     if not (required | {i["revision_id"] for i in items}) <= active:
         raise ValueError("Conflict with an existing revision")
     changed = {i["target_id"] for i in items if i["action"] == "UPDATE"}
+    excluded = {i["target_id"]: i["revision_id"] for i in items if i["action"] == "DELETE"}
     current = {e["id"]: e for e in right["entities"]}
     for event in left["entities"]:
         if event["type"] != "event":
             continue
         new_event = current.get(event["id"])
+        if event["id"] in excluded:
+            if (not new_event or new_event.get("excluded") is not True
+                    or new_event.get("attribute_provenance", {}).get("excluded", {}).get("revision_id")
+                    != excluded[event["id"]] or new_event["value"] != event["value"]):
+                raise ValueError("Unverified exclusion")
+            continue
         if (not new_event or (event["id"] not in changed and new_event != event)
                 or event["id"] in changed and event_pairing_status(new_event) != "READY"):
             raise ValueError("An existing event was lost or changed unexpectedly")

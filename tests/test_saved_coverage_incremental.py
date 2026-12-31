@@ -15,6 +15,92 @@ from scripts import audit_saved_coverage as cli
 OLD, NEW = "a" * 64, "b" * 64
 
 
+@pytest.mark.parametrize("kind", ["text_match", "proposal", "empty_supported", "hold", "ocr", "invalid"])
+def test_native_population_read_only(tmp_path, monkeypatch, capsys, caplog, kind):
+    import time
+    import zlib
+    from core.pipeline import progress
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace import saved_coverage, saved_coverage_current, coverage_assessment_shadow
+
+    cohort(tmp_path)
+    path = projection(tmp_path)
+    source = dict(page_no=1, source_digest=NEW, page_ref="new")
+    layout = dict(page_no=1, words=[dict(confidence=0.9 if kind == "ocr" else None)])
+    event = dict(id="e", type="event", page_ref="new", value=dict(event_kind="E"))
+    n = int(kind != "empty_supported")
+    page = dict(page_ref="new", page_record=source, entities=[event] * n,
+                geometry=dict(layout_revision="bad" if kind == "invalid" else fingerprint(layout)),
+                integration_context=dict(page=source, spatial_context=layout))
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE detail_projection(lot,ref,payload);
+            CREATE TABLE ready_projection(lot,ref,entity_id,payload);
+        """)
+        db.execute("INSERT INTO detail_projection VALUES('B','new',?)",
+                   (zlib.compress(json.dumps(dict(page=page)).encode()),))
+        db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.events',?) WHERE lot='B'", (n,))
+        if n:
+            db.execute("INSERT INTO ready_projection VALUES('B','new','e',?)", (json.dumps(event["value"]),))
+        db.commit()
+    before = path.read_bytes()
+    ref = dict(lot="B", state="READY")
+    item = dict(key=NEW + "-1", events=n, references=[ref], state="READY",
+                coverage="conditional", archive_reason=None)
+    items = [item, dict(item, key=OLD + "-1", archive_reason="open_zones", coverage="undetermined"),
+             dict(item, key=NEW + "-2", state="mixed", references=[ref, dict(ref, state="REVIEW_REQUIRED")]),
+             dict(item, key=NEW + "-3", coverage="confirmed")]
+
+    def snapshot(*args, **kwargs):
+        assert kwargs["details"]
+        return dict(items=items, revision=11, archive_revision=7, invalid_references=0,
+                    pages=len(items), event_counts_unknown=0)
+
+    def score(p, events):
+        assert p == page and events == [event] * n and kind not in {"ocr", "invalid"}
+        if kind == "hold":
+            time.sleep(.15)
+        return dict(status=kind, reason="fixture", changes=[dict(action="date")] if kind == "proposal" else [])
+
+    if kind == "hold":
+        op = progress.progress_operation
+        monkeypatch.setattr(progress, "progress_operation", lambda *a, **k: op(*a, **k, interval=.02))
+    monkeypatch.setattr(saved_coverage_current, "current", snapshot)
+    monkeypatch.setattr(saved_coverage if n else coverage_assessment_shadow,
+                        "native_proposals" if n else "native_empty", score)
+    args = ["--runs", str(tmp_path), "--simulate-native-population"]
+    with pytest.raises(SystemExit):
+        cli.main(args)
+    args.append("--current")
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--update-summary", "--cumulative", "unused"])
+    code = 2 if kind == "invalid" else 0
+    with caplog.at_level("INFO"):
+        assert cli.main(args) == code
+    assert "Native population" in caplog.text
+    if kind == "hold":
+        assert "heartbeat" in caplog.text and "checking saved layouts" in caplog.text
+    line = capsys.readouterr().out
+    assert "no writes" in line and NEW not in line
+    assert cli.main(args + ["--json", "--verbose"]) == code
+    data = json.loads(capsys.readouterr().out)
+    assert data["groups"]["mixed"]["conditional"]["alias_hold"] == 1
+    assert data["groups"]["READY"]["undetermined"]["archived"] == 1
+    assert data["groups"]["READY"]["conditional"][kind] == 1
+    if kind == "invalid":
+        assert data["errors"] == {"unbound_source_or_layout": 1}
+    assert data["summary"]["scope"] == 3 and data["summary"]["dates"] == int(kind == "proposal")
+    assert len(data["items"]) == data["summary"]["native"] == int(kind not in {"ocr", "invalid"})
+    assert path.read_bytes() == before
+
+    if kind == "text_match":
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE metadata SET value=12")
+            db.commit()
+        assert cli.main(args) == 1
+        assert not capsys.readouterr().out
+
+
 def write_csv(path, rows):
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0], delimiter=";")

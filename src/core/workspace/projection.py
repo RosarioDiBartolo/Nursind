@@ -16,7 +16,7 @@ from core.semantic.manual_gap_review import MANUAL
 from core.semantic.models import event_pairing_status
 from core.semantic.page_classification import classification, closed_classification, is_classification
 from core.semantic.page_state import PENDING
-from core.workspace.composition import POLICY as COMPOSITION_POLICY, compose
+from core.workspace.composition import POLICY as COMPOSITION_POLICY, DOCUMENTARY_DATE, compose
 from core.workspace.period_diagnostics import period_diagnostic
 from core.workspace.strategy_projection import strategy_counts
 from core.workspace import documentary_policy_compat as documentary
@@ -42,6 +42,7 @@ LEGACY_POLICY = fingerprint([LEGACY_COMPOSITION,LEGACY_PROJECTION])
 def _verified_extension():
     return (PARSER_PROOF_POLICY == documentary.PREVIOUS
             and COMPOSITION_POLICY == documentary.COMPOSITION
+            and fingerprint([documentary.V2_COMPOSITION, documentary.V2_PROJECTION]) == documentary.V2_POLICY
             and BASE_PROJECTION_POLICY == documentary.PROJECTION
             and PROJECTION_POLICY == documentary.FULL_PROJECTION
             and fingerprint([documentary.V1_COMPOSITION, documentary.V1_PROJECTION]) == documentary.V1_POLICY)
@@ -53,7 +54,7 @@ LEGACY_COMPATIBLE = _verified_extension()
 def compatible_projection_policy(policy):
     return policy == POLICY or (
         LEGACY_COMPATIBLE and _verified_extension()
-        and policy in (LEGACY_POLICY, documentary.PREVIOUS, documentary.V1_POLICY)
+        and policy in (LEGACY_POLICY, documentary.PREVIOUS, documentary.V1_POLICY, documentary.V2_POLICY)
     )
 
 
@@ -75,9 +76,11 @@ def identities(document_hash, sources, *, proof_packets=False):
     """The order of active sources is significant for replay; inactive ones are not."""
     active = [s for s in sources if s['active']]
     schemas = {s['payload'].get('schema') for s in active if isinstance(s.get('payload'), dict)}
-    current = proof_packets or SPLIT in schemas or not LEGACY_COMPATIBLE or not _verified_extension()
+    current = DOCUMENTARY_DATE in schemas or not LEGACY_COMPATIBLE or not _verified_extension()
     if current:
         pair = COMPOSITION_POLICY, PROJECTION_POLICY
+    elif proof_packets or SPLIT in schemas:
+        pair = documentary.V2_COMPOSITION, documentary.V2_PROJECTION
     elif DOCUMENTARY in schemas:
         pair = documentary.V1_COMPOSITION, documentary.V1_PROJECTION
     else:
@@ -87,6 +90,8 @@ def identities(document_hash, sources, *, proof_packets=False):
 
 
 def projection_identity(composition, *, proof_packets=False):
+    if proof_packets and LEGACY_COMPATIBLE and _verified_extension():
+        return fingerprint([composition, documentary.V2_PROJECTION])
     legacy = LEGACY_COMPATIBLE and _verified_extension() and not proof_packets
     return fingerprint([composition, LEGACY_PROJECTION if legacy else PROJECTION_POLICY])
 

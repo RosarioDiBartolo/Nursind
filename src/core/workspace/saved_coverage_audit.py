@@ -13,6 +13,118 @@ from core.workspace.saved_coverage import pairing_issues, reconcile_rows, verify
 logger = logging.getLogger(__name__)
 
 
+def _population_case(db, item, aliases):
+    """Read only one unarchived, unambiguous Effective projection."""
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.coverage_assessment_shadow import native_empty
+    from core.workspace.saved_coverage import native_proposals
+
+    if len(aliases) != 1:
+        return dict(status="invalid", reason="unresolved_identity")
+    (lot, ref), row = aliases[0]
+    if (row["events"] != item["events"] or row["page_state"] != item["state"]
+            or lot != item["references"][0]["lot"]):
+        return dict(status="invalid", reason="projection_mismatch")
+    _, raw = io.detail(db, (lot, ref))
+    page = json.loads(zlib.decompress(raw))["page"]
+    ctx = page["integration_context"]
+    layout = ctx["spatial_context"]
+    if not layout or not layout.get("words"):
+        return dict(status="unknown_layout")
+    if any(w.get("confidence") is not None for w in layout["words"]):
+        return dict(status="ocr")
+    if (page["page_ref"] != ref or str(layout["page_no"]) != str(row["page"])
+            or any(source["source_digest"] != row["source_sha256"]
+                   or str(source["page_no"]) != str(row["page"])
+                   or source["page_ref"] != ref or source.get("source_mismatch")
+                   for source in (page["page_record"], ctx["page"]))
+            or fingerprint(layout) != page["geometry"]["layout_revision"]):
+        return dict(status="invalid", reason="unbound_source_or_layout")
+    events = [e for e in page["entities"] if e["type"] == "event"]
+    ready = {i: json.loads(payload) for i, payload in db.execute(
+        "SELECT entity_id,payload FROM ready_projection WHERE lot=? AND ref=?", (lot, ref))}
+    if len(ready) != item["events"]:
+        return dict(status="invalid", reason="invalid_inventory")
+    if len(events) != len(ready) or any(e.get("excluded") for e in events):
+        return dict(status="hold", reason="excluded_or_unready_events")
+    if (any(e["page_ref"] != ref for e in events)
+            or {e["id"]: e["value"] for e in events} != ready):
+        return dict(status="invalid", reason="unbound_event")
+    return native_proposals(page, events) if events else native_empty(page, events)
+
+
+def simulate_population(runs, current, *, details=False):
+    """Disjoint physical cohorts, never mixed with the reviewed sample or promoted."""
+    from core.pipeline.progress import progress_operation
+
+    states = ("READY", "REVIEW_REQUIRED")
+    cohorts = ("conditional", "undetermined")
+    groups = {s: {k: Counter(scope=0, native=0) for k in cohorts} for s in (*states, "mixed")}
+    candidates = {}
+    reasons = Counter()
+    errors = Counter()
+    outcomes = []
+    with ExitStack() as stack:
+        progress = stack.enter_context(progress_operation(
+            "Native population | exclude archives and aliases", total=current["pages"]))
+        for item in current["items"]:
+            progress.advance()
+            state, group = item["state"], item["coverage"]
+            if group not in cohorts or not any(r["state"] in states for r in item["references"]):
+                continue
+            counts = groups[state][group]
+            counts["scope"] += 1
+            if item["archive_reason"] is not None:
+                counts["archived"] += 1
+            elif len(item["references"]) != 1:
+                counts["alias_hold"] += 1
+            else:
+                candidates[item["key"]] = item
+        progress.phase("Native population | verify Effective snapshot and physical keys")
+        db = io.readonly(stack, runs / ".workspace.sqlite")
+        db.execute("PRAGMA temp_store=MEMORY")
+        revision = int(db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0])
+        if revision != current["revision"]:
+            raise ValueError("Effective changed since --current")
+        refs = io.projection(db, candidates)
+        progress.phase(f"Native population | r{revision} saved layouts", total=len(candidates))
+        for key, item in candidates.items():
+            progress.set_activity(f"checking saved layouts, held={reasons.total()} invalid={errors.total()}")
+            state, group = item["state"], item["coverage"]
+            counts = groups[state][group]
+            try:
+                score = _population_case(db, item, refs.pop(key, ()))
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, zlib.error):
+                score = dict(status="invalid", reason="unverified_input")
+            status = score["status"]
+            counts[status] += 1
+            if status in {"hold", "proposal", "text_match", "empty_supported"}:
+                counts["native"] += 1
+                changes = score.get("changes", [])
+                for change in changes:
+                    counts[{"add": "additions", "date": "dates"}[change["action"]]] += 1
+                if details:
+                    outcomes.append(dict(key=key, state=state, coverage=group, events=item["events"], **score))
+            if status == "hold":
+                reasons[score["reason"]] += 1
+            elif status == "invalid":
+                errors[score["reason"]] += 1
+            progress.advance()
+        totals = sum((c for g in groups.values() for c in g.values()), Counter())
+        summary = {k: totals[k] for k in ("scope", "archived", "alias_hold", "ocr", "unknown_layout",
+                                         "native", "text_match", "empty_supported", "proposal",
+                                         "additions", "dates", "hold", "invalid")}
+        partial = totals["invalid"] or current["invalid_references"] or current["event_counts_unknown"]
+        status = "partial" if partial else "success"
+        progress.finish(status=status, details=f"r{revision} {summary} output=stdout")
+    result = dict(status=status, revision=revision, archive_revision=current["archive_revision"],
+                  invalid_references=current["invalid_references"], unknown_counts=current["event_counts_unknown"],
+                  summary=summary, groups=groups, holds=reasons, errors=errors)
+    if details:
+        result["items"] = outcomes
+    return result
+
+
 def assess(key, base, aliases, inventories, workspace, evidence, result):
     if len(aliases) != int(base["aliases"]) or not aliases:
         return "alias_changed"
