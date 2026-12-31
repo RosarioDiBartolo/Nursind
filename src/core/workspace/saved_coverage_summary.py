@@ -93,6 +93,7 @@ def _render(result):
         "## Fonti delle prove sulle presenze",
         "",
         f"- Revisioni AI attuali riuscite · {_n(confirmed['ai_review_success'])}",
+        f"- Letture integrali attestate dal coordinatore nel Workspace · {_n(confirmed['ai_review_receipt'])}",
         f"- Revisioni AI archiviate con portata integrale verificata · {_n(confirmed['ai_archive_success'])}",
         f"- Letture integrali di archivio da indici approvati · {_n(confirmed['ai_whole_page_delta'])}",
         f"- Letture integrali da confronti approvati · {_n(confirmed['ai_whole_page_comparison'])}",
@@ -109,7 +110,7 @@ def _render(result):
         "I motivi storici indicano il primo ostacolo rilevato allora. Il problema potrebbe essere già risolto. "
         "Un conteggio coincidente non dimostra che orari e versi siano invariati. "
         "Le anomalie residue da sole non invalidano una revisione AI completa riuscita.",
-        "Una lettura integrale di archivio conferma la copertura. L’integrazione delle timbrature "
+        "Una lettura integrale attestata conferma la copertura anche se inattiva. L’integrazione delle timbrature "
         "e le decisioni operative restano separate.",
         *(["La segnalazione sulle 24:00 riguarda i dati già presenti e lascia valida la lettura integrale."]
           if result["comparison_midnight"] else []),

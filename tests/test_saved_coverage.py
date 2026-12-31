@@ -358,6 +358,95 @@ def test_archived_review_requires_bound_full_scope(current_workspace, tmp_path, 
         "ai_archive_scope_unproven" if case in {"limited", "no_scope"} else "ai_archive_binding_unproven")
 
 
+def _stage_review(db, *, page=3, revision=3, active=0, issue=None, lot="Block/A/artifacts"):
+    from hashlib import sha256
+    from core.pipeline.fingerprints import fingerprint
+
+    db.execute("CREATE TABLE IF NOT EXISTS changes(lot,revision INTEGER PRIMARY KEY,action,detail)")
+    db.execute("CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,lot,ref,kind,payload,active)")
+    ref = "wrong" if issue == "alias" else f"doc#p{page}"
+    digest = ("b" if issue == "document" else "a") * 64
+    run = f"synthetic-{revision}"
+    lines = ["2020-03-01 E0000", "2020-03-01 E0000", "2020-03-01 U2400"]
+    events = [dict(type="event", date="2020-03-01", day=1, direction=line[11],
+                   time=line[12:14] + ":" + line[14:]) for line in reversed(lines)]
+    if issue == "empty":
+        lines, events = [], []
+    elif issue == "lost_repeat":
+        events.pop()
+    elif issue == "bad_time":
+        events[0]["time"], lines[-1] = "24:01", "2020-03-01 U2401"
+    elif issue == "day":
+        events[0]["day"] = 2
+    meta = dict(scope="whole_source_page", assignment="synthetic", pilot_id=f"P{page}", page_no=page,
+                whole_page_success=issue != "unsuccessful", prior_revision=1,
+                before_events_sha256="b"*64, reading_sha256=sha256("\n".join(lines).encode()).hexdigest(),
+                limit="cut" if issue == "limit" else None, note="private-note")
+    reading = dict(page_ref=ref, source_digest=digest, revision="parsed",
+                   status="partial" if issue == "partial" else "ok", observations=events, metadata=meta)
+    body = dict(schema="nursind.observations.v2", source=dict(type="ai", agent="reader", run_id=run),
+                pages=[reading] * (2 if issue == "multiple" else 1))
+    ident = fingerprint([lot, ref, "ai", body])
+    receipt = dict(schema="nursind.review_receipt.v1", source_id=ident, reading_sha=fingerprint(reading),
+                   page_key=f"{digest}-{page}", assignment=run, scope="whole_source_page",
+                   status="ok", verified_by="coordinator", prior_revision=1)
+    if issue in receipt:
+        receipt[issue] = "invalid"
+    if issue == "altered":
+        body["source"]["agent"] = "changed"
+    detail = dict(sources=[ident] if issue != "sources" else [], review_scope=receipt)
+    if issue == "unattested":
+        detail.pop("review_scope")
+    db.execute("INSERT INTO sources VALUES(?,?,?,?,?,?)",
+               (ident, lot, ref, "review" if issue == "kind" else "ai", json.dumps(body), active))
+    db.execute("INSERT INTO changes VALUES(?,?,?,?)",
+               ("other" if issue == "lot" else lot, revision, "import_ai" if issue == "action" else "stage_ai",
+                "{" if issue == "malformed" else json.dumps(detail)))
+
+
+@pytest.mark.parametrize("issue", [
+    "unattested", "verified_by", "schema", "status", "scope", "partial", "limit", "unsuccessful",
+    "assignment", "prior_revision", "page_key", "sources", "reading_sha", "source_id", "altered",
+    "multiple", "lot", "alias", "document", "kind", "action", "malformed", "bad_time", "day",
+    "lost_repeat", "future", "out_of_order",
+])
+def test_unproven_staged_reading_keeps_prior_result(current_workspace, tmp_path, capsys, issue):
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        _stage_review(db, issue=issue, revision={"future": 6, "out_of_order": 1}.get(issue, 3))
+        db.commit()
+    finally:
+        db.close()
+    assert cli.main(current_workspace + ["--json", "--page", "3"]) == 0
+    item, = json.loads(capsys.readouterr().out)["items"]
+    assert (item["coverage"], item["reason"]) == ("undetermined", "archive_count_changed")
+
+
+def test_attested_readings_preserve_prior_proofs_and_aliases(current_workspace, tmp_path, capsys, caplog):
+    path = tmp_path / ".workspace.sqlite"
+    db = sqlite3.connect(path)
+    try:
+        _stage_review(db, page=1, revision=2, lot="Other/B/artifacts")
+        _stage_review(db, page=2, revision=3, issue="empty")
+        _stage_review(db, page=3, revision=4, active=1)
+        _stage_review(db, page=7, revision=5)
+        db.commit()
+    finally:
+        db.close()
+    before = path.read_bytes()
+    with caplog.at_level(logging.INFO):
+        assert cli.main(current_workspace + ["--json"]) == 0
+    out = capsys.readouterr().out
+    assert before == path.read_bytes() and "private-note" not in out + caplog.text
+    result = json.loads(out)
+    assert result["attendance_reasons"]["confirmed"] == dict(
+        ai_review_success=1, independent_whole_page=1, ai_review_receipt=2)
+    assert result["attendance_events"] == 12 and result["attendance_with_gaps"] == 1
+    refs = result["items"][0]["references"]
+    assert [r["lot"] for r in refs if r.get("review_receipt")] == ["Other/B/artifacts"]
+    assert "verified aliases=4" in caplog.text
+
+
 @pytest.fixture
 def snapshot(current_workspace, tmp_path):
     from core.pipeline.fingerprints import file_digest
@@ -376,6 +465,22 @@ def snapshot(current_workspace, tmp_path):
     archive = path.parent / "accepted/pages.csv"
     archive.write_text(archive.read_text().replace(";bound_rows;\n", ";bound_rows;0\n"))
     return current_workspace + ["--cumulative", str(csv), "--update-summary"], path
+
+
+def test_two_attestations_count_one_page_in_summary(snapshot, tmp_path):
+    args, path = snapshot
+    db = sqlite3.connect(tmp_path / ".workspace.sqlite")
+    try:
+        _stage_review(db, revision=2)
+        _stage_review(db, revision=3)
+        db.commit()
+    finally:
+        db.close()
+    assert cli.main(args) == 0
+    report = path.read_text(encoding="utf-8")
+    assert "| **Totale presenze** | 3 | 3 | 0 | 1 | 7 |" in report
+    assert "Letture integrali attestate dal coordinatore nel Workspace · 1" in report
+    assert "private-note" not in report and "synthetic" not in report
 
 
 def test_default_project_updates_only_root_recovery(snapshot, tmp_path, monkeypatch):

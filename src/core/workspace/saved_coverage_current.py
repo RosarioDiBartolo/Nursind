@@ -8,7 +8,7 @@ from core.pipeline.progress import progress_operation
 from core.workspace import saved_coverage_io as io
 from core.workspace.canonical_page_state import stored_page_state
 from core.workspace.saved_coverage_delta import approved_keys, comparison_keys, verify_comparison_aliases
-from core.workspace.saved_coverage_receipts import archived_review
+from core.workspace.saved_coverage_receipts import archived_review, review_receipts
 
 
 _KEY = re.compile(r"[0-9a-f]{64}-[1-9][0-9]*")
@@ -59,6 +59,7 @@ def _reference(lot, row):
 def _snapshot(db, filters, approved, compared, revision):
     pages = defaultdict(list)
     aliases = defaultdict(set)
+    receipts = review_receipts(db, revision)
     invalid = 0
     with progress_operation("Coverage | Effective projection") as progress:
         total, = db.execute("SELECT COUNT(*) " + _FROM).fetchone()
@@ -76,6 +77,8 @@ def _snapshot(db, filters, approved, compared, revision):
             try:
                 ref = _reference(lot, row)
                 ref["archived_review"] = archived_review(db, lot, ref_id, row)
+                if (key, lot, ref_id) in receipts:
+                    ref["review_receipt"] = True
             except (TypeError, ValueError, KeyError):
                 ref = dict(lot=lot, employee_id=row["employee_id"], state="invalid", events=None,
                            review_status=None, independent=False, coverage_reason="invalid_projection",
@@ -102,6 +105,8 @@ def _assess(refs, archive, cumulative, count, whole_page):
         return "confirmed", "ai_archive_success"
     if whole_page:
         return "confirmed", whole_page
+    if any(r.get("review_receipt") for r in refs):
+        return "confirmed", "ai_review_receipt"
     if any(r["coverage_reason"] == "printed_repetition_shortfall" for r in refs):
         return "incomplete", "printed_repetition_shortfall"
     if any(r["state"] == "invalid" for r in refs):
