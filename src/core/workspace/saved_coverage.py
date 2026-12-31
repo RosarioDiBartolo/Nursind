@@ -1,7 +1,9 @@
 """Advisory coverage only. No state transition or delivery filter."""
-from collections import Counter
+from collections import Counter, defaultdict
+from datetime import date
 import hashlib
 import json
+import re
 
 
 def digest(obj):
@@ -129,3 +131,252 @@ def pairing_issues(history):
     issues.subtract(positive.entry_raw)
     issues.subtract(positive.exit_raw)
     return +issues
+
+
+# Locate printed occurrences without consulting event values or review answers.
+_WEEK = re.compile(r"(?:lu(?:n(?:edi)?)?|ma(?:r(?:tedi)?)?|me(?:r(?:coledi)?)?|gi(?:o(?:vedi)?)?"
+                   r"|ve(?:n(?:erdi)?)?|sa(?:b(?:ato)?)?|do(?:m(?:enica)?)?)\*?")
+_DAY = re.compile(r"(\d{1,2})(?:/(\d{2})(?:/(\d{2}|\d{4}))?)?")
+_LABEL = re.compile(r"(ent(?:rata)?|usc(?:ita)?)\.?\d*", re.I)
+_STAMP = re.compile(r"([EU])?(\d{1,2}[:.,]\d{2}|\d{4})(?:\[\d*\]|-\d+|[a-z*#])*", re.I)
+_EXPLICIT = re.compile(r"[EU]\s*\d", re.I)
+
+
+def _calendar_prefix(row, period):
+    """Read the printed day and weekday at left, never digits from a clock."""
+    weekday = day = None
+    for end, word in enumerate(row[:2], 1):
+        text = word["text"].lower().replace("ì", "i").strip()
+        match = re.fullmatch(r"([a-z]+\*?)(\d{2})", text)
+        if match and _WEEK.fullmatch(match[1]):
+            weekday, day = match[1][:2], _DAY.fullmatch(match[2])
+        elif _WEEK.fullmatch(text):
+            weekday = text[:2]
+        elif _DAY.fullmatch(text):
+            day = _DAY.fullmatch(text)
+        else:
+            break
+        if weekday and day:
+            when = date.fromisoformat(f"{period}-{int(day[1]):02}")
+            if (weekday != ("lu", "ma", "me", "gi", "ve", "sa", "do")[when.weekday()]
+                    or day[2] and int(day[2]) != when.month
+                    or day[3] and not str(when.year).endswith(day[3])):
+                raise ValueError("calendar_conflict")
+            return when, end
+
+
+def _native_band(row):
+    """Return left/right limits and explicit header positions, in saved points."""
+    labels = [(w, m[1][0].upper()) for w in row if (m := _LABEL.fullmatch(w["text"]))]
+    if len(labels) >= 2:
+        if [k for _, k in labels] != ["E", "U"] * (len(labels) // 2):
+            raise ValueError("ambiguous_headers")
+        centers = [((w["x0"] + w["x1"]) / 2, k) for w, k in labels]
+        gaps = [b[0] - a[0] for a, b in zip(centers, centers[1:])]
+        if min(gaps) <= 0 or max(gaps) > min(gaps) * 2:
+            raise ValueError("header_spacing")
+        limits = [centers[0][0] - gaps[0] / 2]
+        limits.extend((a[0] + b[0]) / 2 for a, b in zip(centers, centers[1:]))
+        limits.append(centers[-1][0] + gaps[-1] / 2)
+        return limits[0], limits[-1], list(zip(limits, limits[1:], [k for _, k in labels]))
+    for j, w in enumerate(row):
+        if j <= 2 and w["text"].lower() in {"timbrature", "transiti"}:
+            for k, tail in enumerate(row[j+1:], j+1):
+                if tail["text"].lower().startswith(("mensa", "giustific", "lavorat", "causal", "ore")):
+                    left = w["x0"] if w["text"].lower() == "transiti" else 0
+                    if tail["text"].lower().startswith("mensa") and row[k-1]["text"].lower() == "timbr.":
+                        tail = row[k-1]
+                    return left, tail["x0"], []
+
+
+
+def _native_tokens(body):
+    """Join split HH : MM only with a tight gap in the same row."""
+    i = 0
+    while i < len(body):
+        w = body[i]
+        parts = body[i:i + 3]
+        if (len(parts) == 3 and re.fullmatch(r"\d{1,2}", w["text"])
+                and parts[1]["text"] in (":", ".", ",") and re.fullmatch(r"\d{2}", parts[2]["text"])):
+            if any(not 0 <= b["x0"] - a["x1"] <= (w["y1"] - w["y0"]) / 2
+                   for a, b in zip(parts, parts[1:])):
+                raise ValueError("split_spacing")
+            yield dict(w, x1=parts[-1]["x1"], text="".join(p["text"] for p in parts)), [p["word_index"] for p in parts]
+            i += 3
+        else:
+            yield w, [w["word_index"]]
+            i += 1
+
+
+def _native_cells(body, band):
+    """Yield (word IDs, direction, time) once per physical occurrence."""
+    from core.events.extraction.parsers.punch_columns import compact_clock, parse_time
+
+    left, right, columns = band
+    pending = None
+    occupied = set()
+    for word, indices in _native_tokens(body):
+        x, y = word["x0"], word["x1"]
+        text = word["text"].strip()
+        if x >= right or y <= left:
+            if _EXPLICIT.match(text) or text.upper() in ("E", "U"):
+                raise ValueError("marker_outside_band")
+            continue
+        if x < left or y > right:
+            raise ValueError("crossing_boundary")
+        if text.upper() in ("E", "U"):
+            if pending:
+                raise ValueError("unbound_direction")
+            pending = word
+            continue
+        if not pending and not columns and re.fullmatch(r"(?:[EU]\d{4}){2,}", text, re.I):
+            for marker, digits in re.findall(r"([EU])(\d{4})", text, re.I):
+                value = compact_clock(digits)
+                if not value:
+                    raise ValueError("invalid_clock")
+                yield tuple(indices), marker.upper(), value[0]
+            continue
+        match = _STAMP.fullmatch(text)
+        if not match:
+            if pending or (re.search(r"\d", text) and not re.fullmatch(r"-\d{1,4}", text)):
+                raise ValueError("unknown_cell")
+            continue
+        sign, raw = match.groups()
+        clock = compact_clock(raw) if raw.isdigit() else parse_time(raw)
+        if not clock:
+            raise ValueError("invalid_clock")
+        if pending:
+            if sign or not 0 <= x - pending["x1"] <= 2 * (y - x):
+                raise ValueError("marker_spacing")
+            sign = pending["text"]
+            indices.insert(0, pending["word_index"])
+            pending = None
+        if columns:
+            slots = [(a, k) for a, b, k in columns if a <= x and y <= b]
+            if len(slots) != 1 or slots[0][0] in occupied or sign and sign.upper() != slots[0][1]:
+                raise ValueError("column_conflict")
+            slot, sign = slots[0]
+            occupied.add(slot)
+        if not sign:
+            raise ValueError("missing_direction")
+        yield tuple(indices), sign.upper(), clock[0]
+    if pending:
+        raise ValueError("unbound_direction")
+
+
+def _native_grid(page):
+    record = page["page_record"]
+    ctx = page["integration_context"]
+    period = ctx["period"]
+    if (record.get("year_month_source") not in {"text", "header", "movement_dates"}
+            or period != f"{int(record['page_year']):04}-{int(record['page_month']):02}"):
+        raise ValueError("unknown_period")
+    lines = defaultdict(list)
+    identities = set()
+    for w in ctx["spatial_context"]["words"]:
+        if (w.get("confidence") is not None or not w.get("line_id") or type(w["word_index"]) is not int
+                or w["word_index"] in identities
+                or not w["x0"] < w["x1"] or not w["y0"] < w["y1"]):
+            raise ValueError("invalid_words")
+        lines[w["line_id"]].append(w)
+        identities.add(w["word_index"])
+    rows = [sorted(v, key=lambda w: w["x0"]) for v in lines.values()]
+    rows.sort(key=lambda v: min(w["y0"] for w in v))
+    headers = [(i, band) for i, row in enumerate(rows) if (band := _native_band(row))]
+    if len(headers) > 1:
+        raise ValueError("unbound_table")
+    start, band = headers[0] if headers else (-1, (0, float("inf"), []))
+    if any(_EXPLICIT.match(w["text"]) for row in rows[:max(start, 0)] for w in row):
+        raise ValueError("outside_table")
+    days = {}
+    for i, row in enumerate(rows[start+1:], start + 1):
+        if (label := _calendar_prefix(row, period)):
+            days[i] = label
+    if len(days) < 2:
+        raise ValueError("calendar_missing")
+    printed = [x for x, _ in days.values()]
+    if any((b - a).days != 1 for a, b in zip(printed, printed[1:])):
+        raise ValueError("calendar_gap")
+    first, last = min(days), max(days)
+    result = []
+    for i, row in enumerate(rows[start+1:], start + 1):
+        if i in days:
+            day, offset = days[i]
+        elif (i-1 in days and i+1 in days and _EXPLICIT.match(row[0]["text"])
+              and row[0]["x0"] >= rows[i-1][days[i-1][1]-1]["x1"]
+              and rows[i-1][0]["y1"] <= row[0]["y0"] and row[0]["y1"] <= rows[i+1][0]["y0"]):
+            day, offset = days[i-1][0], 0
+        else:
+            inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
+            if any(_EXPLICIT.match(w["text"]) for w in row):
+                raise ValueError("unbound_marker")
+            if i in (first - 1, last + 1) and any(_STAMP.fullmatch(w["text"]) for w in inside):
+                raise ValueError("edge_clock")
+            if first < i < last and any(
+                    re.search(r"\d", w["text"]) and not re.fullmatch(r"-\d{1,4}", w["text"])
+                    or w["text"].upper() in ("E", "U") for w in inside):
+                raise ValueError("unbound_line")
+            continue
+        for indices, sign, clock in _native_cells(row[offset:], band):
+            result.append((indices, (day.isoformat(), sign, clock)))
+    if not result:
+        raise ValueError("empty_unverified")
+    return result, "columns" if band[2] else ("markers" if headers else "dated_lines")
+
+def document_stamps(events):
+    from core.integration.revision_values import event_attributes
+    from core.integration.validation import event_minute
+
+    for entity in events:
+        attrs = event_attributes(entity)
+        if event_minute(attrs) != entity["value"]["event_ts"][:16].replace("T", " "):
+            raise ValueError("event minute differs from date")
+        yield attrs["date"], attrs["direction"], attrs["time"]
+
+
+def native_proposals(page, events):
+    """Match only at the physical word, with multiplicity. Never mutate the page."""
+    try:
+        cells, method = _native_grid(page)
+    except ValueError as exc:
+        reason = str(exc) if re.fullmatch("[a-z_]+", str(exc)) else "invalid_calendar"
+        return dict(status="hold", reason=reason, changes=[])
+    layout = page["geometry"]["layout_revision"]
+    by_word = {}
+    actual = list(document_stamps(events))
+    for e, value in zip(events, actual):
+        a = e["anchor"]
+        if (not layout or a.get("layout_revision") != layout or a.get("method") != "tokens"
+                or not a.get("word_indices")):
+            return dict(status="hold", reason="anchor", changes=[])
+        for k in a["word_indices"]:
+            if k in by_word:
+                return dict(status="hold", reason="shared_position", changes=[])
+            by_word[k] = (e["id"], value)
+    amendments = []
+    used = set()
+    printed = Counter(t for _, t in cells)
+    for indices, stamp in cells:
+        hits = {by_word[k] for k in indices if k in by_word}
+        if len(hits) > 1:
+            return dict(status="hold", reason="ambiguous_position", changes=[])
+        if hits:
+            ident, old = hits.pop()
+            if ident in used:
+                return dict(status="hold", reason="reused_event", changes=[])
+            used.add(ident)
+            if old == stamp:
+                continue
+            if (old[1:] != stamp[1:] or old[0][:7] != stamp[0][:7]
+                    or old in printed or actual.count(old) != 1):
+                return dict(status="hold", reason="conflict", changes=[])
+        else:
+            ident = old = None
+        if stamp in actual or printed[stamp] != 1 or stamp[2] in {"00:00", "24:00"}:
+            return dict(status="hold", reason="repetition_or_boundary", changes=[])
+        amendments.append(dict(action="date" if old else "add", target=ident,
+                               before=old, after=stamp, words=indices))
+    if len(used) != len(events):
+        return dict(status="hold", reason="unmatched_event", changes=[])
+    return dict(status="proposal" if amendments else "text_match", method=method,
+                occurrences=len(cells), changes=amendments)

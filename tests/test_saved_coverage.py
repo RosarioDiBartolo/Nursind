@@ -724,3 +724,200 @@ def test_comparison_overlap_and_retention(snapshot, tmp_path, capsys):
     assert path.read_bytes() == before
     with pytest.raises(SystemExit):
         cli.main(comparison)
+
+
+def _native_fixture(*lines):
+    words = []
+    for line, row in enumerate(lines):
+        for x, text in row:
+            words.append(dict(word_index=len(words), line_id=f"L{line}", text=text,
+                              x0=x, x1=x + len(text), y0=line * 10, y1=line * 10 + 7))
+    return dict(page_record=dict(page_year=2024, page_month=1, year_month_source="text"),
+                geometry=dict(layout_revision="layout"),
+                integration_context=dict(period="2024-01", spatial_context=dict(words=words)))
+
+
+def _native_event(word, day, sign, clock):
+    return dict(id=f"id{word}", value=dict(event_ts=f"2024-01-{day:02d}T{clock}:00",
+                                           event_kind=sign, event_time_hhmm=clock),
+                anchor=dict(method="tokens", layout_revision="layout", word_indices=[word]))
+
+
+def test_native_continuation_dates_from_words_only():
+    from core.workspace.saved_coverage_audit import _score_native
+
+    page = _native_fixture([(0, "GG"), (20, "Timbrature"), (90, "Mensa")],
+                           [(0, "Lu"), (5, "01"), (20, "e0715*"), (50, "U13:10"), (95, "12:30")],
+                           [(20, "E13:45[0001]"), (50, "U20:32")], [(0, "Ma"), (5, "02")])
+    events = [_native_event(5, 1, "E", "07:15"), _native_event(6, 1, "U", "13:10"),
+              _native_event(8, 13, "E", "13:45"), _native_event(9, 13, "U", "20:32")]
+    truth = [dict(date="2024-01-01", direction=e["value"]["event_kind"], time=e["value"]["event_time_hhmm"])
+             for e in events]
+    score = _score_native(page, events, truth)
+    assert not score["before_exact"] and score["after_exact"]
+    assert [c["target"] for c in score["changes"]] == ["id8", "id9"]
+    assert all(c["action"] == "date" and c["after"][0] == "2024-01-01" for c in score["changes"])
+    assert _score_native(page, events, [])["changes"] == score["changes"]
+    assert events[2]["value"]["event_ts"].startswith("2024-01-13")
+    for e in events[2:]:
+        e["value"]["event_ts"] = e["value"]["event_ts"].replace("01-13", "01-01")
+    assert _score_native(page, events, truth)["status"] == "text_match"
+
+
+@pytest.mark.parametrize("parts,clocks", [
+    ([(20, "e0715I"), (35, "u1410*")], [("E", "07:15"), ("U", "14:10")]),
+    ([(20, "E"), (22, "07"), (25, ":"), (27, "15")], [("E", "07:15")]),
+    ([(20, "U1410E1410")], [("U", "14:10"), ("E", "14:10")]),
+])
+def test_native_unlabelled_rows_keep_printed_directions(parts, clocks):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _native_fixture([(0, "lu*01"), *parts], [(0, "ma"), (6, "02")])
+    result = native_proposals(page, [])
+    assert result["method"] == "dated_lines"
+    assert [c["after"][1:] for c in result["changes"] if c["action"] == "add"] == clocks
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("07:20", "proposal"), ("U07:20", "hold"), ("24:00", "hold"), ("25:15", "hold"),
+])
+def test_native_column_direction_requires_containment(raw, expected):
+    from core.workspace.saved_coverage import native_proposals
+
+    def read(x):
+        return native_proposals(_native_fixture(
+            [(0, "Giorno"), (30, "Ent"), (60, "Usc"), (85, "Causale")],
+            [(0, "01"), (5, "Lun"), (x, raw), (90, "17:25")], [(0, "02"), (5, "Mar")]), [])
+    result = read(30)
+    assert result["status"] == expected
+    if expected == "proposal":
+        assert [c["after"] for c in result["changes"]] == [("2024-01-01", "E", "07:20")]
+    assert read(45)["status"] == "hold"
+
+
+@pytest.mark.parametrize("case", ["missing_sign", "blank", "gap", "duplicate", "layout", "ocr",
+                                  "wrong_weekday", "other_clock", "wrong_month", "no_anchor", "orphan"])
+def test_native_holds_uncertain_rows(case):
+    from core.workspace.saved_coverage import native_proposals
+
+    row = [(0, "Lu"), (5, "01")]
+    if case != "blank":
+        row.append((20, "07:15" if case == "missing_sign" else "E07:15"))
+    if case == "duplicate":
+        row.append((42, "e0715"))
+    next_row = [(0, "Me"), (5, "03")] if case == "gap" else [(0, "Ma"), (5, "02")]
+    if case == "wrong_weekday":
+        next_row[0] = (0, "Ve")
+    if case == "wrong_month":
+        next_row[1] = (5, "02/02")
+    page = _native_fixture(row, next_row, [(20, "U14:15")] if case == "orphan" else [(0, "Fine")])
+    events = []
+    if case in {"layout", "no_anchor", "other_clock"}:
+        events.append(_native_event(2, 1, "E", "07:16" if case == "other_clock" else "07:15"))
+    if case == "layout":
+        page["geometry"]["layout_revision"] = "changed"
+    if case == "no_anchor":
+        events[0]["anchor"]["word_indices"] = []
+    if case == "ocr":
+        page["integration_context"]["spatial_context"]["words"][0]["confidence"] = 1.0
+    assert native_proposals(page, events)["status"] == "hold"
+
+
+def test_native_simulation_modes_and_partial(current_workspace, tmp_path, caplog, capsys, monkeypatch):
+    from core.pipeline import progress
+    from core.workspace import saved_coverage_io as io
+
+    def scope(path, seed, expected):
+        assert seed == "trial" and expected == 2
+        return [dict(id=f"B{i}", copertura_prima="undetermined", revisione_iniziale="1") for i in [1, 2]]
+
+    page = _native_fixture([(0, "Lu"), (5, "01"), (20, "E0715")], [(0, "Ma"), (5, "02")])
+    event = _native_event(2, 1, "E", "07:15")
+    truth = [dict(date="2024-01-01", direction="E", time="07:15")]
+    monkeypatch.setattr(io, "native_scope", scope)
+    monkeypatch.setattr(io, "native_case", lambda db, item: (page, [event], truth))
+    args = ["--runs", str(tmp_path), "--simulate-native", "trial", "2"]
+    for options in ([], ["--verbose"], ["--json"]):
+        assert cli.main(args + options) == 0
+        out = capsys.readouterr().out
+        if options == ["--json"]:
+            assert json.loads(out)["summary"]["matched"] == 2
+        else:
+            assert "matched=2" in out and "B1" not in out
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--update-summary"])
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--current"])
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--output", str(tmp_path)])
+    monitor = progress.progress_operation
+    monkeypatch.setattr(progress, "progress_operation", lambda *a, **k: monitor(*a, **k, interval=0.02))
+
+    def stall(db, item):
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        if item["id"] == "B1":
+            time.sleep(0.10)
+            raise ValueError("invalid binding")
+        return page, [event], []
+
+    monkeypatch.setattr(io, "native_case", stall)
+    with caplog.at_level(logging.INFO):
+        assert cli.main(args) == 2
+    assert "heartbeat" in caplog.text and "stato=partial" in caplog.text
+    assert "invalid=1 errors=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["none", "wrong_count", "same_pdf", "other_seed", "partial"])
+def test_native_sample_is_explicit_and_disjoint(change, monkeypatch):
+    from core.workspace import saved_coverage_io as io
+
+    rows = [dict(id=f"B0{i}", prova=str(i), rif_sha=str(i), chiave=f"pdf{i}-1", tipo="nativo",
+                 copertura_prima="conditional", revisione_iniziale="42", lettura="integrale",
+                 stato="READY", seme="dev") for i in [1, 2]]
+    monkeypatch.setattr(io, "records", lambda path: [*rows, dict(rows[0], seme="next")])
+    if change == "none":
+        assert io.native_scope(None, "dev", 2) == rows
+        return
+    if change == "same_pdf":
+        rows[1]["chiave"] = "pdf1-2"
+    if change == "partial":
+        rows[0]["lettura"] = "parziale"
+    with pytest.raises(ValueError):
+        io.native_scope(None, "missing" if change == "other_seed" else "dev", 1 if change == "wrong_count" else 2)
+
+
+def test_native_baseline_requires_the_signed_values_and_source_page(monkeypatch):
+    from contextlib import closing
+    from hashlib import sha256
+    from core.integration import workspace_review_receive as receive
+    from core.workspace import saved_coverage_io as io
+
+    event = dict(_native_event(2, 1, "E", "07:15"), page_ref="R", provenance=dict(origin="parser"))
+    signature = receive.events_signature([event["value"]])
+    item = dict(id="B01", prova="source", seme="dev", revisione_iniziale="1",
+                revisione_lettura="3", rif_sha=sha256(b"L|R").hexdigest(), chiave="pdf-2",
+                eventi_prima="1", firma_prima=signature)
+    reading = dict(metadata=dict(pilot_id="B01", assignment="dev-B01", prior_revision=2, page_no=2,
+                                 before_events_sha256=signature), source_digest="pdf", revision="abc",
+                   observations=[])
+    page = dict(page_ref="R", page_record=dict(source_digest="pdf"), integration_context=dict(
+        revision="abc", page=dict(source_digest="pdf", page_no="2"), spatial_context=dict(page_no=2)))
+    monkeypatch.setattr(receive, "checked_reading", lambda *args: reading)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE sources(lot,ref,id,kind);
+            CREATE TABLE pages(lot,ref,payload);
+            CREATE TABLE parsed_entities(lot,ref,kind,payload);
+            INSERT INTO sources VALUES('L','R','source','ai');
+        """)
+        db.execute("INSERT INTO pages VALUES('L','R',?)", (json.dumps(page),))
+        db.execute("INSERT INTO parsed_entities VALUES('L','R','event',?)", (json.dumps(event),))
+        assert io.native_case(db, item) == (page, [event], [])
+        with pytest.raises(ValueError):
+            io.native_case(db, dict(item, chiave="pdf-1"))
+        with pytest.raises(ValueError):
+            io.native_case(db, dict(item, firma_prima="different"))
+        event["value"]["event_kind"] = "U"
+        db.execute("UPDATE parsed_entities SET payload=?", (json.dumps(event),))
+        with pytest.raises(ValueError):
+            io.native_case(db, item)

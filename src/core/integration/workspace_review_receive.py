@@ -38,10 +38,14 @@ def _events(db, lot, ref):
 
 
 def before_signature(db, lot, ref):
+    return events_signature(_events(db, lot, ref))
+
+
+def events_signature(events):
     """PIL-56 signature uses the stored timestamp and source, including duplicates."""
     items = sorted((e['event_ts'][:10], e['event_time_hhmm'], e['event_kind'],
                     str(e.get('source_event_ref')), e.get('source_origin', ''))
-                   for e in _events(db, lot, ref))
+                   for e in events)
     return sha256(json.dumps(items, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 

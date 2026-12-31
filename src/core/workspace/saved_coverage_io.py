@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import json
+import re
 import sqlite3
 import zlib
 from collections import defaultdict
@@ -165,3 +166,52 @@ def searches(db, ref):
         ORDER BY iteration DESC LIMIT 1"""
     hit = db.execute(sql, ref).fetchone()
     return json.loads(zlib.decompress(hit[0])) if hit else []
+
+
+def native_scope(report, seed, expected):
+    """Select only the explicitly requested, already reviewed development cohort."""
+    if not seed or expected < 1:
+        raise ValueError("invalid native scope")
+    selected = [r for r in records(report) if r["seme"] == seed and r["tipo"] == "nativo"
+                and r["copertura_prima"] in {"undetermined", "conditional"}]
+    if (len(selected) != expected or len({r["revisione_iniziale"] for r in selected}) != 1
+            or any(len({r[k] for r in selected}) != expected for k in ("id", "chiave", "rif_sha", "prova"))
+            or len({r["chiave"].split("-")[0] for r in selected}) != expected
+            or any(r["lettura"] != "integrale" or r["stato"] != "READY"
+                   or not re.fullmatch(r"[A-Z]\d{2,5}", r["id"]) for r in selected)):
+        raise ValueError("native scope, receipts or distinct documents changed")
+    return selected
+
+
+def native_case(db, item):
+    """Use Parsed only when it exactly reconstructs the sealed Effective inputs."""
+    from core.integration.workspace_review_receive import checked_reading, events_signature
+
+    source_id = item["prova"]
+    (lot, ref), = db.execute("SELECT lot,ref FROM sources WHERE id=? AND kind='ai'", (source_id,))
+    reading = checked_reading(db, lot, ref, source_id)
+    meta = reading["metadata"]
+    if (meta["pilot_id"] != item["id"] or meta["assignment"] != item["seme"] + "-" + item["id"]
+            or meta["prior_revision"] < int(item["revisione_iniziale"])
+            or meta["prior_revision"] + 1 != int(item["revisione_lettura"])
+            or hashlib.sha256(f"{lot}|{ref}".encode()).hexdigest() != item["rif_sha"]
+            or f"{reading['source_digest']}-{meta['page_no']}" != item["chiave"]):
+        raise ValueError("native receipt mismatch")
+    (raw,), = db.execute("SELECT payload FROM pages WHERE lot=? AND ref=?", (lot, ref))
+    page = json.loads(raw)
+    ctx = page["integration_context"]
+    if (page["page_ref"] != ref or ctx["revision"] != reading["revision"]
+            or page["page_record"]["source_digest"] != reading["source_digest"]
+            or ctx["page"].get("source_mismatch") or ctx["page"]["source_digest"] != reading["source_digest"]
+            or str(ctx["page"]["page_no"]) != str(meta["page_no"])
+            or str(ctx["spatial_context"]["page_no"]) != str(meta["page_no"])):
+        raise ValueError("native layout identity changed")
+    events = [json.loads(row[0]) for row in db.execute(
+        "SELECT payload FROM parsed_entities WHERE lot=? AND ref=? AND kind='event'", (lot, ref))]
+    if (any(e.get("excluded") or e["page_ref"] != ref or e["provenance"]["origin"] != "parser" for e in events)
+            or len({e["id"] for e in events}) != len(events)
+            or len(events) != int(item["eventi_prima"])
+            or events_signature(e["value"] for e in events) != item["firma_prima"]
+            or item["firma_prima"] != meta["before_events_sha256"]):
+        raise ValueError("signed baseline unavailable")
+    return page, events, reading["observations"]

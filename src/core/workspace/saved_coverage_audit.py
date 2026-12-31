@@ -152,3 +152,51 @@ def run(runs, scope, archive):
             output.append(item)
         update_pairing(workspace, refs, output)
     return revision, output
+
+
+def _score_native(page, events, observed):
+    from core.workspace.saved_coverage import document_stamps, native_proposals
+
+    proposal = native_proposals(page, events)
+    # The independent reading only scores an already finished prediction.
+    truth = Counter((o["date"], o["direction"], o["time"]) for o in observed)
+    before = Counter(document_stamps(events))
+    after = before.copy()
+    for change in proposal["changes"]:
+        if change["before"]:
+            after[change["before"]] -= 1
+        after[change["after"]] += 1
+    return dict(proposal, before_exact=before == truth, after_exact=after == truth,
+                before_events=before.total(), after_events=after.total(),
+                missing=(truth - after).total(), extra=(after - truth).total())
+
+
+def simulate_native(runs, seed, expected):
+    """Bounded development replay. No production decision and no new receipts."""
+    from core.pipeline.progress import progress_operation
+
+    with progress_operation("Native coverage | load review scope", total=expected) as progress, ExitStack() as stack:
+        scope = io.native_scope(io.accepted_directory(runs).parent / "REVISIONI.csv", seed, expected)
+        progress.set_activity("opening read-only Workspace snapshot")
+        db = io.readonly(stack, runs / ".workspace.sqlite")
+        revision = int(db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0])
+        base = int(scope[0]["revisione_iniziale"])
+        progress.phase(f"Native coverage | reconstruct r{base} and score | snapshot r{revision}", total=expected)
+        results = []
+        for item in scope:
+            try:
+                result = _score_native(*io.native_case(db, item))
+            except (KeyError, TypeError, ValueError, IndexError, OverflowError) as exc:
+                result = dict(status="invalid", reason="unverified_input", changes=[])
+                logger.debug("Native input %s rejected (%s)", item["id"], type(exc).__name__)
+            results.append(dict(id=item["id"], group=item["copertura_prima"], **result))
+            progress.advance()
+        counts = Counter(r["status"] for r in results)
+        proposals = Counter(c["action"] for r in results for c in r["changes"])
+        errors = sum(r.get("after_exact") is False and r["status"] in {"text_match", "proposal"} for r in results)
+        summary = dict(pages=expected, matched=counts["text_match"], proposed=counts["proposal"],
+                       additions=proposals["add"], dates=proposals["date"], held=counts["hold"],
+                       invalid=counts["invalid"], errors=errors)
+        status = "partial" if errors or counts["invalid"] else "success"
+        progress.finish(status=status, details=" ".join(f"{k}={v}" for k, v in summary.items()) + " output=stdout")
+    return dict(status=status, baseline=base, revision=revision, summary=summary, items=results)

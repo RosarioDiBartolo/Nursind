@@ -4,6 +4,8 @@
 Filters select keys by matching any reference. Each alias shows whether it matched.
 Count-only matches are conditional. No page is reopened. Only --update-summary writes
 the aggregate ULTIMA_RUN.md, using the cumulative CSV sealed by adjacent impronte.json.
+--simulate-native SEED COUNT scores previously read native pages against a signed
+baseline. COUNT is the expected number of distinct development documents.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -69,6 +71,8 @@ def _show_current(args, accepted, report, filters, stamps):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--simulate-native", nargs=2, metavar=("SEED", "COUNT"),
+                        help="Read-only replay of reviewed native pages in recovery/REVISIONI.csv")
     for name in ("scope", "archive", "output"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--runs", type=Path, default=Path("runs"),
@@ -94,6 +98,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
                if vars(args)[k] is not None}
+    if args.simulate_native:
+        if (args.current or args.scope or args.archive or args.output or args.compare
+                or not re.fullmatch(r"[1-9]\d{0,6}", args.simulate_native[1])):
+            parser.error("--simulate-native needs a positive count and cannot be combined with other modes")
     if not args.current and (filters or args.cumulative or args.whole_page_delta or args.whole_page_comparison):
         parser.error("lookup options require --current")
     if args.update_summary and (not args.current or not args.cumulative or filters):
@@ -107,6 +115,15 @@ def main(argv=None):
     setup_logging(args.verbose)
     start = time.monotonic()
     try:
+        if args.simulate_native:
+            from core.workspace.saved_coverage_audit import simulate_native
+
+            seed, count = args.simulate_native
+            result = simulate_native(args.runs, seed, int(count))
+            summary = " ".join(f"{k}={v}" for k, v in result["summary"].items())
+            print(json.dumps(result, sort_keys=True) if args.json else
+                  f"Native simulation r{result['baseline']} | {result['status']} | {summary} | no writes")
+            return 0 if result["status"] == "success" else 2
         accepted = accepted_directory(args.runs)
         logger.info("Saved coverage: loading archived results from %s", accepted)
         with progress_operation("Load closed cohort", total=None):
