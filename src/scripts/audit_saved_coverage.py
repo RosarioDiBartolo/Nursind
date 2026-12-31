@@ -13,6 +13,7 @@ pages in memory. --json adds group counts and anonymous native outcomes.
 --current --native-text --cumulative PATH also checks eligible nonempty READY
 pages against saved native text. Only exact occurrence matches count as confirmed.
 --native-bound adds previously bound conditional pages, checking saved text only.
+--native-month additionally checks entire printed months with unresolved zones or inventories.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -40,7 +41,7 @@ def _show_current(args, accepted, report, filters, stamps):
         result = current(args.runs, accepted, report, cumulative=args.cumulative,
                          details=args.json or args.simulate_native_population, deltas=args.whole_page_delta,
                          comparisons=args.whole_page_comparison, native_text=args.native_text,
-                         native_bound=args.native_bound, **filters)
+                         native_bound=args.native_bound, native_month=args.native_month, **filters)
         if args.simulate_native_population:
             from core.workspace.saved_coverage_audit import simulate_population
 
@@ -69,6 +70,9 @@ def _show_current(args, accepted, report, filters, stamps):
             if args.native_bound:
                 bound = result["native_text"]["bound"]
                 suffix += f" Including archive matches={bound['confirmed']}/{bound['checked']}."
+            if args.native_month:
+                monthly = result["native_text"]["month"]
+                suffix += f" Of which full months={monthly['confirmed']}/{monthly['checked']}."
         if args.update_summary and status == "success":
             from core.workspace.saved_coverage_summary import publish
 
@@ -116,6 +120,8 @@ def main(argv=None):
                         help="Confirm exact native text on unique nonarchived READY pages with sealed cumulative counts")
     lookup.add_argument("--native-bound", action="store_true",
                         help="Extend --native-text to bound conditional READY pages and verify exact word anchors")
+    lookup.add_argument("--native-month", action="store_true",
+                        help="Also verify full native months for unresolved zones or inventories on unique READY pages")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")
@@ -135,6 +141,8 @@ def main(argv=None):
     filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
                if vars(args)[k] is not None}
     simulation = args.simulate_native or args.simulate_recovery
+    if args.native_month and not args.native_bound:
+        parser.error("--native-month requires --native-bound")
     if args.native_bound and not args.native_text:
         parser.error("--native-bound requires --native-text")
     if args.native_text and (not args.current or not args.cumulative or args.simulate_native_population):

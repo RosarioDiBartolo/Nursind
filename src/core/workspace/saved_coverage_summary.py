@@ -60,6 +60,7 @@ def _render(result):
     totals = result["attendance_reasons"]
     confirmed, conditional = totals["confirmed"], totals["conditional"]
     bound = result.get("native_text", {}).get("bound")
+    monthly = result.get("native_text", {}).get("month")
     table = [_line("READY", ready), _line("REVIEW_REQUIRED", review)]
     table.append(_line("**Totale presenze**", active))
     table.append(_shares(active))
@@ -103,6 +104,8 @@ def _render(result):
            f"su {_n(result['native_text']['checked'])} controllate"] if "native_text" in result else []),
         *([f"  - Di cui su pagine archiviate con conteggio coincidente · {_n(bound['confirmed'])} "
            f"su {_n(bound['checked'])} controllate"] if bound else []),
+        *([f"    - Di cui su mesi interi già indeterminati · {_n(monthly['confirmed'])} "
+           f"su {_n(monthly['checked'])} controllate, {_n(monthly['events'])} timbrature"] if monthly else []),
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
         f"- Letture archiviate prive di prova della portata integrale, incluse nelle indeterminate · "
@@ -123,6 +126,7 @@ def _render(result):
         *(f"<!-- whole-page-comparison {digest} -->" for digest in result["comparison_digests"]),
         *(["<!-- native-text v1 -->"] if "native_text" in result else []),
         *(["<!-- native-bound v1 -->"] if bound else []),
+        *(["<!-- native-month v1 -->"] if monthly else []),
         "",
     ])
 
@@ -156,6 +160,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
                 raise ValueError("Repeat --native-text to preserve the published coverage criteria")
             if "<!-- native-bound v1 -->" in prior and "bound" not in result.get("native_text", {}):
                 raise ValueError("Repeat --native-bound to preserve the published coverage criteria")
+            if "<!-- native-month v1 -->" in prior and "month" not in result.get("native_text", {}):
+                raise ValueError("Repeat --native-month to preserve the published coverage criteria")
             seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
             comparison_seals = set(re.findall(r"<!-- whole-page-comparison ([a-f0-9]{64}) -->", prior))
             if (not seals.issubset(result["whole_page_digests"])

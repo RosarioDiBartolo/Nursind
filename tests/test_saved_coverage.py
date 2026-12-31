@@ -870,6 +870,87 @@ def test_native_bound_cli_opt_in_and_summary_scope(snapshot, capsys, monkeypatch
     capsys.readouterr()
     assert cli.main(args[:-1] + flags + ["--json", "--verbose"]) == 0
     assert json.loads(capsys.readouterr().out)["native_text"]["bound"] == dict(confirmed=0, checked=0)
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--native-text", "--native-month"])
+    assert cli.main(args + flags + ["--native-month"]) == 0
+    before = report.read_bytes()
+    assert b"native-month v1" in before
+    assert cli.main(args + flags) != 0
+    assert report.read_bytes() == before
+
+
+@pytest.mark.parametrize("reason", ["unresolved_inventory", "open_zones"])
+def test_native_month_candidate_is_explicit_and_uncontested(reason):
+    from core.workspace.saved_coverage_current import _native_candidates
+
+    ref = dict(lot="A", events=2, state="READY", review_status="not_reviewed", geometry_gaps=0,
+               residual_gaps={}, independent=False, coverage_reason="unknown")
+    row = dict(lot="A", reason=reason, current_events="2")
+
+    def selected(reference=ref, archive=row, *, enabled=True, prior=None):
+        return dict(_native_candidates({"k": [reference]}, {"k": archive}, prior or {}, (), (),
+                                       native_bound=True, native_month=enabled))
+
+    assert selected()["k"]["whole_month"]
+    assert not selected(enabled=False)
+    assert not selected(prior={"k": 3})
+    for edit in (dict(geometry_gaps=1), dict(residual_gaps={"gap": 1}), dict(review_status="partial"),
+                 dict(coverage_reason="printed_repetition_shortfall"), dict(archived_review="ai_archive_scope_unproven")):
+        assert not selected(dict(ref, **edit))
+    for edit in (dict(lot="B"), dict(current_events="1"), dict(reason="calendar_repeat")):
+        assert not selected(archive=dict(row, **edit))
+
+
+@pytest.mark.parametrize("issue", ["none", "orphan", "explicit", "moved", "unknown", "masked", "partial",
+                                  "invalid_frame", "after_summary", "repeated", "missing_anchor", "header_punch"])
+def test_native_whole_month_requires_an_intact_grid_and_proven_footer(issue):
+    from core.workspace.saved_coverage import native_proposals
+
+    rows = [[(0, "GG"), (30, "Ent"), (60, "Usc")]]
+    for day in range(1, 32):
+        if day == 31 and issue == "partial":
+            continue
+        weekday = ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(day - 1) % 7]
+        rows.append([(0, f"{weekday}{day:02d}")])
+    rows[1].append((30, "07:15"))
+    if issue == "repeated":
+        rows.insert(3, rows[2])
+    rows.append([(0, "Riepilogo")])
+    if issue != "orphan":
+        rows.append([(0, "Ferie"), (10, "Residuo"), (22, "Riepilogo")])
+    rows.append([(0, "Saldo"), (10, "Ore"), (60, "U14:15" if issue == "explicit" else "14:15")])
+    if issue == "after_summary":
+        rows.append([(30, "07:00")])
+    page = _native_fixture(*rows)
+    layout = page["integration_context"]["spatial_context"]
+    words = layout["words"]
+    if issue == "header_punch":
+        words[0]["text"] = "E1030"
+    layout.update(width=100, height=500, page_no=1, lines=[
+        dict(line_id=f"L{i}", word_indices=[w["word_index"] for w in words if w["line_id"] == f"L{i}"])
+        for i in range(len(rows))])
+    if issue == "moved":
+        words[4].update(y0=50, y1=57)
+    if issue == "invalid_frame":
+        words[4].update(x0=-1)
+    if issue == "unknown":
+        page["page_record"]["year_month_source"] = "filename"
+    events = [] if issue == "masked" else [_native_event(4, 1, "E", "07:15")]
+    if issue == "missing_anchor":
+        events[0].pop("anchor")
+    result = native_proposals(page, events, verify_bound=True, whole_month=True)
+    assert (result["status"] == "text_match") is (issue == "none")
+
+
+def test_centered_punch_label_stays_clear_of_the_day_and_accounting_columns():
+    from core.workspace.saved_coverage import native_proposals
+
+    for x, expected in [(10, True), (2, False), (73, False)]:
+        page = _native_fixture([(0, "Giorno"), (30, "Timbrature"), (80, "Mensa")],
+                               [(0, "Lu01"), (20, "E0715")], [(0, "Ma02"), (x, "Ferie (351)")])
+        event = _native_event(4, 1, "E", "07:15")
+        status = native_proposals(page, [event], verify_bound=True)["status"]
+        assert (status == "text_match") is expected
 
 
 @pytest.mark.parametrize("label,accepted", [

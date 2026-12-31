@@ -59,7 +59,7 @@ def _population_case(db, item, aliases, *, require_native=False):
             or {e["id"]: e["value"] for e in events} != ready):
         return dict(status="invalid", reason="unbound_event")
     if require_native and item.get("native_bound"):
-        return native_proposals(page, events, verify_bound=True)
+        return native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
     return native_proposals(page, events) if events else native_empty(page, events)
 
 

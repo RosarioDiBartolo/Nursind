@@ -324,7 +324,10 @@ def _coded_label(row, header, right, anchored):
             or header[1]["text"].lower() != "timbrature"):
         return False
     phrase = [w for w in row if w["x0"] < right]
-    if not phrase or any(w["x0"] < header[1]["x0"] or w["x1"] > right
+    # A centered Timbrature heading is narrower than its column. The date
+    # column and the first accounting header delimit the actual punch area.
+    left = header[0]["x1"] if header[0]["text"].lower() == "giorno" else header[1]["x0"]
+    if not phrase or any(w["x0"] < left or w["x1"] > right
                          or w["word_index"] in anchored for w in phrase):
         return False
     text = " ".join(w["text"].strip() for w in phrase)
@@ -336,7 +339,16 @@ def _coded_label(row, header, right, anchored):
     return len(m[1]) != 4 or not compact_clock(m[1])
 
 
-def _native_grid(page, *, anchored=None):
+def _month_summary(rows, last):
+    """Only recognize a separate accounting section beyond the last dated row."""
+    for i in range(last + 1, min(last + 4, len(rows))):
+        labels = {w["text"].lower().strip(":.,") for w in rows[i]}
+        if {"ferie", "residuo", "riepilogo"} <= labels or {"debito", "mensile", "ore"} <= labels:
+            return i
+    return len(rows)
+
+
+def _native_grid(page, *, anchored=None, whole_month=False):
     record = page["page_record"]
     ctx = page["integration_context"]
     period = ctx["period"]
@@ -370,6 +382,16 @@ def _native_grid(page, *, anchored=None):
     if any((b - a).days != 1 for a, b in zip(printed, printed[1:])):
         raise ValueError("calendar_gap")
     first, last = min(days), max(days)
+    if whole_month:
+        from calendar import monthrange
+        from core.events.extraction.saved_frame import valid_frame
+
+        if (anchored is None or not headers or _unbound_marker(rows[start])
+                or record["year_month_source"] not in {"text", "header"}
+                or not valid_frame(ctx["spatial_context"])
+                or len(printed) != monthrange(printed[0].year, printed[0].month)[1]):
+            raise ValueError("unverified_month")
+        summary = _month_summary(rows, last)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
         if anchored is not None and headers and first <= i <= last and not band[2]:
@@ -387,9 +409,11 @@ def _native_grid(page, *, anchored=None):
             inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
             if _unbound_marker(row, footer=i > last + 1):
                 raise ValueError("unbound_marker")
-            if anchored is not None and band[2] and any(
+            if anchored is not None and (band[2] or whole_month) and any(
                     _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
-                raise ValueError("unbound_column_clock")
+                if (not whole_month or i < summary
+                        or sum(bool(re.search("[a-z]{3}", w["text"], re.I)) for w in row) < 2):
+                    raise ValueError("unbound_column_clock")
             if i in (first - 1, last + 1) and any(
                     _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
                 raise ValueError("edge_clock")
@@ -398,6 +422,10 @@ def _native_grid(page, *, anchored=None):
                     or w["text"].upper() in ("E", "U") for w in inside):
                 raise ValueError("unbound_line")
             continue
+        if whole_month and i in days:
+            occupied = row[:offset] + [w for w in row[offset:] if w["x0"] < band[1] and w["x1"] > band[0]]
+            if max(w["y0"] for w in occupied) >= min(w["y1"] for w in occupied):
+                raise ValueError("row_alignment")
         for indices, sign, clock in _native_cells(row[offset:], band):
             result.append((indices, (day.isoformat(), sign, clock)))
     if not result:
@@ -415,14 +443,18 @@ def document_stamps(events):
         yield attrs["date"], attrs["direction"], attrs["time"]
 
 
-def native_proposals(page, events, *, verify_bound=False):
+def native_proposals(page, events, *, verify_bound=False, whole_month=False):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
     from core.integration.validation import event_minute
 
+    if any(not isinstance(e.get("anchor"), dict) for e in events):
+        return dict(status="hold", reason="anchor", changes=[])
     try:
+        if whole_month and not verify_bound:
+            raise ValueError("unverified_month")
         if verify_bound:
             anchored = {i for e in events for i in ((e.get("anchor") or {}).get("word_indices") or [])}
-            cells, method = _native_grid(page, anchored=anchored)
+            cells, method = _native_grid(page, anchored=anchored, whole_month=whole_month)
         else:
             cells, method = _native_grid(page)
     except ValueError as exc:
@@ -433,7 +465,7 @@ def native_proposals(page, events, *, verify_bound=False):
     positions_by_id = {}
     actual = list(document_stamps(events))
     for e, value in zip(events, actual):
-        a = e.get("anchor") or {}
+        a = e["anchor"]
         if (not layout or a.get("layout_revision") != layout or a.get("method") != "tokens"
                 or not a.get("word_indices")):
             return dict(status="hold", reason="anchor", changes=[])

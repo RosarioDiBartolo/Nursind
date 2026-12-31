@@ -134,7 +134,7 @@ def _assess(refs, archive, cumulative, count, whole_page):
     return "undetermined", refs[0]["coverage_reason"] or "no_current_evidence"
 
 
-def _native_candidates(pages, history, prior, approved, compared, *, native_bound=False):
+def _native_candidates(pages, history, prior, approved, compared, *, native_bound=False, native_month=False):
     for key, refs in pages.items():
         if len(refs) != 1 or key in approved or key in compared:
             continue
@@ -143,17 +143,28 @@ def _native_candidates(pages, history, prior, approved, compared, *, native_boun
         if ref["state"] != "READY" or not count or ref["review_status"] == "partial":
             continue
         archive = history.get(key)
-        if archive and (not native_bound or archive["reason"] not in {"bound_rows", "bound_A2", "bound_A2_E2"}):
+        if archive and not native_bound:
+            continue
+        assessed = _assess(refs, archive, prior.get(key), count, None)
+        if archive and archive["reason"] not in {"bound_rows", "bound_A2", "bound_A2_E2"}:
+            if (native_month and archive["reason"] in {"open_zones", "unresolved_inventory"}
+                    and assessed == ("undetermined", "historical_" + archive["reason"])
+                    and archive["lot"] == ref["lot"] and archive.get("current_events") == str(count)
+                    and not ref["geometry_gaps"] and not ref["residual_gaps"]):
+                yield key, dict(events=count, state="READY", references=refs, native_bound=True,
+                                archived=True, whole_month=True)
             continue
         basis = "archive_count_only" if archive else "cumulative_count_only"
-        if _assess(refs, archive, prior.get(key), count, None) == ("conditional", basis):
+        if assessed == ("conditional", basis):
             yield key, dict(events=count, state="READY", references=refs,
                             native_bound=native_bound, archived=bool(archive))
 
 
 def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(),
-            native_text=False, native_bound=False, **filters):
+            native_text=False, native_bound=False, native_month=False, **filters):
     """Filters select physical keys. Keep other aliases visible, especially disagreements."""
+    if native_month and not native_bound:
+        raise ValueError("Month evidence requires --native-bound")
     if native_bound and not native_text:
         raise ValueError("Bound archive evidence requires --native-text")
     if native_text:
@@ -181,7 +192,7 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             if invalid:
                 raise ValueError("Native confirmation requires valid references")
             candidates = dict(_native_candidates(pages, history, prior, approved, compared,
-                                                 native_bound=native_bound))
+                                                 native_bound=native_bound, native_month=native_month))
             matches, audit = confirmed_native_text(db, candidates)
             if seals != verified_inputs(accepted, cumulative):
                 raise ValueError("Native confirmation inputs changed")
@@ -206,6 +217,10 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
         if native_bound:
             result["native_text"]["bound"] = dict(checked=sum(v["archived"] for v in candidates.values()),
                                                   confirmed=len(matches & history.keys()))
+        if native_month:
+            monthly = {key for key, v in candidates.items() if v.get("whole_month")}
+            result["native_text"]["month"] = dict(checked=len(monthly), confirmed=len(matches & monthly),
+                                                 events=sum(candidates[k]["events"] for k in matches & monthly))
     if details:
         result["items"] = []
     with progress_operation("Coverage | physical pages", total=len(pages)) as progress:
