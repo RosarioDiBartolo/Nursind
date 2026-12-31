@@ -35,6 +35,7 @@ from core.workspace.documentary_page_coverage import document_receipts
 from core.workspace.page_state_storage import (
     approved_review_scope, archive_history, bind_review_scope, enabled as canonical_state_enabled, source_history,
 )
+from core.workspace import saved_coverage_intake
 from core.pipeline.progress import progress_operation
 from core.pipeline.checkpoint_plan import initialize_checkpoints
 
@@ -561,6 +562,7 @@ class Workspace:
             if db.execute('SELECT 1 FROM lots WHERE id=?',(lot,)).fetchone():
                 raise ValueError('Lot already imported; baseline replacement requires an explicit migration')
             db.execute('INSERT INTO lots VALUES(?,?,?,?)',(lot,dump(parsed),str(root),POLICY))
+            incoming = saved_coverage_intake.incoming(self.path.parent, db, docs)
             self._insert_baseline(db,lot,docs)
             refs={p['page_ref'] for d in docs for p in d['pages']}
             for item in history:
@@ -585,6 +587,7 @@ class Workspace:
                     self._detach(db,lot,parsed['generation'],ref,'review','manual',review,'page_missing')
             insert_seconds=perf_counter()-inserted
             result=self._rebuild(db,lot,workers=workers,originals=docs,executor=executor)
+            saved_coverage_intake.inspect_new(db, incoming)
             result['timings'].update(import_read=round(read_seconds,3),import_sources=round(insert_seconds,3),total=round(perf_counter()-started,3))
             revision = self._record(db,'import',lot,detail={'generation':parsed['generation']})
             return dict(revision=revision,**result)
@@ -1274,6 +1277,7 @@ class Workspace:
         affected = (changed | removed) & set(old_hashes)
         if changed != {doc['document_id'] for doc in docs}:
             raise ValueError('Incomplete Parsed delta')
+        incoming = saved_coverage_intake.incoming(self.path.parent, db, docs)
         def identity(context):
             return context['revision'],context['page'].get('source_digest')
         views={p['page_ref']:p['integration_context'] for d in docs for p in d['pages']}
@@ -1326,6 +1330,7 @@ class Workspace:
         for source in preserved:
             self._add_source(db,lot,source['ref'],source['kind'],source['origin'],source['payload'],active=source['active'])
         result=self._rebuild(db,lot,workers=workers,force=force,originals=docs,executor=executor)
+        saved_coverage_intake.inspect_new(db, incoming)
         revision=self._record(db,'sync_parsed',lot,detail={'previous':old['generation'],'generation':parsed['generation'],'detached':detached})
         return dict(revision=revision,changed=True,detached=detached,retained=retained-detached,
                     parsed_changed=len(changed),parsed_removed=len(removed),**result)

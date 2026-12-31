@@ -22,6 +22,9 @@ pipeline.json
 *.csv
 data/*
 runs/*
+# Private recovery records, reports and evidence stay local.
+/recovery/*
+!/recovery/coordinamento_agenti.md
 /output/
 /artifacts/
 old_output

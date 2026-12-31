@@ -105,7 +105,7 @@ def test_two_occurrences_in_one_zone_and_equal_count_conflicts():
 
 
 def frozen_fixture(tmp_path):
-    root = tmp_path / "diagnostics/saved-coverage/accepted"
+    root = tmp_path / "recovery/accepted"
     root.mkdir(parents=True)
     (root / "pages.csv").write_text("key;lot\nfrozen;A\n")
     (root / "summary.json").write_text(json.dumps(dict(pages=1, revision=3, reasons={}, lots={})))
@@ -154,7 +154,7 @@ def test_progress_during_wait(caplog):
 def current_workspace(tmp_path):
     from core.workspace.canonical_page_state import POLICY
 
-    root = tmp_path / "diagnostics/saved-coverage/accepted"
+    root = tmp_path / "recovery/accepted"
     root.mkdir(parents=True)
     sha = "a" * 64
     lot = "Block/A/artifacts"
@@ -372,10 +372,27 @@ def snapshot(current_workspace, tmp_path):
     csv = tmp_path / "cumulative.csv"
     csv.write_text(f"key;eventi\n{'a'*64}-5;1\n")
     (tmp_path / "impronte.json").write_text(json.dumps({"sha256": {csv.name: file_digest(csv)}}))
-    path = tmp_path / "diagnostics/saved-coverage/ULTIMA_RUN.md"
+    path = tmp_path / "recovery/ULTIMA_RUN.md"
     archive = path.parent / "accepted/pages.csv"
     archive.write_text(archive.read_text().replace(";bound_rows;\n", ";bound_rows;0\n"))
     return current_workspace + ["--cumulative", str(csv), "--update-summary"], path
+
+
+def test_default_project_updates_only_root_recovery(snapshot, tmp_path, monkeypatch):
+    args, report = snapshot
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    (tmp_path / ".workspace.sqlite").rename(runs / ".workspace.sqlite")
+    monkeypatch.chdir(tmp_path)
+    originals = {p: p.read_bytes() for p in (report.parent / "accepted").iterdir()}
+    for name in ("CRITERI.md", "PROBLEMI.md"):
+        protected = report.parent / name
+        protected.write_bytes(b"keep")
+        originals[protected] = b"keep"
+    assert cli.main(args[2:]) == 0
+    assert report.is_file() and "Workspace **5**" in report.read_text(encoding="utf-8")
+    assert not (runs / "diagnostics").exists() and not (runs / "recovery").exists()
+    assert all(p.read_bytes() == value for p, value in originals.items())
 
 
 def test_verified_latest_snapshot_replaced_only_on_request(snapshot, capsys):

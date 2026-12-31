@@ -17,7 +17,7 @@ import time
 from core.drive.logging_utils import setup_logging
 from core.pipeline.progress import progress_operation
 from core.workspace.saved_coverage_audit import run
-from core.workspace.saved_coverage_io import pending_scope
+from core.workspace.saved_coverage_io import accepted_directory, pending_scope
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("scope", "archive", "output"):
         parser.add_argument("--" + name, type=Path)
-    parser.add_argument("--runs", type=Path, default=Path("runs"))
+    parser.add_argument("--runs", type=Path, default=Path("runs"),
+                        help="Workspace folder. Recovery is beside runs, or inside a custom-named workspace.")
     parser.add_argument("--compare", type=Path, help="Recheck an existing audit against live detail and AI receipts")
     lookup = parser.add_argument_group("Read-only Effective lookup (requires --current)")
     lookup.add_argument("--current", action="store_true", help="Consult current metadata without replay or export")
@@ -87,7 +88,7 @@ def main(argv=None):
                         metavar=("INDEX", "SHA256", "CAMPAIGN_DIR"),
                         help="Repeatable approved full-page comparison, checked against campaign receipts")
     lookup.add_argument("--update-summary", action="store_true",
-                        help="Replace saved-coverage/ULTIMA_RUN.md only after a complete, unfiltered lookup")
+                        help="Replace recovery/ULTIMA_RUN.md only after a complete, unfiltered lookup")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -106,7 +107,7 @@ def main(argv=None):
     setup_logging(args.verbose)
     start = time.monotonic()
     try:
-        accepted = args.runs / "diagnostics/saved-coverage/accepted"
+        accepted = accepted_directory(args.runs)
         logger.info("Saved coverage: loading archived results from %s", accepted)
         with progress_operation("Load closed cohort", total=None):
             stamps = None

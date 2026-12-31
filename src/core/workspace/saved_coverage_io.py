@@ -6,9 +6,19 @@ import sqlite3
 import zlib
 from collections import defaultdict
 from contextlib import closing
+from functools import lru_cache
+from pathlib import Path
 
 from core.pipeline.completion import track_progress
+from core.pipeline.progress import progress_operation
 from core.workspace.canonical_page_state import stored_page_state
+
+
+def accepted_directory(runs):
+    """Keep the project archive beside runs, and custom workspaces self-contained."""
+    location = Path(runs).resolve()
+    root = location.parent if location.name.casefold() == "runs" else location
+    return root / "recovery" / "accepted"
 
 
 def records(path):
@@ -23,11 +33,31 @@ def readonly(stack, path):
     return conn
 
 
+def _version(accepted):
+    files = ((accepted / name).stat() for name in ("summary.json", "pages.csv"))
+    return tuple((s.st_ino, s.st_size, s.st_mtime_ns) for s in files)
+
+
+def closed_outcomes(accepted):
+    return _closed(accepted, _version(accepted))
+
+
+@lru_cache(maxsize=1)
+def _closed(accepted, version):
+    report = json.loads((accepted / "summary.json").read_bytes())
+    closed = {}
+    for row in records(accepted / "pages.csv"):
+        if not row["key"] or row["key"] in closed:
+            raise ValueError("invalid closed identity")
+        closed[row["key"]] = row.get("reason") or "unknown"
+    if not closed or len(closed) != report["pages"] or _version(accepted) != version:
+        raise ValueError("incomplete closed cohort")
+    return closed
+
+
 def pending_scope(scope, accepted):
     """Keep archived outcomes separate from new observations, across all aliases."""
-    closed = {row["key"] for row in records(accepted / "pages.csv")}
-    if not closed:
-        raise ValueError("empty closed cohort")
+    closed = closed_outcomes(accepted)
     pages = {}
     reused = set()
     for row in records(scope):
@@ -55,16 +85,58 @@ def inventories(pages, archive):
     return pages, list(exports.values())
 
 
+def confirmed(aliases):
+    return bool(aliases) and all(
+        row["independent_coverage_confirmed"] is True and row["coverage_basis"] == "independent_whole_page"
+        for _, row in aliases
+    )
+
+
+def valid_digest(value):
+    return isinstance(value, str) and len(value) == 64 and not set(value) - set("0123456789abcdef")
+
+
+def matching_documents(db, digests):
+    # Staged parse documents are private and can coexist with the prior generation.
+    return db.execute("""
+        SELECT lot,id,json_extract(payload,'$.source_digest') FROM documents
+        WHERE lot NOT GLOB ':parse:*'
+          AND json_extract(payload,'$.source_digest') IN (SELECT value FROM json_each(?))
+    """, (json.dumps(list(digests)),))
+
+
 def projection(db, pages):
+    """Resolve physical aliases before reading any Effective payload."""
     refs = defaultdict(list)
-    count = db.execute("SELECT COUNT(*) FROM explorer_projection WHERE stage='effective'").fetchone()[0]
-    query = "SELECT lot,ref,payload FROM explorer_projection WHERE stage='effective'"
-    for lot, ref, raw in track_progress(db.execute(query), total=count, stage="Canonical Effective"):
-        row = json.loads(raw)
-        key = f"{row['source_sha256']}-{row['page']}"
-        if key in pages:
-            stored_page_state(row, "effective")
-            refs[key].append(((lot, ref), row))
+    if not pages:
+        return refs
+    requested = defaultdict(set)
+    for key in pages:
+        digest, _, number = key.rpartition("-")
+        if (not valid_digest(digest)
+                or not number.isdecimal() or int(number) < 1 or str(int(number)) != number):
+            raise ValueError("invalid physical page")
+        requested[digest].add(int(number))
+    invalid = set()
+    with progress_operation("Physical aliases for pending pages", total=None) as progress:
+        for lot, doc, digest in matching_documents(db, requested):
+            progress.advance()
+            rows = db.execute("""
+                SELECT p.ref,p.number,e.payload FROM pages p
+                LEFT JOIN explorer_projection e ON e.lot=p.lot AND e.ref=p.ref AND e.stage='effective'
+                WHERE p.lot=? AND p.doc=? AND p.number IN (SELECT value FROM json_each(?))
+            """, (lot, doc, json.dumps(sorted(requested[digest]))))
+            for ref, number, raw in rows:
+                key = f"{digest}-{number}"
+                row = json.loads(raw) if raw else {}
+                if (row.get("source_sha256"), row.get("page"), row.get("ref")) != (digest, number, ref):
+                    invalid.add(key)
+                    continue
+                stored_page_state(row, "effective")
+                refs[key].append(((lot, ref), row))
+        for key in invalid:
+            refs.pop(key, None)
+        progress.finish(details=f"requested={len(pages)} resolved={len(refs)} missing={len(pages)-len(refs)}")
     return refs
 
 

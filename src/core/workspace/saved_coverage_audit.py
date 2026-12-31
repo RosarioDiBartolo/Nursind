@@ -1,6 +1,7 @@
 """Reconcile a frozen physical cohort with a read-only Workspace snapshot."""
 from collections import Counter, defaultdict
 from contextlib import ExitStack
+from functools import cache
 import json
 import logging
 import zlib
@@ -12,17 +13,16 @@ from core.workspace.saved_coverage import pairing_issues, reconcile_rows, verify
 logger = logging.getLogger(__name__)
 
 
-def assess(key, base, aliases, inventories, workspace, a2, analysis, result):
+def assess(key, base, aliases, inventories, workspace, evidence, result):
     if len(aliases) != int(base["aliases"]) or not aliases:
         return "alias_changed"
-    if all(r["independent_coverage_confirmed"] or r["page_state_reason"] == "AI_reviewed_success"
-           for _, r in aliases):
-        return "canonical_confirmation"
     if any(r["page_state"] != base["state"] or r["events"] != int(base["events"])
            for _, r in aliases):
         return "projection_changed"
     if base["result"] == "actual_gap":
         return "archived_discrepancy"
+    if io.confirmed(aliases):
+        return "canonical_confirmation"
     if any(r["manual_reviewed"] for _, r in aliases):
         return "manual_protected"
     if any(r["residual_gaps"] for _, r in aliases):
@@ -51,7 +51,8 @@ def assess(key, base, aliases, inventories, workspace, a2, analysis, result):
         return "unresolved_inventory"
     if z["verified_search"] != "1" or z["union"] != z["negative_bound"]:
         return "open_zones"
-    check = io.checkpoint(a2, key)
+    a2 = evidence("deterministic-recovery-plan-20261229/OP-E2-W/A2-night/checkpoint.sqlite")
+    check = io.checkpoint(a2, key) if a2 is not None else None
     if not check:
         return "missing_checkpoint"
     reason, negatives = verify_regions(check, key, j["frame"], base["month"])
@@ -72,7 +73,12 @@ def assess(key, base, aliases, inventories, workspace, a2, analysis, result):
         if not r["blocks"].startswith("ANCHOR") or "A2_RESIDUAL" in r["blocks"]:
             return "other_residual"
         block = ref[0].split("/")[0].lower().replace(" ", "-")
-        saved = io.searches(analysis[block], ref)
+        if block not in ("blocco-1", "blocco-2-input"):
+            return "missing_searches"
+        analysis = evidence(f"analyze-documents/{block}/analysis.sqlite")
+        if analysis is None:
+            return "missing_searches"
+        saved = io.searches(analysis, ref)
         page = json.loads(zlib.decompress(raw))["page"]
         reason = reconcile_rows(saved, check[-1], page, ready)
         if reason:
@@ -130,10 +136,11 @@ def run(runs, scope, archive):
     diagnostics = runs / "diagnostics"
     output = []
     with ExitStack() as stack:
-        a2 = io.readonly(stack, diagnostics / "deterministic-recovery-plan-20261229" /
-                         "OP-E2-W/A2-night/checkpoint.sqlite")
-        analysis = {block: io.readonly(stack, diagnostics / "analyze-documents" / block / "analysis.sqlite")
-                    for block in ("blocco-1", "blocco-2-input")}
+        @cache
+        def evidence(relative):
+            path = diagnostics / relative
+            return io.readonly(stack, path) if path.is_file() else None
+
         workspace = io.readonly(stack, runs / ".workspace.sqlite")
         revision = workspace.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
         refs = io.projection(workspace, pages)
@@ -141,7 +148,7 @@ def run(runs, scope, archive):
             item = dict(key=key, lot=base["lot"], baseline=base["state"], events=base["events"],
                         calendar=base["calendar"], previous=base["reason"], zones="", negatives="",
                         anchors="", pair_scope="", eu="", explorer=base["Explorer"])
-            item["reason"] = assess(key, base, refs[key], inventories, workspace, a2, analysis, item)
+            item["reason"] = assess(key, base, refs[key], inventories, workspace, evidence, item)
             output.append(item)
         update_pairing(workspace, refs, output)
     return revision, output
