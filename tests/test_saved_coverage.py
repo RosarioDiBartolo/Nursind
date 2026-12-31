@@ -432,3 +432,78 @@ def test_bad_lookup_preserves_previous_snapshot(snapshot, tmp_path, case, monkey
         with pytest.raises(SystemExit):
             cli.main(rejected)
     assert path.read_bytes() == previous
+
+
+def _sealed_delta(root, *, page=3, issue=None):
+    from core.pipeline.fingerprints import file_digest
+
+    def save(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return file_digest(path)
+
+    lot = "Block/A/artifacts"
+    ident = "b" * 64
+    pid = "AI-" + ident[:12]
+    row = dict(id=ident, lot=lot, sha="a"*64, page=page, aliases=[[lot, f"doc#p{page}"]])
+    if issue == "alias":
+        row["aliases"][0][1] = "incorrect"
+    rows = [row, row] if issue == "duplicate" else [row]
+    manifest = save(root / "manifest.json", dict(rows=rows))
+    receipt = dict(id=ident, page_id=pid, source_sha=row["sha"], page=page,
+                   state="RECEIVED", image_sha="d"*64, request_sha="e"*64, response_sha256="f"*64)
+    if issue == "state":
+        receipt["state"] = "RESERVED"
+    if issue == "request":
+        receipt["request_sha"] = "missing"
+    if issue == "image":
+        receipt["image_sha"] = "bad"
+    if issue == "identity":
+        receipt["source_sha"] = "d"*64
+    receipt_sha = save(root / "receipts" / (pid + ".json"), receipt)
+    if issue == "receipt":
+        receipt["response_sha256"] = "a"*64
+    item = dict(receipt=receipt, receipt_sha=receipt_sha, lot=lot, hold=True, prior_seal=True,
+                excluded=1, status="partial" if issue == "partial" else "ok",
+                regions=["open"] if issue == "open" else [])
+    path = root / "index" / "delta.json"
+    digest = save(path, dict(manifest_sha=manifest, pages=[item]))
+    if issue == "manifest":
+        save(root / "manifest.json", dict(rows=[]))
+    return ["--whole-page-delta", str(path), "0"*64 if issue == "seal" else digest]
+
+
+def test_whole_page_delta_admits_unique_complete_readings(snapshot, tmp_path, capsys):
+    args, path = snapshot
+    one = _sealed_delta(tmp_path / "one")
+    two = _sealed_delta(tmp_path / "two", page=4)
+    assert cli.main(args + one + two + one + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["whole_page_digests"]) == 2 and result["whole_page_matches"] == 2
+    assert result["attendance_reasons"]["confirmed"]["ai_whole_page_delta"] == 2
+    before = path.read_bytes()
+    assert "Letture integrali di archivio da indici approvati · 2" in before.decode("utf-8")
+    assert cli.main(args) == 1 and cli.main(args + one) == 1
+    assert path.read_bytes() == before
+    assert cli.main(args + two + one) == 0
+    with pytest.raises(SystemExit):
+        cli.main(one)
+
+
+@pytest.mark.parametrize("issue", ["partial", "open"])
+def test_unfinished_delta_is_not_a_complete_reading(current_workspace, tmp_path, capsys, issue):
+    flags = _sealed_delta(tmp_path / "one", issue=issue)
+    assert cli.main(current_workspace + flags + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["whole_page_matches"] == 0 and result["attendance"]["confirmed"] == 2
+
+
+@pytest.mark.parametrize("issue", ["seal", "manifest", "identity", "alias", "duplicate", "receipt",
+                                  "state", "request", "image"])
+def test_invalid_delta_cannot_replace_report(snapshot, tmp_path, issue):
+    args, path = snapshot
+    assert cli.main(args) == 0
+    before = path.read_bytes()
+    flags = _sealed_delta(tmp_path / "one", issue=issue)
+    assert cli.main(args + flags) == 1
+    assert path.read_bytes() == before

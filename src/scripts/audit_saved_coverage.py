@@ -29,7 +29,7 @@ def _show_current(args, accepted, report, filters, stamps):
     logger.info("Coverage | current Effective, filters=%s, output=stdout", ",".join(filters) or "all")
     with progress_operation("Coverage | current metadata") as progress:
         result = current(args.runs, accepted, report, cumulative=args.cumulative,
-                         details=args.json, **filters)
+                         details=args.json, deltas=args.whole_page_delta, **filters)
         coverage = result["attendance"]
         counts = ", ".join(f"{key}={coverage[key]}" for key in
                            ("confirmed", "conditional", "undetermined", "incomplete"))
@@ -43,7 +43,7 @@ def _show_current(args, accepted, report, filters, stamps):
             from core.workspace.saved_coverage_summary import publish
 
             progress.phase("Coverage | validate and replace ULTIMA_RUN.md", total=1)
-            path = publish(result, args.runs, accepted, args.cumulative, stamps)
+            path = publish(result, args.runs, accepted, args.cumulative, stamps, args.whole_page_delta)
             result["summary"] = destination = str(path)
             suffix = f" {path}"
             progress.advance()
@@ -52,6 +52,7 @@ def _show_current(args, accepted, report, filters, stamps):
               f"Effective {result['revision']}, archive {result['archive_revision']}, "
               f"{result['pages']} physical pages ({result['references']} references), "
               f"archived={result['archived']}, cumulative={cumulative}, "
+              f"whole-page index matches={result['whole_page_matches']}, "
               f"READY + REVIEW_REQUIRED ({sum(coverage.values())}): {counts}, "
               f"outside={result['outside_attendance']}, mixed aliases={result['mixed_aliases']}, "
               f"all events={result['events']} (unknown pages={unknown}), "
@@ -77,6 +78,8 @@ def main(argv=None):
     lookup.add_argument("--page", type=int, help="One-based document page, combine with --sha256 for one key")
     lookup.add_argument("--sha256", help="Lowercase SHA-256 of the source PDF")
     lookup.add_argument("--cumulative", type=Path, help="Optional semicolon CSV (key, eventi), counts only")
+    lookup.add_argument("--whole-page-delta", nargs=2, action="append", default=[], metavar=("PATH", "SHA256"),
+                        help="Repeatable sealed index. Supply only after checking whole-page request hashes")
     lookup.add_argument("--update-summary", action="store_true",
                         help="Replace saved-coverage/ULTIMA_RUN.md only after a complete, unfiltered lookup")
     parser.add_argument("--json", action="store_true")
@@ -84,7 +87,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     filters = {k: vars(args)[k] for k in ("block", "lot", "employee", "page", "sha256")
                if vars(args)[k] is not None}
-    if not args.current and (filters or args.cumulative):
+    if not args.current and (filters or args.cumulative or args.whole_page_delta):
         parser.error("lookup options require --current")
     if args.update_summary and (not args.current or not args.cumulative or filters):
         parser.error("--update-summary requires --current and --cumulative without filters")

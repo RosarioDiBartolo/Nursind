@@ -6,6 +6,7 @@ import os
 import re
 
 from core.pipeline.fingerprints import file_digest
+from core.workspace.saved_coverage_delta import approved_keys
 from core.workspace.saved_coverage_io import readonly
 
 
@@ -86,6 +87,7 @@ def _render(result):
         "",
         f"- Revisioni AI attuali riuscite · {_n(confirmed['ai_review_success'])}",
         f"- Revisioni AI archiviate con portata integrale verificata · {_n(confirmed['ai_archive_success'])}",
+        f"- Letture integrali di archivio da indici approvati · {_n(confirmed['ai_whole_page_delta'])}",
         f"- Conferme indipendenti · {_n(confirmed['independent_whole_page'])}",
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
@@ -99,11 +101,14 @@ def _render(result):
         "I motivi storici indicano il primo ostacolo rilevato allora. Il problema potrebbe essere già risolto. "
         "Un conteggio coincidente non dimostra che orari e versi siano invariati. "
         "Le anomalie residue da sole non invalidano una revisione AI completa riuscita.",
+        "Una lettura integrale di archivio conferma la copertura. L’integrazione delle timbrature "
+        "e le decisioni operative restano separate.",
+        *(f"<!-- whole-page-delta {digest} -->" for digest in result["whole_page_digests"]),
         "",
     ])
 
 
-def publish(result, runs, accepted, cumulative, stamps):
+def publish(result, runs, accepted, cumulative, stamps, deltas):
     """Exclusive sibling staging prevents two publishers from passing the revision check."""
     if (not result["pages"] or not result["cumulative_supplied"] or result["invalid_references"]
             or result["mixed_aliases"] or result["event_counts_unknown"]
@@ -123,8 +128,14 @@ def publish(result, runs, accepted, cumulative, stamps):
             os.fsync(stream.fileno())
         if staging.read_bytes() != content or verified_inputs(accepted, cumulative) != stamps:
             raise ValueError("coverage inputs or staged report changed")
+        if len(approved_keys(deltas)) != result["whole_page_matches"]:
+            raise ValueError("whole-page evidence changed")
         if path.exists():
-            previous = re.search(_REVISION, path.read_text(encoding="utf-8"), flags=re.M)
+            prior = path.read_text(encoding="utf-8")
+            seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
+            if not seals.issubset(result["whole_page_digests"]):
+                raise ValueError("whole-page evidence missing from summary update")
+            previous = re.search(_REVISION, prior, flags=re.M)
             if (not previous or int(previous[1]) > result["revision"]
                     or int(previous[2]) > result["archive_revision"]):
                 raise ValueError("newer or unrecognized coverage summary")
