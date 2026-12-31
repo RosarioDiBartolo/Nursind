@@ -134,20 +134,28 @@ def _assess(refs, archive, cumulative, count, whole_page):
     return "undetermined", refs[0]["coverage_reason"] or "no_current_evidence"
 
 
-def _native_candidates(pages, history, prior, approved, compared):
+def _native_candidates(pages, history, prior, approved, compared, *, native_bound=False):
     for key, refs in pages.items():
-        if len(refs) != 1 or key in history or key in approved or key in compared:
+        if len(refs) != 1 or key in approved or key in compared:
             continue
         ref, = refs
         count = ref["events"]
-        if (ref["state"] == "READY" and count and ref["review_status"] != "partial"
-                and _assess(refs, None, prior.get(key), count, None) == ("conditional", "cumulative_count_only")):
-            yield key, dict(events=count, state="READY", references=refs)
+        if ref["state"] != "READY" or not count or ref["review_status"] == "partial":
+            continue
+        archive = history.get(key)
+        if archive and (not native_bound or archive["reason"] not in {"bound_rows", "bound_A2", "bound_A2_E2"}):
+            continue
+        basis = "archive_count_only" if archive else "cumulative_count_only"
+        if _assess(refs, archive, prior.get(key), count, None) == ("conditional", basis):
+            yield key, dict(events=count, state="READY", references=refs,
+                            native_bound=native_bound, archived=bool(archive))
 
 
 def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(),
-            native_text=False, **filters):
+            native_text=False, native_bound=False, **filters):
     """Filters select physical keys. Keep other aliases visible, especially disagreements."""
+    if native_bound and not native_text:
+        raise ValueError("Bound archive evidence requires --native-text")
     if native_text:
         from core.workspace.saved_coverage_summary import verified_inputs
 
@@ -172,7 +180,8 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
 
             if invalid:
                 raise ValueError("Native confirmation requires valid references")
-            candidates = dict(_native_candidates(pages, history, prior, approved, compared))
+            candidates = dict(_native_candidates(pages, history, prior, approved, compared,
+                                                 native_bound=native_bound))
             matches, audit = confirmed_native_text(db, candidates)
             if seals != verified_inputs(accepted, cumulative):
                 raise ValueError("Native confirmation inputs changed")
@@ -194,6 +203,9 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
                   cumulative_matches=0)
     if native_text:
         result["native_text"] = dict(checked=len(candidates), confirmed=len(matches), outcomes=audit)
+        if native_bound:
+            result["native_text"]["bound"] = dict(checked=sum(v["archived"] for v in candidates.values()),
+                                                  confirmed=len(matches & history.keys()))
     if details:
         result["items"] = []
     with progress_operation("Coverage | physical pages", total=len(pages)) as progress:

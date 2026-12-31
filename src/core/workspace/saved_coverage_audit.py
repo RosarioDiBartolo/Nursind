@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 def _population_case(db, item, aliases, *, require_native=False):
-    """Read only one unarchived, unambiguous Effective projection."""
+    """Read only one selected, unambiguous Effective projection."""
     from core.pipeline.fingerprints import fingerprint
     from core.workspace.coverage_assessment_shadow import native_empty
     from core.workspace.saved_coverage import native_proposals
@@ -58,6 +58,8 @@ def _population_case(db, item, aliases, *, require_native=False):
     if (any(e["page_ref"] != ref for e in events)
             or {e["id"]: e["value"] for e in events} != ready):
         return dict(status="invalid", reason="unbound_event")
+    if require_native and item.get("native_bound"):
+        return native_proposals(page, events, verify_bound=True)
     return native_proposals(page, events) if events else native_empty(page, events)
 
 

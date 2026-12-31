@@ -827,6 +827,92 @@ def test_native_text_holds_unbound_edge_punches(edge):
         assert score["status"] == "hold" and not score["changes"]
 
 
+@pytest.mark.parametrize("reason", ["bound_rows", "bound_A2", "bound_A2_E2"])
+def test_native_bound_requires_unchanged_unique_conditional_reference(reason):
+    from core.workspace.saved_coverage_current import _native_candidates
+
+    ref = dict(lot="A", events=2, state="READY", review_status="not_reviewed",
+               independent=False, coverage_reason="unknown")
+    row = dict(lot="A", reason=reason, current_events="2")
+
+    def selected(refs, archive=row, *, enabled=True, approved=(), compared=()):
+        return dict(_native_candidates({"k": refs}, {"k": archive}, {"k": 2}, approved,
+                                       compared, native_bound=enabled))
+
+    assert selected([ref])["k"]["archived"]
+    assert not selected([ref], enabled=False)
+    assert not selected([ref, ref])
+    assert not selected([ref], compared={"k"})
+    assert not selected([ref], approved={"k"})
+    for edit in (dict(state="REVIEW_REQUIRED"), dict(review_status="partial"), dict(review_status="ok"),
+                 dict(independent=True), dict(coverage_reason="printed_repetition_shortfall"), dict(events=0)):
+        assert not selected([dict(ref, **edit)])
+    for edit in (dict(lot="B"), dict(current_events="3"), dict(reason="bound_unknown"),
+                 dict(reason="open_zones"), dict(reason="unresolved_inventory")):
+        assert not selected([ref], dict(row, **edit))
+
+
+def test_native_bound_cli_opt_in_and_summary_scope(snapshot, capsys, monkeypatch):
+    from core.workspace import saved_coverage_audit as audit
+
+    args, report = snapshot
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--native-bound"])
+    monkeypatch.setattr(audit, "confirmed_native_text", lambda db, candidates: (set(), {}))
+    flags = ["--native-text", "--native-bound"]
+    capsys.readouterr()
+    assert cli.main(args + flags) == 0
+    assert "Including archive matches=0/0" in capsys.readouterr().out
+    before = report.read_bytes()
+    assert b"native-bound v1" in before
+    assert cli.main(args + ["--native-text"]) != 0
+    assert report.read_bytes() == before
+    capsys.readouterr()
+    assert cli.main(args[:-1] + flags + ["--json", "--verbose"]) == 0
+    assert json.loads(capsys.readouterr().out)["native_text"]["bound"] == dict(confirmed=0, checked=0)
+
+
+@pytest.mark.parametrize("label,accepted", [
+    ("Permesso (351)", True), ("Ferie (99881)", True), ("Permesso (0715)", False),
+    ("E 0715 (123)", False), ("Malattia E (300)", False), ("(123)", False),
+    ("Riposo 14:15 (123)", False), ("Assenza (123) U1430", False), ("Ore 07 15 (120)", False),
+])
+def test_native_bound_coded_label_requires_complete_phrase_and_preserves_clocks(label, accepted):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _native_fixture([(0, "GG"), (20, "Timbrature"), (80, "Mensa")],
+                           [(0, "Lu01"), (20, "E0715")], [(0, "Ma02"), (20, label)])
+    event = _native_event(4, 1, "E", "07:15")
+    assert native_proposals(page, [event])["status"] == "hold"
+    result = native_proposals(page, [event], verify_bound=True)
+    assert (result["status"] == "text_match") is accepted
+    assert native_proposals(page, [], verify_bound=True)["status"] != "text_match"
+    event["anchor"]["word_indices"].append(6)
+    assert native_proposals(page, [event], verify_bound=True)["status"] == "hold"
+
+
+@pytest.mark.parametrize("words", [[5], [4, 5, 6, 7], [4, 5, 6, 999], [4, 6], [4, 5, 6]])
+def test_native_bound_matches_whole_clock_only(words):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _native_fixture([(0, "GG"), (30, "Ent"), (60, "Usc")],
+                           [(0, "Lu01"), (30, "07"), (33, ":"), (35, "15")], [(0, "Ma02")])
+    event = _native_event(4, 1, "E", "07:15")
+    event["anchor"]["word_indices"] = words
+    result = native_proposals(page, [event], verify_bound=True)
+    assert (result["status"] == "text_match") is (words == [4, 5, 6])
+
+
+def test_native_bound_holds_undated_clock_even_after_footer_separator():
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _native_fixture([(0, "GG"), (30, "Ent"), (60, "Usc")],
+                           [(0, "Lu01"), (30, "07:15")], [(0, "Ma02")],
+                           [(0, "03")], [(60, "14:15")])
+    result = native_proposals(page, [_native_event(4, 1, "E", "07:15")], verify_bound=True)
+    assert result["reason"] == "unbound_column_clock"
+
+
 def test_native_summary_label_does_not_create_a_detached_entry():
     from core.workspace.saved_coverage import native_proposals
 

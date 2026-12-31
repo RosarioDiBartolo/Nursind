@@ -318,7 +318,25 @@ def _continued_markers(header, previous, offset, row, following):
     return 0 <= above <= min(below, wrapped["y1"] - wrapped["y0"])
 
 
-def _native_grid(page):
+def _coded_label(row, header, right, anchored):
+    """A complete non-clock label inside an explicit punch band, never a loose code."""
+    if (len(header) < 2 or header[0]["text"].lower() not in {"giorno", "gg"}
+            or header[1]["text"].lower() != "timbrature"):
+        return False
+    phrase = [w for w in row if w["x0"] < right]
+    if not phrase or any(w["x0"] < header[1]["x0"] or w["x1"] > right
+                         or w["word_index"] in anchored for w in phrase):
+        return False
+    text = " ".join(w["text"].strip() for w in phrase)
+    m = re.fullmatch(r"[a-z][a-z *'./àèéìòù\-]*\s*\((\d{3,5})\)", text, re.I)
+    if not m or not re.search("[a-z]{2}", text, re.I) or re.search(r"(?<![a-z])[EU](?![a-z])", text, re.I):
+        return False
+    from core.events.extraction.parsers.punch_columns import compact_clock
+
+    return len(m[1]) != 4 or not compact_clock(m[1])
+
+
+def _native_grid(page, *, anchored=None):
     record = page["page_record"]
     ctx = page["integration_context"]
     period = ctx["period"]
@@ -354,6 +372,12 @@ def _native_grid(page):
     first, last = min(days), max(days)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
+        if anchored is not None and headers and first <= i <= last and not band[2]:
+            offset = days[i][1] if i in days else 0
+            if _coded_label(row[offset:], rows[start], band[1], anchored):
+                if _unbound_marker(row[offset:]):
+                    raise ValueError("unbound_marker")
+                continue
         if i in days:
             day, offset = days[i]
         elif (headers and i - 1 in days and i + 1 in days
@@ -363,6 +387,9 @@ def _native_grid(page):
             inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
             if _unbound_marker(row, footer=i > last + 1):
                 raise ValueError("unbound_marker")
+            if anchored is not None and band[2] and any(
+                    _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
+                raise ValueError("unbound_column_clock")
             if i in (first - 1, last + 1) and any(
                     _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
                 raise ValueError("edge_clock")
@@ -388,24 +415,32 @@ def document_stamps(events):
         yield attrs["date"], attrs["direction"], attrs["time"]
 
 
-def native_proposals(page, events):
+def native_proposals(page, events, *, verify_bound=False):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
     from core.integration.validation import event_minute
 
     try:
-        cells, method = _native_grid(page)
+        if verify_bound:
+            anchored = {i for e in events for i in ((e.get("anchor") or {}).get("word_indices") or [])}
+            cells, method = _native_grid(page, anchored=anchored)
+        else:
+            cells, method = _native_grid(page)
     except ValueError as exc:
         reason = str(exc) if re.fullmatch("[a-z_]+", str(exc)) else "invalid_calendar"
         return dict(status="hold", reason=reason, changes=[])
     layout = page["geometry"]["layout_revision"]
     by_word = {}
+    positions_by_id = {}
     actual = list(document_stamps(events))
     for e, value in zip(events, actual):
-        a = e["anchor"]
+        a = e.get("anchor") or {}
         if (not layout or a.get("layout_revision") != layout or a.get("method") != "tokens"
                 or not a.get("word_indices")):
             return dict(status="hold", reason="anchor", changes=[])
+        positions_by_id[e["id"]] = set(a["word_indices"])
         for k in a["word_indices"]:
+            if verify_bound and (type(k) is not int or k < 0):
+                return dict(status="hold", reason="anchor", changes=[])
             if k in by_word:
                 return dict(status="hold", reason="shared_position", changes=[])
             by_word[k] = (e["id"], value)
@@ -424,6 +459,8 @@ def native_proposals(page, events):
             return dict(status="hold", reason="ambiguous_position", changes=[])
         if hits:
             ident, old = hits.pop()
+            if verify_bound and positions_by_id[ident] != set(indices):
+                return dict(status="hold", reason="partial_anchor", changes=[])
             if ident in used:
                 return dict(status="hold", reason="reused_event", changes=[])
             used.add(ident)

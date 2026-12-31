@@ -59,6 +59,7 @@ def _render(result):
     ready, review = by_state["READY"], by_state["REVIEW_REQUIRED"]
     totals = result["attendance_reasons"]
     confirmed, conditional = totals["confirmed"], totals["conditional"]
+    bound = result.get("native_text", {}).get("bound")
     table = [_line("READY", ready), _line("REVIEW_REQUIRED", review)]
     table.append(_line("**Totale presenze**", active))
     table.append(_shares(active))
@@ -100,6 +101,8 @@ def _render(result):
         f"- Conferme indipendenti · {_n(confirmed['independent_whole_page'])}",
         *([f"- Riscontro puntuale sul testo nativo · {_n(confirmed['native_text_match'])} "
            f"su {_n(result['native_text']['checked'])} controllate"] if "native_text" in result else []),
+        *([f"  - Di cui su pagine archiviate con conteggio coincidente · {_n(bound['confirmed'])} "
+           f"su {_n(bound['checked'])} controllate"] if bound else []),
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
         f"- Letture archiviate prive di prova della portata integrale, incluse nelle indeterminate · "
@@ -119,6 +122,7 @@ def _render(result):
         *(f"<!-- whole-page-delta {digest} -->" for digest in result["whole_page_digests"]),
         *(f"<!-- whole-page-comparison {digest} -->" for digest in result["comparison_digests"]),
         *(["<!-- native-text v1 -->"] if "native_text" in result else []),
+        *(["<!-- native-bound v1 -->"] if bound else []),
         "",
     ])
 
@@ -150,6 +154,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
             prior = path.read_text(encoding="utf-8")
             if "<!-- native-text v1 -->" in prior and "native_text" not in result:
                 raise ValueError("Repeat --native-text to preserve the published coverage criteria")
+            if "<!-- native-bound v1 -->" in prior and "bound" not in result.get("native_text", {}):
+                raise ValueError("Repeat --native-bound to preserve the published coverage criteria")
             seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
             comparison_seals = set(re.findall(r"<!-- whole-page-comparison ([a-f0-9]{64}) -->", prior))
             if (not seals.issubset(result["whole_page_digests"])
