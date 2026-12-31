@@ -138,7 +138,7 @@ def test_ready_delta_rejects_reassigned_event_even_at_equal_count():
     db.close()
 
 
-@pytest.mark.parametrize('failure', [None, 'state', 'backup', 'receipt'])
+@pytest.mark.parametrize('failure', [None, 'state', 'backup', 'receipt', 'journal', 'drift'])
 def test_supplement_transaction_rehearsal_and_selective_restore(tmp_path, monkeypatch, failure):
     from core.workspace import documentary_addition_admission as writer
     from core.workspace import documentary_supplement as supplements
@@ -193,7 +193,8 @@ def test_supplement_transaction_rehearsal_and_selective_restore(tmp_path, monkey
     dest = tmp_path / 'out'
 
     def apply(trial):
-        return writer.apply_bundle(ws.path, proof, dest, approve_digest=proof['digest'], trial=trial)
+        output = None if failure in ('journal', 'drift') else dest
+        return writer.apply_bundle(ws.path, proof, output, approve_digest=proof['digest'], trial=trial)
 
     if failure == 'state':
         with pytest.raises(ValueError, match='state_changed'):
@@ -224,7 +225,23 @@ def test_supplement_transaction_rehearsal_and_selective_restore(tmp_path, monkey
             assert apply(False)['revision'] == 8
         with pytest.raises(ValueError, match='revision'):
             apply(True)
-        assert writer.rollback(ws.path, dest / 'backup.json')['revision'] == 9
+        if failure in ('journal', 'drift'):
+            from core.workspace.documentary_supplement_journal import rollback_supplement
+            assert not dest.exists()
+            with ws.transaction(write=True) as db:
+                entry = json.loads(db.execute('select detail from changes where revision=8').fetchone()[0])
+                assert entry['added'] == 1 and 'before' not in entry and 'after' not in entry
+                if failure == 'drift':
+                    db.execute("update ready_projection set payload='{}'")
+            with pytest.raises(ValueError, match='rollback_revision'):
+                rollback_supplement(ws.path, 8, expected_revision=7)
+            if failure == 'drift':
+                with pytest.raises(ValueError, match='rollback_scope_changed'):
+                    rollback_supplement(ws.path, 8, expected_revision=8)
+                return
+            assert rollback_supplement(ws.path, 8, expected_revision=8)['revision'] == 9
+        else:
+            assert writer.rollback(ws.path, dest / 'backup.json')['revision'] == 9
     with ws.transaction() as db:
         assert writer.snapshot(db, 'lot', 'doc') == before
         assert [x['id'] for x in writer.source_rows(db, 'lot', 'doc')] == [ident]

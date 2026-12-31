@@ -100,10 +100,12 @@ def _contract():
     from core.workspace import (
         documentary_addition_admission, documentary_addition_proofs, documentary_addition_storage,
         documentary_additions, documentary_inventory, documentary_supplement_evidence,
+        documentary_supplement_journal,
     )
     paths = [__file__, documentary_addition_admission.__file__, documentary_addition_proofs.__file__,
              documentary_addition_storage.__file__, documentary_additions.__file__,
-             documentary_inventory.__file__, documentary_supplement_evidence.__file__]
+             documentary_inventory.__file__, documentary_supplement_evidence.__file__,
+             documentary_supplement_journal.__file__]
     return fingerprint([file_digest(Path(path)) for path in paths])
 
 

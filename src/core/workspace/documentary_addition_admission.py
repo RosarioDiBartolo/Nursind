@@ -46,7 +46,8 @@ def apply_bundle(workspace, bundle, output, *, approve_digest, trial=False):
     if trial and not supplement:
         raise ValueError('supplement_trial_only')
     ws=Workspace(workspace); lot=bundle['lot']
-    if not trial:
+    journal = supplement and output is None
+    if not trial and not journal:
         output = Path(output)
     count=bundle.get('expected_count',4)
     with progress_operation('Documentary admission | declared occurrences',total=count) as progress:
@@ -121,7 +122,16 @@ def apply_bundle(workspace, bundle, output, *, approve_digest, trial=False):
                 verify(decoded)
                 if decoded != backup:
                     raise ValueError('supplement_backup_roundtrip')
-            if trial:
+            if journal:
+                from core.workspace.documentary_supplement_journal import record, reverse
+                progress.advance(count)
+                progress.phase('Documentary supplement | verify transaction receipt', total=1)
+                revision, receipt = record(ws, db, decoded, bundle['pages'][0]['ref'])
+                if trial:
+                    reverse(db, revision)
+                    db.rollback()
+                progress.advance()
+            elif trial:
                 progress.advance(count)
                 progress.phase('Documentary supplement | verify selective rollback', total=1)
                 _restore_previous(db, decoded)
@@ -130,14 +140,23 @@ def apply_bundle(workspace, bundle, output, *, approve_digest, trial=False):
                 progress.finish(details=f'tested={count} restored=1 added=0 output=memory')
                 return dict(status='TRIAL_VERIFIED', tested=count, added=0,
                             revision=bundle['revision'], bundle_digest=bundle['digest'])
-            output.mkdir(parents=True,exist_ok=True)
-            backup_path=output/'backup.json'
-            if backup_path.exists(): raise ValueError('documentary_backup_already_exists')
-            write_json(str(backup_path),backup)
-            if supplement and json.loads(backup_path.read_bytes()) != backup:
-                raise ValueError('supplement_backup_readback')
-            revision=ws._record(db,'verified_documentary_additions',lot,detail=dict(bundle=bundle['digest'],added=count,backup=backup['digest']))
-            progress.advance(count)
+            else:
+                output.mkdir(parents=True,exist_ok=True)
+                backup_path=output/'backup.json'
+                if backup_path.exists(): raise ValueError('documentary_backup_already_exists')
+                write_json(str(backup_path),backup)
+                if supplement and json.loads(backup_path.read_bytes()) != backup:
+                    raise ValueError('supplement_backup_readback')
+                revision=ws._record(db,'verified_documentary_additions',lot,detail=dict(bundle=bundle['digest'],added=count,backup=backup['digest']))
+                progress.advance(count)
+        if journal:
+            result = dict(status='TRIAL_VERIFIED' if trial else 'APPLIED',
+                          revision=bundle['revision'] if trial else revision,
+                          tested=count, added=0 if trial else count, removed=0,
+                          changed_previous=0, bundle_digest=bundle['digest'], receipt=receipt['digest'])
+            progress.finish(details=f"tested={count} added={result['added']} revision={result['revision']} "
+                                    f"output={'memory' if trial else 'changes'}")
+            return result
         report=dict(status='APPLIED',revision=revision,added=count,removed=0,changed_previous=0,source_ids=ids,
             backup=str(backup_path),states=states)
         try:
