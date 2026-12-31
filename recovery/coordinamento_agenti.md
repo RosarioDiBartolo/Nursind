@@ -4,7 +4,7 @@
 
 ## Prima di partire
 
-1. Leggi `runs/PROBLEMI.md` nella cartella operativa condivisa. È l’unico registro. Se manca, chiedi il percorso al coordinatore. Non crearne una copia.
+1. Leggi `recovery/PROBLEMI.md` nella cartella operativa condivisa. È l’unico registro. Se manca, chiedi il percorso al coordinatore. Non crearne una copia. Nella stessa cartella trovi CRITERI.md, ULTIMA_RUN.md e registro_operativo_recupero.md (solo storico). Il comando dei criteri aggiorna il riepilogo in sede. Conserva la cartella accepted con le prove originali.
 2. Controlla incarichi attivi, revisione, vincoli e prove salvate. Segnala ipotesi deboli. Ripeti un controllo solo se nuove evidenze lo giustificano.
 3. Il coordinatore assegna un responsabile per ID e precisa perimetro, risultato, verifiche e scritture consentite. Nessun tetto numerico alle sessioni. Parallelizza solo incarichi autorizzati e indipendenti, secondo le risorse disponibili. La priorità non autorizza l’avvio.
 
@@ -29,6 +29,6 @@
 
 - **Un solo writer** per `runs/.workspace.sqlite`, assegnato dal coordinatore. Nessuna copia del DB. Prima di scrivere verifica revisione, impronte, alias e fonti protette. Conserva ID e storico, prova il ripristino selettivo e verifica il risultato rileggendolo.
 - Niente nominativi nel registro o nei report condivisi. Nessun dato operativo in Git.
-- Riusa logica e prove salvate. Niente nuovi OCR o letture AI senza mandato. Escludi dai riesami e dai campioni le pagine di `runs/diagnostics/saved-coverage/accepted/pages.csv` per SHA del PDF e pagina, alias inclusi.
+- Riusa logica e prove salvate. Niente nuovi OCR o letture AI senza mandato. Escludi dai riesami e dai campioni le pagine di `recovery/accepted/pages.csv` per SHA del PDF e pagina, alias inclusi.
 - Prima di aggiungere una timbratura, dimostrane l’assenza anche sui riferimenti equivalenti. Correggi per ID solo se il valore precedente coincide. Una prova parziale non certifica l’intera pagina.
 - Separa fedeltà della trascrizione, stato READY, abbinamento e consegna. Conserva le timbrature valide anche da REVIEW e le spaiate. Non inventare coppie. Pubblica solo nel perimetro autorizzato, verificando destinatari, file e ricevuta.

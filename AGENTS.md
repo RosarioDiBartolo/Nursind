@@ -1,6 +1,6 @@
 # READ .github\copilot-instructions.md
 
-Prima di assegnare o iniziare un incarico Nursind, leggere le [regole condivise di coordinamento](docs/coordinamento_agenti.md).
+Prima di assegnare o iniziare un incarico Nursind, leggere le [regole condivise di coordinamento](recovery/coordinamento_agenti.md) e il registro locale `recovery/PROBLEMI.md`.
 
  
 
