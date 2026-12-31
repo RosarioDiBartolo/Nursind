@@ -23,12 +23,24 @@ def readonly(stack, path):
     return conn
 
 
-def inventories(scope, archive):
+def pending_scope(scope, accepted):
+    """Keep archived outcomes separate from new observations, across all aliases."""
+    closed = {row["key"] for row in records(accepted / "pages.csv")}
+    if not closed:
+        raise ValueError("empty closed cohort")
     pages = {}
+    reused = set()
     for row in records(scope):
+        if row["key"] in closed:
+            reused.add(row["key"])
+            continue
         if row["key"] in pages:
             raise ValueError("duplicate physical page")
         pages[row["key"]] = row
+    return pages, reused
+
+
+def inventories(pages, archive):
     exports = {}
     for name, seal in track_progress([
         ("ref3759.csv", "impronte3759.json"),

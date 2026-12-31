@@ -53,17 +53,42 @@ def test_two_occurrences_in_one_zone_and_equal_count_conflicts():
     assert reconcile_rows(searches, checkpoint, page, ready) == "row_multiplicity"
 
 
+def frozen_fixture(tmp_path):
+    root = tmp_path / "diagnostics/saved-coverage/accepted"
+    root.mkdir(parents=True)
+    (root / "pages.csv").write_text("key;lot\nfrozen;A\n")
+    (root / "summary.json").write_text(json.dumps(dict(pages=1, revision=3, reasons={}, lots={})))
+    return ["--runs", str(tmp_path)]
+
+
+def test_closed_without_workspace_or_evidence(tmp_path, capsys):
+    args = frozen_fixture(tmp_path)
+    assert cli.main(args) == 0
+    assert "0 rechecked" in capsys.readouterr().out
+    scope = tmp_path / "scope.csv"
+    scope.write_text("key;lot\nfrozen;B\nfrozen;C\n")
+    assert cli.main(args + ["--scope", str(scope), "--compare", "absent", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["processed"] == 0 and result["reused"] == 1
+
+
 @pytest.mark.parametrize("flags,reason,code", [([], "bound_rows", 0), (["--verbose"], "alias_changed", 2),
                                                (["--json"], "open_zones", 0)])
 def test_cli(monkeypatch, tmp_path, capsys, flags, reason, code):
-    monkeypatch.setattr(cli, "run", lambda *args: (5, [dict(reason=reason, lot="l", eu=0)]))
-    args = ["--archive", ".", "--scope", "test", "--output", str(tmp_path / "out"), *flags]
+    def run(runs, pending, archive):
+        assert list(pending) == ["new"]
+        return 5, [dict(reason=reason, lot="l", eu=0)]
+    monkeypatch.setattr(cli, "run", run)
+    scope = tmp_path / "scope.csv"
+    scope.write_text("key;lot\nfrozen;B\nnew;C\n")
+    args = frozen_fixture(tmp_path) + ["--archive", ".", "--scope", str(scope),
+                                      "--output", str(tmp_path / "out"), *flags]
     assert cli.main(args) == code
     printed = capsys.readouterr().out
     if "--json" in flags:
         assert json.loads(printed)["reasons"] == {reason: 1}
     else:
-        assert printed == f"Revision 5, 1 pages, {int(code == 2)} changed. {tmp_path / 'out'}\n"
+        assert printed == f"Revision 5, 1 pages, {int(code == 2)} changed, 1 archived. {tmp_path / 'out'}\n"
 
 
 def test_progress_during_wait(caplog):
