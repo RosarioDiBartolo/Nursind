@@ -56,7 +56,8 @@ def binding(db, row, revision, *, documents=None, extracted=None, root=None, ove
          "manual_review")
     need(a["review_status"] == "ok" and a["history_scope"] == "reviewed" and a["page_state"],
          "review_not_resolved")
-    need(not db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? AND kind='review'",
+    # A previous manual integration can also be stored as history, including inactive history.
+    need(not db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? AND (kind='review' OR origin='manual')",
                         (lot, ref)).fetchone(), "manual_source")
     need(not db.execute("SELECT 1 FROM canonical_review_history WHERE lot=? AND ref=?",
                         (lot, ref)).fetchone(), "history_hold")

@@ -126,7 +126,7 @@ class Validate(unittest.TestCase):
             CREATE TABLE documents(lot,id,payload);
             CREATE TABLE pages(lot,doc,number,ref,payload);
             CREATE TABLE explorer_projection(lot,ref,stage,payload);
-            CREATE TABLE sources(lot,ref,kind);
+            CREATE TABLE sources(lot,ref,kind,origin,active);
             CREATE TABLE canonical_review_history(lot,ref);
         """)
         row = dict(sha256="f"*64, physical_page=1, aliases=[dict(lot="a")])
@@ -155,6 +155,14 @@ class Validate(unittest.TestCase):
             with self.assertRaises(Hold):
                 qualification.binding(db, row, 2)
         db.execute("UPDATE explorer_projection SET payload=?", (json.dumps(current),))
+        for kind, origin in [("history", "manual"), ("review", "other")]:
+            for active in (0, 1):
+                db.execute("INSERT INTO sources VALUES ('a','r',?,?,?)", (kind, origin, active))
+                with self.assertRaisesRegex(Hold, "manual_source"):
+                    qualification.binding(db, row, 2)
+                db.execute("DELETE FROM sources")
+        db.execute("INSERT INTO sources VALUES ('a','r','ai','automatic',1)")
+        self.assertTrue(qualification.binding(db, row, 2)["current_review_evidence"])
         db.execute("INSERT INTO documents VALUES ('b','q',?)", (source,))
         db.execute("INSERT INTO pages VALUES ('b','q',1,'new',?)", (page,))
         with self.assertRaisesRegex(Hold, "workspace_cardinality"):
