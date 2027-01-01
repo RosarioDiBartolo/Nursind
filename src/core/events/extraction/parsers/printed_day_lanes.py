@@ -119,3 +119,74 @@ def bordered_days(lines, period, daily_table_header, summary_line):
         supports += mark["text"] == "|"
     sequence = [day for day, _ in days.values()]
     return days if supports >= 2 and sequence == sorted(set(sequence)) else {}
+
+
+def compact_pair_rows(lines, daily):
+    """Distinguish two signed clocks from numbered labels on already dated OCR rows."""
+    heads = [(i, j) for i, line in enumerate(lines) for j in range(min(2, len(line.words)))
+             if [w["text"].lower() for w in line.words[j:j+2]] == ["timbrature", "giustificativi"]]
+    if len(heads) != 1:
+        return set()
+    head, offset = heads[0]
+    punch, accounting = lines[head].words[offset:offset+2]
+    if offset and not re.fullmatch(r"[^a-zA-Z0-9]*[a-zA-Z]{1,2}", lines[head].words[0]["text"]):
+        return set()
+    titles = [(i, line) for i, line in enumerate(lines)
+              if all(infer_year_month_from_text(line.text)) or re.search(r"rilevazione del mese", line.text, re.I)]
+    if len(titles) != 1 or titles[0][0] >= head:
+        return set()
+    title = titles[0][1]
+    if (not re.fullmatch(r"rilevazione del mese di [a-z]+ 20[0-9]{2}", title.text.strip(), re.I)
+            or title.text.split() != [w["text"] for w in title.words]
+            or not all(infer_year_month_from_text(title.text))
+            or not _confident((*title.words, punch, accounting))):
+        return set()
+    period = infer_year_month_from_text(title.text)
+    left, right = punch["x0"] - 2, accounting["x0"]
+    stop = next((i for i in range(head + 1, len(lines))
+                 if re.search(r"\b(?:saldo mese|saldo mensile|ferie|totali|riepilogo)\b", lines[i].text, re.I)), None)
+    if stop is None or punch["x1"] >= right or not (punch["y0"] < accounting["y1"] and accounting["y0"] < punch["y1"]):
+        return set()
+    cells, counts = [], Counter()
+    for line in lines[head+1:stop]:
+        lane = [w for w in line.words if w["x0"] < left]
+        for digits in re.findall(r"[0-9]+", "".join(w["text"] for w in lane)):
+            if len(digits) <= 2:
+                counts[int(digits)] += 1
+        if not lane or len(lane) > 2 or not re.fullmatch("[0-9]{2}", lane[-1]["text"]):
+            continue
+        word = lane[-1]
+        if word["x1"] >= left or not 0 <= word["x0"] < word["x1"]:
+            continue
+        try:
+            day = date(*period, int(word["text"]))
+        except ValueError:
+            continue
+        cells.append((line, lane, day))
+    unique = [(line, lane, d) for line, lane, d in cells if counts[d.day] == 1]
+    if len(unique) < 3 or any(a >= b or x[-1]["y1"] >= y[-1]["y0"]
+                              for (_, x, a), (_, y, b) in zip(unique, unique[1:])):
+        return set()
+    width = median(lane[-1]["x1"] - lane[-1]["x0"] for _, lane, _ in unique)
+    xs = [lane[-1]["x0"] for _, lane, _ in unique]
+    if max(xs) - min(xs) > width:
+        return set()
+    accepted = set()
+    for line, lane, day in unique:
+        dow = calendar_dow(day)
+        if daily.get(id(line)) != (day.day, dow, None):
+            continue
+        if len(lane) == 2 and (lane[0]["text"].lstrip(".").upper() not in {dow, dow[-1]}
+                               or lane[0]["x0"] >= lane[1]["x0"]):
+            continue
+        row = line.words[len(lane)-1:]
+        if (row[0] is lane[-1] and row[0]["y0"] > punch["y1"]
+                and _literal_pair(row, left, right) and _confident(row[:3])
+                and not any(re.search(r"(?<![A-Z])[EU](?:\d|\W|$)|\b(?:entrata|uscita|ingresso)\b",
+                                      w["text"], re.I) for w in row[3:])):
+            accepted.add(id(line))
+    return accepted if len(accepted) >= 2 else set()
+
+
+def _confident(words):
+    return all(isinstance(w.get("confidence"), (int, float)) and 90 <= w["confidence"] <= 100 for w in words)

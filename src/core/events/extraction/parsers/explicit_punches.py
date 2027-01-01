@@ -5,6 +5,7 @@ from .base import BaseFormatParser
 from .common import explicit_events_for_line, _event_word_position, _line_word_spans, _union_bbox
 from ..models import ParsedEvent, ParsedRow
 from .punch_columns import compact_clock, parse_time
+from .printed_day_lanes import compact_pair_rows
 from .structural_rows import pages, daily_rows, summary_regions, _spatial_text, _observed_day_lane
 from .short_date_rows import SHORT_DAY, PUNCH as SHORT_DATE_PUNCH, CLOCK_TOKEN as SHORT_DATE_CLOCK
 from .column_geometry import body_lines, inspect_header
@@ -318,6 +319,7 @@ class ExplicitPunchesEngine(BaseFormatParser):
         for lines in pages(document):
             body = body_lines(lines)
             daily = {id(line): (day, dow, printed) for line, day, dow, printed in daily_rows(lines)}
+            compact = compact_pair_rows(lines, daily)
             summaries = summary_regions(lines)
             repairs = extra_o_repairs(lines, daily)
             columns = ()
@@ -328,6 +330,16 @@ class ExplicitPunchesEngine(BaseFormatParser):
                 found = inspect_header(line, body=body)
                 if found:
                     columns = found.columns
+                    # Keep header semantics for all later rows. Recover only the
+                    # two original clock words on this independently dated line.
+                    if id(line) in compact:
+                        day, dow, _ = daily[id(line)]
+                        pair = explicit_signals(line, day, dow)
+                        if (len(pair) == 2 and all(
+                                e.source_word_start == e.source_word_end and e.source_word_start is not None
+                                and line.words[e.source_word_start]["text"] == kind + e.event_time_hhmm.replace(":", "")
+                                and e.event_kind == kind for e, kind in zip(pair, "EU"))):
+                            rows.append(ParsedRow(day, dow, line, pair))
                     continue
                 if id(line) not in daily:
                     continue

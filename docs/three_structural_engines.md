@@ -16,6 +16,25 @@ No document-format profiles, employer routing, fixed coordinate templates or leg
 4. Resolve dates and validate weekday and calendar. Retain the existing event schema and quality report. Missing/ambiguous evidence is a review requirement rather than a guessed punch.
 5. Persist the final page checkpoint. No document-wide alternative parser output is retained.
 
+### Signed compact clocks in OCR tables
+
+Version 1.1.22 keeps the original interpretation of column headings for
+subsequent lines. The explicit engine also checks whether a header candidate
+contains a literal EHHMM and UHHMM pair on an independently dated row.
+This requires a complete printed monthly title, a unique heading with
+Timbrature followed by Giustificativi, a bounded ordered day column,
+a closing accounting label and at least two corroborating rows.
+The title, headings, day and two clocks require OCR confidence of at least
+90. Both original words must be inside the punch area and aligned with
+their day. Labels alone, HMM, unsigned values and accounting totals cannot
+supply events. The ordinary reconciliation and review gates still apply.
+
+Run `python -m pytest -q tests/test_explicit_compact_pairs.py tests/test_printed_day_lanes.py`
+for focused regression checks. The patch changes parser and checkpoint
+fingerprints. Every changed layout must match the existing
+`printed_punch_lanes.v1` selector. This inclusion alone does not establish
+compatibility with any prior run or authorize a replay.
+
 ## Local verification
 
     python -m pytest -q tests/test_structural_engines.py tests/test_classic_delimited_columns.py tests/test_days_parser_router.py tests/test_parser_documents.py
