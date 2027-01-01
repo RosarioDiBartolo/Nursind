@@ -848,6 +848,166 @@ def _native_event(word, day, sign, clock):
                 anchor=dict(method="tokens", layout_revision="layout", word_indices=[word]))
 
 
+def _alias_detail(ref, sha, case):
+    from core.pipeline.fingerprints import fingerprint
+
+    rows = [[(0, "GG"), (30, "Ent"), (60, "Usc")]]
+    for day in range(1, 31 if case == "partial" else 32):
+        weekday = ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(day - 1) % 7]
+        rows.append([(0, f"{weekday}{day:02d}")])
+    rows[1].append((30, "07:15"))
+    if case == "footer":
+        rows.extend([[(0, "Riepilogo")], [(0, "Ferie"), (10, "Residuo"), (22, "Riepilogo")],
+                     [(0, "Saldo"), (10, "Ore"), (60, "14:15")]])
+    page = _native_fixture(*rows)
+    layout = page["integration_context"]["spatial_context"]
+    layout.update(width=100, height=500, page_no=1, lines=[
+        dict(line_id=f"L{i}", word_indices=[w["word_index"] for w in layout["words"] if w["line_id"] == f"L{i}"])
+        for i in range(len(rows))])
+    if case == "layout":
+        layout["words"][4]["x0"] += 1
+    rev = fingerprint(layout)
+    source = dict(page_no=1, page_ref=ref, source_digest=sha)
+    page["page_record"].update(source, extraction_method="native")
+    page["integration_context"]["page"] = source
+    page["geometry"].update(layout_revision=rev, width=100, height=500)
+    page["diagnostics"] = dict(signals={"native_text": case != "provenance"}, layout_revision=rev)
+    event = _native_event(3 if case == "anchor" else 4, 1, "E", "07:16" if case == "clock" else "07:15")
+    event.update(type="event", page_ref=ref, id=ref)
+    event["anchor"]["layout_revision"] = rev
+    return dict(page, page_ref=ref, entities=[event])
+
+
+def test_native_alias_candidates_preserve_existing_evidence_and_exclusions():
+    from core.workspace.saved_coverage_current import _alias_candidates
+
+    ref = dict(events=1, state="READY", review_status="not_reviewed", independent=False, coverage_reason=None)
+    keys = ("eligible", "single", "archived", "delta", "compared", "zero", "no_prior", "changed", "attested")
+    pages = {k: [ref, ref] for k in keys}
+    pages.update(single=[ref], zero=[dict(ref, events=0)] * 2, changed=[ref, dict(ref, events=2)],
+                 attested=[ref, dict(ref, review_receipt=True)])
+    prior = {k: 1 for k in keys if k != "no_prior"}
+    prior["zero"] = 0
+    cases = _alias_candidates(pages, {"eligible": set()}, {"archived"}, prior, {"delta"}, {"compared"})
+    assert list(dict(cases)) == ["eligible"]
+
+
+def test_native_aliases_require_both_proofs_on_every_reference(snapshot, tmp_path, caplog, capsys, monkeypatch):
+    from contextlib import closing
+    import zlib
+    from core.pipeline import progress
+    from core.pipeline.fingerprints import file_digest
+    from core.workspace import saved_coverage_audit as audit
+
+    args, report = snapshot
+    lookup = args[:-1]
+    enabled = lookup + ["--native-aliases"]
+    with pytest.raises(SystemExit):
+        cli.main(enabled + ["--simulate-native-population"])
+    with pytest.raises(SystemExit):
+        cli.main(["--current", "--native-aliases"])
+    capsys.readouterr()
+    path = tmp_path / ".workspace.sqlite"
+    index = tmp_path / "cumulative.csv"
+    register = tmp_path / "recovery/REVISIONI.csv"
+    register.write_text("chiave\n" + "c"*64 + "-9\n")
+    cases = {"b": "match", "c": "protected", "d": "footer", "e": "partial", "f": "anchor",
+             "1": "layout", "2": "clock", "3": "provenance"}
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE sources(lot,ref);
+            CREATE TABLE documents(lot,id,payload);
+            CREATE TABLE pages(lot,ref,doc,number);
+            CREATE TABLE detail_projection(lot,ref,payload);
+            CREATE TABLE ready_projection(lot,ref,entity_id,payload);
+        """)
+        lot, stage, raw, _ = db.execute("SELECT * FROM explorer_projection WHERE ref='doc#p5'").fetchone()
+        for digit, case in cases.items():
+            sha = digit * 64
+            for n in range(2):
+                ref = f"{digit}{n}"
+                row = dict(json.loads(raw), ref=ref, source_sha256=sha, page=1,
+                           history_scope="unknown", review_history_present=False)
+                db.execute("INSERT INTO documents VALUES(?,?,?)", (lot, ref, json.dumps(dict(source_digest=sha))))
+                db.execute("INSERT INTO pages VALUES(?,?,?,1)", (lot, ref, ref))
+                db.execute("INSERT INTO explorer_projection VALUES(?,?,?,?)", (lot, stage, json.dumps(row), ref))
+                if case == "protected":
+                    continue  # Any attempted detail read will fail.
+                page = _alias_detail(ref, sha, case if n or case in {"partial", "footer"} else "match")
+                payload = zlib.compress(json.dumps(dict(page=page)).encode())
+                db.execute("INSERT INTO detail_projection VALUES(?,?,?)", (lot, ref, payload))
+                value = json.dumps(page["entities"][0]["value"])
+                db.execute("INSERT INTO ready_projection VALUES(?,?,?,?)", (lot, ref, ref, value))
+        db.commit()
+    index.write_text(index.read_text() + "".join(f"{d*64}-1;1\n" for d in cases))
+    (tmp_path / "impronte.json").write_text(json.dumps({"sha256": {index.name: file_digest(index)}}))
+    before = path.read_bytes()
+    assert cli.main(lookup + ["--json"]) == 0
+    base = json.loads(capsys.readouterr().out)
+    assert "native_aliases" not in base
+    for extra in ([], ["--verbose"]):
+        assert cli.main(enabled + extra) == 0
+        out = capsys.readouterr().out
+        assert "Native aliases=1/7, held=1, month-only (not confirmed)=1" in out and "b"*64 not in out
+    operation, score = progress.progress_operation, audit._alias_outcome
+    with monkeypatch.context() as patch, caplog.at_level(logging.INFO):
+        patch.setattr(progress, "progress_operation", lambda *a, **k: operation(*a, interval=0.02, **k))
+
+        def stalled(*a):
+            time.sleep(0.06)
+            return score(*a)
+
+        patch.setattr(audit, "_alias_outcome", stalled)
+        assert cli.main(enabled + ["--json", "--native-text"]) == 0
+    logs = [r.message for r in caplog.records if "Coverage | native aliases" in r.message]
+    assert any("heartbeat" in line for line in logs) and any("checked=7" in line for line in logs)
+    data = json.loads(capsys.readouterr().out)
+    assert data["native_aliases"] == dict(
+        scope=8, checked=7, held=1, references=14, confirmed=1, events=1, month_only=1,
+        outcomes=dict(confirmed=1, review_register=1, cells_only=1, month_only=1,
+                      different_evidence=3, unverified=1))
+    assert data["coverage"]["confirmed"] == base["coverage"]["confirmed"] + 1
+    assert data["events"] == base["events"]
+    assert {q["key"][0] for q in data["items"] if q["reason"] == "native_alias_match"} == {"b"}
+    assert all(q["coverage"] == "conditional" for q in data["items"]
+               if q.get("native_alias") and q["native_alias"] != "confirmed")
+    assert cli.main(args + ["--native-aliases"]) == 0
+    published = report.read_bytes()
+    assert b"<!-- native-aliases v1 -->" in published and cli.main(args) != 0
+    assert before == path.read_bytes()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DELETE FROM ready_projection WHERE ref='b1'")
+        db.commit()
+    assert cli.main(args + ["--native-aliases"]) != 0 and report.read_bytes() == published
+
+
+@pytest.mark.parametrize("issue", ["identity", "history", "manual", "state", "gaps", "source", "orphan"])
+def test_native_alias_veto_precedes_any_layout(monkeypatch, issue):
+    from contextlib import closing
+    from core.workspace import saved_coverage_audit as audit
+
+    row = dict(page_state="READY", events=1, employee_id="x", review_history_present=False,
+               history_scope="unknown", review_status="not_reviewed")
+    second = dict(row, **{"identity": dict(employee_id="y"), "history": dict(review_history_present=True),
+                          "manual": dict(manual_classification="prior"), "state": dict(page_state="EXCLUDED"),
+                          "gaps": dict(geometry_gap_ids=["g"])}.get(issue, {}))
+    refs = [(("lot", "one"), row), (("lot", "two"), second)]
+    item = dict(expected={r for r, _ in refs}, events=1, references=[row, second])
+    if issue == "orphan":
+        refs.pop()
+    monkeypatch.setattr(audit.io, "projection", lambda *_: {"key": refs})
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE sources(lot,ref,active)")
+        if issue == "source":
+            db.execute("INSERT INTO sources VALUES('lot','two',0)")
+        if issue == "orphan":
+            with pytest.raises(ValueError, match="inventory changed"):
+                audit.native_alias_results(db, {"key": item}, set())
+        else:
+            _, counts = audit.native_alias_results(db, {"key": item}, set())
+            assert counts["held"] == 1 and counts["checked"] == 0
+
+
 @pytest.mark.parametrize("kind", ["events_table", "non_attendance", "unknown"])
 @pytest.mark.parametrize("case", ["match", "empty", "no_day", "conflict", "parse_error", "ocr", "layout"])
 def test_native_inventory_evidence_is_independent_of_label(kind, case):

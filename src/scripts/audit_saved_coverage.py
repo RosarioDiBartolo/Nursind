@@ -17,6 +17,8 @@ memory, including possible additions on pages with no recorded events.
 pages against saved native text. Only exact occurrence matches count as confirmed.
 --native-bound adds previously bound conditional pages, checking saved text only.
 --native-month additionally checks entire printed months with unresolved zones or inventories.
+--native-aliases checks unarchived duplicate references independently of the single-page modes.
+It requires the sealed cumulative CSV and REVISIONI.csv beside the accepted directory.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -44,7 +46,8 @@ def _show_current(args, accepted, report, filters, stamps):
         result = current(args.runs, accepted, report, cumulative=args.cumulative,
                          details=args.json or args.simulate_native_population, deltas=args.whole_page_delta,
                          comparisons=args.whole_page_comparison, native_text=args.native_text,
-                         native_bound=args.native_bound, native_month=args.native_month, **filters)
+                         native_bound=args.native_bound, native_month=args.native_month,
+                         native_aliases=args.native_aliases, **filters)
         if args.simulate_native_population:
             from core.workspace.saved_coverage_audit import simulate_population
 
@@ -76,6 +79,10 @@ def _show_current(args, accepted, report, filters, stamps):
             if args.native_month:
                 monthly = result["native_text"]["month"]
                 suffix += f" Of which full months={monthly['confirmed']}/{monthly['checked']}."
+        if args.native_aliases:
+            aliases = result["native_aliases"]
+            suffix += (f" Native aliases={aliases['confirmed']}/{aliases['checked']}, "
+                       f"held={aliases['held']}, month-only (not confirmed)={aliases['month_only']}.")
         if args.update_summary and status == "success":
             from core.workspace.saved_coverage_summary import publish
 
@@ -125,6 +132,8 @@ def main(argv=None):
                         help="Extend --native-text to bound conditional pages and verify exact word anchors")
     lookup.add_argument("--native-month", action="store_true",
                         help="Also verify full native months for unresolved zones or inventories on unique pages")
+    lookup.add_argument("--native-aliases", action="store_true",
+                        help="Check all references against exact native cells and a complete printed month")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")
@@ -148,8 +157,9 @@ def main(argv=None):
         parser.error("--native-month requires --native-bound")
     if args.native_bound and not args.native_text:
         parser.error("--native-bound requires --native-text")
-    if args.native_text and (not args.current or not args.cumulative or args.simulate_native_population):
-        parser.error("--native-text requires --current and --cumulative without simulation")
+    if (args.native_text or args.native_aliases) and (
+            not args.current or not args.cumulative or args.simulate_native_population):
+        parser.error("Native evidence requires --current and --cumulative without simulation")
     if args.simulate_native_population and (not args.current or args.update_summary):
         parser.error("--simulate-native-population requires --current without --update-summary")
     if simulation:
@@ -186,7 +196,7 @@ def main(argv=None):
             if args.update_summary:
                 from core.workspace.saved_coverage_summary import verified_inputs
 
-                stamps = verified_inputs(accepted, args.cumulative)
+                stamps = verified_inputs(accepted, args.cumulative, native_aliases=args.native_aliases)
             report = json.loads((accepted / "summary.json").read_bytes())
             if not (accepted / "pages.csv").is_file():
                 raise FileNotFoundError("missing closed cohort")

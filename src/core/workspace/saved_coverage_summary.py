@@ -35,13 +35,15 @@ _REASONS = {
 }
 
 
-def verified_inputs(accepted, cumulative):
+def verified_inputs(accepted, cumulative, *, native_aliases=False):
     """The cumulative producer seals the exact CSV in its adjacent manifest."""
     manifest = cumulative.with_name("impronte.json")
     files = (accepted / "summary.json", accepted / "pages.csv", manifest, cumulative)
     hashes = tuple(file_digest(path) for path in files)
     if json.loads(manifest.read_bytes())["sha256"][cumulative.name] != hashes[-1]:
         raise ValueError("cumulative CSV digest mismatch")
+    if native_aliases:
+        return (*hashes, file_digest(accepted.parent / "REVISIONI.csv"))
     return hashes
 
 
@@ -82,6 +84,7 @@ def _render(result):
     active = result["attendance"]
     totals = result["coverage_reasons"]
     confirmed, conditional = totals["confirmed"], totals["conditional"]
+    aliases = result.get("native_aliases")
     bound = result.get("native_text", {}).get("bound")
     monthly = result.get("native_text", {}).get("month")
     unresolved = totals["undetermined"]
@@ -128,6 +131,10 @@ def _render(result):
            f"su {_n(bound['checked'])} controllate"] if bound else []),
         *([f"    - Di cui su mesi interi già indeterminati · {_n(monthly['confirmed'])} "
            f"su {_n(monthly['checked'])} controllate, {_n(monthly['events'])} timbrature"] if monthly else []),
+        *([f"- Alias con celle e mese intero concordanti su tutti i riferimenti · "
+           f"{_n(aliases['confirmed'])} su {_n(aliases['checked'])} controllate",
+           f"  - Solo mese intero · {_n(aliases['month_only'])} escluse dalle conferme"]
+          if aliases else []),
         f"- Copertura condizionale · {_n(conditional['archive_count_only'])} da archivio e "
         f"{_n(conditional['cumulative_count_only'])} da conferme cumulative",
         f"- Letture archiviate prive di prova della portata integrale, incluse nelle indeterminate · "
@@ -163,6 +170,7 @@ def _render(result):
         *(["<!-- native-text v1 -->"] if "native_text" in result else []),
         *(["<!-- native-bound v1 -->"] if bound else []),
         *(["<!-- native-month v1 -->"] if monthly else []),
+        *(["<!-- native-aliases v1 -->"] if aliases else []),
         "",
     ])
 
@@ -187,7 +195,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if staging.read_bytes() != content or verified_inputs(accepted, cumulative) != stamps:
+        current = verified_inputs(accepted, cumulative, native_aliases="native_aliases" in result)
+        if staging.read_bytes() != content or current != stamps:
             raise ValueError("coverage inputs or staged report changed")
         if (len(approved_keys(deltas)) != result["whole_page_matches"]
                 or len(comparison_keys(comparisons)) != result["comparison_matches"]):
@@ -200,6 +209,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
                 raise ValueError("Repeat --native-bound to preserve the published coverage criteria")
             if "<!-- native-month v1 -->" in prior and "month" not in result.get("native_text", {}):
                 raise ValueError("Repeat --native-month to preserve the published coverage criteria")
+            if "<!-- native-aliases v1 -->" in prior and "native_aliases" not in result:
+                raise ValueError("Repeat --native-aliases to preserve the published coverage criteria")
             seals = set(re.findall(r"<!-- whole-page-delta ([a-f0-9]{64}) -->", prior))
             comparison_seals = set(re.findall(r"<!-- whole-page-comparison ([a-f0-9]{64}) -->", prior))
             if (not seals.issubset(result["whole_page_digests"])

@@ -56,7 +56,7 @@ def _reference(lot, row):
                 geometry_gaps=len(row["geometry_gap_ids"] or []))
 
 
-def _snapshot(db, filters, approved, compared, revision):
+def _snapshot(db, filters, approved, compared, revision, expected=None):
     pages = defaultdict(list)
     aliases = defaultdict(set)
     receipts = review_receipts(db, revision)
@@ -72,6 +72,8 @@ def _snapshot(db, filters, approved, compared, revision):
             if not _KEY.fullmatch(key) or type(row["page"]) is not int:
                 invalid += int(selected)
                 continue
+            if expected is not None:
+                expected[key].add((lot, ref_id))
             if key in approved or key in compared:
                 aliases[key].add((lot, ref_id))
             try:
@@ -134,6 +136,29 @@ def _assess(refs, archive, cumulative, count, whole_page):
     return "undetermined", refs[0]["coverage_reason"] or "no_current_evidence"
 
 
+def _alias_candidates(pages, expected, history, prior, approved, compared):
+    for key, refs in pages.items():
+        if len(refs) < 2 or key in history or key in approved or key in compared:
+            continue
+        count = prior.get(key)
+        if not count or any(r["events"] != count for r in refs):
+            continue
+        if _assess(refs, None, count, count, None) == ("conditional", "cumulative_count_only"):
+            yield key, dict(events=count, state="READY", references=refs, expected=expected[key])
+
+
+def _reviewed_pdfs(accepted):
+    reviewed = set()
+    for row in io.records(accepted.parent / "REVISIONI.csv"):
+        key = row["chiave"]
+        if not _KEY.fullmatch(key):
+            raise ValueError("Invalid reviewed page key")
+        reviewed.add(key[:64])
+    if not reviewed:
+        raise ValueError("Missing review exclusions")
+    return reviewed
+
+
 def _native_candidates(pages, history, prior, approved, compared, *, native_bound=False, native_month=False):
     for key, refs in pages.items():
         if len(refs) != 1 or key in approved or key in compared:
@@ -163,18 +188,18 @@ def _native_candidates(pages, history, prior, approved, compared, *, native_boun
 
 
 def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(), comparisons=(),
-            native_text=False, native_bound=False, native_month=False, **filters):
+            native_text=False, native_bound=False, native_month=False, native_aliases=False, **filters):
     """Filters select physical keys. Keep other aliases visible, especially disagreements."""
     if native_month and not native_bound:
         raise ValueError("Month evidence requires --native-bound")
     if native_bound and not native_text:
         raise ValueError("Bound archive evidence requires --native-text")
-    if native_text:
+    if native_text or native_aliases:
         from core.workspace.saved_coverage_summary import verified_inputs
 
         if not cumulative:
             raise ValueError("Native confirmation requires a sealed index")
-        seals = verified_inputs(accepted, cumulative)
+        seals = verified_inputs(accepted, cumulative, native_aliases=native_aliases)
     history = _index(accepted / "pages.csv", summary["pages"])
     if Counter(r["reason"] for r in history.values()) != summary["reasons"]:
         raise ValueError("archive summary mismatch")
@@ -187,16 +212,23 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
     with ExitStack() as stack:
         db = io.readonly(stack, runs / ".workspace.sqlite")
         revision, = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
-        pages, invalid = _snapshot(db, filters, approved, compared, int(revision))
+        expected = defaultdict(set) if native_aliases else None
+        pages, invalid = _snapshot(db, filters, approved, compared, int(revision), expected)
+        if (native_text or native_aliases) and invalid:
+            raise ValueError("Native confirmation requires valid references")
         if native_text:
             from core.workspace.saved_coverage_audit import confirmed_native_text
 
-            if invalid:
-                raise ValueError("Native confirmation requires valid references")
             candidates = dict(_native_candidates(pages, history, prior, approved, compared,
                                                  native_bound=native_bound, native_month=native_month))
             matches, audit = confirmed_native_text(db, candidates)
-            if seals != verified_inputs(accepted, cumulative):
+        if native_aliases:
+            from core.workspace.saved_coverage_audit import native_alias_results
+
+            alias_cases = dict(_alias_candidates(pages, expected, history, prior, approved, compared))
+            outcomes, alias_report = native_alias_results(db, alias_cases, _reviewed_pdfs(accepted))
+        if native_text or native_aliases:
+            if seals != verified_inputs(accepted, cumulative, native_aliases=native_aliases):
                 raise ValueError("Native confirmation inputs changed")
     result = dict(revision=int(revision), archive_revision=summary["revision"],
                   pages=len(pages), references=sum(map(len, pages.values())),
@@ -224,6 +256,8 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             monthly = {key for key, v in candidates.items() if v.get("whole_month")}
             result["native_text"]["month"] = dict(checked=len(monthly), confirmed=len(matches & monthly),
                                                  events=sum(candidates[k]["events"] for k in matches & monthly))
+    if native_aliases:
+        result["native_aliases"] = alias_report
     if details:
         result["items"] = []
     with progress_operation("Coverage | physical pages", total=len(pages)) as progress:
@@ -239,6 +273,9 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             status, reason = _assess(refs, old, prior.get(key), count, source)
             if key in matches:
                 status, reason = "confirmed", "native_text_match"
+            alias_status = outcomes.get(key) if native_aliases else None
+            if alias_status == "confirmed":
+                status, reason = "confirmed", "native_alias_match"
             has_gaps = any(r["residual_gaps"] or r["geometry_gaps"] for r in refs)
             if states & {"READY", "REVIEW_REQUIRED"}:
                 result["attendance"][status] += 1
@@ -268,5 +305,7 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
                     key=key, coverage=status, reason=reason, state=state, events=count,
                     archive_reason=old["reason"] if old else None, cumulative_events=prior.get(key),
                     references=refs))
+                if alias_status:
+                    result["items"][-1]["native_alias"] = alias_status
             progress.advance()
     return result

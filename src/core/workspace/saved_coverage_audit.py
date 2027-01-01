@@ -15,13 +15,17 @@ logger = logging.getLogger(__name__)
 
 def _population_case(db, item, aliases, *, require_native=False):
     """Read only one selected, unambiguous Effective projection."""
-    from core.pipeline.fingerprints import fingerprint
-    from core.workspace.coverage_assessment_shadow import native_empty
-    from core.workspace.saved_coverage import native_proposals
-
     if len(aliases) != 1:
         return dict(status="invalid", reason="unresolved_identity")
-    (lot, ref), row = aliases[0]
+    return _reference_case(db, item, aliases[0], require_native=require_native)
+
+
+def _reference_case(db, item, alias, *, require_native, compare_alias=False):
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.coverage_assessment_shadow import native_empty
+    from core.workspace.saved_coverage import document_stamps, native_proposals
+
+    (lot, ref), row = alias
     if (row["events"] != item["events"] or row["page_state"] != item["state"]
             or lot != item["references"][0]["lot"]):
         return dict(status="invalid", reason="projection_mismatch")
@@ -70,9 +74,88 @@ def _population_case(db, item, aliases, *, require_native=False):
             if result["status"] == "proposal":
                 return result
         return native_empty(page, events)
+    if compare_alias:
+        # The full-month rule can accept a recognized accounting footer that the
+        # cell-only rule rejects. Neither test subsumes the other.
+        def matches(month):
+            check = native_proposals(page, events, verify_bound=True, whole_month=month)
+            return (check["status"] == "text_match" and not check["changes"]
+                    and check["occurrences"] == len(ready))
+
+        inventory = sorted((stamp, sorted((entity.get("anchor") or {}).get("word_indices") or []))
+                           for entity, stamp in zip(events, document_stamps(events), strict=True))
+        return dict(status="compared", cells=matches(False), month=matches(True),
+                    proof=(geo["layout_revision"], fingerprint(inventory)))
     if require_native and item.get("native_bound"):
         return native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
     return native_proposals(page, events)
+
+
+def _alias_veto(db, item, aliases):
+    """Check all identities and protections before loading any saved layout."""
+    from core.workspace.canonical_page_state import _history
+
+    actual = {ref for ref, row in aliases}
+    if len(actual) != len(aliases) or len(aliases) != len(item["references"]) or actual != item["expected"]:
+        raise ValueError("Physical alias inventory changed")
+    owners = {(lot, row.get("employee_id")) for (lot, _), row in aliases}
+    if len(owners) != 1 or not all(next(iter(owners))):
+        return "identity"
+    for (lot, ref), row in aliases:
+        if (row.get("page_state") != "READY" or row.get("events") != item["events"]
+                or row.get("residual_gaps") or row.get("geometry_gap_ids")):
+            return "state_or_inventory"
+        if (row.get("review_status") != "not_reviewed" or row.get("history_scope") != "unknown"
+                or row.get("review_history_present") is not False or row.get("manual_closed")
+                or _history(row, False)
+                or db.execute("SELECT 1 FROM sources WHERE lot=? AND ref=? LIMIT 1", (lot, ref)).fetchone()):
+            return "history"
+    return None
+
+
+def _alias_outcome(db, item, aliases):
+    scores = [_reference_case(db, item, ref, require_native=True, compare_alias=True) for ref in aliases]
+    if any(s["status"] == "invalid" for s in scores):
+        raise ValueError("Invalid native alias evidence")
+    if any(s["status"] != "compared" for s in scores):
+        return "unverified"
+    if len({s["proof"] for s in scores}) != 1:
+        return "different_evidence"
+    cells = all(s["cells"] for s in scores)
+    month = all(s["month"] for s in scores)
+    if cells and month:
+        return "confirmed"
+    return "cells_only" if cells else "month_only" if month else "unresolved"
+
+
+def native_alias_results(db, candidates, reviewed_pdfs):
+    """One result per physical key. Retain one-sided matches as diagnostics."""
+    from core.pipeline.progress import progress_operation
+
+    outcomes = {}
+    checked = references = events = 0
+    with progress_operation("Coverage | native aliases", total=len(candidates)) as progress:
+        aliases = io.projection(db, candidates)
+        for key, item in candidates.items():
+            refs = aliases.pop(key, ())
+            veto = "review_register" if key[:64] in reviewed_pdfs else _alias_veto(db, item, refs)
+            if veto:
+                outcomes[key] = veto
+            else:
+                progress.set_activity("checking every reference against native cells and calendar")
+                outcomes[key] = _alias_outcome(db, item, refs)
+                checked += 1
+                references += len(refs)
+                if outcomes[key] == "confirmed":
+                    events += item["events"]
+            progress.advance()
+        counts = Counter(outcomes.values())
+        held = len(candidates) - checked
+        progress.finish(details=f"checked={checked} references={references} held={held} "
+                        f"confirmed={counts['confirmed']} month_only={counts['month_only']} output=memory")
+    return outcomes, dict(scope=len(candidates), checked=checked, held=held, references=references,
+                          confirmed=counts["confirmed"], events=events, month_only=counts["month_only"],
+                          outcomes=counts)
 
 
 def confirmed_native_text(db, candidates):
