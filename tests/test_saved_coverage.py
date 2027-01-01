@@ -1883,3 +1883,118 @@ def test_ocr_prior_rejects_active_review_and_protected_history():
         db.execute("UPDATE sources SET origin='manual'")
         with pytest.raises(ValueError):
             _ocr_baseline(db, {}, "lot", "page", "test")
+
+
+def _supplement_page(shifts):
+    """Two artificial January calendars with independent explicit stamps and totals."""
+    def end(xs, text):
+        return [(x - len(s), s, x) for x, s in zip(xs, text.split(), strict=True)]
+
+    def begin(xs, text):
+        return [(x, s, x + len(s)) for x, s in zip(xs, text.split(), strict=True)]
+
+    days = [[(14, f"{i:02}", 23.6), (28, ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(i-1) % 7], 38)]
+            for i in range(1, 32)]
+    if shifts:
+        header = end([23.6, 93., 253., 281.8, 329.6, 441.2, 486.2, 507.4, 537.4, 569.8, 599.8,
+                      658.2, 680.8, 709.6, 744., 768., 825.],
+                     "GG Timbrature Timbr. Mensa Assenze Teoriche Lavorate D N DF NF Scostam. Ore escl. Turni Rep. Turni")
+        header[1] = (45, "Timbrature", 93)
+        header[2] = (224.2, "Timbr.", 253)
+        header[-1] = (801, "Turni", 825)
+        days[0].append((46, "E20:00[0090]", 103.6))
+        days[1].extend([(46, "U06:00[0090]", 103.6), (131, "E21:00[0075]", 188.6)])
+        days[2].append((46, "U07:00[0075]", 103.6))
+        for day, code in zip(days, ["3E", "3U,3E", "3U"] + ["0"] * 28, strict=True):
+            day.extend([(408, "00:00", 432), (827 - 4.8 * len(code), code, 827)])
+        lines = [header, *days]
+    else:
+        header = end([18.9, 72.8, 303.6, 461.6, 490.4, 552., 580.8],
+                     "GG Timbrature Giustificativi Deb.gg LAV. Scost(+)Scost.ne BP")
+        header[2] = (263.2, "Giustificativi", 303.6)
+        for day in days:
+            day[0:2] = [(8.8, day[1][1] + day[0][1], 29.4)]
+        days[0].extend([(36, "E0700", 56.2), (67.1, "-12", 77.7), (79.5, "U1500", 100.9),
+                        (111.8, "-12", 122.4), *end([461.6, 490.4, 525.6], "07.00 08.00 01.00")])
+        lines = [header, *days, end([490.4, 525.6], "08.00 01.00"),
+                 end([25, 88, 122.4, 145, 161, 199.2, 218, 253, 281.6, 303, 330, 358.4,
+                      383, 399, 420, 440, 468.8, 490, 530, 577.6],
+                     "Dovuto contrattuale 07.00 Ore rese 08.00 Ore lavorate 08.00 Saldo mese 01.00 "
+                     "Saldo al mese prec. 00.10 Saldo complessivo 01.10"),
+                 end([30, 55, 76.8, 100, 145, 175, 207, 252.8, 270, 307, 345, 368.],
+                     "Buoni pasto 0 Str liquidato nel mese 00.00 Str liquidato nell'anno 00.00"),
+                 end([23, 45, 70, 100, 140.8, 150, 152, 153, 154, 155, 156, 180.8,
+                      220, 254.4, 274, 340, 378, 430, 577.6],
+                     "Ind. festive: ore (num.) 0 r id o t t e 0 Ind.nott.ore 00.00 Tur.rep. "
+                     "H.mag.10% Ind. presenza INDTU(0,00)=00,00"),
+                 begin([12.8, 234.4, 256.94, 281.5, 304.39, 420., 486.4, 532.35],
+                       "Presenze FerD FerN FesD FesN Totale Pres.liquidata totale"),
+                 begin([12.8, 55.2, 100, 138, 170, 238., 260., 282., 303.9, 420., 486.4],
+                       "016 PREST.AGG.riduzione liste di attesa 00.10 00.20 00.00 00.00 00.30 00.00"),
+                 begin([12.8, 234.4, 246., 272.8, 322.4, 368.8, 390., 420., 441., 466.4, 512., 556.8],
+                       "Assenze del mese Comp.prec. Comp.corr. Fruito prec. Fruito corr. Res.prec. Res.corr. Res.TOT.")]
+        for label in ["A-01 (G) FERIE", "E-52*1 (G) 1*Mal.figlio 4-14aa dlgs 151/01 non retr",
+                      "PB36 (H) Permesso breve da recuperare 36 ore anno", "VMH (H) VISITA MEDICA AD ORE"]:
+            numbers = "00.00 " * 8 if "(H)" in label else "0 2 3 1 1 1 2 3"
+            lines.append(begin([12.8, 36., *(55.2 + 20*j for j in range(len(label.split())-2))], label)
+                         + begin([234.4, 272.8, 322.4, 368.8, 420., 466.4, 512., 556.8], numbers))
+    page = _native_fixture(*[[(x, s) for x, s, _ in row] for row in lines])
+    frame = page["integration_context"]["spatial_context"]
+    frame.update(width=850, height=550, page_no=1, lines=[])
+    events = []
+    idx = 0
+    for i, row in enumerate(lines):
+        frame["lines"].append(dict(line_id=f"L{i}", word_indices=list(range(idx, idx + len(row)))))
+        for _, token, right in row:
+            frame["words"][idx].update(x1=right, y1=10*i + 8)
+            if token[0] in "EU" and token[1:2].isdigit():
+                events.append(_native_event(idx, i, token[0], token[1:6] if shifts else token[1:3] + ":" + token[3:]))
+            idx += 1
+    return page, events
+
+
+@pytest.mark.parametrize("shifts", [True, False])
+def test_native_supplements_preserve_required_evidence(shifts):
+    from core.workspace.saved_coverage import native_proposals
+
+    page, events = _supplement_page(shifts)
+    before = json.dumps(page)
+    for flags in ({}, dict(whole_month=True)):
+        assert native_proposals(page, events, verify_bound=True, **flags)["status"] == "hold"
+    for flags in (dict(whole_month=True), dict(alias_totals=True)):
+        flags.update(verify_bound=True, printed_labels=True)
+        proof = native_proposals(page, events, **flags)
+        assert proof["status"] == "text_match" and not proof["changes"] and proof["occurrences"] == len(events)
+        for altered in [events[:-1], events + events[:1]]:
+            assert native_proposals(page, altered, **flags)["status"] != "text_match"
+    assert json.dumps(page) == before
+
+
+@pytest.mark.parametrize("shifts,token,value", [
+    (True, "3U,3E", "3E,3U"), (True, "3U,3E", "3U,1"), (True, "3U,3E", "3U,3E*"),
+    (True, "3E", "3U"), (True, "3U", "0"), (True, "U06:00[0090]", "E06:00[0090]"),
+    (True, "3U,3E", "x"), (True, "3U", "y"), (True, "00:00", "x"),
+    (True, "3U,3E", "extra"), (True, "Rep.", "Turni"), (True, "0", "E0830"),
+    (False, "E-52*1", "E-52*2"), (False, "E-52*1", "E0730"), (False, "E-52*1", "extra"),
+    (False, "E-52*1", "x"), (False, "E-52*1", "y"), (False, "01.10", "01.09"),
+    (False, "07.00", "07.01"), (False, "-12", "x"), (False, "-12", "-715"),
+    (False, "00.30", "00.31"), (False, "Res.TOT.", "x"), (False, "3", "08:00"),
+    (False, "PB36", "extra"), (False, "0", "715"), (False, "00.10", "x"),
+])
+def test_native_supplements_veto_incomplete_or_displaced_cells(shifts, token, value):
+    from core.workspace.saved_coverage import native_proposals
+
+    page, events = _supplement_page(shifts)
+    frame = page["integration_context"]["spatial_context"]
+    word = next(w for w in frame["words"] if w["text"] == token)
+    if value in ("x", "y"):
+        for suffix in ("0", "1"):
+            word[value + suffix] += 2 if value == "x" else 10
+    elif value == "extra":
+        index = len(frame["words"])
+        frame["words"].append(dict(word, text="07:15", x0=311, x1=327, word_index=index))
+        frame["lines"][int(word["line_id"][1:])]["word_indices"].append(index)
+    else:
+        word["text"] = value
+    proof = native_proposals(page, events, verify_bound=True, whole_month=True, printed_labels=True)
+    assert proof["status"] != "text_match"

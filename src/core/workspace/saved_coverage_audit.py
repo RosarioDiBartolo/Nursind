@@ -92,7 +92,8 @@ def _reference_case(db, item, alias, *, require_native, compare_alias=False):
                     proof=(geo["layout_revision"], fingerprint(inventory)))
     if require_native and item.get("native_bound"):
         result = native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
-        if (result.get("reason") == "unknown_cell" and item.get("archived") is False
+        if (result.get("reason") in {"unknown_cell", "marker_outside_band", "unbound_marker"}
+                and item.get("archived") is False
                 and "expected" in item and not _alias_veto(db, item, [alias])):
             verified = native_proposals(page, events, verify_bound=True, whole_month=True, printed_labels=True)
             if verified["status"] == "text_match":

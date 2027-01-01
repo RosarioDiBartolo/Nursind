@@ -399,13 +399,23 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
 
         totals = accounting_rows(rows, last, band, anchored)
     labels = set()
+    shift, balances = set(), set()
     if printed_labels and headers and anchored:
-        from core.workspace.native_labels import printed_notes
+        from core.workspace.native_balances import balance_rows
+        from core.workspace.native_labels import printed_notes, shift_pairs
 
-        labels, statement = printed_notes(rows, start, days, band, anchored)
-        totals.update(statement)
+        balances = balance_rows(rows, start, days, band, anchored)
+        if not balances:
+            shift = shift_pairs(rows, start, days, band, anchored)
+            labels, statement = printed_notes(rows, start, days, band, anchored)
+            totals.update(statement)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
+        if i in balances:
+            continue
+        if i in shift:
+            # Only the independently verified final Turni code. All clocks remain.
+            row = row[:-1]
         if anchored is not None and headers and first <= i <= last and not band[2]:
             offset = days[i][1] if i in days else 0
             if i in labels or _coded_label(row[offset:], rows[start], band[1], anchored):

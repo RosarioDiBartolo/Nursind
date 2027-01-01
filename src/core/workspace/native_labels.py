@@ -1,4 +1,4 @@
-"""Numbered, four-column monthly statements after a complete native calendar."""
+"""Printed labels and corroborating shift codes on a complete native calendar."""
 
 from datetime import datetime
 import re
@@ -222,3 +222,83 @@ def printed_notes(rows, start, days, band, anchored):
             rows[i] = row[:offset] + [_signed(w, anchored) if header[1]["x0"] <= w["x0"] and w["x1"] <= band[1]
                                       else w for w in row[offset:]]
     return set(), set()
+
+
+_SHIFT_HEADER = "GG Timbrature Timbr. Mensa Assenze Teoriche Lavorate D N DF NF Scostam. Ore escl. Turni Rep. Turni"
+_SHIFT_ENDS = (23.6, 93., 253., 281.8, 329.6, 441.2, 486.2, 507.4, 537.4,
+               569.8, 599.8, 658.2, 680.8, 709.6, 744., 768., 825.)
+_SHIFT_MARKS = {"0": "", "1": "EU", "2": "EU", "3U": "U", "3E": "E", "3U,3E": "UE"}
+
+
+def _reported_totals(words):
+    # Right edges of printed hour totals, in saved points. No extra or repeated slot.
+    ends = (432, 477, 518, 548, 578, 608, 659, 709)
+    if words and words[0]["x1"] < ends[0] - 25:
+        x = words[0]["x1"]
+        if (not re.fullmatch(r"GG-(?:D(?:RIP|FER|REC|MAL|104)0[3-8]1[GH]|[A-Z]{3,5})", words[0]["text"])
+                or abs(x - 348.8) > .1):
+            return False
+        words = words[1:]
+    prev = -1
+    for w in words:
+        slot = next((i for i, end in enumerate(ends) if abs(w["x1"] - end) < .1), -1)
+        if slot <= prev or not re.fullmatch(r"-?[0-9]{2}:[0-5][0-9]", w["text"]):
+            return False
+        prev = slot
+    return True
+
+
+def _shift_day(row, offset, header, right, anchored):
+    """Validate a right-aligned shift code against explicit stamps, never supply a direction."""
+    field = header[-1]
+    height = field["y1"] - field["y0"]
+    code = row[-1]
+    token = code["text"]
+    if (offset != 2 or token not in _SHIFT_MARKS or code["word_index"] in anchored
+            or row[-2]["x1"] > header[-3]["x0"] or code["x0"] <= field["x0"]
+            or abs(code["x1"] - field["x1"] - .25 * height) > .01
+            or abs(code["x1"] - code["x0"] - .6 * height * len(token)) > .01
+            or abs(code["y0"] - row[0]["y0"]) > .01 or abs(code["y1"] - row[0]["y1"]) > .01
+            or abs(code["y1"] - code["y0"] - height) > .01
+            or max(w["y0"] for w in row) >= min(w["y1"] for w in row)
+            or any(a["x1"] > b["x0"] for a, b in zip(row, row[1:]))):
+        return None
+    stamps = [w for w in row[offset:] if w["x0"] < right]
+    signs = _SHIFT_MARKS[token]
+    if len(stamps) != len(signs) or not _reported_totals(row[offset + len(stamps):-1]):
+        return None
+    for j, (stamp, sign) in enumerate(zip(stamps, signs)):
+        if (stamp["word_index"] not in anchored or stamp["x1"] > right
+                or not re.fullmatch(sign + r"[0-9]{2}:[0-9]{2}\[[0-9]{4}\]", stamp["text"])
+                or abs(stamp["x0"] - header[1]["x0"] - (.125 + 10.625 * j) * height) > .01
+                or abs(stamp["x1"] - stamp["x0"] - .6 * height * len(stamp["text"])) > .01
+                or abs(stamp["y0"] - code["y0"]) > .01 or abs(stamp["y1"] - code["y1"]) > .01):
+            return None
+    if len(stamps) == 2 and stamps[0]["text"][1:6] >= stamps[1]["text"][1:6]:
+        return None
+    return token
+
+
+def shift_pairs(rows, start, days, band, anchored):
+    """A second Turni column may corroborate a U,E pair already printed in full."""
+    header = rows[start]
+    if (" ".join(w["text"] for w in header) != _SHIFT_HEADER or len(header) != len(_SHIFT_ENDS)
+            or any(abs(w["x1"] - x) > .1 for w, x in zip(header, _SHIFT_ENDS))
+            or any(w["word_index"] in anchored for w in header)
+            or len(days) != max(days) - start or band != (0, header[2]["x0"], [])
+            or any(len(w["text"].split()) != 1 for w in header)
+            or any(a["x1"] > b["x0"] for a, b in zip(header, header[1:]))
+            or max(w["y0"] for w in header) >= min(w["y1"] for w in header)):
+        return set()
+    codes = {}
+    for i, (_, offset) in days.items():
+        if min(w["y0"] for w in rows[i]) <= max(w["y1"] for w in rows[i-1]):
+            return set()
+        code = _shift_day(rows[i], offset, header, band[1], anchored)
+        if not code:
+            return set()
+        codes[i] = code
+    pairs = {i for i, code in codes.items() if code == "3U,3E"}
+    if any(codes.get(i - 1) != "3E" or codes.get(i + 1) != "3U" for i in pairs):
+        return set()
+    return pairs
