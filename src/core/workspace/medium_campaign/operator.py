@@ -5,13 +5,18 @@ import re
 
 from core.pipeline.fingerprints import file_digest
 from core.pipeline.progress import progress_operation
-from core.workspace.medium_campaign.checks import check_assets, check_plan, digest, encode, keys, need, safe, seal
+from core.workspace.medium_campaign.checks import check_assets, check_plan, digest, encode, keys, need, safe, seal, worker_name
 from core.workspace.medium_campaign.local import Paths, inspect_entry, manifest, render_inputs
 from core.workspace.medium_campaign.held import valid_keys
+from core.workspace.medium_campaign import quarantine
+
+
+def latest_release(history):
+    return next((row for row in reversed(history) if row["history"][-1] == "cleaned"), None)
 
 
 def next_batch(history, approved, checksum, first, limit=32):
-    """Consume only verified, cleaned batches. A changed queue requires new approval."""
+    """Keep terminal quarantine disjoint from receipts and consume its keys once."""
     need(approved and len(set(approved)) == len(approved)
          and all(re.fullmatch(r"[a-f0-9]{64}-[1-9]\d*", k) for k in approved)
          and digest("\n".join(approved).encode()) == checksum, "unapproved_queue")
@@ -19,17 +24,25 @@ def next_batch(history, approved, checksum, first, limit=32):
     pending = list(approved)
     settings = dict(first)
     for row in history:
-        need(row["history"][-1] == "cleaned" and row["cleaned"]["remaining"] == 0,
+        status = row["history"][-1]
+        need(status in ("cleaned", quarantine.TERMINAL) and row[status]["remaining"] == 0,
              "other_batch_pending")
         plan = row["plan"]
-        need(all(plan[k] == value for k, value in settings.items()), "queue_history")
+        need(all(plan[k] == value for k, value in settings.items())
+             and plan.get("separated") == settings.get("separated"), "queue_history")
         count = len(plan["keys"])
+        need(sorted(pending[:count]) == plan["keys"], "queue_overlap")
+        pending = pending[count:]
+        settings["number"] += 1
+        if status == quarantine.TERMINAL:
+            quarantine.audit(row)
+            settings["separated"] = True
+            continue
         read = len(valid_keys(row))
-        need(sorted(pending[:count]) == plan["keys"] and row["retired"]["total"] == read
+        need(row["retired"]["total"] == read
              and row["compared"]["total"] == read and row["compared"]["status"] == "ok",
              "queue_overlap")
-        pending = pending[count:]
-        for field in ("number", "kernel_version", "dataset_version"):
+        for field in ("kernel_version", "dataset_version"):
             settings[field] += 1
         settings.update(previous_cell=plan["cell"], previous_files=row["prepared"]["files"],
                         previous_bundle=row["downloaded"])
@@ -66,9 +79,11 @@ def preview(*, settings, selection, make_code, root=None):
         inspect_entry(plan, worker, entry, pins)
         packet = dict(plan=plan, selection=selection, entry=entry.decode(), worker=worker.decode())
         summary = dict(pages=len(mapping), scope=plan["scope"], pins=seal(pins), mapping=seal(mapping),
-                       files=manifest({**inputs, f"medium{plan['dataset_version']}.py": worker}),
+                       files=manifest({**inputs, worker_name(plan): worker}),
                        entry=plan["entry"], cell=plan["cell"], program=plan["worker"], plan=seal(plan))
         summary["bytes"] = check_assets(plan, dict(files=summary["files"], pins=pins,
+            rasters=sorted(v["frame"]["original_rgb_sha256"] for v in mapping.values()),
+            models=sorted(v["model"] for v in mapping.values()),
             private=manifest({"entry.ipynb": entry, "mapping.local.json": encode(mapping)})))
         progress.finish(details=f"pagine={len(mapping)} ingressi=3 scritture=0")
         return packet, summary

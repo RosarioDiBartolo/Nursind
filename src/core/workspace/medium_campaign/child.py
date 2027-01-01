@@ -11,7 +11,8 @@ from core.workspace.medium_campaign.checks import Hold, encode, need, seal
 
 _TIMEOUT = 300
 _MARGIN = 60
-_REMOTE = {"preflight_upload", "preflight_launch", "upload", "launch", "inspect_upload", "inspect_run", "download"}
+_REMOTE = {"preflight_upload", "preflight_launch", "upload", "launch", "inspect_upload", "inspect_run",
+           "inspect_quarantine", "download"}
 
 
 def call(python, action, row, root, *, renew_session=False):

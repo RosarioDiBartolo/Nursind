@@ -3,7 +3,7 @@ import ast
 import json
 import re
 
-from core.workspace.medium_campaign.checks import digest, encode, file_info, need, pin
+from core.workspace.medium_campaign.checks import digest, encode, file_info, need, pin, previous_worker, worker_name
 
 
 def _assignments(text):
@@ -45,17 +45,31 @@ def cells(notebook):
     return entries
 
 
+def verify_worker_name(plan, source):
+    name = worker_name(plan)
+    literals = [node.value for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    need(source.count(name) == literals.count(name) == 4, "worker_references")
+    need(set(re.findall(r"medium\d+(?:_b\d+)?\.py", source)) == {name}, "worker_name")
+
+
 def from_previous(settings, worker_bytes, entry_bytes, *, entry_sha):
     """Accept only the exact prior script and canonical notebook from an approved release."""
     version = settings["dataset_version"] - 1
     files = settings["previous_files"]
-    name = f"medium{version}.py"
+    name = previous_worker(settings)
     need(file_info(worker_bytes) == files[name] and digest(entry_bytes) == pin(entry_sha),
          "untrusted_private_program")
     notebook = json.loads(entry_bytes)
     md, code = cells(notebook)
     need(digest(code["source"].encode()) == settings["previous_cell"], "previous_entry")
     script = worker_bytes.decode()
+    placeholder = "__PRIVATE_WORKER_NAME__"
+    source = code["source"]
+    if settings.get("separated"):
+        need(name not in script and name not in md["source"] and placeholder not in source
+             and source.count(name) == 4, "prior_worker_references")
+        source = source.replace(name, placeholder)
     previous, n = _assignments(script)
     need(_count(previous) == n and set(files) == {name, *(t+".bin" for t in previous)}
          and all(files[t+".bin"]["sha256"] == p["sha256"] for t, p in previous.items()),
@@ -74,7 +88,10 @@ def from_previous(settings, worker_bytes, entry_bytes, *, entry_sha):
         current = _replace(current, f"expected={n}", f"expected={total}")
         need(_assignments(current) == (pins, total), "program_binding")
         worker = current.encode()
-        body = _replace(update(code["source"]), digest(worker_bytes), digest(worker))
+        body = _replace(update(source), digest(worker_bytes), digest(worker))
+        if settings.get("separated"):
+            body = body.replace(placeholder, worker_name(settings))
+            verify_worker_name(settings, body)
         body = _replace(body, f"{n} ingressi", f"{total} ingressi")
         body = _replace(body, f"{n}/{n} 100%", f"{total}/{total} 100%")
         need(not set(previous).intersection(pins), "repeated_input")

@@ -2,7 +2,7 @@
 from secrets import token_hex
 from time import monotonic, sleep
 
-from core.workspace.medium_campaign import ledger, local
+from core.workspace.medium_campaign import ledger, local, quarantine
 from core.workspace.medium_campaign.checks import check_assets, check_plan, need, seal
 
 
@@ -18,11 +18,13 @@ def prepare(paths, register, history, packet, progress):
     check_plan(plan)
     if history and history[-1]["plan"] == plan:
         return history[-1]
-    need(not history or history[-1]["history"][-1] == "cleaned", "other_batch_pending")
+    need(not history or history[-1]["history"][-1] in ("cleaned", quarantine.TERMINAL), "other_batch_pending")
     info, files = local.prepare(paths, plan, packet["selection"], packet["worker"].encode(),
                                 packet["entry"].encode(), progress)
     check_assets(plan, info)
     ledger.compatible(history, plan, info)
+    if plan.get("separated"):
+        local.check_prepare_prefix(paths, files)
     for name, value in files.items():
         local.write_once(paths.transit/name, value)
     local.inspect_transit(paths, info)
@@ -68,8 +70,9 @@ def resume(paths, register, history, sdk, verify, progress, *, timeout=0, pause=
     previous_stage = None
     while True:
         stage = row["history"][-1]
-        if stage in ("prepared", "uploaded", "cleaned"):
+        if stage in ("prepared", "uploaded", "cleaned", quarantine.TERMINAL):
             return None
+        need(stage != quarantine.PENDING, "quarantine_confirmation_required")
         if stage != previous_stage:
             progress.phase("Medium | riconciliazione "+stage)
             previous_stage = stage

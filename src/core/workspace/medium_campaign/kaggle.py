@@ -9,7 +9,7 @@ import re
 from time import time
 from urllib.parse import urlsplit
 
-from core.workspace.medium_campaign.checks import Hold, checked, digest, file_info, need
+from core.workspace.medium_campaign.checks import Hold, checked, digest, file_info, need, previous_worker, worker_name
 from core.workspace.medium_campaign.results import unpack
 from core.workspace.medium_campaign.program import cells
 
@@ -126,13 +126,31 @@ class Kaggle:
                 data = unpack(data, [name], limit=info["size"])[name]
             need(file_info(data) == info, "uploaded_bytes_mismatch")
 
+    def no_successor(self, version):
+        """A missing explicit successor is useful only between positive, private owner checks."""
+        from requests.exceptions import HTTPError
+        dataset = self.rpc(self.datasets.get_dataset)
+        seen = list(dataset.versions)
+        numbers = [v.version_number for v in seen]
+        need(dataset.owner_ref == self.plan["owner"] and dataset.is_private
+             and dataset.current_version_number == version and numbers
+             and len(numbers) == len(set(numbers)) and max(numbers) == version
+             and all(str(v.status).split(".")[-1].upper() == "READY" for v in seen), "dataset_frontier")
+        try:
+            self.rpc(self.datasets.list_dataset_files, dataset_version_number=version + 1)
+        except HTTPError as exc:
+            need(exc.response is not None and exc.response.status_code == 404, "successor_unproven")
+            return
+        need(False, "successor_exists")
+
     def output(self, version, previous=None, *, files=None):
         n = self.plan["dataset_version"] - int(previous is not None)
         need(version == self.plan["kernel_version"] - int(previous is not None), "output_version")
         if previous is not None:
             files = self.plan["previous_files"]
         tags = {name[:-4] for name in files or {} if re.fullmatch(r"[a-f0-9]{32}\.bin", name)}
-        need(len(tags) == 2 and set(files) == {f"medium{n}.py", *(t+".bin" for t in tags)}
+        worker = previous_worker(self.plan) if previous is not None else worker_name(self.plan)
+        need(len(tags) == 2 and set(files) == {worker, *(t+".bin" for t in tags)}
              and all(files[t+".bin"]["sha256"][:32] == t for t in tags), "output_lanes")
         output = self.rpc(self.kernels.list_kernel_session_output)
         log = output.log if isinstance(output.log, str) else output.log.decode("utf-8")
@@ -186,6 +204,10 @@ class Kaggle:
         body = ApiCreateDatasetVersionRequestBody()
         body.files, body.delete_old_versions = tokens, False
         body.version_notes = f"Medium input {self.plan['dataset_version']}"
+        if self.plan.get("separated"):
+            # A late predecessor while uploading blobs must stop registration.
+            with _stage("verify_before_registration"):
+                self.no_successor(self.plan["dataset_version"] - 1)
         with _stage("register_dataset"):
             result = self.rpc(self.datasets.create_dataset_version, body=body)
         need(not getattr(result, "error", None), "dataset_response")
@@ -197,6 +219,9 @@ class Kaggle:
              and m.is_private and m.slug == self.plan["kernel"], "launch_target")
         payload = {field: getattr(m, field) for field in (
             "kernel_type", "language", "machine_shape", "docker_image", "category_ids")}
+        if self.plan.get("separated"):
+            with _stage("verify_before_launch"):
+                self.no_successor(self.plan["dataset_version"])
         with _stage("register_notebook"):
             response = self.rpc(self.kernels.save_kernel, id=m.id, slug=self.plan["owner"]+"/"+m.slug,
                                 new_title=m.title, text=entry.decode(), is_private=True, enable_gpu=True,

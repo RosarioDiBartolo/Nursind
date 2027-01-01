@@ -6,6 +6,7 @@ import re
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from core.workspace.medium_campaign.checks import digest, encode, file_info, need, pin, safe, seal
+from core.workspace.medium_campaign import quarantine
 
 
 LIMIT = 2_000_000
@@ -17,6 +18,9 @@ def approval(row, keys):
 
 def valid_keys(row):
     """The queue consumes every submitted key. Only valid keys have receipts."""
+    if quarantine.PENDING in row or quarantine.TERMINAL in row:
+        quarantine.audit(row)
+        return []
     keys = row["plan"]["keys"]
     isolated = row.get("isolation")
     if isolated is None:

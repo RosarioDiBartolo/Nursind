@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 import sys
 
-from core.workspace.medium_campaign.checks import checked, digest, encode, need, safe, seal
+from core.workspace.medium_campaign.checks import checked, digest, encode, need, safe, seal, worker_name
 from core.workspace.medium_campaign import held, ledger
 from core.workspace.medium_campaign.images import capture, manifest, partition
-from core.workspace.medium_campaign.program import cells
+from core.workspace.medium_campaign.program import cells, verify_worker_name
 from core.workspace.medium_campaign.qualification import isolated, live_exclusions, previous_images, qualify
 from core.workspace.medium_campaign.results import OutsideFrame, normalize, results
 
@@ -57,6 +57,8 @@ def inspect_entry(plan, worker, entry, pins):
     need(digest(worker) == plan["worker"] and digest(entry) == plan["entry"], "worker_changed")
     cell = cells(json.loads(entry))[1]["source"]
     need(digest(cell.encode()) == plan["cell"], "cell_changed")
+    if plan.get("separated"):
+        verify_worker_name(plan, cell)
     # These are operator-reviewed, sealed programs. They are never evaluated locally.
     need(plan["worker"] in cell and all(tag in cell for tag in pins), "unbound_private_entry")
     source = worker.decode()
@@ -101,10 +103,12 @@ def render_inputs(paths, plan, selection, progress):
 def prepare(paths, plan, selection, worker, entry, progress):
     inputs, pins, mapping = render_inputs(paths, plan, selection, progress)
     inspect_entry(plan, worker, entry, pins)
-    inputs[f"medium{plan['dataset_version']}.py"] = worker
+    inputs[worker_name(plan)] = worker
     private = {"mapping.local.json": encode(mapping), "entry.ipynb": entry}
     info = dict(files=manifest(inputs), private=manifest(private), pins=pins,
                 rasters=sorted(v["frame"]["original_rgb_sha256"] for v in mapping.values()))
+    if plan.get("separated"):
+        info["models"] = sorted(v["model"] for v in mapping.values())
     return info, {**inputs, **private}
 
 
@@ -122,6 +126,18 @@ def inspect_transit(paths, prepared):
     need({p.name for p in paths.transit.iterdir()} == set(expected), "transit_contents")
     for name, info in expected.items():
         checked(paths.transit/name, info)
+
+
+def check_prepare_prefix(paths, files):
+    """Only permit an empty folder or the exact complete files of an interrupted local prepare."""
+    root = paths.transit
+    if not root.exists():
+        return
+    names = {path.name for path in root.iterdir()}
+    need(names == set(list(files)[:len(names)]), "unexpected_prepare_prefix")
+    for name in names:
+        path = safe(root/name)
+        need(path.stat().st_nlink == 1 and path.read_bytes() == files[name], "changed_prepare_prefix")
 
 
 def revalidate(paths, row, progress):
@@ -236,14 +252,22 @@ def cleanup(paths, row):
     prepared, bundle = row["prepared"], row["downloaded"]
     assets = {**prepared["files"], **prepared["private"],
               bundle["name"]: {k: bundle[k] for k in ("size", "sha256")}}
+    return remove_assets(paths, assets)
+
+
+def remove_assets(paths, assets):
     root = paths.transit
     if root.exists():
-        need({p.name for p in root.iterdir()} <= assets.keys(), "unknown_transit")
-        for name, info in assets.items():
+        present = {p.name for p in root.iterdir()}
+        need(present <= assets.keys(), "unknown_transit")
+        for name in sorted(present):
             path = safe(root/name)
-            if path.exists():
-                checked(path, info)
-                path.unlink()
+            need(not path.is_symlink() and path.stat().st_nlink == 1, "linked_transit")
+            checked(path, assets[name])
+        for name in sorted(present):
+            path = safe(root/name)
+            checked(path, assets[name])
+            path.unlink()
         root.rmdir()
     need(not root.exists(), "cleanup_incomplete")
     return {"remaining": 0}

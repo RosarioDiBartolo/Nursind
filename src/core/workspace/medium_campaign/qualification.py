@@ -8,7 +8,7 @@ import sqlite3
 
 from core.pipeline.fingerprints import file_digest
 from core.workspace.medium_campaign.checks import Hold, need, safe, seal
-from core.workspace.medium_campaign import ledger
+from core.workspace.medium_campaign import ledger, quarantine
 
 
 @contextmanager
@@ -98,6 +98,9 @@ def _protected(path, checksum, column):
 
 def isolated(paths, *, retiring_keys=None):
     for row in ledger.load(paths.campaign/"campagna.json"):
+        if row["history"][-1] in (quarantine.PENDING, quarantine.TERMINAL):
+            yield from row[quarantine.PENDING]["entries"].items()
+            continue
         entries = row.get("isolation", {}).get("entries", {})
         if not entries:
             continue
