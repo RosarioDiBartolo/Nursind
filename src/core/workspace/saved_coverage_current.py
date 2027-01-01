@@ -216,17 +216,24 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
         pages, invalid = _snapshot(db, filters, approved, compared, int(revision), expected)
         if (native_text or native_aliases) and invalid:
             raise ValueError("Native confirmation requires valid references")
+        reviewed = _reviewed_pdfs(accepted) if native_aliases else set()
         if native_text:
             from core.workspace.saved_coverage_audit import confirmed_native_text
 
             candidates = dict(_native_candidates(pages, history, prior, approved, compared,
                                                  native_bound=native_bound, native_month=native_month))
+            if native_bound and native_aliases:
+                # The label fallback needs the sealed review exclusions and the full reference inventory.
+                excluded = reviewed | {k[:64] for k, refs in expected.items() if len(refs) > 1}
+                for key, case in candidates.items():
+                    if not case["archived"] and case["state"] == "READY" and key[:64] not in excluded:
+                        case["expected"] = expected[key]
             matches, audit = confirmed_native_text(db, candidates)
         if native_aliases:
             from core.workspace.saved_coverage_audit import native_alias_results
 
             alias_cases = dict(_alias_candidates(pages, expected, history, prior, approved, compared))
-            outcomes, alias_report = native_alias_results(db, alias_cases, _reviewed_pdfs(accepted))
+            outcomes, alias_report = native_alias_results(db, alias_cases, reviewed)
         if native_text or native_aliases:
             if seals != verified_inputs(accepted, cumulative, native_aliases=native_aliases):
                 raise ValueError("Native confirmation inputs changed")

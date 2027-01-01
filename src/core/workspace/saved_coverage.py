@@ -348,7 +348,8 @@ def _month_summary(rows, last):
     return len(rows)
 
 
-def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=False, alias_totals=False):
+def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=False, alias_totals=False,
+                 printed_labels=False):
     record = page["page_record"]
     ctx = page["integration_context"]
     period = ctx["period"]
@@ -397,11 +398,17 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
         from core.workspace.native_accounting import accounting_rows
 
         totals = accounting_rows(rows, last, band, anchored)
+    labels = set()
+    if printed_labels and headers and anchored:
+        from core.workspace.native_labels import printed_notes
+
+        labels, statement = printed_notes(rows, start, days, band, anchored)
+        totals.update(statement)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
         if anchored is not None and headers and first <= i <= last and not band[2]:
             offset = days[i][1] if i in days else 0
-            if _coded_label(row[offset:], rows[start], band[1], anchored):
+            if i in labels or _coded_label(row[offset:], rows[start], band[1], anchored):
                 if _unbound_marker(row[offset:]):
                     raise ValueError("unbound_marker")
                 continue
@@ -449,13 +456,15 @@ def document_stamps(events):
 
 
 def native_proposals(page, events, *, verify_bound=False, whole_month=False, printed_days_only=False,
-                     alias_totals=False):
+                     alias_totals=False, printed_labels=False):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
     from core.integration.validation import event_minute
 
     if any(not isinstance(e.get("anchor"), dict) for e in events):
         return dict(status="hold", reason="anchor", changes=[])
     try:
+        if printed_labels and (not verify_bound or printed_days_only or not (whole_month or alias_totals)):
+            raise ValueError("unverified_labels")
         if alias_totals and (not verify_bound or whole_month or printed_days_only):
             raise ValueError("unverified_alias")
         if (whole_month or printed_days_only) and not verify_bound:
@@ -463,7 +472,8 @@ def native_proposals(page, events, *, verify_bound=False, whole_month=False, pri
         if verify_bound:
             anchored = {i for e in events for i in ((e.get("anchor") or {}).get("word_indices") or [])}
             cells, method = _native_grid(page, anchored=anchored, whole_month=whole_month,
-                                         printed_days_only=printed_days_only, alias_totals=alias_totals)
+                                         printed_days_only=printed_days_only, alias_totals=alias_totals,
+                                         printed_labels=printed_labels)
         else:
             cells, method = _native_grid(page)
     except ValueError as exc:

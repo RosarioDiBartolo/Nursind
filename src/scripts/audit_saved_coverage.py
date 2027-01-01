@@ -17,7 +17,8 @@ memory, including possible additions on pages with no recorded events.
 pages against saved native text. Only exact occurrence matches count as confirmed.
 --native-bound adds previously bound conditional pages, checking saved text only.
 --native-month additionally checks entire printed months with unresolved zones or inventories.
---native-aliases checks unarchived duplicate references independently of the single-page modes.
+--native-aliases checks unarchived duplicates. With --native-bound it also verifies printed
+notes on eligible single pages against the full month and sealed review exclusions.
 It requires the sealed cumulative CSV and REVISIONI.csv beside the accepted directory.
 """
 import argparse
@@ -133,7 +134,8 @@ def main(argv=None):
     lookup.add_argument("--native-month", action="store_true",
                         help="Also verify full native months for unresolved zones or inventories on unique pages")
     lookup.add_argument("--native-aliases", action="store_true",
-                        help="Check all references against exact native cells and a complete printed month")
+                        help="Check every duplicate against cells and month. With --native-bound, also verify "
+                             "eligible single-page notes against the full month")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")

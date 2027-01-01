@@ -77,19 +77,27 @@ def _reference_case(db, item, alias, *, require_native, compare_alias=False):
     if compare_alias:
         # A complete calendar permits looking for independently identified
         # accounting rows. All printed punch cells must still match exactly.
-        def matches(month, *, alias_totals=False):
+        def matches(month, *, alias_totals=False, labels=False):
             check = native_proposals(page, events, verify_bound=True, whole_month=month,
-                                     alias_totals=alias_totals)
+                                     alias_totals=alias_totals, printed_labels=labels)
             return (check["status"] == "text_match" and not check["changes"]
                     and check["occurrences"] == len(ready))
 
         inventory = sorted((stamp, sorted((entity.get("anchor") or {}).get("word_indices") or []))
                            for entity, stamp in zip(events, document_stamps(events), strict=True))
         month = matches(True)
-        return dict(status="compared", cells=matches(False, alias_totals=month), month=month,
+        labels = not month and matches(True, labels=True)
+        month = month or labels
+        return dict(status="compared", cells=matches(False, alias_totals=month, labels=labels), month=month,
                     proof=(geo["layout_revision"], fingerprint(inventory)))
     if require_native and item.get("native_bound"):
-        return native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
+        result = native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
+        if (result.get("reason") == "unknown_cell" and item.get("archived") is False
+                and "expected" in item and not _alias_veto(db, item, [alias])):
+            verified = native_proposals(page, events, verify_bound=True, whole_month=True, printed_labels=True)
+            if verified["status"] == "text_match":
+                return verified
+        return result
     return native_proposals(page, events)
 
 

@@ -945,6 +945,194 @@ def _alias_detail(ref, sha, case):
     return dict(page, page_ref=ref, entities=[event])
 
 
+def _numbered_rows(leave=False):
+    totals = [[(0, "Totali"), (120, "151:00"), (150, "150:00"), (180, "01:00")]]
+    if leave:
+        labels = ["Fest.soppresse spettanti", "Fest.soppresse residue",
+                  "Ferie anno precedente spettanti", "Ferie anno precedente residue",
+                  "Ferie anno in corso spettanti", "Ferie anno in corso residue",
+                  "Ferie anni precedenti residue", "Ferie totali fruite", "Ferie totali residue"]
+        fields = [f"{1+4*i} {label} {count}" for i, (label, count) in enumerate(
+            zip(labels, (2, 1, 4, 2, 8, 7, 0, -4, 10), strict=True))]
+    else:
+        fields = [
+            "1 Fest.soppresse spettanti 4", "2 Fest.soppresse residue 2", "3 PD turno 0", "4 + fatto mese 151:00",
+            "9 Congedo ordinario spettante 20", "10 Congedo ordinario residuo 10", "7 PD ore 00:00", "8 - dovuto 150:00",
+            "5 Ferie AP spettanti 3", "6 Ferie AP residue 1", "11 + Repe maturata 00:00", "12 = Saldo mese 01:00",
+            "13 Ferie AAPP spettanti 0", "14 Ferie AAPP residue 0", "15 - Repe pagata 00:00",
+            "16 + Saldo mese precedente 02:00", "17 Ferie RX spettanti 0", "18 Ferie RX residue 0",
+            "19 Ind. festiva 1", "20 - Straordinario pagato 00:00", "21 Ferie anestesiologiche spettanti 0",
+            "22 Ferie anestesiologiche residue 0", "23 Ind.notturna 00:00", "24 Compensazione 00:00",
+            "25 + Permesso motivi personali 03:00", "26 + Residuo ore anni precedenti 11:00",
+            "27 + Permesso visite mediche 02:00", "42 Ind. di turno Art.106-co2-CCNL 2019- 5",
+            "43 Ind. di operat. Art.107-co2 5.00E 5", "45 Ind. di PS Art.107-co4 (2019-21) 2",
+            "46 Indennita festiva CCNL 02/11/2022 03:00", "28 = Saldo definitivo 03:00",
+        ]
+    for i, field in enumerate(fields):
+        column = 0 if leave else i % 4
+        if not column:
+            totals.append([])
+        code, *words, value = field.split()
+        origin = column * 80 + 10
+        totals[-1].append((origin - len(code), code))
+        x = origin + 2
+        for word in words:
+            totals[-1].append((x, word))
+            x += len(word) + 2
+        totals[-1].append((origin + 70 - len(value), value))
+        if leave:
+            totals[-1].append((140, "Ore"))
+    return totals + [[(0, "Stampa"), (120, "01/02/2024"), (140, "09:15:00")]]
+
+
+def _note_page(clock="E07:15", label="Ferie (1000)", *, leave=False):
+    header = [(0, "Giorno" if label else "GG"), (20, "Timbrature"), (110, "Mensa")]
+    rows = [header]
+    for day in range(1, 32):
+        weekday = ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(day - 1) % 7]
+        rows.append([(0, f"{weekday}{day:02d}")])
+    rows[1].append((20, clock))
+    if label:
+        x = 21
+        for word in label.split():
+            rows[2].append((x, word))
+            x += len(word) + 2
+        rows.extend(_numbered_rows(leave))
+    page = _native_fixture(*rows)
+    layout = page["integration_context"]["spatial_context"]
+    layout.update(width=360, height=500, page_no=1, lines=[
+        dict(line_id=f"L{i}", word_indices=[w["word_index"] for w in layout["words"] if w["line_id"] == f"L{i}"])
+        for i in range(len(rows))])
+    return page
+
+
+@pytest.mark.parametrize("clock,ok", [
+    ("E0715-STRCV", True), ("e0715-DIMEN", False), ("e07:15[12]-EE", True),
+    ("u07:15[12]-UU", False), ("e07:15[12]-UU", False), ("0715-STRCV", False),
+    ("E0715-ABC", False), ("E0715-STRCVU0800", False), ("E0715-DIMEN-830", False),
+])
+def test_native_signed_annotations_keep_word_and_direction(clock, ok):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _note_page(clock, None)
+    events = [_native_event(4, 1, "E", "07:15")]
+    before = json.dumps(page)
+    for flags in ({}, dict(verify_bound=True), dict(printed_labels=True, verify_bound=True)):
+        assert native_proposals(page, events, **flags)["status"] == "hold"
+    score = native_proposals(page, events, verify_bound=True, whole_month=True, printed_labels=True)
+    assert (score["status"] == "text_match") is ok and json.dumps(page) == before
+    assert native_proposals(page, [], verify_bound=True, whole_month=True, printed_labels=True)["status"] == "hold"
+
+
+@pytest.mark.parametrize("leave", [False, True])
+@pytest.mark.parametrize("label,ok", [
+    ("Ferie (1000)", True), ("Malattia 100% (1500)", True), ("Infortunio (1510)", True),
+    ("Ferie (1001)", False), ("Ferie (101)", False), ("Ferie (3456)", False),
+    ("Ferie (1000) 08:15", False), ("Ferie U (1000)", False), ("Motivo (1000)", False),
+])
+def test_native_leave_labels_require_full_calendar_and_form(label, ok, leave):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _note_page(label=label, leave=leave)
+    events = [_native_event(4, 1, "E", "07:15")]
+    flags = dict(whole_month=True, verify_bound=True, printed_labels=True)
+    assert (native_proposals(page, events, **flags)["status"] == "text_match") is ok
+    words = page["integration_context"]["spatial_context"]["words"]
+    words[6]["x0"] += 1
+    assert native_proposals(page, events, **flags)["status"] == "hold"
+    words[6]["x0"] -= 1
+    words[-3]["text"] = "U08:15"
+    assert native_proposals(page, events, **flags)["status"] == "hold"
+
+
+@pytest.mark.parametrize("word,alteration", [
+    ("25", "26"), ("personali", "830"), ("5.00E", "5.01E"), ("Totali", "Residuo"),
+    ("20", "E0715"), ("151:00", "151:01"), ("02:00", "02:01"), ("Stampa", "0715"),
+    ("03:00", "shift"), ("Permesso", "x"), ("11:00", "E11:00"), ("01/02/2024", "31/02/2024"),
+])
+def test_native_numbered_statement_rejects_unbound_values(word, alteration):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _note_page()
+    events = [_native_event(4, 1, "E", "07:15")]
+    flags = dict(whole_month=True, verify_bound=True, printed_labels=True)
+    words = page["integration_context"]["spatial_context"]["words"]
+    field = next(w for w in words if w["text"] == word
+                 and (word == "Totali" or int(w["line_id"][1:]) > 32))
+    assert native_proposals(page, events, **flags)["status"] == "text_match"
+    if alteration == "shift":
+        field["x1"] += 1
+    else:
+        field["text"] = alteration
+    assert native_proposals(page, events, **flags)["status"] == "hold"
+
+
+@pytest.mark.parametrize("guard", ["clear", "archive", "old_mode", "history", "source", "manual", "state"])
+def test_native_single_notes_require_eligibility(guard):
+    from contextlib import closing
+    import zlib
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.saved_coverage_audit import _population_case
+
+    page = _alias_detail("p", "a"*64, "match")
+    layout = _note_page("E0715-STRCV", None)["integration_context"]["spatial_context"]
+    page["integration_context"]["spatial_context"] = layout
+    revision = fingerprint(layout)
+    page["geometry"].update(width=layout["width"], layout_revision=revision)
+    page["diagnostics"].update(layout_revision=revision)
+    event, = page["entities"]
+    event["anchor"]["layout_revision"] = revision
+    state = "EXCLUDED" if guard == "state" else "READY"
+    row = dict(page_state=state, events=1, employee_id="person", history_scope="unknown",
+               review_status="not_reviewed", review_history_present=guard == "history",
+               source_sha256="a"*64, page=1, manual_closed=guard == "manual")
+    item = dict(events=1, native_bound=True, state=state, archived=guard == "archive", references=[dict(lot="A")])
+    if guard != "old_mode":
+        item["expected"] = {("A", "p")}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""CREATE TABLE detail_projection(lot,ref,payload);
+                            CREATE TABLE ready_projection(lot,ref,entity_id,payload);
+                            CREATE TABLE sources(lot,ref,active);""")
+        db.execute("INSERT INTO detail_projection VALUES('A','p',?)",
+                   (zlib.compress(json.dumps(dict(page=page)).encode()),))
+        db.execute("INSERT INTO ready_projection VALUES('A','p','p',?)", (json.dumps(event["value"]),))
+        if guard == "source":
+            db.execute("INSERT INTO sources VALUES('A','p',0)")
+        db.execute("PRAGMA query_only=ON")
+        score = _population_case(db, item, [(("A", "p"), row)], require_native=True)
+    assert score["status"] == ("text_match" if guard == "clear" else "hold")
+
+
+@pytest.mark.parametrize("second,outcome", [("same", "confirmed"), ("wrong", "different_evidence")])
+def test_numbered_statement_requires_identical_notes_on_every_alias(second, outcome):
+    from contextlib import closing
+    import zlib
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.saved_coverage_audit import _alias_outcome
+
+    aliases = []
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""CREATE TABLE detail_projection(lot,ref,payload);
+                            CREATE TABLE ready_projection(lot,ref,entity_id,payload);""")
+        for ref in ("a", "b"):
+            page = _alias_detail(ref, "a"*64, "match")
+            label = "Ferie (1001)" if ref == "b" and second == "wrong" else "Ferie (1000)"
+            layout = _note_page(label=label)["integration_context"]["spatial_context"]
+            page["integration_context"]["spatial_context"] = layout
+            revision = fingerprint(layout)
+            page["geometry"].update(width=layout["width"], layout_revision=revision)
+            page["diagnostics"].update(layout_revision=revision)
+            event, = page["entities"]
+            event["anchor"]["layout_revision"] = revision
+            db.execute("INSERT INTO detail_projection VALUES('A',?,?)",
+                       (ref, zlib.compress(json.dumps(dict(page=page)).encode())))
+            db.execute("INSERT INTO ready_projection VALUES('A',?,?,?)", (ref, ref, json.dumps(event["value"])))
+            aliases.append((("A", ref), dict(page_state="READY", events=1, source_sha256="a"*64, page=1)))
+        db.execute("PRAGMA query_only=ON")
+        item = dict(events=1, state="READY", references=[dict(lot="A")]*2)
+        assert _alias_outcome(db, item, aliases) == outcome
+
+
 def test_native_alias_candidates_preserve_existing_evidence_and_exclusions():
     from core.workspace.saved_coverage_current import _alias_candidates
 
