@@ -1,12 +1,49 @@
 # Nursind · regole per orchestratori, sessioni e agenti
 
-**Un agente che parte da zero deve poter riprendere il lavoro dal registro e dai risultati indicati, senza chat, memoria personale o analisi da rifare.**
+<a id="ripresa"></a>
+## Ripartire da una chat nuova
 
-## Prima di partire
+Usa la radice della copia locale del progetto Nursind aperto. I percorsi partono da lì. Il solo clone Git non contiene il registro e le prove private. La ripresa deve funzionare senza memoria né cronologia delle chat.
 
-1. Leggi `recovery/PROBLEMI.md`, unico registro locale. Se manca, chiedi il percorso al coordinatore. Solo la chat principale lo aggiorna e decide le modifiche a `CRITERI.md`. Gli agenti comunicano direttamente esiti e problemi. Per le revisioni segui `recovery/PIANO_REVISIONI.md`. Conserva `accepted/` e lo storico originale.
-2. Controlla incarichi attivi, revisione, vincoli e prove salvate. Segnala ipotesi deboli. Ripeti un controllo solo se nuove evidenze lo giustificano.
-3. Il coordinatore assegna un responsabile per ID e precisa perimetro, risultato, verifiche e scritture consentite. Nessun tetto numerico alle sessioni. Parallelizza solo incarichi autorizzati e indipendenti, secondo le risorse disponibili. La priorità non autorizza l’avvio.
+1. Leggi `AGENTS.md`, `.github/copilot-instructions.md`, le istruzioni di progetto richiamate e questa guida.
+2. Leggi `recovery/PROBLEMI.md#ripresa` da **INIZIO RIPRESA** a **FINE RIPRESA**. È l’unica fonte per stato, squadra e permessi. Se manca il registro, chiedi dove trovarlo. Non ricostruire i mandati dallo storico.
+3. Leggi `recovery/PIANO_REVISIONI.md#ripresa` fino a **Fine sintesi**, poi controlla data, revisione e perimetro di `recovery/ULTIMA_RUN.md` e le sezioni applicabili di `recovery/CRITERI.md`. Apri solo le righe per ID e i riscontri necessari. Segnala incoerenze, dipendenze mancanti e ipotesi deboli. Tieni sospese le sole attività coinvolte.
+
+<a id="prompt"></a>
+### Due prompt da copiare
+
+**Modalità predefinita · solo il punto della situazione**
+
+```text
+Nel progetto Nursind aperto segui recovery/coordinamento_agenti.md#ripresa
+come coordinatore, senza memoria né chat precedenti. Riporta situazione,
+incongruenze, priorità e proposta di incarichi paralleli.
+Solo lettura dei documenti, nessuna assegnazione o esecuzione.
+```
+
+**Per delegare i mandati ancora validi**
+
+```text
+Nel progetto Nursind aperto segui recovery/coordinamento_agenti.md#ripresa
+come coordinatore, senza memoria né chat precedenti. Delega a sessioni
+esecutive dedicate solo i mandati già validi nel registro, in parallelo
+se indipendenti. Non rinnovare o ampliare i permessi. Non eseguire tu gli incarichi.
+```
+
+## Dall’assegnazione al rientro
+
+Il **coordinatore** pianifica, assegna, coordina le dipendenze, valuta gli esiti e aggiorna piano e registro. Non svolge mai i singoli incarichi, nemmeno dopo «procedi». Solo le **sessioni esecutive incaricate** fanno verifiche operative, anche in sola lettura, su revisione, codice effettivo, processi, dati e stato dei servizi.
+
+- **Pronti da proporre.** Il lavoro è definito. Passa fra gli **Autorizzati da assegnare** solo con un mandato esplicito dell’utente registrato e ancora valido per quell’azione. Un incarico concluso o senza mandato valido non è eseguibile, qualunque sia la priorità.
+- **Prelievo.** Prima di assegnare, rileggi sotto mutex gli **Attivi**, la riga dell’ID e il mandato. Nello stesso passaggio registra un solo responsabile e conserva perimetro, prove, esito atteso, verifiche e scritture consentite. L’esecutore rilegge la riga, conferma la presa in carico e verifica i prerequisiti prima di agire. Annota l’ora della conferma e, se disponibile, l’ID per contattare la sessione.
+- **In parallelo.** Delega gli incarichi autorizzati e indipendenti senza tetti prefissati. Se tutte le sessioni sono occupate, lascia gli altri in coda.
+- **Bloccati.** Se manca un prerequisito o il mandato è dubbio, ferma il passo interessato e segnala l’ultimo punto verificato.
+- **Da riconciliare.** Se al subentro manca il recapito o la sessione è irraggiungibile, evita duplicazioni. Prima di riassegnare fai riconciliare attività, processi, risultati e ricevute da un esecutore autorizzato. Un esito esterno incerto resta aperto. Mai reinviare alla cieca.
+- **Rientro.** Ogni esecutore riferisce direttamente al coordinatore a ogni passaggio significativo e prima di fermarsi, anche con esito parziale o a saldo zero. Bastano ID, esito, prova, ostacolo e prossima azione. Ripeti un controllo concluso solo in presenza di nuovi elementi.
+
+## Branch e worktree Git
+
+Usa di preferenza la stessa copia di lavoro, coordinando le scritture. Riusa branch e worktree esistenti. **Prima di creare qualsiasi nuovo branch o worktree chiedi conferma esplicita all’utente.** Indica il motivo concreto, le alternative, il nome del branch o il percorso del worktree, la durata e come e quando rimuoverlo. Un generico «procedi» non basta. In attesa di conferma sospendi solo la parte interessata e avvisa il coordinatore.
 
 ## Quali file sono ammessi
 
@@ -19,16 +56,18 @@
 
 ## Come lasciare il lavoro
 
-- Comunica direttamente al coordinatore problemi ed esiti, anche parziali o a saldo zero. Prima di fermarti verifica che dal registro e dall’eventuale report si ricavino questi tre elementi.
-  - **Mandato** · ID, responsabile, ora, obiettivo, perimetro, vincoli e revisione.
-  - **Risultato** · fonti e percorsi, metodo, variazioni, verifiche e prova consultabile. Distingui simulato, applicato e consegnato.
-  - **Ripresa** · ultimo punto verificato, cosa evitare di ripetere, blocco e prossimo passo concreto con criterio di riuscita.
-- Il coordinatore acquisisce `Local\NursindRecoveryRegisterV1`, rilegge il registro, aggiorna la stessa riga e salva in modo atomico. Libera il mutex anche in caso di errore. I casi irrisolti tornano al coordinatore e restano aperti fino a prova verificata.
+Solo il coordinatore aggiorna il registro e decide le modifiche a `recovery/CRITERI.md`. A ogni cambio significativo, dal mandato alla chiusura, acquisisce il mutex `Local\NursindRecoveryRegisterV1`, rilegge il registro e aggiorna **blocco di ripresa e riga dell’ID nello stesso salvataggio atomico**. Libera il mutex anche in caso di errore. Riassume in testa la situazione corrente e mantiene nella riga i riferimenti per ripartire.
+
+- **Mandato** · ID, data e ora, responsabile, stato, obiettivo, perimetro, autorizzazione e limiti residui, dipendenze, vincoli e revisione.
+- **Riscontri** · fonti e percorsi, metodo, variazioni, verifiche e prova consultabile. Distingui misurato, simulato, applicato e consegnato.
+- **Ripresa** · ultimo punto verificato, cosa non ripetere, blocco, prossima azione, chi la prende in carico e criterio di riuscita.
+
+Prima di cambiare chat rileggi il blocco e le righe attive. Chiudi solo dopo aver verificato le prove rispetto al mandato. Ogni questione irrisolta torna al coordinatore e rimane nel registro.
 
 ## Dati e percorsi
 
 - **Un solo writer** per `runs/.workspace.sqlite`, assegnato dal coordinatore. Nessuna copia del DB. Prima di scrivere verifica revisione, impronte, alias e fonti protette. Conserva ID e storico, prova il ripristino selettivo e verifica il risultato rileggendolo.
-- Niente nominativi nel registro o nei report condivisi. Nessun dato operativo in Git.
+- Niente nominativi nel registro o nei report condivisi. Nessun dato personale o operativo in Git. Conserva `recovery/accepted/` e lo storico originale.
 - Riusa logica e prove salvate. Niente nuovi OCR o letture AI senza mandato. Escludi dai riesami e dai campioni le chiavi di `recovery/accepted/pages.csv` (SHA del PDF e pagina, alias inclusi), salvo il sottoinsieme espressamente autorizzato.
 - Prima di aggiungere una timbratura, dimostrane l’assenza anche sui riferimenti equivalenti. Correggi per ID solo se il valore precedente coincide. Una prova parziale non certifica l’intera pagina.
 - Separa fedeltà della trascrizione, stato READY, abbinamento e consegna. Conserva le timbrature valide anche da REVIEW e le spaiate. Non inventare coppie. Pubblica solo nel perimetro autorizzato, verificando destinatari, file e ricevuta.
