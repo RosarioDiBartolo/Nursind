@@ -348,7 +348,7 @@ def _month_summary(rows, last):
     return len(rows)
 
 
-def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=False):
+def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=False, alias_totals=False):
     record = page["page_record"]
     ctx = page["integration_context"]
     period = ctx["period"]
@@ -392,6 +392,11 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
                 or len(printed) != monthrange(printed[0].year, printed[0].month)[1]):
             raise ValueError("unverified_month")
         summary = _month_summary(rows, last)
+    totals = set()
+    if alias_totals:
+        from core.workspace.native_accounting import accounting_rows
+
+        totals = accounting_rows(rows, last, band, anchored)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
         if anchored is not None and headers and first <= i <= last and not band[2]:
@@ -409,7 +414,7 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
             inside = [w for w in row if w["x0"] < band[1] and w["x1"] > band[0]]
             if _unbound_marker(row, footer=i > last + 1):
                 raise ValueError("unbound_marker")
-            if anchored is not None and (band[2] or whole_month) and any(
+            if i not in totals and anchored is not None and (band[2] or whole_month) and any(
                     _STAMP.fullmatch(w["text"]) for w, _ in _native_tokens(inside)):
                 if (not whole_month or i < summary
                         or sum(bool(re.search("[a-z]{3}", w["text"], re.I)) for w in row) < 2):
@@ -443,19 +448,22 @@ def document_stamps(events):
         yield attrs["date"], attrs["direction"], attrs["time"]
 
 
-def native_proposals(page, events, *, verify_bound=False, whole_month=False, printed_days_only=False):
+def native_proposals(page, events, *, verify_bound=False, whole_month=False, printed_days_only=False,
+                     alias_totals=False):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
     from core.integration.validation import event_minute
 
     if any(not isinstance(e.get("anchor"), dict) for e in events):
         return dict(status="hold", reason="anchor", changes=[])
     try:
+        if alias_totals and (not verify_bound or whole_month or printed_days_only):
+            raise ValueError("unverified_alias")
         if (whole_month or printed_days_only) and not verify_bound:
             raise ValueError("unverified_month")
         if verify_bound:
             anchored = {i for e in events for i in ((e.get("anchor") or {}).get("word_indices") or [])}
             cells, method = _native_grid(page, anchored=anchored, whole_month=whole_month,
-                                         printed_days_only=printed_days_only)
+                                         printed_days_only=printed_days_only, alias_totals=alias_totals)
         else:
             cells, method = _native_grid(page)
     except ValueError as exc:

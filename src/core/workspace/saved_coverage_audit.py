@@ -75,16 +75,18 @@ def _reference_case(db, item, alias, *, require_native, compare_alias=False):
                 return result
         return native_empty(page, events)
     if compare_alias:
-        # The full-month rule can accept a recognized accounting footer that the
-        # cell-only rule rejects. Neither test subsumes the other.
-        def matches(month):
-            check = native_proposals(page, events, verify_bound=True, whole_month=month)
+        # A complete calendar permits looking for independently identified
+        # accounting rows. All printed punch cells must still match exactly.
+        def matches(month, *, alias_totals=False):
+            check = native_proposals(page, events, verify_bound=True, whole_month=month,
+                                     alias_totals=alias_totals)
             return (check["status"] == "text_match" and not check["changes"]
                     and check["occurrences"] == len(ready))
 
         inventory = sorted((stamp, sorted((entity.get("anchor") or {}).get("word_indices") or []))
                            for entity, stamp in zip(events, document_stamps(events), strict=True))
-        return dict(status="compared", cells=matches(False), month=matches(True),
+        month = matches(True)
+        return dict(status="compared", cells=matches(False, alias_totals=month), month=month,
                     proof=(geo["layout_revision"], fingerprint(inventory)))
     if require_native and item.get("native_bound"):
         return native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))

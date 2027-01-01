@@ -848,6 +848,70 @@ def _native_event(word, day, sign, clock):
                 anchor=dict(method="tokens", layout_revision="layout", word_indices=[word]))
 
 
+def _accounting_lines():
+    def columns(xs, text):
+        return list(zip(xs, text.split(), strict=True))
+
+    return [
+        columns([0, 10, 20, 33, 38, 48, 62, 165, 180, 195],
+                "Ultimo calcolo effettuato il giorno 05/02/2024 12:00:00 130:00 06:12 17:03"),
+        columns([0, 10, 20, 30, 40, 50, 70, 85, 100, 115, 130, 145, 162, 175, 185],
+                "Ferie Spettant Fruito Decurtat Residuo Straordinario Diu Nof Nef Tot "
+                "Riepilogo Totalizzatori Mese Progr. Mensile"),
+        columns([0, 10, 20, 40, 50, 59, 70, 85, 115, 125, 130, 140, 145, 151, 165, 180, 188, 200, 205],
+                "Congedo ordinario 12.0 10.0 Straord Pagato 2:10 1:15 3:25 + Residuo ore "
+                "anni precedenti 16:43 Saldo Comparto - Stampa"),
+        columns([0, 10, 22, 30, 40, 52, 70, 85], "Orari PD: 123 - Orario: 456(08.00 16.00 (789))"),
+        columns([0, 14, 29, 46, 60], "Causali: 5012 Formazione; 1011 Recupero"),
+    ]
+
+
+@pytest.mark.parametrize("word,replacement", [
+    ("Ultimo", "Saldo"), ("05/02/2024", "31/02/2024"), ("Fruito", "Ore"),
+    ("Tot", "U"), ("3:25", "3:27"), ("3:25", "E0325"), ("2:10", "210"),
+    ("456(08.00", "456(88.00"), ("Causali:", "Orari:"), ("1011", "U1011"),
+])
+def test_alias_accounting_requires_bound_columns_labels_and_sums(word, replacement):
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _alias_detail("alias", "1"*64, "ledger")
+    events = page["entities"]
+
+    def cells():
+        return native_proposals(page, events, verify_bound=True, alias_totals=True)
+
+    assert native_proposals(page, events, verify_bound=True)["reason"] == "unbound_column_clock"
+    assert native_proposals(page, events, verify_bound=True, whole_month=True)["status"] == "text_match"
+    assert cells()["status"] == "text_match"
+    assert native_proposals(page, events, alias_totals=True)["status"] == "hold"
+    target, = [w for w in page["integration_context"]["spatial_context"]["words"] if w["text"] == word]
+    target["text"] = replacement
+    assert cells()["status"] == "hold"
+
+
+def test_alias_accounting_preserves_the_punch_inventory():
+    from core.workspace.saved_coverage import native_proposals
+
+    page = _alias_detail("alias", "1"*64, "ledger")
+    words = page["integration_context"]["spatial_context"]["words"]
+
+    def held():
+        assert native_proposals(page, page["entities"], verify_bound=True, alias_totals=True)["status"] == "hold"
+
+    amount = next(w for w in words if w["text"] == "3:25")
+    amount["x0"] -= 10
+    amount["x1"] -= 10
+    held()
+    amount["x0"] += 10
+    amount["x1"] += 10
+    for text in ("930", "E", "U1415", "14:15"):
+        words.append(dict(words[-1], text=text, word_index=len(words), line_id="loose", y0=400, y1=407))
+        held()
+        words.pop()
+    words[4]["text"] = "07:17"
+    held()
+
+
 def _alias_detail(ref, sha, case):
     from core.pipeline.fingerprints import fingerprint
 
@@ -856,12 +920,15 @@ def _alias_detail(ref, sha, case):
         weekday = ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(day - 1) % 7]
         rows.append([(0, f"{weekday}{day:02d}")])
     rows[1].append((30, "07:15"))
+    if case == "ledger":
+        rows[0][-1] = (110, "Usc")
+        rows.extend(_accounting_lines())
     if case == "footer":
         rows.extend([[(0, "Riepilogo")], [(0, "Ferie"), (10, "Residuo"), (22, "Riepilogo")],
                      [(0, "Saldo"), (10, "Ore"), (60, "14:15")]])
     page = _native_fixture(*rows)
     layout = page["integration_context"]["spatial_context"]
-    layout.update(width=100, height=500, page_no=1, lines=[
+    layout.update(width=220 if case == "ledger" else 100, height=500, page_no=1, lines=[
         dict(line_id=f"L{i}", word_indices=[w["word_index"] for w in layout["words"] if w["line_id"] == f"L{i}"])
         for i in range(len(rows))])
     if case == "layout":
@@ -870,7 +937,7 @@ def _alias_detail(ref, sha, case):
     source = dict(page_no=1, page_ref=ref, source_digest=sha)
     page["page_record"].update(source, extraction_method="native")
     page["integration_context"]["page"] = source
-    page["geometry"].update(layout_revision=rev, width=100, height=500)
+    page["geometry"].update(layout_revision=rev, width=layout["width"], height=500)
     page["diagnostics"] = dict(signals={"native_text": case != "provenance"}, layout_revision=rev)
     event = _native_event(3 if case == "anchor" else 4, 1, "E", "07:16" if case == "clock" else "07:15")
     event.update(type="event", page_ref=ref, id=ref)
@@ -912,7 +979,7 @@ def test_native_aliases_require_both_proofs_on_every_reference(snapshot, tmp_pat
     register = tmp_path / "recovery/REVISIONI.csv"
     register.write_text("chiave\n" + "c"*64 + "-9\n")
     cases = {"b": "match", "c": "protected", "d": "footer", "e": "partial", "f": "anchor",
-             "1": "layout", "2": "clock", "3": "provenance"}
+             "1": "layout", "2": "clock", "3": "provenance", "4": "ledger"}
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE sources(lot,ref);
@@ -933,7 +1000,7 @@ def test_native_aliases_require_both_proofs_on_every_reference(snapshot, tmp_pat
                 db.execute("INSERT INTO explorer_projection VALUES(?,?,?,?)", (lot, stage, json.dumps(row), ref))
                 if case == "protected":
                     continue  # Any attempted detail read will fail.
-                page = _alias_detail(ref, sha, case if n or case in {"partial", "footer"} else "match")
+                page = _alias_detail(ref, sha, case if n or case in {"partial", "footer", "ledger"} else "match")
                 payload = zlib.compress(json.dumps(dict(page=page)).encode())
                 db.execute("INSERT INTO detail_projection VALUES(?,?,?)", (lot, ref, payload))
                 value = json.dumps(page["entities"][0]["value"])
@@ -948,7 +1015,7 @@ def test_native_aliases_require_both_proofs_on_every_reference(snapshot, tmp_pat
     for extra in ([], ["--verbose"]):
         assert cli.main(enabled + extra) == 0
         out = capsys.readouterr().out
-        assert "Native aliases=1/7, held=1, month-only (not confirmed)=1" in out and "b"*64 not in out
+        assert "Native aliases=2/8, held=1, month-only (not confirmed)=1" in out and "b"*64 not in out
     operation, score = progress.progress_operation, audit._alias_outcome
     with monkeypatch.context() as patch, caplog.at_level(logging.INFO):
         patch.setattr(progress, "progress_operation", lambda *a, **k: operation(*a, interval=0.02, **k))
@@ -960,15 +1027,15 @@ def test_native_aliases_require_both_proofs_on_every_reference(snapshot, tmp_pat
         patch.setattr(audit, "_alias_outcome", stalled)
         assert cli.main(enabled + ["--json", "--native-text"]) == 0
     logs = [r.message for r in caplog.records if "Coverage | native aliases" in r.message]
-    assert any("heartbeat" in line for line in logs) and any("checked=7" in line for line in logs)
+    assert any("heartbeat" in line for line in logs) and any("checked=8" in line for line in logs)
     data = json.loads(capsys.readouterr().out)
     assert data["native_aliases"] == dict(
-        scope=8, checked=7, held=1, references=14, confirmed=1, events=1, month_only=1,
-        outcomes=dict(confirmed=1, review_register=1, cells_only=1, month_only=1,
+        scope=9, checked=8, held=1, references=16, confirmed=2, events=2, month_only=1,
+        outcomes=dict(confirmed=2, review_register=1, cells_only=1, month_only=1,
                       different_evidence=3, unverified=1))
-    assert data["coverage"]["confirmed"] == base["coverage"]["confirmed"] + 1
+    assert data["coverage"]["confirmed"] == base["coverage"]["confirmed"] + 2
     assert data["events"] == base["events"]
-    assert {q["key"][0] for q in data["items"] if q["reason"] == "native_alias_match"} == {"b"}
+    assert {q["key"][0] for q in data["items"] if q["reason"] == "native_alias_match"} == {"b", "4"}
     assert all(q["coverage"] == "conditional" for q in data["items"]
                if q.get("native_alias") and q["native_alias"] != "confirmed")
     assert cli.main(args + ["--native-aliases"]) == 0
