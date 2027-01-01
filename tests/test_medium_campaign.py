@@ -46,7 +46,7 @@ class MockClient:
         if self.failure == "inventory":
             raise Hold("changed")
 
-    def output(self, version, previous=None):
+    def output(self, version, previous=None, *, files=None):
         raw = b"dummy"
         return dict(name="medium10-0123456789abcdef.zip", **file_info(raw)), raw
 

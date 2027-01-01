@@ -62,7 +62,7 @@ def execute(client, action, row, paths):
     need(action == "download" and state["status"] == "COMPLETE" and state["reserved"] == 0,
          "kernel_not_stopped")
     client.verify_files(d, prepared["files"])
-    info, raw = client.output(k)
+    info, raw = client.output(k, files=prepared["files"])
     expected(client.state(), plan, uploaded=True, launched=True)
     check_assets(plan, prepared, bundle=info)
     write_once(paths.transit/info["name"], raw)

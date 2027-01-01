@@ -89,24 +89,32 @@ class Kaggle:
                 data = unpack(data, [name], limit=info["size"])[name]
             need(file_info(data) == info, "uploaded_bytes_mismatch")
 
-    def output(self, version, previous=None):
-        output = self.rpc(self.kernels.list_kernel_session_output)
-        need(not output.next_page_token and len(output.files) == 1, "output_inventory")
-        name = output.files[0].file_name
+    def output(self, version, previous=None, *, files=None):
+        n = self.plan["dataset_version"] - int(previous is not None)
+        need(version == self.plan["kernel_version"] - int(previous is not None), "output_version")
         if previous is not None:
-            need(name == previous["name"], "previous_output")
-            info = previous
+            files = self.plan["previous_files"]
+        tags = {name[:-4] for name in files or {} if re.fullmatch(r"[a-f0-9]{32}\.bin", name)}
+        need(len(tags) == 2 and set(files) == {f"medium{n}.py", *(t+".bin" for t in tags)}
+             and all(files[t+".bin"]["sha256"][:32] == t for t in tags), "output_lanes")
+        output = self.rpc(self.kernels.list_kernel_session_output)
+        log = output.log if isinstance(output.log, str) else output.log.decode("utf-8")
+        matches = re.findall(rf"\bPATR{n}_BUNDLE (medium{n}-[a-f0-9]{{16}}\.zip) (\d+) ([a-f0-9]{{64}})\b", log)
+        need(len(matches) == 1, "bundle_log")
+        name, size, checksum = matches[0]
+        info = dict(name=name, size=int(size), sha256=checksum)
+        expected = [name, f"medium{n}.json",
+                    *(f"result-{tag}.zip" for tag in tags), *(f"started{n}-{tag}" for tag in tags)]
+        need(not output.next_page_token and sorted(f.file_name for f in output.files) == sorted(expected),
+             "output_inventory")
+        if previous is not None:
+            need(info == previous, "previous_output")
         else:
-            log = output.log if isinstance(output.log, str) else output.log.decode("utf-8")
-            n = self.plan["dataset_version"]
-            matches = re.findall(rf"\bPATR{n}_BUNDLE (medium{n}-[a-f0-9]{{16}}\.zip) (\d+) ([a-f0-9]{{64}})\b", log)
-            need(len(matches) == 1 and matches[0][0] == name, "bundle_log")
             total = len(self.plan["keys"])
             required = [self.plan["worker"], f"INFO PATR{n}", f"verified input v{n}, script",
                         f"MEDIUM{n} runtime verified, 2 T4", f"MEDIUM{n} weight verified det",
                         f"MEDIUM{n} weight verified rec", f"{total}/{total} 100%"]
             need(all(marker in log for marker in required), "runtime_log")
-            info = dict(name=name, size=int(matches[0][1]), sha256=matches[0][2])
         response = self.rpc(self.kernels.download_kernel_output, version_number=version, file_path=name)
         need(response.status_code == 200 and file_info(response.content)
              == {k: info[k] for k in ("size", "sha256")}, "bundle_download")

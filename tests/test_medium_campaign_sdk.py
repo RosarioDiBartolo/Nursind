@@ -50,16 +50,35 @@ class SDKTest(unittest.TestCase):
         log = (f"{self.plan['worker']} INFO PATR9 verified input v9, script MEDIUM9 runtime verified, 2 T4 "
                "MEDIUM9 weight verified det MEDIUM9 weight verified rec 2/2 100% "
                f"PATR9_BUNDLE {name} {len(raw)} {digest(raw)}")
-        listing = SimpleNamespace(next_page_token=None, files=[SimpleNamespace(file_name=name)], log=log)
+        tags = ["a"*32, "b"*32]
+        manifest = {t+".bin": {"sha256": t*2} for t in tags}
+        manifest["medium9.py"] = file_info(b"script")
+        expected = [name, "medium9.json", *(f"result-{t}.zip" for t in tags),
+                    *(f"started9-{t}" for t in tags)]
+        files = [SimpleNamespace(file_name=f) for f in expected]
+        listing = SimpleNamespace(next_page_token=None, files=files, log=log)
         download = SimpleNamespace(content=raw, status_code=200)
         adapter.rpc = Mock(side_effect=[listing, download])
-        self.assertEqual(adapter.output(5), ({"name": name, **file_info(raw)}, raw))
+        info = {"name": name, **file_info(raw)}
+        self.assertEqual(adapter.output(5, files=manifest), (info, raw))
         self.assertEqual(adapter.rpc.call_args.kwargs["version_number"], 5)
+        self.assertEqual(adapter.rpc.call_args.kwargs["file_path"], name)
+        prior = Kaggle(Mock(), dict(self.plan, kernel_version=6, dataset_version=10,
+                                   previous_files=manifest))
+        prior.rpc = Mock(side_effect=[listing, download])
+        self.assertEqual(prior.output(5, info), (info, raw))
+        for invalid in [[], files[:1], files[:-1], files+files[:1], files[:-1]+files[:1],
+                        files[:-1]+[SimpleNamespace(file_name="started9-"+"c"*32)]]:
+            with patch.object(listing, "files", invalid):
+                adapter.rpc = Mock(return_value=listing)
+                with self.assertRaisesRegex(Hold, "output_inventory"):
+                    adapter.output(5, files=manifest)
+                self.assertEqual(adapter.rpc.call_count, 1)
         for modified in (log+"\n"+log, "", log.replace("T4", "cpu")):
             listing.log = modified
             adapter.rpc = Mock(return_value=listing)
             with self.assertRaises(Hold):
-                adapter.output(5)
+                adapter.output(5, files=manifest)
 
     @unittest.skipUnless(importlib.util.find_spec("kagglesdk"), "requires system SDK interpreter")
     def test_local_sdk_request_contract(self):
