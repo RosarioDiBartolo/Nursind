@@ -7,7 +7,8 @@ Usa la radice della copia locale del progetto Nursind aperto. I percorsi partono
 
 1. Leggi `AGENTS.md`, `.github/copilot-instructions.md`, le istruzioni di progetto richiamate e questa guida.
 2. Leggi `recovery/PROBLEMI.md#ripresa` da **INIZIO RIPRESA** a **FINE RIPRESA**. È l’unica fonte per stato, squadra e permessi. Se manca il registro, chiedi dove trovarlo. Non ricostruire i mandati dallo storico.
-3. Leggi `recovery/PIANO_REVISIONI.md#ripresa` fino a **Fine sintesi**, poi controlla data, revisione e perimetro di `recovery/ULTIMA_RUN.md` e le sezioni applicabili di `recovery/CRITERI.md`. Apri solo le righe per ID e i riscontri necessari. Segnala incoerenze, dipendenze mancanti e ipotesi deboli. Tieni sospese le sole attività coinvolte.
+3. Consulta [Solo problemi aperti](APERTI.md). Se la vista manca o differisce dalla sezione del registro [descritta qui](#vista), usa quella sezione. Il coordinatore rigenera la vista alla prima scrittura consentita.
+4. Leggi `recovery/PIANO_REVISIONI.md#ripresa` fino a **Fine sintesi**, poi controlla data, revisione e perimetro di `recovery/ULTIMA_RUN.md` e le sezioni applicabili di `recovery/CRITERI.md`. Apri solo le righe per ID e i riscontri necessari. Segnala incoerenze, dipendenze mancanti e ipotesi deboli. Sospendi solo i passi coinvolti.
 
 <a id="prompt"></a>
 ### Due prompt da copiare
@@ -32,14 +33,16 @@ se indipendenti. Non rinnovare o ampliare i permessi. Non eseguire tu gli incari
 
 ## Dall’assegnazione al rientro
 
-Il **coordinatore** pianifica, assegna, coordina le dipendenze, valuta gli esiti e aggiorna piano e registro. Non svolge mai i singoli incarichi, nemmeno dopo «procedi». Solo le **sessioni esecutive incaricate** fanno verifiche operative, anche in sola lettura, su revisione, codice effettivo, processi, dati e stato dei servizi.
+Il **coordinatore** pianifica, assegna, coordina le dipendenze, valuta gli esiti e aggiorna piano e registro. Non svolge i singoli incarichi, nemmeno dopo «procedi». Solo le **sessioni esecutive incaricate** svolgono le verifiche operative, anche in sola lettura, su revisione, codice effettivo, processi, dati e stato dei servizi.
 
-- **Pronti da proporre.** Il lavoro è definito. Passa fra gli **Autorizzati da assegnare** solo con un mandato esplicito dell’utente registrato e ancora valido per quell’azione. Un incarico concluso o senza mandato valido non è eseguibile, qualunque sia la priorità.
-- **Prelievo.** Prima di assegnare, rileggi sotto mutex gli **Attivi**, la riga dell’ID e il mandato. Nello stesso passaggio registra un solo responsabile e conserva perimetro, prove, esito atteso, verifiche e scritture consentite. L’esecutore rilegge la riga, conferma la presa in carico e verifica i prerequisiti prima di agire. Annota l’ora della conferma e, se disponibile, l’ID per contattare la sessione.
-- **In parallelo.** Delega gli incarichi autorizzati e indipendenti senza tetti prefissati. Se tutte le sessioni sono occupate, lascia gli altri in coda.
-- **Bloccati.** Se manca un prerequisito o il mandato è dubbio, ferma il passo interessato e segnala l’ultimo punto verificato.
-- **Da riconciliare.** Se al subentro manca il recapito o la sessione è irraggiungibile, evita duplicazioni. Prima di riassegnare fai riconciliare attività, processi, risultati e ricevute da un esecutore autorizzato. Un esito esterno incerto resta aperto. Mai reinviare alla cieca.
-- **Rientro.** Ogni esecutore riferisce direttamente al coordinatore a ogni passaggio significativo e prima di fermarsi, anche con esito parziale o a saldo zero. Bastano ID, esito, prova, ostacolo e prossima azione. Ripeti un controllo concluso solo in presenza di nuovi elementi.
+- **Mandato.** Porta fra gli **Autorizzati da assegnare** gli obiettivi coperti da un mandato utente valido e registrato. Lascia fra i **Pronti da proporre** il lavoro che richiede un’estensione. Segui PRIO-01, completa prima i problemi avviati e dai precedenza ai passi che sbloccano altre attività.
+- **Presa in carico.** Prima di assegnare, rileggi sotto mutex gli **Attivi**, la riga dell’ID e il mandato. Registra nello stesso passaggio un responsabile, perimetro, prove, risultato atteso, verifiche e scritture consentite. L’esecutore rilegge la riga, conferma la presa e verifica i prerequisiti. Annota l’ora della conferma e il recapito della sessione se disponibile.
+- **In parallelo.** Delega le attività indipendenti senza tetti prefissati. Se tutte le sessioni sono occupate, lascia le altre attività in coda. Coordina le scritture sugli stessi percorsi.
+- **Autonomia.** Per raggiungere l’obiettivo autorizzato prosegui nello stesso incarico con i campioni, i piloti, gli esperimenti, le verifiche e gli sviluppi pertinenti. Non chiedere una nuova conferma a ogni passo. Conserva perimetro, limiti, condizioni di arresto e permessi già validi. Un mandato di sola lettura resta tale. Servono autorizzazioni specifiche per scritture sul DB, pubblicazioni, invii, nuovi costi o servizi e accesso a dati protetti.
+- **Verifica.** Parti dalle prove salvate e da una prova mirata. Cerca controesempi su PDF indipendenti, misura errori e beneficio. Se il risultato regge, estendi la verifica nel perimetro consentito. Correggi o adotta solo se già autorizzato. Rileggi il risultato, misura il saldo, conserva le prove e rimuovi i temporanei. Dopo un pilota o una scoperta esegui anche il prossimo passo utile consentito.
+- **Bloccati.** Se manca un prerequisito o un permesso, segnala il punto raggiunto e la condizione precisa per ripartire. Continua il lavoro indipendente.
+- **Da riconciliare.** Se al subentro manca il recapito o la sessione è irraggiungibile, fai riconciliare attività, processi, risultati e ricevute da un esecutore autorizzato prima di riassegnare. Un esito esterno incerto resta aperto. Mai reinviare alla cieca.
+- **Rientro.** Ogni esecutore riferisce direttamente al coordinatore a ogni passaggio significativo e prima di fermarsi, anche con esito parziale o a saldo zero. Indica ID, esito, prova, ostacolo e prossima azione. Ripeti un controllo concluso solo in presenza di nuovi elementi.
 
 ## Branch e worktree Git
 
@@ -47,27 +50,37 @@ Usa di preferenza la stessa copia di lavoro, coordinando le scritture. Riusa bra
 
 ## Quali file sono ammessi
 
-- **Prima di ogni sessione** la chat principale indica nel registro cosa leggere, dove guardare l’esito e quali percorsi saranno creati o modificati, anche se la risposta è «nessuno». Alla fine comunica percorsi effettivi, ingombro e cosa è eliminabile. Segnala gli scostamenti prima di scrivere.
-- **Un solo spazio eliminabile** per i materiali temporanei autorizzati di un incarico, `runs/diagnostics/<ID>/temporanei/`. Crealo solo se serve. Deve poter essere rimosso in blocco a lavoro fermo senza perdere risultati, prove o possibilità di ripresa. Non cancellare l’intera cartella delle diagnosi.
-- **Di norma, nessun nuovo file.** Lavora in memoria. Controlla prima le scritture automatiche dei comandi. Il divieto comprende esportazioni intermedie, copie, script di prova, log su disco e cartelle per sessione.
-- **Rettifica o sostituzione.** Verifica il risultato prima di sostituire il file previsto dall’incarico, nello stesso percorso. Niente versioni numerate o datate. Preserva originali, ricevute e dati di ripristino.
-- **Solo il report finale può essere creato senza conferma.** Se basta il registro, usa quello. Altrimenti mantieni un solo report per risultato, condiviso fra persone e agenti. Aggiornalo sul posto e collegalo alla voce. Usa `runs/<nome>/` per i conteggi o `runs/diagnostics/<attività>/` per le diagnosi.
-- **Per ogni altro nuovo file chiedi prima conferma all’utente.** Indica scopo, percorso, quantità, ingombro stimato e durata. Se manca un file necessario alla sicurezza, sospendi solo l’operazione interessata. Rimuovi i temporanei autorizzati a fine uso.
+- **Prima di iniziare** il coordinatore registra fonti, risultato atteso e percorsi da creare o modificare, anche se sono «nessuno». Segnala gli scostamenti al coordinatore prima di scrivere. Al rientro indica percorsi effettivi, ingombro, cosa hai eliminato e cosa va conservato.
+- **Lavora in memoria quando possibile.** Controlla anche le scritture automatiche dei comandi. Il mandato per l’obiettivo copre anche i temporanei necessari a piloti, campioni, esperimenti e test, salvo limiti espliciti. Creali senza chiedere ulteriori conferme. Usa solo `runs/diagnostics/<ID>/temporanei/`. A lavoro fermo verifica percorso e appartenenza, rimuovili appena non servono e controllane l’assenza. Preserva prove, originali, ricevute e possibilità di ripristino. Non cancellare l’intera cartella delle diagnosi.
+- **Risultati.** Se basta il registro, usa quello. Altrimenti puoi creare un solo report finale per risultato senza ulteriori conferme, nel rispetto del mandato. Aggiornalo sul posto dopo verifica e collegalo alla voce. Usa `runs/<nome>/` per i conteggi o `runs/diagnostics/<attività>/` per le diagnosi. Evita versioni numerate o datate.
+- **Altri file.** Rispetta le scritture già autorizzate. Per un nuovo file fuori mandato chiedi conferma indicando necessità, percorso, quantità, ingombro stimato e durata. Se manca un file necessario alla sicurezza, sospendi solo il passo interessato.
 
 ## Come lasciare il lavoro
 
-Solo il coordinatore aggiorna il registro e decide le modifiche a `recovery/CRITERI.md`. A ogni cambio significativo, dal mandato alla chiusura, acquisisce il mutex `Local\NursindRecoveryRegisterV1`, rilegge il registro e aggiorna **blocco di ripresa e riga dell’ID nello stesso salvataggio atomico**. Libera il mutex anche in caso di errore. Riassume in testa la situazione corrente e mantiene nella riga i riferimenti per ripartire.
+Solo il coordinatore aggiorna il registro e decide le modifiche a `recovery/CRITERI.md`. Per ogni ID conserva queste informazioni.
 
-- **Mandato** · ID, data e ora, responsabile, stato, obiettivo, perimetro, autorizzazione e limiti residui, dipendenze, vincoli e revisione.
+- **Mandato** · data e ora, responsabile, stato, obiettivo, perimetro, autorizzazione e limiti residui, dipendenze, vincoli e revisione.
 - **Riscontri** · fonti e percorsi, metodo, variazioni, verifiche e prova consultabile. Distingui misurato, simulato, applicato e consegnato.
 - **Ripresa** · ultimo punto verificato, cosa non ripetere, blocco, prossima azione, chi la prende in carico e criterio di riuscita.
 
-Prima di cambiare chat rileggi il blocco e le righe attive. Chiudi solo dopo aver verificato le prove rispetto al mandato. Ogni questione irrisolta torna al coordinatore e rimane nel registro.
+Prima di cambiare chat rileggi il blocco, la vista e le righe attive. Verifica le prove rispetto al mandato. Chiudi ogni rilievo risolto e collega gli altri al problema di origine con responsabile, rischio, prova e condizione esatta per riprendere. Mantieni aperto il problema finché resta un punto irrisolto.
+
+<a id="vista"></a>
+### Vista dei problemi aperti
+
+L’unica lista da aggiornare è in `recovery/PROBLEMI.md`, dopo **FINE RIPRESA** e prima degli incarichi, fra le righe `<!-- APERTI:INIZIO -->` e `<!-- APERTI:FINE -->`. Ogni riga aperta rimanda all’ID e alle prove. Rimuovila solo alla chiusura effettiva, conservando lo storico nel registro. Aggiorna la data della sezione solo quando ne cambia il contenuto. [Solo problemi aperti](APERTI.md) è una copia locale generata dal coordinatore. Non modificarla a mano.
+
+A ogni modifica del registro il coordinatore opera sotto lo stesso mutex `Local\NursindRecoveryRegisterV1`.
+
+1. Rileggi il registro. Aggiorna blocco di ripresa, riga dell’ID e problemi aperti nello stesso salvataggio atomico.
+2. Estrai dal registro salvato le righe interne ai marcatori, senza i marcatori. Considera solo righe intere identiche ai delimitatori. Richiedi una sola coppia nell’ordine previsto. Se manca o è ambigua, segnala il problema e conserva l’ultima vista valida.
+3. Mantieni il testo esatto con un solo a capo finale, in UTF-8 senza BOM. Confronta `recovery/APERTI.md` con l’estratto. Se manca o diverge, rigenerala con scrittura atomica dopo il registro. Rileggila e verifica l’identità dei byte.
+4. Libera il mutex anche in caso di errore.
 
 ## Dati e percorsi
 
 - **Un solo writer** per `runs/.workspace.sqlite`, assegnato dal coordinatore. Nessuna copia del DB. Prima di scrivere verifica revisione, impronte, alias e fonti protette. Conserva ID e storico, prova il ripristino selettivo e verifica il risultato rileggendolo.
-- Niente nominativi nel registro o nei report condivisi. Nessun dato personale o operativo in Git. Conserva `recovery/accepted/` e lo storico originale.
+- Niente nominativi nel registro o nei report condivisi. Escludi da Git registro, vista, piani privati, criteri locali, prove e dati personali o operativi. Conserva `recovery/accepted/` e lo storico originale.
 - Riusa logica e prove salvate. Niente nuovi OCR o letture AI senza mandato. Escludi dai riesami e dai campioni le chiavi di `recovery/accepted/pages.csv` (SHA del PDF e pagina, alias inclusi), salvo il sottoinsieme espressamente autorizzato.
 - Prima di aggiungere una timbratura, dimostrane l’assenza anche sui riferimenti equivalenti. Correggi per ID solo se il valore precedente coincide. Una prova parziale non certifica l’intera pagina.
 - Separa fedeltà della trascrizione, stato READY, abbinamento e consegna. Conserva le timbrature valide anche da REVIEW e le spaiate. Non inventare coppie. Pubblica solo nel perimetro autorizzato, verificando destinatari, file e ricevuta.
