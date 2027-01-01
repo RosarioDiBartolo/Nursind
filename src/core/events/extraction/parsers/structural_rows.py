@@ -8,6 +8,7 @@ from datetime import date, datetime
 from core.parsing import parse_day_header, calendar_dow, infer_year_month_from_text, coerce_year
 from .common import iter_preferred_lines
 from .printed_day_lanes import bordered_days, numeric_pairs
+from .punch_regions import labelled_region
 from .short_date_rows import SHORT_DAY, date_rows as short_date_rows
 from .weekday_short_date import date_rows as weekday_short_dates
 from .weekday_only_grid import prove as weekday_grid_proof
@@ -457,6 +458,33 @@ def _clear_wrap_lane(parent, child, box, height):
                for w in parent.words)
 
 
+_WRAP_ACCOUNT = re.compile(rf"(?:{_WRAP_CLOCK})(?:-(?:{_WRAP_CLOCK})-[A-Z]{{2,}}\d+[A-Z]*)?", re.I)
+
+
+def _wrapped_with_accounting(lines, left, index, blocked, height):
+    """Allow a duration or coded absence interval outside the signed punch band."""
+    # A new table heading is a barrier in daily_rows, as are unresolved
+    # dates and summaries. Never borrow an older header across any of them.
+    header = max((i for i in blocked if i < left), default=None)
+    if header is None or not daily_table_header(_spatial_text(lines[header])):
+        return False
+    try:
+        region = labelled_region(lines[header])
+        columns = _explicit_positions(lines[left])
+        if not region or not columns:
+            return False
+        words = sorted(lines[index].words, key=lambda w: float(w["x0"]))
+        if (len(words) < 2 or not region[1] <= float(words[-1]["x0"]) < float(words[-1]["x1"])
+                or not _WRAP_ACCOUNT.fullmatch(str(words[-1]["text"]).strip())):
+            return False
+        return all(_WRAP_WORD.fullmatch(str(w["text"]).strip())
+                   and region[0] <= float(w["x0"]) < float(w["x1"]) <= region[1]
+                   and any(abs(float(w["x0"]) - x) <= height for x in columns)
+                   for w in words[:-1])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
     """Prove a complete continuation run between consecutive printed dates.
 
@@ -488,9 +516,11 @@ def _wrapped_explicit_lines(lines, boxes, anchors, blocked):
             continue
         for i in range(left + 1, right):
             positions = _explicit_positions(lines[i])
-            if (not _wrapped_punch_shape(lines[i]) or not positions
+            if (not positions
                     or boxes[i][0] <= max(before[0], after[0])
-                    or any(min(abs(x - column) for column in columns) > height for x in positions)):
+                    or any(min(abs(x - column) for column in columns) > height for x in positions)
+                    or not (_wrapped_punch_shape(lines[i])
+                            or _wrapped_with_accounting(lines, left, i, blocked, height))):
                 break
         else:
             accepted.update(range(left + 1, right))

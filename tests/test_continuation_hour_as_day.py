@@ -89,6 +89,44 @@ def test_unaligned_or_accounting_continuation_is_not_admitted():
         assert not events_on(doc, "p1_l2")
 
 
+def _wrapped_with_totals(tail, heading="Mensa", *, next_day="18", other_header=False):
+    rows = [[(10, "GG"), (65, "Timbrature"), (160, heading), (220, "Giustificativi")]]
+    if other_header:
+        rows.append([(10, "GG"), (65, "Timbrature"), (160, "Note")])
+    return document([*rows,
+                     [(10, "17"), (28, "Lu"), (70, "E08:00"), (110, "U14:00")],
+                     [(70, "E14:14[]"), (110, "U15:02[05]"), tail],
+                     [(10, next_day), (28, "Ma"), (70, "E07:55"), (110, "U14:10")]])
+
+
+@pytest.mark.parametrize("tail", ["06:00", "09:30-10:30-TEST301A"])
+def test_labelled_accounting_tail_preserves_the_signed_continuation(tail):
+    doc = _wrapped_with_totals((220, tail))
+    frozen = deepcopy(doc)
+    assert events_on(doc, "p1_l3") == [(17, "E", "14:14", 0), (17, "U", "15:02", 1)]
+    events, record = _parse(doc)
+    assert len(events) == 6
+    assert record["quality_state"] == "COMPLETE"
+    dates = {row["line_id"]: row["date"] for row in record["_evidence"]["row_dates"]}
+    assert dates["p1_l3"] == dates["p1_l2"] == "2024-06-17"
+    assert doc == frozen
+
+
+@pytest.mark.parametrize(("tail", "options"), [
+    ((150, "06:00"), {}),  # still in the punch band
+    ((155, "06:00"), {}),  # overlaps the accounting boundary
+    ((220, "06:00"), {"heading": "Note"}),
+    ((220, "06:00"), {"other_header": True}),
+    ((220, "06:00"), {"next_day": "19"}),
+    ((220, "E06:00"), {}),
+    ((220, "09:30-10:30-E1234"), {}),
+    ((220, "Totale"), {}),
+])
+def test_uncertain_tail_or_stale_header_cannot_supply_a_date(tail, options):
+    doc = _wrapped_with_totals(tail, **options)
+    assert not events_on(doc, "p1_l4" if options.get("other_header") else "p1_l3")
+
+
 def test_selector_composition_is_a_conservative_superset():
     def layout(items):
         d = document(items)
