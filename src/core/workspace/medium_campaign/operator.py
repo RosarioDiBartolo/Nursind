@@ -7,6 +7,7 @@ from core.pipeline.fingerprints import file_digest
 from core.pipeline.progress import progress_operation
 from core.workspace.medium_campaign.checks import check_assets, check_plan, digest, encode, keys, need, safe, seal
 from core.workspace.medium_campaign.local import Paths, inspect_entry, manifest, render_inputs
+from core.workspace.medium_campaign.held import valid_keys
 
 
 def next_batch(history, approved, checksum, first, limit=32):
@@ -23,8 +24,9 @@ def next_batch(history, approved, checksum, first, limit=32):
         plan = row["plan"]
         need(all(plan[k] == value for k, value in settings.items()), "queue_history")
         count = len(plan["keys"])
-        need(sorted(pending[:count]) == plan["keys"] and row["retired"]["total"] == count
-             and row["compared"]["total"] == count and row["compared"]["status"] == "ok",
+        read = len(valid_keys(row))
+        need(sorted(pending[:count]) == plan["keys"] and row["retired"]["total"] == read
+             and row["compared"]["total"] == read and row["compared"]["status"] == "ok",
              "queue_overlap")
         pending = pending[count:]
         for field in ("number", "kernel_version", "dataset_version"):

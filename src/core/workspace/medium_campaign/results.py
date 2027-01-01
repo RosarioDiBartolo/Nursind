@@ -4,7 +4,11 @@ from io import BytesIO
 import json
 from zipfile import ZipFile
 
-from core.workspace.medium_campaign.checks import digest, need, seal
+from core.workspace.medium_campaign.checks import Hold, digest, need, seal
+
+
+class OutsideFrame(Hold):
+    """Only the producer's specific rejection of an already bound prediction."""
 
 
 def unpack(raw, names, limit=128*1024*1024):
@@ -16,7 +20,7 @@ def unpack(raw, names, limit=128*1024*1024):
         return {name: z.read(name) for name in names}
 
 
-def results(raw, plan, pins, mapping, bundle):
+def results(raw, plan, pins, mapping, bundle, *, originals=None):
     need(len(raw) == bundle["size"] and digest(raw) == bundle["sha256"], "bundle_hash")
     cp = f"medium{plan['dataset_version']}.json"
     doc = unpack(raw, [cp, *(f"result-{tag}.zip" for tag in pins)])
@@ -45,6 +49,8 @@ def results(raw, plan, pins, mapping, bundle):
                 text = stream.read(32*1024*1024+1)
             need(len(text) <= 32*1024*1024, "page_result_size")
             pages[key] = json.loads(text)
+            if originals is not None:
+                originals[key] = page
     need(set(pages) == set(mapping), "missing_results")
     return pages
 
@@ -60,7 +66,12 @@ def normalize(receipt, item, result, producer_pin):
          and result["rgb_sha256"] == frame["original_rgb_sha256"]
          and pred["model_rgb_sha256"] == item["model"]
          and pred["model_raster_px"] == item["model_size"], "prediction_unbound")
-    record = receipt.normalize(item["row"], item["binding"], frame, pred, producer)
+    try:
+        record = receipt.normalize(item["row"], item["binding"], frame, pred, producer)
+    except ValueError as exc:
+        if type(exc) is ValueError and exc.args == ("word_out_of_frame",):
+            raise OutsideFrame("word_out_of_frame") from None
+        raise
     record = receipt.validate(record, item["row"])
     page, = record["layout"]["pages"]
     expected = "read" if page["words"] else "no_text_recognized"

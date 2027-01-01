@@ -73,4 +73,18 @@ Ogni azione ripete i controlli locali e remoti e salva e rilegge il proprio tent
 
 Il ritiro richiede arresto, GPU libera, log, versione, impronte e inventari completi. Il coordinatore conserva lo ZIP verificato prima di normalizzare il contenuto. Verifica checkpoint, CRC, due archivi, produttore, geometrie e integrità delle singole risposte. Ricontrolla le protezioni prima di archiviare sotto `runs/diagnostics/ocr-v6-medium-20261228/pages/`. Riutilizza solo ricevute preesistenti byte identiche in ripresa. Dopo una seconda lettura in un altro processo esegue il confronto complementare e ricontrolla il pubblicato. Solo a quel punto rimuove i sei transiti autenticati da `PATR-13/temporanei/`. Un impedimento al ritiro o al confronto resta registrato come stadio incompleto. Nessun acquisto, invio sostitutivo, correzione di eventi o eliminazione di versioni private.
 
-L'uscita standard predefinita e con `--verbose` è sintetica. `--json` restituisce fase, intento applicabile, stato di attesa, metriche aggregate delle ricevute e confronto. I progressi INFO vanno su stderr. Il codice 0 indica esito regolare dello stadio, 2 attesa, 1 arresto e 130 annullamento. Solo `completed=true` e `stage=cleaned` attestano la conclusione del lotto.
+L'uscita standard predefinita e con `--verbose` è sintetica. `--json` restituisce fase, intento applicabile, stato di attesa, metriche aggregate delle ricevute e confronto. I progressi INFO vanno su stderr. Il codice 0 indica esito regolare dello stadio, 2 attesa, 3 esito parziale con pagine sospese, 1 arresto e 130 annullamento. Solo `completed=true` e `stage=cleaned` attestano la conclusione integrale del lotto.
+
+## Isolare risultati fuori pagina
+
+Se il produttore segnala esattamente `word_out_of_frame` durante la normalizzazione, il ritiro si arresta in `downloaded`. L'operatore verifica il grezzo in memoria, le singole chiavi e la provenienza e concorda il perimetro del ritiro parziale. Le altre anomalie bloccano comunque tutto il lotto. Deve restare almeno una pagina valida.
+
+Per esprimere il consenso circoscritto, calcolare con `core.workspace.medium_campaign.held.approval(row, chiavi_sospese)` l'impronta di numero del lotto, chiavi esatte ordinate e SHA del risultato scaricato. Usare l'ultima riga verificata del registro e le sole chiavi difettose. Eseguire la ripresa locale una volta ottenuta l'autorizzazione.
+
+```powershell
+.venv\Scripts\python.exe -B src\scripts\medium_campaign.py resume --hold-frame $consenso --json
+```
+
+La fase registra e rilegge il consenso prima di salvare in `PATR-13/raw-hold.zip` il grezzo compresso originale e le prove di associazione delle sole pagine respinte. Conserva i sospesi precedenti in un archivio cumulativo di massimo 2.000.000 byte. Una parte interrotta è riprendibile soltanto quando coincide con il prefisso esatto dei byte attesi. Dopo la registrazione del consenso basta `resume` per continuare. Se manca un riscontro o un archivio non corrisponde al registro, conservare tutti i transiti e fermarsi.
+
+Un processo indipendente controlla sia i sospesi sia le ricevute. Il confronto riguarda le sole pagine valide. `receipts.total` conta le ricevute valide, `receipts.held` i risultati isolati senza ricevuta. La pulizia verificata dei transiti può portare a `stage=cleaned` con `status=partial` e `completed=false`. La coda consuma tutte le chiavi inviate e blocca anche le copie dei raster originali o del modello. Il grezzo sospeso resta disponibile in privato per la diagnosi.

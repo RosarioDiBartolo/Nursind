@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from core.workspace.medium_campaign.checks import check_assets, check_plan, encode, need, safe, seal
+from core.workspace.medium_campaign.held import audit
 
 
 STEPS = ("prepared", "upload_attempted", "uploaded", "run_attempted", "running",
@@ -15,6 +16,7 @@ STEPS = ("prepared", "upload_attempted", "uploaded", "run_attempted", "running",
 def load(path):
     path = safe(path)
     if not path.exists():
+        audit(path.parent, [])
         return []
     data = json.loads(path.read_bytes())
     batches = data["batches"]
@@ -27,6 +29,7 @@ def load(path):
         need(list(row["history"]) == list(STEPS[:len(row["history"])]), "invalid_history")
         need(row["history"] and row["history"][-1] in STEPS, "invalid_stage")
         done.append(row)
+    audit(path.parent, batches)
     return batches
 
 

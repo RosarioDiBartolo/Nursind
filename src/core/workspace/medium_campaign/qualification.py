@@ -8,6 +8,7 @@ import sqlite3
 
 from core.pipeline.fingerprints import file_digest
 from core.workspace.medium_campaign.checks import Hold, need, safe, seal
+from core.workspace.medium_campaign import ledger
 
 
 @contextmanager
@@ -95,12 +96,26 @@ def _protected(path, checksum, column):
         return {r[column] for r in csv.DictReader(stream, delimiter=";")}
 
 
+def isolated(paths, *, retiring_keys=None):
+    for row in ledger.load(paths.campaign/"campagna.json"):
+        entries = row.get("isolation", {}).get("entries", {})
+        if not entries:
+            continue
+        current = retiring_keys == row["plan"]["keys"] and row["history"][-1] == "downloaded"
+        need(current or row["history"][-1] == "cleaned", "unresolved_hold")
+        for key, entry in entries.items():
+            sha, page = key.split("-")
+            need(not safe(paths.medium/"pages"/sha/f"{int(page):05d}.json.gz").exists(), "held_receipt")
+            if not current:
+                yield key, entry
+
+
 def live_exclusions(paths, keys, *, retiring=False):
     root = paths.medium
-    need(safe(root/"worker.lock").is_file() and not safe(paths.campaign/"raw-hold.zip").exists()
-         and not any((root/"pages").rglob("*.part")), "pending_artifacts")
+    need(safe(root/"worker.lock").is_file() and not any((root/"pages").rglob("*.part")), "pending_artifacts")
     reservations = safe(root/"gpu-reservations")
     held = set(json.loads(safe(root/"gpu-holds.json").read_bytes()))
+    held.update(k for k, _ in isolated(paths, retiring_keys=keys if retiring else None))
     failed = json.loads(safe(root/"failures.json").read_bytes())
     held.update(k.replace(":", "-") for k in failed)
     for key in keys:

@@ -53,9 +53,18 @@ def attempt(paths, register, history, action, approval, sdk, progress):
     sdk(action, {**row, "_permission": nonce})
 
 
-def resume(paths, register, history, sdk, verify, progress, *, timeout=0, pause=sleep):
+def resume(paths, register, history, sdk, verify, progress, *, timeout=0, pause=sleep, hold_frame=None):
     deadline = monotonic()+timeout
     row = history[-1]
+    need(hold_frame is None or row["history"][-1] == "downloaded", "hold_stage")
+
+    def authorize(claim):
+        need(hold_frame == claim["approval"], "hold_consent_required")
+        row["isolation"] = claim
+        ledger.save(register, history)
+
+    if "isolation" in row and hold_frame is not None:
+        need(hold_frame == row["isolation"]["approval"], "hold_approval")
     previous_stage = None
     while True:
         stage = row["history"][-1]
@@ -83,7 +92,8 @@ def resume(paths, register, history, sdk, verify, progress, *, timeout=0, pause=
             value = sdk("download", row)
             target = "downloaded"
         elif stage == "downloaded":
-            value = local.retire(paths, row, verify_only=False)
+            value = local.retire(paths, row, verify_only=False, authorize=authorize,
+                                 explicit=hold_frame is not None)
             need(verify(row) == value, "independent_reread_failed")
             target = "retired"
         elif stage == "retired":

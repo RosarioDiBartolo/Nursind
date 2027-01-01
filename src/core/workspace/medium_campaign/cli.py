@@ -19,7 +19,10 @@ logger = logging.getLogger(__name__)
 def run(args, *, root, packet=None, sdk=None, verifier=None):
     paths = Paths(safe(root))
     file = paths.campaign/"campagna.json"
+    hold_frame = getattr(args, "hold_frame", None)
+    need(hold_frame is None or args.action == "resume", "hold_action")
     if args.action == "status" and not file.exists():
+        ledger.load(file)
         return dict(status="empty", pages=0, stage="none")
     with progress_operation("Medium | "+args.action, interval=11) as progress, \
             run_lease(safe(paths.campaign/"campagna.lock")):
@@ -42,16 +45,20 @@ def run(args, *, root, packet=None, sdk=None, verifier=None):
             stages.attempt(paths, file, history, args.action, approval, sdk, progress)
         waiting = None
         if args.action in ("resume", "upload", "launch"):
-            waiting = stages.resume(paths, file, history, sdk, verifier, progress, timeout=args.wait)
+            waiting = stages.resume(paths, file, history, sdk, verifier, progress, timeout=args.wait,
+                                    hold_frame=hold_frame)
         verified = ledger.load(file)[-1]
         stage = verified["history"][-1]
-        summary = dict(status="pending" if waiting else "ok", stage=stage, waiting=waiting,
+        held = len(verified.get("isolation", {}).get("entries", {}))
+        summary = dict(status="pending" if waiting else "partial" if held else "ok", stage=stage, waiting=waiting,
                        batch=verified["plan"]["number"], pages=len(verified["plan"]["keys"]),
                        intent=stages.ticket(verified), report="runs/diagnostics/PATR-13/campagna.json",
-                       completed=stage == "cleaned", receipts=verified.get("retired"),
+                       completed=stage == "cleaned" and not held, receipts=verified.get("retired"),
                        comparison=verified.get("compared"))
-        progress.finish(status="partial" if waiting else "success",
-                        details=f"fase={stage} pagine={summary['pages']} pendente={bool(waiting)}")
+        if held:
+            summary.update(held=held, held_path="runs/diagnostics/PATR-13/raw-hold.zip")
+        progress.finish(status="partial" if waiting or held else "success",
+                        details=f"fase={stage} pagine={summary['pages']} sospese={held} pendente={bool(waiting)}")
         return summary
 
 
@@ -59,6 +66,7 @@ def main(argv=None, **options):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "prepare", "upload", "launch", "resume"))
     parser.add_argument("--intent")
+    parser.add_argument("--hold-frame", help="Consent digest for exact rejected keys on a downloaded batch.")
     parser.add_argument("--owner-only", action="store_true")
     parser.add_argument("--no-active-events", action="store_true")
     parser.add_argument("--persistence-checked", action="store_true")
@@ -73,20 +81,21 @@ def main(argv=None, **options):
         need(0 <= args.wait <= 3600, "invalid_wait")
         options.setdefault("root", Path.cwd())
         report = run(args, **options)
-        code = 2 if report["status"] == "pending" else 0
+        code = {"pending": 2, "partial": 3}.get(report["status"], 0)
     except KeyboardInterrupt:
         report, code = {"status": "cancelled"}, 130
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Hold) else type(exc).__name__
         report, code = {"status": "hold", "reason": reason}, 1
-    logger.log(logging.WARNING if code == 2 else logging.ERROR if code else logging.INFO,
+    logger.log(logging.WARNING if code in (2, 3) else logging.ERROR if code else logging.INFO,
                "Medium | esito=%s durata=%.1fs pagine=%d sospeso=%d errori=%d reinvii=0",
-               report["status"], monotonic()-start, report.get("pages", 0), int(code == 2), int(code == 1))
+               report["status"], monotonic()-start, report.get("pages", 0), report.get("held", int(code == 2)),
+               int(code == 1))
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
         text = f"Medium {report['status']} {report.get('stage', '')} pagine={report.get('pages', 0)}"
-        for field in ("report", "intent", "reason", "waiting"):
+        for field in ("report", "intent", "reason", "waiting", "held", "held_path"):
             if report.get(field):
                 text += f" {field}={report[field]}"
         if report.get("receipts"):
