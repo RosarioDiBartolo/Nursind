@@ -9,6 +9,7 @@ from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 
 from .comparison import compare_one
+from .movement_diagnostics import diagnose_movements as diagnose_movements
 from .snapshots import snapshot
 
 logger = logging.getLogger(__name__)
