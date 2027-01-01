@@ -10,6 +10,17 @@ Usa la radice della copia locale del progetto Nursind aperto. I percorsi partono
 3. Consulta [Solo problemi aperti](APERTI.md). Se la vista manca o differisce dalla sezione del registro [descritta qui](#vista), usa quella sezione. Il coordinatore rigenera la vista alla prima scrittura consentita.
 4. Leggi `recovery/PIANO_REVISIONI.md#ripresa` fino a **Fine sintesi**, poi controlla data, revisione e perimetro di `recovery/ULTIMA_RUN.md` e le sezioni applicabili di `recovery/CRITERI.md`. Apri solo le righe per ID e i riscontri necessari. Segnala incoerenze, dipendenze mancanti e ipotesi deboli. Sospendi solo i passi coinvolti.
 
+<a id="eff-01"></a>
+### Dalla diagnosi al risultato · EFF-01
+
+Applica sempre EFF-01 insieme a PRIO-01, AUTO-01 e PAR-01. Restano invariati i mandati, le protezioni e le condizioni d’uso delle fonti.
+
+1. Per ogni anomalia stima quante pagine dell’intero patrimonio può interessare. Distingui la popolazione pertinente, le pagine verificabili e quelle ancora escluse.
+2. Privilegia soluzioni generali e riutilizzabili. Verifica la correzione su casi indipendenti e cerca controesempi. Se regge, applicala a tutta la popolazione pertinente già autorizzata. Se il mandato consente solo la diagnosi, registra il limite e conserva il confronto.
+3. Rileggi gli esiti e misura il beneficio prima e dopo per B1, B2 e la loro unione. Conta ogni pagina fisica una sola volta nell’unione usando SHA del PDF e numero di pagina.
+4. Separa i riscontri su timbrature già attive, le nuove timbrature recuperate, le rettifiche, le nuove conferme documentali e le variazioni di turno. Per ogni risultato indica cosa hai simulato, applicato e verificato.
+5. Chiudi ogni problema o documenta l’impedimento concreto, le prove conservate e il prossimo passo. Rinvia gli approfondimenti individuali di scarso rendimento conservando chiavi e condizioni di ripresa. Prepara il lavoro successivo mentre procedono le attività indipendenti.
+
 <a id="prompt"></a>
 ### Due prompt da copiare
 
