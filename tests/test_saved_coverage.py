@@ -1998,3 +1998,75 @@ def test_native_supplements_veto_incomplete_or_displaced_cells(shifts, token, va
         word["text"] = value
     proof = native_proposals(page, events, verify_bound=True, whole_month=True, printed_labels=True)
     assert proof["status"] != "text_match"
+
+
+def _numbered_columns_page():
+    def row(coords, text):
+        return list(zip(coords, text.split(), strict=True))
+
+    lines = [row([.11, 27.11, 54.11, 91.91, 129.71, 167.51, 205.31, 243.11, 270.11, 307.91,
+                  345.71, 388.91, 437.51, 486.11, 502.31, 545.51, 588.71, 626.51],
+                 "Data Turn Ent-1 Usc-1 Ent-2 Usc-2 Mens Calc Cont. Model Dovut Turno Debit PD Guardia AggObb "
+                 "caus. Giustificativo")]
+    for day in range(1, 32):
+        weekday = ("Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do")[(day - 1) % 7]
+        dated = [(.11, f"{day:02d}"), (16.31, weekday)]
+        if day == 1:
+            dated.extend(row([59.51, 91.91, 129.71, 167.51], "7,15 12,00 15,00 18,30"))
+        lines.append([*dated, (199.91, "!")])
+    lines.extend([[(.11, "Contatori")]] * 10)
+    base = [.11, 21.71, 32.51, 54.11, 232.31]
+    lines.extend([[(205.31, "----------")], row([.11, 37.91, 232.31], "Totale progressivo 4,25"),
+                  row(base, "RIS e 118 timbrato 1,50"), row(base, "RIS e 118 liquidato 0,45-"),
+                  [(205.31, "----------")], row([.11, 37.91, 232.31], "Totale progressivo 5,30")])
+    page = _native_fixture(*lines)
+    frame = page["integration_context"]["spatial_context"]
+    frame.update(width=850, height=550, page_no=1, lines=[])
+    start = 0
+    for i, words in enumerate(lines):
+        ids = list(range(start, start + len(words)))
+        frame["lines"].append(dict(line_id=f"L{i}", word_indices=ids))
+        for index in ids:
+            w = frame["words"][index]
+            w.update(x1=w["x0"] + 5.4 * len(w["text"]), y0=i * 6.36, y1=i * 6.36 + 6)
+        start += len(words)
+    stamps = [("E", "07:15"), ("U", "12:00"), ("E", "15:00"), ("U", "18:30")]
+    return page, [_native_event(20 + i, 1, sign, clock) for i, (sign, clock) in enumerate(stamps)]
+
+
+@pytest.mark.parametrize("token,change", [
+    ("", ""), ("Usc-2", "Ent-2"), ("Ent-1", "Ent-2"), ("Usc-1", "x"), ("7,15", "x"),
+    ("18,30", "18,31"), ("15,00", "150"), ("118", "119"), ("118", "x"), ("e", "E"),
+    ("timbrato", "liquidato"), ("5,30", "5,31"), ("0,45-", "0,45"), ("!", "06:30"),
+    ("Contatori", "715"), ("progressivo", "extra"), ("e", "extra"), ("12,00", "extra")
+])
+def test_explicit_numbered_slots_and_balanced_footer(token, change):
+    from core.workspace.saved_coverage import native_proposals
+
+    page, events = _numbered_columns_page()
+    frame = page["integration_context"]["spatial_context"]
+    if token:
+        word = next(w for w in frame["words"] if w["text"] == token)
+        if change == "x":
+            word.update(x0=word["x0"] + 1, x1=word["x1"] + 1)
+        elif change == "extra":
+            index = len(frame["words"])
+            frame["words"].append(dict(word, text="10:15", x0=410, x1=437, word_index=index))
+            frame["lines"][int(word["line_id"][1:])]["word_indices"].append(index)
+        else:
+            word["text"] = change
+    before = json.dumps(page)
+    for flags in ({}, dict(whole_month=True)):
+        assert native_proposals(page, events, verify_bound=True, **flags)["status"] == "hold"
+    for mode in ("whole_month", "alias_totals"):
+        flags = {mode: True, "verify_bound": True, "printed_labels": True}
+        result = native_proposals(page, events, **flags)
+        assert (result["status"] == "text_match") is (not token)
+        if not token:
+            assert result["occurrences"] == 4 and not result["changes"]
+            for changed in [events[1:], events + events[:1]]:
+                assert native_proposals(page, changed, **flags)["status"] != "text_match"
+            events[0]["value"]["event_kind"] = "U"
+            assert native_proposals(page, events, **flags)["status"] != "text_match"
+            events[0]["value"]["event_kind"] = "E"
+    assert json.dumps(page) == before

@@ -368,6 +368,12 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
     rows = [sorted(v, key=lambda w: w["x0"]) for v in lines.values()]
     rows.sort(key=lambda v: min(w["y0"] for w in v))
     headers = [(i, band) for i, row in enumerate(rows) if (band := _native_band(row))]
+    numbered = False
+    if printed_labels and not headers:
+        from core.workspace.native_numbered_columns import numbered_columns
+
+        headers = [(i, band) for i, row in enumerate(rows) if (band := numbered_columns(row))]
+        numbered = bool(headers)
     if len(headers) > 1:
         raise ValueError("unbound_table")
     start, band = headers[0] if headers else (-1, (0, float("inf"), []))
@@ -399,6 +405,13 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
 
         totals = accounting_rows(rows, last, band, anchored)
     labels = set()
+    series = set()
+    if numbered:
+        from core.workspace.native_numbered_columns import numbered_balances
+
+        series = numbered_balances(rows, start, days, anchored)
+        if not series:
+            raise ValueError("unverified_numbered")
     shift, balances = set(), set()
     if printed_labels and headers and anchored:
         from core.workspace.native_balances import balance_rows
@@ -411,6 +424,9 @@ def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=Fa
             totals.update(statement)
     result = []
     for i, row in enumerate(rows[start+1:], start + 1):
+        if i in series:
+            # Exclude only the verified conjunction, still check the number and every later word.
+            row = row[2:]
         if i in balances:
             continue
         if i in shift:
