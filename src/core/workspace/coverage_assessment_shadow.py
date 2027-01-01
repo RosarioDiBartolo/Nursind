@@ -70,7 +70,8 @@ def _native_grid(page):
     ctx = page["integration_context"]
     layout, source = ctx["spatial_context"], ctx["page"]
     if not (
-        rec["page_kind"] == "events_table" and diag["signals"]["native_text"] is True
+        diag["signals"]["native_text"] is True
+        and rec.get("extraction_method") != "ocr" and layout.get("method") != "ocr"
         and rec["year_month_source"] in ("text", "header")
         and _digest(rec["source_digest"]) and source["source_digest"] == rec["source_digest"]
         and not rec.get("source_mismatch") and not source.get("source_mismatch")
@@ -93,7 +94,7 @@ def _native_grid(page):
         return "calendar_incomplete", 0, 0
     lines = defaultdict(list)
     for j, word in enumerate(layout["words"]):
-        if not (word["word_index"] == j and word["text"].strip()
+        if not (word.get("confidence") is None and word["word_index"] == j and word["text"].strip()
                 and 0 <= word["x0"] < word["x1"] <= layout["width"]
                 and 0 <= word["y0"] < word["y1"] <= layout["height"]):
             return "invalid_native_word", 0, 0

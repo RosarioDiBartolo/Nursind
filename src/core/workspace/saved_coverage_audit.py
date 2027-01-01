@@ -40,14 +40,14 @@ def _population_case(db, item, aliases, *, require_native=False):
                    for source in (page["page_record"], ctx["page"]))
             or fingerprint(layout) != page["geometry"]["layout_revision"]):
         return dict(status="invalid", reason="unbound_source_or_layout")
-    if require_native:
-        diag, geo, rec = page.get("diagnostics") or {}, page["geometry"], page["page_record"]
-        if (diag.get("signals", {}).get("native_text") is not True
-                or diag.get("layout_revision") != geo["layout_revision"]
-                or rec.get("page_kind") != "events_table" or rec.get("parse_error")
-                or rec.get("extraction_method") == "ocr" or layout.get("method") == "ocr"
-                or any(geo.get(k) != layout.get(k) for k in ("rotation_ccw", "width", "height"))):
-            return dict(status="hold", reason="native_provenance")
+    diag, geo, rec = page.get("diagnostics") or {}, page["geometry"], page["page_record"]
+    native = (diag.get("signals", {}).get("native_text") is True
+              and diag.get("layout_revision") == geo["layout_revision"]
+              and not rec.get("parse_error")
+              and rec.get("extraction_method") != "ocr" and layout.get("method") != "ocr"
+              and all(geo.get(k) == layout.get(k) for k in ("rotation_ccw", "width", "height")))
+    if require_native and not native:
+        return dict(status="hold", reason="native_provenance")
     events = [e for e in page["entities"] if e["type"] == "event"]
     ready = {i: json.loads(payload) for i, payload in db.execute(
         "SELECT entity_id,payload FROM ready_projection WHERE lot=? AND ref=?", (lot, ref))}
@@ -58,9 +58,21 @@ def _population_case(db, item, aliases, *, require_native=False):
     if (any(e["page_ref"] != ref for e in events)
             or {e["id"]: e["value"] for e in events} != ready):
         return dict(status="invalid", reason="unbound_event")
+    if not events:
+        # A zero inventory can hide an entire missed table. Never promote a
+        # simulated finding or infer a day from a preceding row in this case.
+        from core.events.extraction.saved_frame import valid_frame
+
+        if (not require_native and native and rec.get("year_month_source") in {"text", "header"}
+                and ctx.get("period") and rec.get("page_year") and rec.get("page_month")
+                and valid_frame(layout)):
+            result = native_proposals(page, events, verify_bound=True, printed_days_only=True)
+            if result["status"] == "proposal":
+                return result
+        return native_empty(page, events)
     if require_native and item.get("native_bound"):
         return native_proposals(page, events, verify_bound=True, whole_month=item.get("whole_month", False))
-    return native_proposals(page, events) if events else native_empty(page, events)
+    return native_proposals(page, events)
 
 
 def confirmed_native_text(db, candidates):
@@ -90,10 +102,10 @@ def confirmed_native_text(db, candidates):
 def simulate_population(runs, current, *, details=False):
     """Disjoint physical cohorts, never mixed with the reviewed sample or promoted."""
     from core.pipeline.progress import progress_operation
+    from core.workspace.canonical_page_state import STATES
 
-    states = ("READY", "REVIEW_REQUIRED")
     cohorts = ("conditional", "undetermined")
-    groups = {s: {k: Counter(scope=0, native=0) for k in cohorts} for s in (*states, "mixed")}
+    groups = {s: {k: Counter(scope=0, native=0) for k in cohorts} for s in (*sorted(STATES), "mixed")}
     candidates = {}
     reasons = Counter()
     errors = Counter()
@@ -104,7 +116,7 @@ def simulate_population(runs, current, *, details=False):
         for item in current["items"]:
             progress.advance()
             state, group = item["state"], item["coverage"]
-            if group not in cohorts or not any(r["state"] in states for r in item["references"]):
+            if group not in cohorts or state not in groups:
                 continue
             counts = groups[state][group]
             counts["scope"] += 1
@@ -112,6 +124,8 @@ def simulate_population(runs, current, *, details=False):
                 counts["archived"] += 1
             elif len(item["references"]) != 1:
                 counts["alias_hold"] += 1
+            elif state == "BLOCKED":
+                counts["technical_hold"] += 1
             else:
                 candidates[item["key"]] = item
         progress.phase("Native population | verify Effective snapshot and physical keys")
@@ -145,7 +159,7 @@ def simulate_population(runs, current, *, details=False):
                 errors[score["reason"]] += 1
             progress.advance()
         totals = sum((c for g in groups.values() for c in g.values()), Counter())
-        summary = {k: totals[k] for k in ("scope", "archived", "alias_hold", "ocr", "unknown_layout",
+        summary = {k: totals[k] for k in ("scope", "archived", "alias_hold", "technical_hold", "ocr", "unknown_layout",
                                          "native", "text_match", "empty_supported", "proposal",
                                          "additions", "dates", "hold", "invalid")}
         partial = totals["invalid"] or current["invalid_references"] or current["event_counts_unknown"]

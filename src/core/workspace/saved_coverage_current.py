@@ -140,7 +140,9 @@ def _native_candidates(pages, history, prior, approved, compared, *, native_boun
             continue
         ref, = refs
         count = ref["events"]
-        if ref["state"] != "READY" or not count or ref["review_status"] == "partial":
+        # A technical failure invalidates the extraction. An operational
+        # classification (including EXCLUDED) says nothing about the evidence.
+        if ref["state"] in {"BLOCKED", "invalid"} or not count or ref["review_status"] == "partial":
             continue
         archive = history.get(key)
         if archive and not native_bound:
@@ -151,12 +153,12 @@ def _native_candidates(pages, history, prior, approved, compared, *, native_boun
                     and assessed == ("undetermined", "historical_" + archive["reason"])
                     and archive["lot"] == ref["lot"] and archive.get("current_events") == str(count)
                     and not ref["geometry_gaps"] and not ref["residual_gaps"]):
-                yield key, dict(events=count, state="READY", references=refs, native_bound=True,
+                yield key, dict(events=count, state=ref["state"], references=refs, native_bound=True,
                                 archived=True, whole_month=True)
             continue
         basis = "archive_count_only" if archive else "cumulative_count_only"
         if assessed == ("conditional", basis):
-            yield key, dict(events=count, state="READY", references=refs,
+            yield key, dict(events=count, state=ref["state"], references=refs,
                             native_bound=native_bound, archived=bool(archive))
 
 
@@ -205,6 +207,7 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
                   comparison_matches=len(compared.keys() & pages.keys()),
                   comparison_midnight=sum(compared[k][-1] == "midnight_24" for k in compared.keys() & pages.keys()),
                   states=Counter(), by_state=defaultdict(Counter), archived=0,
+                  coverage_reasons=defaultdict(Counter), activity_by_state=defaultdict(Counter),
                   attendance=Counter(), outside_attendance=0, mixed_aliases=0,
                   attendance_reasons=defaultdict(Counter), attendance_events=0,
                   attendance_with_gaps=0, missing_archived=len(history.keys() - pages.keys()),
@@ -247,6 +250,12 @@ def current(runs, accepted, summary, *, cumulative=None, details=False, deltas=(
             result["mixed_aliases"] += len(refs) > 1 and (state == "mixed" or count is None)
             result["by_state"][state][status] += 1
             result["coverage"][status] += 1
+            result["coverage_reasons"][status][reason] += 1
+            activity = result["activity_by_state"][state]
+            activity["events"] += count or 0
+            activity["pages_with_events"] += bool(count)
+            activity["undetermined_without_events"] += status == "undetermined" and count == 0
+            activity["unknown_counts"] += count is None
             result["reasons"][reason] += 1
             result["states"][state] += 1
             result["archived"] += old is not None

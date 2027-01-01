@@ -16,7 +16,9 @@ OLD, NEW = "a" * 64, "b" * 64
 
 
 @pytest.mark.parametrize("kind", ["text_match", "proposal", "empty_supported", "hold", "ocr", "invalid"])
-def test_native_population_read_only(tmp_path, monkeypatch, capsys, caplog, kind):
+@pytest.mark.parametrize("state,reason", [("READY", "diagnostic_residual"), ("EXCLUDED", "not_attendance"),
+                                          ("CLOSED_WITH_LIMITATIONS", "accepted_limitation")])
+def test_native_population_read_only(tmp_path, monkeypatch, capsys, caplog, kind, state, reason):
     import time
     import zlib
     from core.pipeline import progress
@@ -39,13 +41,14 @@ def test_native_population_read_only(tmp_path, monkeypatch, capsys, caplog, kind
         """)
         db.execute("INSERT INTO detail_projection VALUES('B','new',?)",
                    (zlib.compress(json.dumps(dict(page=page)).encode()),))
-        db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.events',?) WHERE lot='B'", (n,))
+        db.execute("""UPDATE explorer_projection SET payload=json_set(payload,'$.events',?,
+                   '$.page_state',?,'$.page_state_reason',?) WHERE lot='B'""", (n, state, reason))
         if n:
             db.execute("INSERT INTO ready_projection VALUES('B','new','e',?)", (json.dumps(event["value"]),))
         db.commit()
     before = path.read_bytes()
-    ref = dict(lot="B", state="READY")
-    item = dict(key=NEW + "-1", events=n, references=[ref], state="READY",
+    ref = dict(lot="B", state=state)
+    item = dict(key=NEW + "-1", events=n, references=[ref], state=state,
                 coverage="conditional", archive_reason=None)
     items = [item, dict(item, key=OLD + "-1", archive_reason="open_zones", coverage="undetermined"),
              dict(item, key=NEW + "-2", state="mixed", references=[ref, dict(ref, state="REVIEW_REQUIRED")]),
@@ -85,8 +88,8 @@ def test_native_population_read_only(tmp_path, monkeypatch, capsys, caplog, kind
     assert cli.main(args + ["--json", "--verbose"]) == code
     data = json.loads(capsys.readouterr().out)
     assert data["groups"]["mixed"]["conditional"]["alias_hold"] == 1
-    assert data["groups"]["READY"]["undetermined"]["archived"] == 1
-    assert data["groups"]["READY"]["conditional"][kind] == 1
+    assert data["groups"][state]["undetermined"]["archived"] == 1
+    assert data["groups"][state]["conditional"][kind] == 1
     if kind == "invalid":
         assert data["errors"] == {"unbound_source_or_layout": 1}
     assert data["summary"]["scope"] == 3 and data["summary"]["dates"] == int(kind == "proposal")

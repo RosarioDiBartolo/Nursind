@@ -72,9 +72,13 @@ def test_native_empty_requires_whole_band_with_two_witnesses(columns, lanes):
     assert native_empty(_zero_month(columns, detached=True), [])["reason"] == "occupied_native_band"
     assert native_empty(_zero_month(columns, missing_right=True), [])["reason"] == "missing_row_witness"
     assert native_empty(sample, [{}])["reason"] == "events_not_empty"
+    sample["page_record"]["page_kind"] = "non_attendance"
+    assert native_empty(sample, [])["status"] == "empty_supported"
 
 
 @pytest.mark.parametrize("damage", [
+    lambda p: p["page_record"].update(extraction_method="ocr"),
+    lambda p: p["page_record"].update(parse_error="failed"),
     lambda p: p["diagnostics"]["signals"].update(native_text=False),
     lambda p: p["integration_context"]["page"].update(source_digest="f" * 64),
     lambda p: p["integration_context"]["spatial_context"]["words"].pop(),

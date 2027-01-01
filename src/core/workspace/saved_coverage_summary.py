@@ -1,5 +1,6 @@
 """Publish one verified, aggregate-only coverage snapshot at a fixed path."""
 from contextlib import ExitStack
+from collections import Counter
 from datetime import datetime
 import json
 import os
@@ -12,7 +13,13 @@ from core.workspace.saved_coverage_io import readonly
 
 _REVISION = r"^Workspace \*\*(\d+)\*\* · Archivio \*\*(\d+)\*\*"
 _COLUMNS = ("confirmed", "conditional", "undetermined", "incomplete")
+_HEADER = ("| Stato operativo | Confermate | Condizionali | Indeterminate | Incomplete dimostrate | Totale |",
+           "|---|---:|---:|---:|---:|---:|")
 _REASONS = {
+    "independent_whole_page_evidence_missing": "Manca una prova indipendente di pagina intera",
+    "user_attested_active_complete": "Attestazione manuale senza prova indipendente",
+    "unbound_source_layout_projection": "Collegamento tra fonte, geometria e dati da verificare",
+    "no_current_evidence": "Nessuna prova attuale",
     "historical_open_zones": "Zone senza verifica sufficiente",
     "historical_unresolved_inventory": "Inventario non risolto",
     "historical_calendar_repeat": "Giorni ripetuti",
@@ -47,30 +54,37 @@ def _line(label, counts):
         _n(counts[key]) for key in _COLUMNS) + " | " + _n(sum(counts.values())) + " |"
 
 
-def _shares(counts):
+def _shares(label, counts):
     total = sum(counts.values())
     values = [f"{100 * counts[k] / total:.2f}%".replace(".", ",") if total else "—" for k in _COLUMNS]
-    return "| Quota sulle presenze | " + " | ".join(values) + (" | 100% |" if total else " | — |")
+    return f"| {label} | " + " | ".join(values) + (" | 100% |" if total else " | — |")
 
 
-def _render(result):
-    states, by_state = result["states"], result["by_state"]
-    active = result["attendance"]
-    ready, review = by_state["READY"], by_state["REVIEW_REQUIRED"]
-    totals = result["attendance_reasons"]
-    confirmed, conditional = totals["confirmed"], totals["conditional"]
-    bound = result.get("native_text", {}).get("bound")
-    monthly = result.get("native_text", {}).get("month")
-    table = [_line("READY", ready), _line("REVIEW_REQUIRED", review)]
-    table.append(_line("**Totale presenze**", active))
-    table.append(_shares(active))
-    unresolved = totals["undetermined"]
+def _reasons(unresolved):
     principal = [(label, unresolved[key]) for key, label in _REASONS.items() if unresolved[key]]
     principal.sort(key=lambda item: -item[1])
     reasons = [f"- {label} · {_n(count)}" for label, count in principal[:5]]
-    rest = active["undetermined"] - sum(count for _, count in principal[:5])
+    rest = unresolved.total() - sum(count for _, count in principal[:5])
     if rest:
         reasons.append(f"- Altri motivi · {_n(rest)}")
+    return reasons or ["Nessuna pagina indeterminata."]
+
+
+def _activity(label, counts):
+    return (f"| {label} | {_n(counts['pages_with_events'])} | {_n(counts['events'])} | "
+            f"{_n(counts['undetermined_without_events'])} |")
+
+
+def _render(result):
+    by_state, coverage = result["by_state"], result["coverage"]
+    states = sorted(by_state)
+    activity = result["activity_by_state"]
+    active = result["attendance"]
+    totals = result["coverage_reasons"]
+    confirmed, conditional = totals["confirmed"], totals["conditional"]
+    bound = result.get("native_text", {}).get("bound")
+    monthly = result.get("native_text", {}).get("month")
+    unresolved = totals["undetermined"]
     return "\n".join([
         "# Copertura documentale · ultima verifica",
         "",
@@ -81,18 +95,26 @@ def _render(result):
         f"Riferimenti aggiuntivi alle stesse pagine · {_n(result['references'] - result['pages'])} · "
         f"Pagine in archivio · {_n(result['archived'])}",
         "",
-        "| Stato operativo | Confermate | Condizionali | Indeterminate | Incomplete dimostrate | Totale |",
-        "|---|---:|---:|---:|---:|---:|", *table,
+        *_HEADER,
+        *(_line(state, by_state[state]) for state in states),
+        _line("**Totale pagine fisiche**", coverage),
+        _shares("Quota su tutte le pagine", coverage),
         "",
-        f"Fuori dal perimetro presenze · {_n(result['outside_attendance'])} · "
-        f"Escluse · {_n(states['EXCLUDED'])} · Chiuse con limitazioni · {_n(states['CLOSED_WITH_LIMITATIONS'])}",
+        "Lo stato operativo serve a suddividere le pagine. La classificazione e l’assenza di eventi "
+        "da sole non dimostrano la completezza. Il validatore considera incomplete dimostrate solo le "
+        "pagine in cui manca una ripetizione stampata e documentata.",
         "",
-        f"Pagine di presenza con anomalie residue · {_n(result['attendance_with_gaps'])}",
+        "## Eventi registrati per pagina fisica",
         "",
-        "Le quote si riferiscono alle pagine READY e REVIEW_REQUIRED. Il validatore considera incomplete "
-        "dimostrate solo le pagine in cui manca una ripetizione stampata e documentata.",
+        "| Stato operativo | Pagine con eventi | Eventi | Pagine indeterminate senza eventi |",
+        "|---|---:|---:|---:|",
+        *(_activity(state, activity[state]) for state in states),
+        _activity("**Totale**", sum(activity.values(), Counter())),
         "",
-        "## Fonti delle prove sulle presenze",
+        f"Pagine con anomalie residue · {_n(result['pages_with_gaps'])}. "
+        "Gli eventi sono contati una volta per pagina fisica, prima dell’abbinamento dei turni.",
+        "",
+        "## Fonti delle prove su tutte le pagine",
         "",
         f"- Revisioni AI attuali riuscite · {_n(confirmed['ai_review_success'])}",
         f"- Letture integrali attestate dal coordinatore nel Workspace · {_n(confirmed['ai_review_receipt'])}",
@@ -113,7 +135,21 @@ def _render(result):
         "",
         "## Principali motivi delle pagine indeterminate",
         "",
-        *(reasons or ["Nessuna pagina indeterminata."]),
+        *_reasons(unresolved),
+        "",
+        "## Confronto con il perimetro precedente",
+        "",
+        "Le pagine READY e REVIEW_REQUIRED sono già incluse nei totali sopra.",
+        "",
+        *_HEADER,
+        _line("**Totale presenze**", active),
+        _shares("Quota sulle presenze", active),
+        "",
+        f"Pagine di presenza con anomalie residue · {_n(result['attendance_with_gaps'])}",
+        "",
+        "### Motivi principali delle indeterminate READY e REVIEW_REQUIRED",
+        "",
+        *_reasons(result["attendance_reasons"]["undetermined"]),
         "",
         "I motivi storici indicano il primo ostacolo rilevato allora. Il problema potrebbe essere già risolto. "
         "Un conteggio coincidente non dimostra che orari e versi siano invariati. "
@@ -138,6 +174,8 @@ def publish(result, runs, accepted, cumulative, stamps, deltas, comparisons):
             or result["missing_archived"] or result["missing_cumulative"]
             or result["reasons"]["archive_count_unavailable"] or result["revision"] < result["archive_revision"]
             or sum(result["coverage"].values()) != result["pages"]
+            or sum(result["by_state"].values(), Counter()) != result["coverage"]
+            or any(result["coverage_reasons"][k].total() != result["coverage"][k] for k in _COLUMNS)
             or sum(result["attendance"].values()) + result["outside_attendance"] != result["pages"]):
         raise ValueError("incomplete coverage snapshot")
     path = accepted.parent / "ULTIMA_RUN.md"

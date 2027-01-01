@@ -216,12 +216,17 @@ def test_current_coverage_lookup(current_workspace, tmp_path, flags, capsys, cap
     out = capsys.readouterr().out
     if not flags or flags[0] != "--json":
         assert "9 physical pages (10 references)" in out and "outside=2" in out
+        assert "all pages: confirmed=2, conditional=1, undetermined=5, incomplete=1" in out
         assert "archived=5, cumulative=not supplied" in out
         assert "private-id" not in out and len(out.splitlines()) == 1
         return
     result = json.loads(out)
     assert result["revision"] == 5 and result["archive_revision"] == 1
     assert result["attendance"] == dict(confirmed=2, conditional=1, incomplete=1, undetermined=3)
+    assert result["coverage"] == dict(confirmed=2, conditional=1, incomplete=1, undetermined=5)
+    assert result["activity_by_state"]["EXCLUDED"]["undetermined_without_events"] == 1
+    assert result["activity_by_state"]["CLOSED_WITH_LIMITATIONS"]["undetermined_without_events"] == 1
+    assert result["activity_by_state"]["mixed"]["events"] == 9
     assert result["events"] == 12 and result["by_state"]["mixed"] == dict(confirmed=1)
     assert result["pages_with_gaps"] == 1 and result["outside_attendance"] == 2
     assert [r["reason"] for r in result["items"][:6]] == [
@@ -551,6 +556,34 @@ def test_two_attestations_count_one_page_in_summary(snapshot, tmp_path):
     assert "private-note" not in report and "synthetic" not in report
 
 
+def test_operational_classification_cannot_override_or_replace_whole_page_evidence(snapshot, tmp_path, capsys):
+    from contextlib import closing
+
+    args, report = snapshot
+    path = tmp_path / ".workspace.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("""UPDATE explorer_projection SET payload=json_set(payload,
+            '$.review_status','ok', '$.residual_gaps',json('[{"reason":"open"}]')) WHERE ref='doc#p8'""")
+        db.execute("""UPDATE explorer_projection SET payload=json_set(payload,
+            '$.coverage_basis','independent_whole_page', '$.independent_coverage_confirmed',json('true'),
+            '$.events',3) WHERE ref='doc#p9'""")
+        db.commit()
+    before = path.read_bytes()
+    assert cli.main(args + ["--json"]) == 0
+    outcome = json.loads(capsys.readouterr().out)
+    assert outcome["coverage"]["confirmed"] == 4 and outcome["attendance"]["confirmed"] == 2
+    assert outcome["coverage_reasons"]["confirmed"] == {"ai_review_success": 2, "independent_whole_page": 2}
+    assert outcome["attendance_reasons"]["confirmed"] == {"ai_review_success": 1, "independent_whole_page": 1}
+    text = report.read_text(encoding="utf-8")
+    assert "| EXCLUDED | 1 | 0 | 0 | 0 | 1 |" in text
+    assert "| CLOSED_WITH_LIMITATIONS | 1 | 0 | 0 | 0 | 1 |" in text
+    assert "| **Totale pagine fisiche** | 4 | 3 | 1 | 1 | 9 |" in text
+    assert "| CLOSED_WITH_LIMITATIONS | 1 | 3 | 0 |" in text
+    assert "Revisioni AI attuali riuscite · 2" in text and "Conferme indipendenti · 2" in text
+    assert "Pagine con anomalie residue · 2" in text
+    assert path.read_bytes() == before
+
+
 def test_default_project_updates_only_root_recovery(snapshot, tmp_path, monkeypatch):
     args, report = snapshot
     runs = tmp_path / "runs"
@@ -577,6 +610,10 @@ def test_verified_latest_snapshot_replaced_only_on_request(snapshot, capsys):
     text = path.read_text(encoding="utf-8")
     assert "private-id" not in text and "doc#p" not in text and "CRITERI.md" in text
     assert "Workspace **5** · Archivio **1**" in text
+    assert "| **Totale pagine fisiche** | 2 | 3 | 3 | 1 | 9 |" in text
+    assert "| Quota su tutte le pagine | 22,22% | 33,33% | 33,33% | 11,11% | 100% |" in text
+    assert "| **Totale** | 3 | 12 | 2 |" in text
+    assert "Nessuna prova attuale · 2" in text
     assert "| **Totale presenze** | 2 | 3 | 1 | 1 | 7 |" in text
     assert "| Quota sulle presenze | 28,57% | 42,86% | 14,29% | 14,29% | 100% |" in text
     assert "ripetizione stampata" in text and "Timbrature Effective" not in text
@@ -811,6 +848,56 @@ def _native_event(word, day, sign, clock):
                 anchor=dict(method="tokens", layout_revision="layout", word_indices=[word]))
 
 
+@pytest.mark.parametrize("kind", ["events_table", "non_attendance", "unknown"])
+@pytest.mark.parametrize("case", ["match", "empty", "no_day", "conflict", "parse_error", "ocr", "layout"])
+def test_native_inventory_evidence_is_independent_of_label(kind, case):
+    import zlib
+    from contextlib import closing
+    from core.pipeline.fingerprints import fingerprint
+    from core.workspace.saved_coverage_audit import _population_case
+
+    page = _native_fixture([(0, "GG"), (30, "Timbrature"), (80, "Giustificativi")],
+                           [(0, "Lu01" if case != "no_day" else "Data"), (30, "E0715"), (48, "U1600")],
+                           [(0, "Ma02")])
+    layout = page["integration_context"]["spatial_context"]
+    if case == "conflict":
+        layout["words"][5]["text"] = "E0715"
+    layout.update(page_no=1, width=100, height=60, lines=[
+        dict(line_id=line, word_indices=[w["word_index"] for w in layout["words"] if w["line_id"] == line])
+        for line in ("L0", "L1", "L2")])
+    revision = fingerprint(layout)
+    source = dict(page_no=1, page_ref="p1", source_digest="b"*64)
+    page["page_record"].update(source, page_kind=kind, parse_error=case == "parse_error",
+                               extraction_method="ocr" if case == "ocr" else "native")
+    page["integration_context"]["page"] = source
+    page["geometry"].update(width=100, height=60, layout_revision=revision)
+    page["diagnostics"] = dict(signals={"native_text": True}, layout_revision="bad" if case == "layout" else revision)
+    events = [_native_event(4, 1, "E", "07:15"), _native_event(5, 1, "U", "16:00")] if case == "match" else []
+    for event in events:
+        event.update(type="event", page_ref="p1")
+        event["anchor"]["layout_revision"] = revision
+    page.update(page_ref="p1", entities=events)
+    item = dict(events=len(events), state="EXCLUDED", references=[dict(lot="A")], native_bound=True)
+    row = dict(page=1, source_sha256="b"*64, page_state="EXCLUDED", events=len(events))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""CREATE TABLE detail_projection(lot,ref,payload);
+                            CREATE TABLE ready_projection(lot,ref,entity_id,payload);""")
+        db.execute("INSERT INTO detail_projection VALUES('A','p1',?)",
+                   (zlib.compress(json.dumps(dict(page=page)).encode()),))
+        db.executemany("INSERT INTO ready_projection VALUES('A','p1',?,?)",
+                       [(e["id"], json.dumps(e["value"])) for e in events])
+        db.execute("PRAGMA query_only=ON")
+        result = _population_case(db, item, [(("A", "p1"), row)], require_native=bool(events))
+    if case == "match":
+        assert result["status"] == "text_match" and result["occurrences"] == 2
+    elif case == "empty":
+        assert result["status"] == "proposal"
+        assert [(c["action"], c["after"]) for c in result["changes"]] == [
+            ("add", ("2024-01-01", "E", "07:15")), ("add", ("2024-01-01", "U", "16:00"))]
+    else:
+        assert result["status"] == "hold"
+
+
 @pytest.mark.parametrize("edge", [
     [(0, "03"), (20, "E"), (22, "07"), (25, ":"), (27, "15")],
     [(20, "*U1410")], [(20, "U"), (23, "13:15")], [(20, "07"), (23, ":"), (25, "15")],
@@ -844,7 +931,9 @@ def test_native_bound_requires_unchanged_unique_conditional_reference(reason):
     assert not selected([ref, ref])
     assert not selected([ref], compared={"k"})
     assert not selected([ref], approved={"k"})
-    for edit in (dict(state="REVIEW_REQUIRED"), dict(review_status="partial"), dict(review_status="ok"),
+    for state in ("REVIEW_REQUIRED", "EXCLUDED", "CLOSED_WITH_LIMITATIONS"):
+        assert selected([dict(ref, state=state)])["k"]["state"] == state
+    for edit in (dict(state="BLOCKED"), dict(review_status="partial"), dict(review_status="ok"),
                  dict(independent=True), dict(coverage_reason="printed_repetition_shortfall"), dict(events=0)):
         assert not selected([dict(ref, **edit)])
     for edit in (dict(lot="B"), dict(current_events="3"), dict(reason="bound_unknown"),

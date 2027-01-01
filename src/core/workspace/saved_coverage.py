@@ -348,7 +348,7 @@ def _month_summary(rows, last):
     return len(rows)
 
 
-def _native_grid(page, *, anchored=None, whole_month=False):
+def _native_grid(page, *, anchored=None, whole_month=False, printed_days_only=False):
     record = page["page_record"]
     ctx = page["integration_context"]
     period = ctx["period"]
@@ -402,7 +402,7 @@ def _native_grid(page, *, anchored=None, whole_month=False):
                 continue
         if i in days:
             day, offset = days[i]
-        elif (headers and i - 1 in days and i + 1 in days
+        elif (not printed_days_only and headers and i - 1 in days and i + 1 in days
               and _continued_markers(rows[start], rows[i - 1], days[i - 1][1], row, rows[i + 1])):
             day, offset = days[i - 1][0], 0
         else:
@@ -422,7 +422,7 @@ def _native_grid(page, *, anchored=None, whole_month=False):
                     or w["text"].upper() in ("E", "U") for w in inside):
                 raise ValueError("unbound_line")
             continue
-        if whole_month and i in days:
+        if (whole_month or printed_days_only) and i in days:
             occupied = row[:offset] + [w for w in row[offset:] if w["x0"] < band[1] and w["x1"] > band[0]]
             if max(w["y0"] for w in occupied) >= min(w["y1"] for w in occupied):
                 raise ValueError("row_alignment")
@@ -443,18 +443,19 @@ def document_stamps(events):
         yield attrs["date"], attrs["direction"], attrs["time"]
 
 
-def native_proposals(page, events, *, verify_bound=False, whole_month=False):
+def native_proposals(page, events, *, verify_bound=False, whole_month=False, printed_days_only=False):
     """Match only at the physical word, with multiplicity. Never mutate the page."""
     from core.integration.validation import event_minute
 
     if any(not isinstance(e.get("anchor"), dict) for e in events):
         return dict(status="hold", reason="anchor", changes=[])
     try:
-        if whole_month and not verify_bound:
+        if (whole_month or printed_days_only) and not verify_bound:
             raise ValueError("unverified_month")
         if verify_bound:
             anchored = {i for e in events for i in ((e.get("anchor") or {}).get("word_indices") or [])}
-            cells, method = _native_grid(page, anchored=anchored, whole_month=whole_month)
+            cells, method = _native_grid(page, anchored=anchored, whole_month=whole_month,
+                                         printed_days_only=printed_days_only)
         else:
             cells, method = _native_grid(page)
     except ValueError as exc:

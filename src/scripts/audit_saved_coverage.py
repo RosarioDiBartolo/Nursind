@@ -1,6 +1,8 @@
 """Show the historical archive by default. Use --current for Effective metadata only.
 
---current prints a summary, or physical pages and all their aliases with --json.
+--current reports coverage across all physical pages regardless of classification.
+With --json, coverage, coverage_reasons and activity_by_state cover all pages.
+attendance and attendance_reasons retain the READY and REVIEW_REQUIRED subset.
 Filters select keys by matching any reference. Each alias shows whether it matched.
 Count-only matches are conditional. No page is reopened. Only --update-summary writes
 the aggregate ULTIMA_RUN.md, using the cumulative CSV sealed by adjacent impronte.json.
@@ -8,9 +10,10 @@ the aggregate ULTIMA_RUN.md, using the cumulative CSV sealed by adjacent impront
 baseline. COUNT is the expected number of distinct development documents.
 --simulate-recovery SEED NATIVE OCR also scores empty grids, omission masks
 and local candidates from saved OCR. Neither simulation changes any data.
---current --simulate-native-population assesses unarchived native attendance
-pages in memory. --json adds group counts and anonymous native outcomes.
---current --native-text --cumulative PATH also checks eligible nonempty READY
+--current --simulate-native-population assesses unarchived native pages in
+memory, including possible additions on pages with no recorded events.
+--json adds group counts and anonymous native outcomes.
+--current --native-text --cumulative PATH also checks eligible nonempty
 pages against saved native text. Only exact occurrence matches count as confirmed.
 --native-bound adds previously bound conditional pages, checking saved text only.
 --native-month additionally checks entire printed months with unresolved zones or inventories.
@@ -48,15 +51,15 @@ def _show_current(args, accepted, report, filters, stamps):
             sim = simulate_population(args.runs, result, details=args.json)
             summary = " ".join(f"{key}={value}" for key, value in sim["summary"].items())
             cohorts = " ".join(f"{state}={g['undetermined']['native']}/{g['conditional']['native']}"
-                               for state, g in sim["groups"].items() if state != "mixed")
+                               for state, g in sim["groups"].items() if any(c["native"] for c in g.values()))
             progress.phase("Coverage | simulated results to stdout", total=1)
             print(json.dumps(sim, sort_keys=True) if args.json else
                   f"Native population r{sim['revision']} | {sim['status']} | {summary} | "
-                  f"native undetermined/conditional {cohorts} | no writes")
+                  f"native undetermined/conditional {cohorts or 'none'} | no writes")
             progress.advance()
             progress.finish(status=sim["status"], details=f"{summary} elapsed={time.monotonic()-start:.1f}s output=stdout")
             return 0 if sim["status"] == "success" else 2
-        coverage = result["attendance"]
+        coverage = result["coverage"]
         counts = ", ".join(f"{key}={coverage[key]}" for key in
                            ("confirmed", "conditional", "undetermined", "incomplete"))
         invalid = result["invalid_references"]
@@ -86,15 +89,15 @@ def _show_current(args, accepted, report, filters, stamps):
         print(json.dumps(result, sort_keys=True) if args.json else
               f"Effective {result['revision']}, archive {result['archive_revision']}, "
               f"{result['pages']} physical pages ({result['references']} references), "
+              f"all pages: {counts}, READY + REVIEW_REQUIRED={sum(result['attendance'].values())}, "
+              f"outside={result['outside_attendance']}, mixed aliases={result['mixed_aliases']}, "
               f"archived={result['archived']}, cumulative={cumulative}, "
               f"whole-page index matches={result['whole_page_matches']}, "
               f"comparison matches={result['comparison_matches']}, "
-              f"READY + REVIEW_REQUIRED ({sum(coverage.values())}): {counts}, "
-              f"outside={result['outside_attendance']}, mixed aliases={result['mixed_aliases']}, "
               f"all events={result['events']} (unknown pages={unknown}), "
               f"pages with gaps={result['pages_with_gaps']}, invalid references={invalid}.{suffix}")
         progress.advance()
-        progress.finish(status=status, details=f"pages={result['pages']} archived={result['archived']} "
+        progress.finish(status=status, details=f"pages={result['pages']} {counts} archived={result['archived']} "
                         f"invalid={invalid} unknown counts={unknown} elapsed={time.monotonic()-start:.1f}s "
                         f"output={destination}")
     return 2 if status == "partial" else 0
@@ -115,13 +118,13 @@ def main(argv=None):
     lookup = parser.add_argument_group("Read-only Effective lookup (requires --current)")
     lookup.add_argument("--current", action="store_true", help="Consult current metadata without replay or export")
     lookup.add_argument("--simulate-native-population", action="store_true",
-                        help="Read-only native proposals on current undetermined and conditional attendance pages")
+                        help="Read-only native proposals on unarchived undetermined and conditional pages")
     lookup.add_argument("--native-text", action="store_true",
-                        help="Confirm exact native text on unique nonarchived READY pages with sealed cumulative counts")
+                        help="Confirm exact native text on unique nonarchived pages with sealed cumulative counts")
     lookup.add_argument("--native-bound", action="store_true",
-                        help="Extend --native-text to bound conditional READY pages and verify exact word anchors")
+                        help="Extend --native-text to bound conditional pages and verify exact word anchors")
     lookup.add_argument("--native-month", action="store_true",
-                        help="Also verify full native months for unresolved zones or inventories on unique READY pages")
+                        help="Also verify full native months for unresolved zones or inventories on unique pages")
     lookup.add_argument("--block", help="Exact block directory")
     lookup.add_argument("--lot", help="Exact lot path or lot directory under the block")
     lookup.add_argument("--employee", help="Exact employee_id, not a name")
