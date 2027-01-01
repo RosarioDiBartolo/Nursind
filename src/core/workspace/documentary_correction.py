@@ -4,14 +4,16 @@ from pathlib import Path
 import zlib
 
 from core.pipeline.fingerprints import fingerprint
-from core.pipeline.progress import progress_operation
+from core.pipeline.progress import compact_progress, progress_operation
+from core.semantic.parser_compatibility import valid_run
 from core.workspace.composition import canonical_views
 from core.workspace.documentary_addition_storage import snapshot, restore, publish_scoped
 from core.workspace.documentary_additions import sealed, verify
 from core.workspace.documentary_correction_proof import (
-    SCHEMA, ORIGIN, check_receipt, require, revisions, verify_result,
+    SCHEMA, NATIVE, ORIGIN, check_receipt, require, revisions, verify_result, native_bundle, native_revisions,
 )
 from core.workspace.page_state_storage import enabled, source_history, archive_history
+from core.workspace.saved_coverage_audit import _population_case
 from core.workspace.store import Workspace, dump
 
 
@@ -24,6 +26,7 @@ def _load(db, digest):
     if row:
         saved = json.loads(row[0])
         verify(saved)
+        verify(saved['bundle'])
         require(saved['bundle']['digest'] == digest, 'receipt')
         return saved
 
@@ -36,6 +39,59 @@ def _guard(ws, db, lot, doc):
 def _assert_after(ws, db, saved):
     b = saved['bundle']
     require(_guard(ws, db, b['lot'], saved['doc']) == saved['after_sha'], 'changed_since_apply')
+
+
+def _native_scope(db, lot, doc, ref, digest, number):
+    aliases = db.execute("""
+        SELECT p.lot,p.ref FROM documents d JOIN pages p ON p.lot=d.lot AND p.doc=d.id
+        WHERE json_extract(d.payload,'$.source_digest')=? AND p.number=?
+    """, (digest, number))
+    require([tuple(r) for r in aliases] == [(lot, ref)], 'native_alias')
+    require(not source_history(db, lot, doc).get(None) and ref not in archive_history(db, lot, doc),
+            'historical_hold')
+
+
+def _native_receipt(ws, db, lot, ref):
+    """Rebuild the proof from current SQLite rows. Caller holds the transaction."""
+    doc = ws._doc(db, lot, ref)
+    state = _state(db, lot, ref)
+    require(state['page_state'] == 'READY' and state['page_state_reason'] == 'published_delivery'
+            and state['published_delivery'] and state['events'] > 0
+            and not state['review_history_present'] and not state.get('manual_reviewed')
+            and not state.get('manual_classification') and not ws._sources(db, lot, doc), 'native_protected')
+    _native_scope(db, lot, doc, ref, state['source_sha256'], state['page'])
+    (document,), parsed = ws._baseline(db, lot, doc)
+    parser = parsed['parser']
+    require(valid_run(parser) and fingerprint(document) == parsed['document_hashes'][doc]
+            and document['source_digest'] == state['source_sha256'], 'native_baseline')
+    for sibling in document['pages']:
+        origin = sibling['page_record']['parser_run']
+        require(all(origin[k] == parser[k] for k in ('parser_version', 'parser_fingerprint'))
+                and origin['run_id'], 'mixed_origin')
+    item = dict(events=state['events'], state='READY', references=[dict(lot=lot)],
+                native_bound=True, whole_month=True)
+    result = _population_case(db, item, [((lot, ref), state)], require_native=True)
+    require(result['status'] == 'proposal' and result['changes']
+            and all(c['action'] == 'date' for c in result['changes']), 'native_month')
+    page = _detail(db, lot, ref)
+    require(fingerprint(page) == fingerprint(ws._page(ws._compose(db, lot, doc=doc), ref)),
+            'stale_projection')
+    return native_bundle(lot, page, result['changes'], parser, _guard(ws, db, lot, doc))
+
+
+def prepare_native_correction(workspace, lot, ref, *, expected):
+    """Return one sealed proposal. This never approves a receipt or writes a source."""
+    ws = Workspace(workspace)
+    with progress_operation(f'Native correction | inspect page | revision={expected}', total=1) as progress:
+        progress.set_activity('checking native calendar, event anchors and document history')
+        with compact_progress(), ws.transaction() as db:
+            require(type(expected) is int and enabled(db), 'revision_or_policy')
+            ws._check(db, expected)
+            ws._require_projection(db, lot)
+            proposal = _native_receipt(ws, db, lot, ref)
+        progress.advance()
+        progress.finish(details=f"PREPARED changes={len(proposal['actions'])} output=memory")
+    return proposal
 
 
 def _publish(ws, db, bundle, doc, items, page, before, prior):
@@ -123,7 +179,11 @@ def _apply(ws, db, b, expected):
     page = ws._page(prior, ref)
     require(fingerprint(page) == fingerprint(_detail(db, lot, ref)), 'stale_projection')
     view = canonical_views(documents)[ref]
-    items = list(revisions(b, page, view))
+    if b['schema'] == NATIVE:
+        require(_native_receipt(ws, db, lot, ref) == b, 'native_receipt_changed')
+        items = list(native_revisions(b, view))
+    else:
+        items = list(revisions(b, page, view))
     ids, state = _publish(ws, db, b, doc, items, page, before, prior)
     current = ws._sources(db, lot, doc)
     require(current[:len(sources)] == sources and [s['id'] for s in current[len(sources):]] == ids,
@@ -149,32 +209,79 @@ def apply_correction(workspace, bundle, pdf, *, evidence, approved_digest, expec
     return report
 
 
+def apply_native_correction(workspace, bundle, *, approved_digest, expected):
+    """Apply one explicitly approved receipt only after a reversible rehearsal."""
+    ws = Workspace(workspace)
+    with progress_operation(f'Native correction | revision={expected}', total=1) as progress:
+        verify(bundle)
+        require(type(expected) is int and bundle['schema'] == NATIVE
+                and bundle['digest'] == approved_digest, 'approval')
+        progress.phase('Native correction | transaction and rollback trial', total=1)
+        progress.set_activity('waiting for the SQLite writer')
+        with compact_progress(), ws.transaction(write=True) as db:
+            ws._check(db, expected)
+            progress.set_activity('rebuilding approved evidence and checking selective restoration')
+            db.execute('SAVEPOINT native_trial')
+            trial = _apply(ws, db, bundle, expected)
+            if trial['status'] == 'APPLIED':
+                restored = _rollback(ws, db, approved_digest, trial['revision'])
+                require(restored['status'] == 'ROLLED_BACK', 'native_restore')
+            db.execute('ROLLBACK TO native_trial')
+            db.execute('RELEASE native_trial')
+            if trial['status'] == 'APPLIED':
+                lot = bundle['lot']
+                require(_guard(ws, db, lot, ws._doc(db, lot, bundle['ref'])) == bundle['guard']
+                        and not _load(db, approved_digest) and ws._revision(db) == expected, 'native_trial')
+            progress.advance()
+            progress.phase('Native correction | publish and verify one page', total=1)
+            progress.set_activity('comparing published events and sibling projections')
+            report = _apply(ws, db, bundle, expected)
+            require(report == trial, 'native_trial_changed')
+        progress.advance()
+        progress.finish(details=f"{report['status']} changes={report['count']} revision={report['revision']}")
+    return report
+
+
+def _rollback(ws, db, digest, expected):
+    saved = _load(db, digest)
+    require(saved and type(expected) is int, 'unknown_receipt')
+    if saved.get('rolled_back'):
+        return dict(status='UNCHANGED', revision=ws._revision(db))
+    ws._check(db, expected)
+    b, doc = saved['bundle'], saved['doc']
+    lot = b['lot']
+    if b['schema'] == NATIVE:
+        # A newer revision in a different document is safe. Sources, siblings and
+        # every stored projection of this document must still match the receipt.
+        require(enabled(db) and saved['revision'] <= expected, 'revision_or_policy')
+        ws._require_projection(db, lot)
+        _native_scope(db, lot, doc, b['ref'], b['source_digest'], b['page'])
+    else:
+        require(saved['revision'] == expected, 'intervening_revision')
+    _assert_after(ws, db, saved)
+    for ident in saved['ids']:
+        cursor = db.execute('DELETE FROM sources WHERE id=? AND lot=? AND origin=? AND ref=?',
+                            (ident, lot, ORIGIN, b['ref']))
+        require(cursor.rowcount == 1, 'rollback_source')
+    restore(db, lot, doc, saved['before'])
+    require(snapshot(db, lot, doc) == saved['before']
+            and fingerprint(ws._sources(db, lot, doc)) == b['sources_sha'], 'rollback_verify')
+    if b['schema'] == NATIVE:
+        require(_guard(ws, db, lot, doc) == b['guard'], 'native_restore')
+    revision = ws._record(db, 'rollback_' + ORIGIN, lot, detail=dict(receipt=digest))
+    saved.pop('digest')
+    saved['rolled_back'] = revision
+    db.execute('UPDATE metadata SET value=? WHERE key=?', (dump(sealed(saved)), _key(digest)))
+    return dict(status='ROLLED_BACK', revision=revision)
+
+
 def rollback_correction(workspace, digest, *, expected):
     ws = Workspace(workspace)
     with progress_operation('Documentary correction | guarded rollback', total=1) as progress:
+        progress.set_activity('waiting for the SQLite writer')
         with ws.transaction(write=True) as db:
-            saved = _load(db, digest)
-            require(saved and type(expected) is int, 'unknown_receipt')
-            if saved.get('rolled_back'):
-                report = dict(status='UNCHANGED', revision=ws._revision(db))
-            else:
-                ws._check(db, expected)
-                require(saved['revision'] == expected, 'intervening_revision')
-                _assert_after(ws, db, saved)
-                b, doc = saved['bundle'], saved['doc']
-                lot = b['lot']
-                for ident in saved['ids']:
-                    cursor = db.execute('DELETE FROM sources WHERE id=? AND lot=? AND origin=? AND ref=?',
-                                        (ident, lot, ORIGIN, b['ref']))
-                    require(cursor.rowcount == 1, 'rollback_source')
-                restore(db, lot, doc, saved['before'])
-                require(snapshot(db, lot, doc) == saved['before']
-                        and fingerprint(ws._sources(db, lot, doc)) == b['sources_sha'], 'rollback_verify')
-                revision = ws._record(db, 'rollback_' + ORIGIN, lot, detail=dict(receipt=digest))
-                saved.pop('digest')
-                saved['rolled_back'] = revision
-                db.execute('UPDATE metadata SET value=? WHERE key=?', (dump(sealed(saved)), _key(digest)))
-                report = dict(status='ROLLED_BACK', revision=revision)
+            progress.set_activity('checking document receipts and restoring original projections')
+            report = _rollback(ws, db, digest, expected)
         progress.advance()
         progress.finish(details=f"{report['status']} revision={report['revision']}")
     return report

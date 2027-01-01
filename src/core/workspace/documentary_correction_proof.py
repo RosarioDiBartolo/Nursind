@@ -1,6 +1,6 @@
-"""Bind a separately approved register inventory to the original PDF and parser targets."""
-from collections import Counter
-from datetime import date
+"""Bind approved visual or native evidence to exact parser targets."""
+from collections import Counter, defaultdict
+from datetime import date, timedelta
 import hashlib
 import re
 
@@ -8,9 +8,11 @@ from core.integration.revision_engine import OPERATION
 from core.integration.revision_values import validate_changes
 from core.pipeline.fingerprints import fingerprint
 from core.workspace.coverage_assessment_shadow import _ready_occurrences
-from core.workspace.documentary_additions import verify
+from core.workspace.documentary_additions import sealed, verify
+from core.workspace.saved_coverage import _calendar_prefix
 
 SCHEMA = 'nursind.documentary_correction.v1'
+NATIVE = 'nursind.native_continuation_dates.v1'
 ORIGIN = 'documentary_correction'
 
 
@@ -51,6 +53,103 @@ def check_receipt(bundle, approved, pdf, evidence):
             require(box[2] <= other[0] or other[2] <= box[0]
                     or box[3] <= other[1] or other[3] <= box[1], 'position_collision')
         boxes.append(box)
+
+
+def _check_anchor(entity, layout, revision, line, indices):
+    anchor = entity['anchor']
+    require(anchor.get('method') == 'tokens' and anchor['layout_revision'] == revision
+            and anchor['word_indices'] == indices and anchor['line_ids'] == [line[0]['line_id']]
+            and len(anchor['boxes']) == len(indices), 'native_anchor')
+    words = {w['word_index']: w for w in line}
+    for k, box in zip(indices, anchor['boxes']):
+        w = words[k]
+        expected = [w[axis] / layout[dimension] for axis, dimension in
+                    (('x0', 'width'), ('y0', 'height'), ('x1', 'width'), ('y1', 'height'))]
+        require(len(box) == 4 and all(abs(x-y) <= 1e-8 for x, y in zip(box, expected)),
+                'native_box')
+
+
+def _continuation(change, entities, context, lines, index, physical, origin):
+    """Prove the old first-hour-as-day error, keeping the original clock and direction."""
+    ident = change['target']
+    target = entities[ident]
+    before, after = change['before'], change['after']
+    require(change['action'] == 'date' and len(change['words']) == 1
+            and not target.get('attribute_provenance') and not target.get('excluded')
+            and before[1:] == after[1:] and before[0][:7] == after[0][:7]
+            and after[2] not in ('00:00', '24:00'), 'native_date_only')
+    k, = change['words']
+    i = index[k]
+    require(0 < i < len(lines)-1, 'native_neighbors')
+    prior, current, following = lines[i-1:i+2]
+    hour = re.match(r'[EU]\s*(\d{2})', current[0]['text'], re.I)
+    require(hour and hour[1] == before[0][-2:] and not _calendar_prefix(current, context['period'])
+            and target['value']['source_line_id'] == current[0]['line_id']
+            and int(target['value']['source_page_no']) == int(context['page']['page_no']),
+            'native_continuation')
+    previous = _calendar_prefix(prior, context['period'])
+    following_day = _calendar_prefix(following, context['period'])
+    require(previous and following_day and previous[0].isoformat() == after[0]
+            and previous[0] + timedelta(days=1) == following_day[0], 'native_calendar')
+    prev = [w['word_index'] for w in prior[:previous[1]]]
+    nxt = [w['word_index'] for w in following[:following_day[1]]]
+    days = [e for e in entities.values() if e['type'] == 'date' and e['value']['date'] == after[0]]
+    require(len(days) == 1 and days[0]['value']['line_id'] == prior[0]['line_id']
+            and not days[0]['value']['weekday_mismatch'], 'native_day')
+    day, = days
+    row = entities[day['parent_id']]
+    layout = context['spatial_context']
+    revision = fingerprint(layout)
+    require(row['type'] == 'daily_row' and row['anchor']['layout_revision'] == revision
+            and set(row['anchor']['word_indices']) == {w['word_index'] for w in prior},
+            'native_daily_row')
+    for entity in (target, row, day):
+        source = entity['provenance']
+        require(source['origin'] == 'parser' and source['parser_version'] == origin['parser_version']
+                and source['parser_run_id'] == origin['run_id']
+                and source['code_fingerprint'] == origin['code_fingerprint'], 'native_origin')
+    _check_anchor(target, layout, revision, current, [k])
+    _check_anchor(day, layout, revision, prior, prev)
+    expected = fingerprint(target)
+    proof = fingerprint([*physical, ident, expected, before, after, revision, prev, k, nxt])
+    return dict(target_id=ident, expected_entity=expected, row_id=row['id'], old=list(before),
+                literal=[after[0], after[2], after[1]], word=k, previous=prev, following=nxt,
+                proof=fingerprint([proof, row['id'], fingerprint(row), fingerprint(day)]))
+
+
+def native_bundle(lot, page, changes, origin, guard):
+    """Use only the complete month's reconciled native proposals, never a visual attestation."""
+    context = page['integration_context']
+    ref = page['page_ref']
+    record = page['page_record']
+    digest, number = record['source_digest'], int(record['page_no'])
+    grouped = defaultdict(list)
+    for word in context['spatial_context']['words']:
+        grouped[word['line_id']].append(word)
+    lines = [sorted(line, key=lambda w: w['x0']) for line in grouped.values()]
+    lines.sort(key=lambda line: min(w['y0'] for w in line))
+    index = {w['word_index']: i for i, line in enumerate(lines) for w in line}
+    entities = {e['id']: e for e in page['entities']}
+    physical = [f'{digest}-{number}', lot, ref]
+    actions = [_continuation(c, entities, context, lines, index, physical, origin) for c in changes]
+    inventory = _ready_occurrences(page)
+    for action in actions:
+        inventory[action['target_id']] = action['literal']
+    return sealed(dict(schema=NATIVE, lot=lot, ref=ref, source_digest=digest, page=number,
+                       multipage=True, sources_sha=fingerprint([]), before_sha=fingerprint(page),
+                       guard=guard, actions=actions,
+                       printed=[dict(literal=list(stamp)) for stamp in inventory.values()]))
+
+
+def native_revisions(bundle, view):
+    for action in bundle['actions']:
+        changes = validate_changes(dict(date=action['literal'][0], row_id=action['row_id']))
+        item = dict(operation=OPERATION, source_origin='documentary_verified', workspace_after_ai=True,
+                    page_ref=bundle['ref'], revision=view['revision'], source_digest=bundle['source_digest'],
+                    action='UPDATE', changes=changes, target_id=action['target_id'],
+                    expected_entity=action['expected_entity'], reason='Native calendar continuation',
+                    receipt_sha=bundle['digest'], correction_schema=NATIVE, native_anchor=action)
+        yield dict(item, revision_id=fingerprint(item))
 
 
 def revisions(bundle, page, view):
@@ -134,6 +233,12 @@ def verify_result(bundle, prior, after, items):
         ident = item['target_id']
         if item['action'] == 'DELETE':
             require(new[ident].get('excluded') and item['keeper_id'] in ready, 'exclusion')
+        elif item['correction_schema'] == NATIVE:
+            target = new[ident]
+            require(ready[ident] == tuple(item['native_anchor']['literal'])
+                    and target['anchor'] == old[ident]['anchor'] and target['base_value'] == old[ident]['value']
+                    and target['parent_id'] == target['value']['daily_row_id'] == item['changes']['row_id'],
+                    'native_replay')
         else:
             require(ready[ident] == tuple(item['pdf_anchor']['literal']), 'new_value')
     return page
