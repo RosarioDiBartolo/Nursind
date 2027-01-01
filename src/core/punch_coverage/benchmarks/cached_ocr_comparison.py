@@ -11,7 +11,6 @@ from pathlib import Path
 import logging
 from time import monotonic
 
-from core.documents.rapid_ocr import MODEL
 from core.pipeline.fingerprints import fingerprint, file_digest
 from core.pipeline.progress import progress_operation, compact_progress
 from core.punch_coverage.benchmarks.coverage_acceptance import sealed
@@ -27,6 +26,9 @@ from core.workspace.projection import build_document
 
 SCHEMA = 'nursind.full_page_ocr_pilot.cached_comparison.v2'
 logger = logging.getLogger(__name__)
+
+# This comparator reads only the original sealed v1 pilot.
+ORIGINAL_MODEL = 'PP-OCRv5-mobile-latin'
 
 
 def validate_layout_receipt(plan, row, receipt, old_hold):
@@ -45,7 +47,7 @@ def validate_layout_receipt(plan, row, receipt, old_hold):
     need(options['engine'] == 'rapidocr' and options['fallback'] is False
          and options['gpu'] is False, 'original_requested_engine_mismatch')
     layout = receipt['layout']
-    need(layout['page_no'] == row['page_no'] and layout.get('ocr_engine') == MODEL
+    need(layout['page_no'] == row['page_no'] and layout.get('ocr_engine') == ORIGINAL_MODEL
          and not layout.get('ocr_fallback'), 'concrete_rapidocr_model_mismatch')
     profiles = list(receipt['profile'].values())
     need(len(profiles) == 1, 'profile_scope_mismatch')
@@ -62,7 +64,7 @@ def substitute_bound_model(payload, layout, page_no):
     The alias is passed only to its incorrect engine-name guard, and neither
     alias-bearing output nor fingerprint reaches a parser or persisted receipt.
     """
-    need(layout.get('ocr_engine') == MODEL and not layout.get('ocr_fallback'),
+    need(layout.get('ocr_engine') == ORIGINAL_MODEL and not layout.get('ocr_fallback'),
          'concrete_rapidocr_model_mismatch')
     adapted = substitute(payload, dict(layout, ocr_engine='rapidocr'), page_no)
     idx, = [i for i, p in enumerate(adapted['layout']['pages']) if p['page_no'] == page_no]

@@ -2,13 +2,12 @@
 from collections import Counter
 from pathlib import Path
 from dataclasses import asdict, replace
-import importlib.util
 import json
 
 from core.config import load_lot_config
 from core.documents.ocr_options import OcrOptions
 from core.documents.versioning import extraction_signature
-from core.pipeline.fingerprints import code_digest, fingerprint, file_digest
+from core.pipeline.fingerprints import code_digest, fingerprint
 from core.punch_coverage.benchmarks.coverage_acceptance import sealed, validate_seal
 from core.punch_coverage.benchmarks.holdout import source_alias
 from core.events.extraction.versioning import current_parser
@@ -59,17 +58,8 @@ def options_for(runs, lot):
 
 
 def model_seals():
-    spec = importlib.util.find_spec('rapidocr')
-    if not spec or not spec.origin:
-        raise ValueError('rapidocr_not_installed')
-    base = Path(spec.origin).parent / 'models'
-    result = {}
-    for name in ('ch_PP-OCRv5_det_mobile.onnx', 'latin_PP-OCRv5_rec_mobile.onnx'):
-        path = base / name
-        if not path.is_file():
-            raise ValueError('local_rapidocr_model_not_cached')
-        result[name] = file_digest(path)
-    return result
+    from core.documents.offline_sources import MEDIUM_WEIGHTS, require_local_models
+    return {path.name: MEDIUM_WEIGHTS[role] for role, path in require_local_models().items()}
 
 
 def producer(runs, rows):

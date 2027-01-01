@@ -379,6 +379,112 @@ def test_ocr_profile_keeps_failed_inference(monkeypatch, fake_tesseract):
     assert 'tesseract_subprocess' in pages[2]['calls'][0]['phases']
 
 
+@pytest.mark.parametrize('config, threads', [
+    ({'enabled': True}, 2),
+    ({'enabled': True, 'engine': 'rapidocr', 'gpu': False}, 2),
+    ({'enabled': True, 'threads': 1}, 1),
+    ({'enabled': True, 'threads': 4}, 4),
+    ({'enabled': True, 'engine': 'tesseract'}, 1),
+    ({'enabled': True, 'gpu': True}, 1),
+    ({}, 1),
+])
+def test_medium_cpu_default_is_scoped_to_ordinary_extract(tmp_path, config, threads):
+    from core.config import PipelineConfig
+    from core.pipeline.steps import build_extract_documents_options
+    original = dict(config)
+    block = PipelineConfig(tmp_path/'config.json', tmp_path, 'block', tmp_path, '',
+                           {'extract_documents': {'workers': 4, 'extract_workers': 2, 'ocr': config}})
+    options = build_extract_documents_options(block, False)
+    assert options.extract_workers == 2 and options.ocr.threads == threads
+    assert options.ocr.inter_op_threads == 1 and options.ocr.timeout_seconds == 120
+    assert config == original
+    assert OcrOptions(**config).threads == original.get('threads', 1)
+
+
+def test_medium_local_sha_preflight_and_fingerprint(monkeypatch, tmp_path):
+    from core.documents import offline_sources, rapid_ocr, versioning
+    from core.pipeline.fingerprints import file_digest
+    from core.punch_coverage.benchmarks.full_ocr_pilot_plan import model_seals
+
+    monkeypatch.setenv('NURSIND_OCR_WEIGHTS', str(tmp_path))
+    paths = offline_sources.medium_paths()
+    options = SimpleNamespace(ocr=OcrOptions(enabled=True), min_normal_score=.72, min_score_delta=.08)
+    previous = versioning.extraction_signature(options)
+    for role, path in paths.items():
+        assert path.parent == tmp_path
+        assert path.name == f'PP-OCRv6_{role}_medium.onnx'
+        path.write_bytes(b'wrong')
+        with pytest.raises(RuntimeError, match=path.name):
+            offline_sources.require_local_models()
+        current = versioning.extraction_signature(options)
+        assert current != previous
+        previous = current
+        monkeypatch.setitem(offline_sources.MEDIUM_WEIGHTS, role, file_digest(path))
+    assert model_seals() == {p.name: file_digest(p) for p in paths.values()}
+    paths['rec'].write_bytes(b'changed')
+    with pytest.raises(RuntimeError, match=paths['rec'].name):
+        model_seals()
+    assert rapid_ocr.MODEL == 'PP-OCRv6-medium'
+
+
+def test_medium_model_parameters_and_wrong_provider(monkeypatch, tmp_path):
+    api = pytest.importorskip('rapidocr')
+    from core.documents import offline_sources, rapid_ocr
+    paths = {part: tmp_path / part for part in ('det', 'rec')}
+    monkeypatch.setattr(offline_sources, 'require_local_models', lambda: paths)
+
+    def fake(*, params):
+        for part in ('Det', 'Rec'):
+            assert params[part+'.model_path'] == str(paths[part.lower()])
+            assert params[part+'.model_type'] == api.ModelType.MEDIUM
+            assert params[part+'.ocr_version'] == api.OCRVersion.PPOCRV6
+        assert params['Rec.lang_type'] == api.LangRec.CH
+        assert params['Global.use_cls'] is False
+        session = SimpleNamespace(get_providers=lambda: ['CPUExecutionProvider'])
+        component = SimpleNamespace(session=SimpleNamespace(session=session))
+        return SimpleNamespace(_load_det_model=lambda: component, _load_rec_model=lambda: component)
+
+    monkeypatch.setattr(api, 'RapidOCR', fake)
+    with pytest.raises(RuntimeError, match='CUDAExecutionProvider'):
+        rapid_ocr.make_engine(True, 1)
+
+
+def test_medium_offline_in_memory(monkeypatch):
+    pytest.importorskip('rapidocr')
+    import numpy as np
+    from PIL import ImageDraw, ImageFont
+    from rapidocr.utils.download_file import DownloadFile
+    from core.documents import offline_sources, rapid_ocr
+    if not all(path.is_file() for path in offline_sources.medium_paths().values()):
+        pytest.skip('Local RapidOCR weights required')
+    monkeypatch.setattr(DownloadFile, 'run', lambda *_: pytest.fail('implicit download'))
+    model = rapid_ocr.make_engine(False, 2)
+    with Image.new('RGB', (640, 130), 'white') as image:
+        ImageDraw.Draw(image).text((40, 30), 'MARZO 2024', font=ImageFont.load_default(size=48), fill='black')
+        result = model(np.asarray(image)[:, :, ::-1].copy(), use_cls=False)
+    assert '2024' in ' '.join(text for text, *_ in rapid_ocr.readings(result))
+
+
+@pytest.mark.parametrize('stall', [False, True])
+def test_medium_worker_rejects_stale_reply_and_reports_timeout(monkeypatch, caplog, stall):
+    from core.documents import rapid_ocr
+    proc = SimpleNamespace(pid=123, is_alive=lambda: True, terminate=lambda: None, join=lambda **kw: None)
+    conn = SimpleNamespace(close=lambda: None, poll=lambda _: not stall,
+                           recv=lambda: ('ok', [], {'ocr_model': 'PP-OCRv5-mobile-latin'}))
+    monkeypatch.setattr(rapid_ocr, '_worker', ((False, 1, 1), proc, conn))
+    monkeypatch.setattr(rapid_ocr, 'send_request', lambda *args, **kw: None)
+    times = iter((0, 0, 15, 15, 30, 30))
+    monkeypatch.setattr(rapid_ocr, 'monotonic', lambda: next(times))
+    options = OcrOptions(enabled=True, timeout_seconds=30)
+    error = 'rapidocr_timeout' if stall else 'unexpected worker model'
+    with Image.new('RGB', (12, 12)) as image, caplog.at_level('INFO'), pytest.raises(OcrError, match=error):
+        rapid_ocr.recognize(image, options, page_no=1, width=12, height=12, origin=(0, 0))
+    assert rapid_ocr._worker is None
+    if stall:
+        assert 'waiting for inference | elapsed=15.0s' in caplog.text
+        assert 'model=PP-OCRv6-medium page=1 | timeout=30s elapsed=30.0s | fallback=False' in caplog.text
+
+
 def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
     from core.documents import rapid_ocr
     from collections import deque
@@ -390,13 +496,18 @@ def test_rapidocr_worker_reports_cold_and_warm_separately(monkeypatch):
     initialized = []
     def make(*settings):
         initialized.append(settings)
-        return lambda _: SimpleNamespace(boxes=None, txts=None, elapse_list=[.1, .2, .3])
+        def run(_, *, use_cls):
+            assert use_cls is False
+            return SimpleNamespace(boxes=None, txts=None, elapse_list=[.1, .2, .3])
+        return run
     monkeypatch.setattr(rapid_ocr,'make_engine',make)
     conn = SimpleNamespace(recv_bytes=requests.popleft,send=responses.append,close=lambda:None)
     rapid_ocr._serve(conn, False, 2, 1)
     assert initialized == [(False,2,1)] and len(responses) == 2
     cold, warm = [response[2] for response in responses]
     assert cold['cold_model'] and not warm['cold_model']
+    assert cold['ocr_model'] == warm['ocr_model'] == 'PP-OCRv6-medium'
+    assert cold['ocr_input_profile'] == warm['ocr_input_profile'] == 'extract_documents_raster_v1'
     assert 'model_init' in cold['worker_phases'] and 'model_init' not in warm['worker_phases']
     assert all({'png_decode','inference','reading_conversion'} <= result['worker_phases'].keys() for result in (cold,warm))
     assert cold['engine_stages_seconds'] == {'detection': .1, 'classification': None, 'recognition': .3}
@@ -412,6 +523,8 @@ def test_ocr_runtime_budget_and_lossless_transport_config(caplog, monkeypatch):
         settings=log_runtime_budget(options,4)
     assert settings['intra_op_threads']==2 and settings['dpi']==250 and settings['png_compression']==1
     assert 'oversubscription' in caplog.text
+    assert settings['requested_model'] == 'PP-OCRv6-medium'
+    assert 'model=PP-OCRv6-medium fallback=False' in caplog.text
     for opts in ({'inter_op_threads':0},{'png_compression':10},{'threads':33}):
         with pytest.raises(ValueError):
             OcrOptions(**opts)

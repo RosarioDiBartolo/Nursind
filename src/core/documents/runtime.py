@@ -208,7 +208,7 @@ def _run_extraction(
         if options.ocr.enabled:
             log_runtime_budget(options.ocr,state['extract_workers'])
             check_ocr(options.ocr)
-            if collected is not None and options.ocr.engine == 'rapidocr':
+            if options.ocr.engine == 'rapidocr':
                 from core.documents.offline_sources import require_local_models
                 require_local_models()
         from core.documents.retained_sources import retained_digest

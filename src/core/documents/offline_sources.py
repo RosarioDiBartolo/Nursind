@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import closing
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
 from time import monotonic
@@ -15,22 +16,25 @@ from core.pipeline.fingerprints import file_digest
 logger = logging.getLogger(__name__)
 
 
-def require_local_models():
-    """RapidOCR would otherwise download missing or damaged weights on first inference."""
-    try:
-        import rapidocr
-        from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion
-        from rapidocr.inference_engine.base import FileInfo, InferSession, TaskType
-    except ImportError as exc:
-        raise RuntimeError('Offline Extract requires local RapidOCR or ocr.engine=tesseract') from exc
+MEDIUM_WEIGHTS = {
+    'det': '92078b7355007ccfffcd4c8cd441a3afd4538904d06881b29a155e1e679907c2',
+    'rec': 'eef444829dbbe18d7fea59a3f6eb75647518d2b3a9568d27c92e42940204894b',
+}
 
-    models = Path(rapidocr.__file__).parent / 'models'
-    for task, language in ((TaskType.DET, LangDet.CH), (TaskType.REC, LangRec.LATIN)):
-        info = InferSession.get_model_url(FileInfo(EngineType.ONNXRUNTIME, OCRVersion.PPOCRV5,
-                                                   task, language, ModelType.MOBILE))
-        path = models / Path(info['model_dir']).name
-        if not path.is_file() or file_digest(path) != info['SHA256']:
+
+def medium_paths():
+    default = Path(__file__).resolve().parents[3] / 'runs/diagnostics/ocr-v6-medium-20261228/weights'
+    directory = Path(os.environ.get('NURSIND_OCR_WEIGHTS') or default).resolve()
+    return {role: directory / f'PP-OCRv6_{role}_medium.onnx' for role in MEDIUM_WEIGHTS}
+
+
+def require_local_models():
+    """Use only the two approved local ONNX files, even for direct calls outside Extract."""
+    paths = medium_paths()
+    for role, path in paths.items():
+        if not path.is_file() or file_digest(path) != MEDIUM_WEIGHTS[role]:
             raise RuntimeError(f'Offline Extract requires a valid local RapidOCR model: {path.name}')
+    return paths
 
 
 def resolve_collected(cp, store, db, key, inventory):

@@ -64,7 +64,7 @@ def test_fake_runner_reserves_before_loading_and_writes_additive_receipts(tmp_pa
            word_indices=[3],bbox=[1,1,2,2],roi_id='r')
     t=dict(identity=i,trace={},strategy='LOCAL_OCR',expected_gaps=[],direction=None,printed_date=None)
     plan=dict(status='GUARDED_LOCAL_PROPOSAL_PLAN',tasks=[t],source='a'*64,page_no=2,id='plan',
-              control_attestation_id='control',prior_index_sha='prior')
+              control_attestation_id='control',prior_index_sha='prior',reader=p.READER)
     proof={'rotation_ccw_resolved':0}
     calls=[]
     reservation=tmp_path/'diagnostics/targeted-ocr-f3-reservations/plan.json'
@@ -92,10 +92,15 @@ def test_fake_runner_reserves_before_loading_and_writes_additive_receipts(tmp_pa
     monkeypatch.setattr(p,'CellReader',Reader)
     monkeypatch.setattr(p.adapter,'literal_proposal',lambda *_:{'suggested_event':None,'approval_required':True})
     monkeypatch.setattr(p.adapter,'output_root',lambda *_:tmp_path/'diagnostics/proposals')
+    with pytest.raises(ValueError,match='reader_model_changed'):
+        p.execute(args,dict(plan,reader='PP-OCRv5-mobile-CPU'),r,proof,None)
+    assert not reservation.exists()
     result=p.execute(args,plan,r,proof,None)
     assert calls==['source','reader','source-recheck'] and result['new_ocr_calls']==2
     assert result['canonical_changes']==0 and reservation.exists()
     assert len(result['receipts'])==1
+    receipt=json.loads(Path(result['receipts'][0]['path']).read_text())
+    assert receipt['consumer']['reader']=='PP-OCRv6-medium-CPU'
     with pytest.raises(ValueError,match='prior_receipt_exists'):
         p.execute(args,plan,r,proof,None)
 
@@ -195,14 +200,14 @@ def test_alias_and_inactive_review_block_f3():
         INSERT INTO documents VALUES('l','d','{"source_digest":"s"}');
         CREATE TABLE pages(lot,doc,ref,number);
         INSERT INTO pages VALUES('l','d','r',1);
-        CREATE TABLE sources(lot,id,kind,ref,active);
+        CREATE TABLE sources(lot,id,kind,ref,active,origin);
         CREATE TABLE detached_sources(lot,id,reason,payload);
         CREATE TABLE canonical_review_history(lot,ref,status,digest,page,reasons);
         INSERT INTO canonical_review_history VALUES('l','r','SCOPED_INVENTORY_NONINTERSECTION_ONLY','s',1,'[]');
     """)
     record=dict(source_digest='s',page_no=1,lot='l',ref='r')
     p.check_history(db,record)
-    db.execute("INSERT INTO sources VALUES('l','i','ai','r',0)")
+    db.execute("INSERT INTO sources VALUES('l','i','ai','r',0,NULL)")
     with pytest.raises(ValueError,match='history_protected'):
         p.check_history(db,record)
     db.execute("INSERT INTO pages VALUES('l','d','alias',1)")

@@ -18,7 +18,7 @@ PAGE_CHECKPOINT_CONTRACT = "page_record_v1"
 def extraction_signature(options):
     root = Path(__file__).resolve().parents[1]
     modules = [root / "documents" / name for name in (
-        "ocr.py", "rapid_ocr.py", "ocr_profile.py", "native_recovery.py", "ocr_options.py", "page_extraction.py", "page_results.py",
+        "ocr.py", "rapid_ocr.py", "offline_sources.py", "ocr_profile.py", "native_recovery.py", "ocr_options.py", "page_extraction.py", "page_results.py",
         "quality.py", "task_workers.py", "workers.py", "ocr_regions.py", "movement_cells.py",
         "ocr_image.py", "ocr_structure.py", "ocr_table.py",
     )] + [root / "pdf.py", root / "parsing.py"]
@@ -30,13 +30,11 @@ def extraction_signature(options):
             packages[name] = "missing"
     ocr_runtime = {}
     if options.ocr.enabled and options.ocr.engine == 'rapidocr':
-        import importlib.util
-        spec = importlib.util.find_spec('rapidocr')
-        if spec and spec.origin:
-            models = Path(spec.origin).parent / 'models'
-            for name in ('ch_PP-OCRv5_det_mobile.onnx','latin_PP-OCRv5_rec_mobile.onnx'):
-                model = models / name
-                ocr_runtime[name] = file_digest(model) if model.is_file() else 'not_cached'
+        from core.documents.offline_sources import medium_paths
+        from core.documents.rapid_ocr import INPUT_PROFILE, MODEL
+        ocr_runtime.update(model=MODEL, input_profile=INPUT_PROFILE)
+        for model in medium_paths().values():
+            ocr_runtime[model.name] = file_digest(model) if model.is_file() else 'not_cached'
     if options.ocr.enabled and (options.ocr.engine == "tesseract" or options.ocr.fallback):
         import os
         from core.documents.ocr import check_tesseract

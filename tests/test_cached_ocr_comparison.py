@@ -4,7 +4,7 @@ import pytest
 from core.documents.rapid_ocr import MODEL
 from core.pipeline.fingerprints import fingerprint
 from core.punch_coverage.benchmarks.cached_ocr_comparison import (
-    substitute_bound_model, validate_layout_receipt,
+    ORIGINAL_MODEL, substitute_bound_model, validate_layout_receipt,
 )
 
 
@@ -12,15 +12,17 @@ def test_model_id_preserved_through_original_substitute_guard():
     old = dict(document=dict(full_text='old'), extraction=dict(
         pages=[dict(page_no=1, method='normal')]), layout=dict(pages=[
             dict(page_no=1, width=100, height=100, words=[], lines=[dict(text='old')])]))
-    fresh = dict(page_no=1, width=100, height=100, ocr_engine=MODEL,
+    fresh = dict(page_no=1, width=100, height=100, ocr_engine=ORIGINAL_MODEL,
                  words=[dict(confidence=.8, text='new')], lines=[dict(text='new')])
     original = copy.deepcopy(old)
     rewritten = substitute_bound_model(old, fresh, 1)
     assert old == original
     assert fingerprint(rewritten['layout']['pages'][0]) == fingerprint(fresh)
-    assert rewritten['extraction']['pages'][0]['ocr_engine'] == MODEL
+    assert rewritten['extraction']['pages'][0]['ocr_engine'] == ORIGINAL_MODEL
     with pytest.raises(ValueError, match='concrete_rapidocr_model_mismatch'):
         substitute_bound_model(old, dict(fresh, ocr_engine='rapidocr'), 1)
+    with pytest.raises(ValueError, match='concrete_rapidocr_model_mismatch'):
+        substitute_bound_model(old, dict(fresh, ocr_engine=MODEL), 1)
     with pytest.raises(ValueError, match='concrete_rapidocr_model_mismatch'):
         substitute_bound_model(old, dict(fresh, ocr_fallback=True), 1)
 
@@ -31,7 +33,7 @@ def test_original_receipt_requires_verified_rapidocr_profile():
     row = dict(sample_id='sid', preflight='BOUND', binding={'source':'abc'}, lot='lot',
                source_digest='abc', page_no=1, layout_revision='xyz')
     layout = dict(plan_id='plan', sample_id='sid', binding=row['binding'],
-                  layout=dict(page_no=1, ocr_engine=MODEL),
+                  layout=dict(page_no=1, ocr_engine=ORIGINAL_MODEL),
                   profile={'1':dict(status='success', page_no=1, document_id='sid',
                                     calls=[dict(engine='rapidocr')])})
     hold = dict(plan_id='plan',sample_id='sid',source_digest='abc',page_no=1,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from core.config import PipelineConfig
 from core.config_values import optional_int
@@ -24,6 +25,11 @@ def build_extract_documents_options(
 ) -> ExtractDocumentsFromIndexOptions:
     paths = config.paths
     settings = config.step("extract_documents")
+    parameters = settings.get("ocr", {})
+    ocr = OcrOptions(**parameters)
+    # This default belongs to Extract. Keep replayed options and benchmark profiles unchanged.
+    if ocr.enabled and ocr.engine == "rapidocr" and not ocr.gpu and "threads" not in parameters:
+        ocr = replace(ocr, threads=2)
     return ExtractDocumentsFromIndexOptions(
         out=str(paths.documents_dir),
         index=str(paths.scan_included_index),
@@ -37,7 +43,7 @@ def build_extract_documents_options(
         flush_every=int(settings.get("flush_every", 100)),
         limit=int(settings.get("limit", 0)),
         log_every=int(settings.get("log_every", 50)),
-        ocr=OcrOptions(**settings.get("ocr", {})),
+        ocr=ocr,
         task_engine=settings.get("task_engine", True),
         profile_ocr=settings.get("profile_ocr", False),
         page_batch_size=settings.get("page_batch_size", 16),

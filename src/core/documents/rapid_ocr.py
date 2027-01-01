@@ -1,4 +1,4 @@
-"""Bounded, reusable local PP-OCRv5 recognition and canonical coordinate conversion."""
+"""Bounded, reusable local PP-OCRv6 Medium recognition and canonical coordinate conversion."""
 import atexit
 from io import BytesIO
 import multiprocessing as mp
@@ -13,23 +13,35 @@ from core.pdf import group_words_into_lines
 from core.documents.ocr_profile import measure, call_details
 
 logger = logging.getLogger(__name__)
-MODEL = 'PP-OCRv5-mobile-latin'
+MODEL = 'PP-OCRv6-medium'
+INPUT_PROFILE = 'extract_documents_raster_v1'
 _worker = None
 
 
 def make_engine(gpu, threads, inter_op_threads=1):
     from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR
-    return RapidOCR(params={
+    from core.documents.offline_sources import require_local_models
+
+    paths = require_local_models()
+    model = RapidOCR(params={
         'Global.use_cls': False, 'Global.max_side_len': 3000, 'Global.text_score': .3,
         'Global.return_word_box': True, 'Global.log_level': 'error',
         'Det.engine_type': EngineType.ONNXRUNTIME, 'Det.lang_type': LangDet.CH,
-        'Det.model_type': ModelType.MOBILE, 'Det.ocr_version': OCRVersion.PPOCRV5,
-        'Rec.engine_type': EngineType.ONNXRUNTIME, 'Rec.lang_type': LangRec.LATIN,
-        'Rec.model_type': ModelType.MOBILE, 'Rec.ocr_version': OCRVersion.PPOCRV5,
+        'Det.model_type': ModelType.MEDIUM, 'Det.ocr_version': OCRVersion.PPOCRV6,
+        'Rec.engine_type': EngineType.ONNXRUNTIME, 'Rec.lang_type': LangRec.CH,
+        'Rec.model_type': ModelType.MEDIUM, 'Rec.ocr_version': OCRVersion.PPOCRV6,
+        'Det.model_path': str(paths['det']), 'Rec.model_path': str(paths['rec']),
         'EngineConfig.onnxruntime.use_cuda': gpu,
         'EngineConfig.onnxruntime.intra_op_num_threads': threads,
         'EngineConfig.onnxruntime.inter_op_num_threads': inter_op_threads,
     })
+    expected = 'CUDAExecutionProvider' if gpu else 'CPUExecutionProvider'
+    for component in (model._load_det_model(), model._load_rec_model()):
+        session = component.session.session
+        if session.get_providers()[:1] != [expected]:
+            raise RuntimeError(f'{MODEL} requires {expected}')
+        session.disable_fallback()
+    return model
 
 
 def readings(result):
@@ -86,7 +98,8 @@ def _serve(connection, gpu, threads, inter_op_threads=1):
                 break
             timings = {}
             cold = engine is None
-            details = {'cold_model': cold, 'ocr_worker_pid': os.getpid(), 'worker_phases': timings}
+            details = {'ocr_model': MODEL, 'ocr_input_profile': INPUT_PROFILE,
+                       'cold_model': cold, 'ocr_worker_pid': os.getpid(), 'worker_phases': timings}
             if cold:
                 with timed('model_init'):
                     engine = make_engine(gpu, threads, inter_op_threads)
@@ -94,7 +107,7 @@ def _serve(connection, gpu, threads, inter_op_threads=1):
                 with Image.open(BytesIO(request)) as img:
                     pixels = np.asarray(img.convert('RGB'))[:, :, ::-1].copy()
             with timed('inference'):
-                prediction = engine(pixels)
+                prediction = engine(pixels, use_cls=False)
             # RapidOCR exposes detection/classification/recognition stage timings
             # (not exclusive ONNX kernel times). Empty outputs may omit all three.
             elapsed = getattr(prediction, 'elapse_list', None)
@@ -191,7 +204,13 @@ def recognize(raster, options, *, page_no, width, height, origin):
         call_details(**details)
         if status != 'ok':
             raise OcrError('rapidocr_failed: ' + result)
+        if details.get('ocr_model') != MODEL or details.get('ocr_input_profile') != INPUT_PROFILE:
+            raise OcrError('rapidocr_failed: unexpected worker model or input profile')
     except (OSError, EOFError, OcrError) as exc:
+        if str(exc) == 'rapidocr_timeout':
+            log = logger.warning if options.fallback else logger.error
+            log('RapidOCR | model=%s page=%d | timeout=%ss elapsed=%.1fs | fallback=%s',
+                MODEL, page_no, options.timeout_seconds, monotonic()-started, options.fallback)
         close_worker()
         raise OcrError(str(exc) if isinstance(exc, OcrError) else 'rapidocr_transport_failed') from exc
     with measure('layout_conversion'):

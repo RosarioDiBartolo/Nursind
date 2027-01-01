@@ -235,8 +235,8 @@ def test_verify_repaired_pdf_reuses_ocr_without_inference(tmp_path, cli, monkeyp
 
 
 def test_offline_missing_model_never_starts_workers(tmp_path, cli, monkeypatch):
-    rapidocr = pytest.importorskip('rapidocr')
-    monkeypatch.setattr(rapidocr, '__file__', str(tmp_path/'rapidocr/__init__.py'))
+    pytest.importorskip('rapidocr')
+    monkeypatch.setenv('NURSIND_OCR_WEIGHTS', str(tmp_path))
     declare_block(tmp_path/'runs/block', steps={'extract_documents': {'ocr': {'enabled': True}}})
     pdf = tmp_path/'s.pdf'
     pdf.write_bytes(mixed_pdf('scan'))
@@ -276,10 +276,10 @@ def test_offline_missing_receipt_and_slow_verification(tmp_path, cli, monkeypatc
 def test_local_rapidocr_offline_cli(tmp_path, monkeypatch):
     """Exercise spawned workers when the optional local weights are installed."""
     import pymupdf
-    rapidocr = pytest.importorskip('rapidocr')
-    if not (Path(rapidocr.__file__).parent/'models/latin_PP-OCRv5_rec_mobile.onnx').exists():
+    pytest.importorskip('rapidocr')
+    from core.documents.offline_sources import medium_paths, require_local_models
+    if not all(path.is_file() for path in medium_paths().values()):
         pytest.skip('Local RapidOCR weights required')
-    from core.documents.offline_sources import require_local_models
     require_local_models()
     pdf = tmp_path/'raster.pdf'
     with pymupdf.open() as original, pymupdf.open() as scan:
@@ -319,6 +319,7 @@ def test_metadata_only_revision_rebinds_relocated_ocr_without_inference(tmp_path
     key='same_pdf'
     data={key:make_pdf(1, rows=4)}
     calls,versions=remote(monkeypatch,data)
+    monkeypatch.setattr(runtime, 'load_creds', auth_service.load_creds)
     cfg=inventory(tmp_path,{key:dict(employee='private',file_name='same.pdf',
                                     source_revision=revision(dict(id=key,version='1')))})
     assert collect_pdfs(cfg)['status']=='ok'
@@ -382,6 +383,7 @@ def test_sealed_parser_receipt_adopts_legacy_ocr_without_dag(tmp_path, cli, monk
 
     key = 'legacy_pdf'
     calls, versions = remote(monkeypatch, {key: make_pdf(1, rows=4)})
+    monkeypatch.setattr(runtime, 'load_creds', auth_service.load_creds)
     cfg = inventory(tmp_path, {key: dict(employee='private', file_name='same.pdf',
                                          source_revision=revision(dict(id=key, version='1')))})
     assert collect_pdfs(cfg)['status'] == 'ok'

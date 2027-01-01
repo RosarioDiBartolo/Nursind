@@ -1,12 +1,14 @@
 """Process-safe inspection, page checkpoints and canonical document publication."""
 
 from pathlib import Path
+import logging
 import os
 
 import pdfplumber
 import pymupdf
 
 from core.documents.page_extraction import extract_page_record
+from core.documents.rapid_ocr import MODEL
 from core.documents.versioning import PAGE_CHECKPOINT_CONTRACT, preserve_document
 from core.drive.text_extraction_csv import TEXT_EXTRACTION_DOC_SCHEMA_VERSION, build_doc_json_rel_path
 from core.documents.page_results import combine_page_records, failed_page
@@ -14,6 +16,8 @@ from core.documents.workers import extract_and_write
 from core.drive.io_json import load_json, write_json
 from core.pipeline.fingerprints import file_digest, fingerprint
 from core.pipeline.task_signals import signal
+
+logger = logging.getLogger(__name__)
 
 
 def read_page_checkpoint(path):
@@ -75,7 +79,7 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
             pass
     pages = []
     errors = []
-    processed = reused = ocr_processed = ocr_reused = 0
+    processed = reused = ocr_processed = ocr_reused = other_ocr = 0
     with pdfplumber.open(path) as pdf, pymupdf.open(path) as native:
         for number in range(first, last + 1):
             artifact = root / f"page-{number}.json"
@@ -111,7 +115,13 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
                 ocr_processed += int(record["metadata"].get("method") == "ocr")
             else:
                 reused += 1
-                ocr_reused += int(record["metadata"].get("method") == "ocr")
+                if record["metadata"]["method"] == "ocr":
+                    ocr_reused += 1
+                    if ocr.enabled and ocr.engine == "rapidocr" and any(
+                        part.get("ocr_engine") != MODEL or part.get("ocr_fallback")
+                        for part in (record["metadata"], record["layout"])
+                    ):
+                        other_ocr += 1
             error = record["metadata"].get("error")
             if error:
                 errors.append({"page_no": number, "error": error})
@@ -123,6 +133,10 @@ def extract_range(path, first, last, directory, ocr, min_normal_score, min_score
             method = record["metadata"]["method"]
             signal("page", "failed" if error else "reused" if was_reused else
                    method if method in {"ocr", "blank"} else "native")
+    if other_ocr:
+        logger.info("OCR | pages=%d-%d | reused=%d unconfirmed for %s=%d | "
+                    "existing checkpoints retained, explicit refresh needed for these pages",
+                    first, last, ocr_reused, MODEL, other_ocr)
     result = {"artifact": str(manifest), "first": first, "last": last,
               "artifacts": pages,
               "page_errors": errors, "pages_executed": processed, "pages_reused": reused,

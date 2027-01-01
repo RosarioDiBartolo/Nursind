@@ -113,9 +113,12 @@ boxes are mapped back through the inverse affine transform, so the existing
 viewer coordinate space stays unchanged. `rotation_ccw` still describes the
 quarter-turn relative to the source PDF; `ocr_deskew_degrees` is diagnostic only.
 
-OCR remains opt-in (`enabled: true`). Its default engine is RapidOCR PP-OCRv5
-Mobile (Latin recognition, ONNX Runtime CPU); Tesseract is an optional local
-fallback. Native PDF extraction retains the existing pdfplumber contract and
+OCR remains opt-in (`enabled: true`). New RapidOCR readings use PP-OCRv6 Medium
+(`ocr_engine=PP-OCRv6-medium`, ONNX Runtime CPU by default). Both detection and
+recognition use the CH Medium models with classification disabled. Tesseract
+requires an explicit engine selection or `fallback: true`. A successful fallback
+records `ocr_engine=tesseract` and `ocr_fallback=true`.
+Native PDF extraction retains the existing pdfplumber contract and
 uses PyMuPDF to recover weak native text layers where supported. Raster
 preparation uses OpenCV. No page is sent to an external OCR service.
 
@@ -127,8 +130,34 @@ row and column geometry; existing valid clocks are retained and disagreement is
 recorded as `ocr_conflict`. Recovery counters are stored in `ocr_table_recovery`.
 
 Install Python dependencies with `python -m pip install -r requirements.txt`.
-On first use the RapidOCR mobile weights must be available (the library can
-download them). To enable the optional Tesseract fallback, install Tesseract 5
+RapidOCR loads `PP-OCRv6_det_medium.onnx` and `PP-OCRv6_rec_medium.onnx` from
+`runs/diagnostics/ocr-v6-medium-20261228/weights/` under the repository root.
+Set `NURSIND_OCR_WEIGHTS` to an absolute directory to use a different local
+installation. Keep these files outside Git. Extract verifies the SHA-256 digests
+in `core.documents.offline_sources.MEDIUM_WEIGHTS` at preflight and model load.
+Missing or damaged weights stop startup. There is no automatic download.
+The extraction fingerprint includes both files, the model and the input profile.
+
+The operational profile `extract_documents_raster_v1` uses the configured DPI,
+orientation and retries. The diagnostic 2200 px thumbnail has a different raster
+contract. Valid prior checkpoints retain their original engine and are reused
+until explicitly refreshed. A resumed run alone cannot certify Medium coverage.
+Pages with adequate native text can bypass OCR regardless of page classification.
+
+For ordinary Extract with RapidOCR enabled on CPU, omitting `ocr.threads` selects
+two intra-op threads per extraction worker. Explicit values, including one, take
+precedence. Tesseract, GPU, benchmark profiles and stored worker settings keep
+their own defaults. Blocco 1 specifies two threads, Blocco 2-input inherits two.
+Their base settings use `extract_workers=2`, for up to four intra-op threads per
+block. The ROMA 4 override sets six extraction workers. This can request twelve
+intra-op threads on the current eight logical CPUs and triggers a warning.
+The general `workers` setting controls the default for downloads.
+
+The default 120 s timeout bounds each worker request, including first model load.
+Dense scans and concurrent workers can exceed it. Check `rapidocr_timeout` and
+the model, page, elapsed time and fallback setting in the log before any retry.
+
+To enable the optional Tesseract fallback, install Tesseract 5
 and the `ita` and `eng` language data following the
 [official installation guidance](https://tesseract-ocr.github.io/tessdoc/Installation.html).
 On Windows, the standard `C:/Program Files/Tesseract-OCR/tesseract.exe` location
@@ -144,9 +173,9 @@ Merge the following into `steps.extract_documents` in the block `config.json`:
   "ocr": {
     "enabled": true,
     "engine": "rapidocr",
-    "fallback": true,
+    "fallback": false,
     "gpu": false,
-    "threads": 1,
+    "threads": 2,
     "language": "ita+eng",
     "dpi": 300,
     "psm": 6,
@@ -253,9 +282,10 @@ layouts and no spurious clocks in the two empty-table controls. The difficult,
 sideways B9 and title-less D6 were rechecked after optimizing the orientation
 preflight: 44.6 s and 22.7 s respectively, including regional retries. A
 separate four-thread engine benchmark on manually bounded crops found
-Tesseract 50/130 (median 1.51 s) and RapidOCR 119/130 (median 3.29 s,
-six false/wrong clocks). Crop accuracy is not end-to-end parser accuracy;
-the incremental workflow preserves compatible OCR; retroactive refresh is explicit.
+Tesseract 50/130 (median 1.51 s) and legacy RapidOCR before the Medium change
+119/130 (median 3.29 s, six false/wrong clocks). These figures describe crop
+accuracy. The incremental workflow preserves compatible readings. Refreshing
+older results requires an explicit request.
 
 ### Monitoraggio di Extract e Collect
 

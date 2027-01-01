@@ -10,11 +10,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class OcrOptions:
-    """Local OCR; RapidOCR PP-OCRv5 Mobile with an optional Tesseract fallback."""
+    """Local OCR; RapidOCR PP-OCRv6 Medium with an optional Tesseract fallback."""
 
     enabled: bool = False
     engine: str = "rapidocr"
-    fallback: bool = True
+    fallback: bool = False
     gpu: bool = False
     threads: int = 1
     executable: str = "tesseract"
@@ -105,14 +105,19 @@ class OcrOptions:
 
 def log_runtime_budget(options, workers):
     """Record requested execution settings, not a claim about actual CPU utilization."""
+    from core.documents.rapid_ocr import MODEL
     logical = os.cpu_count() or 1
     settings = {'workers':workers,'logical_cpus':logical,'engine':options.engine,
+                'requested_model':MODEL if options.engine == 'rapidocr' else 'tesseract',
+                'tesseract_fallback':options.engine == 'rapidocr' and options.fallback,
                 'requested_provider':'cuda' if options.gpu else 'cpu',
                 'intra_op_threads':options.threads,'inter_op_threads':getattr(options,'inter_op_threads',1),
                 'png_compression':getattr(options,'png_compression',6),'dpi':options.dpi,
                 'timeout_seconds':options.timeout_seconds}
-    logger.info('OCR runtime | engine=%s provider=%s workers=%s intra=%s inter=%s dpi=%s timeout=%ss | logical CPUs=%s',
-                options.engine,settings['requested_provider'],workers,options.threads,settings['inter_op_threads'],
+    logger.info('OCR runtime | engine=%s requested_model=%s fallback=%s provider=%s workers=%s '
+                'intra=%s inter=%s dpi=%s timeout=%ss | logical CPUs=%s',
+                options.engine,settings['requested_model'],settings['tesseract_fallback'],
+                settings['requested_provider'],workers,options.threads,settings['inter_op_threads'],
                 options.dpi,options.timeout_seconds,logical)
     if options.engine == 'rapidocr' and not options.gpu and workers*options.threads > logical:
         logger.warning('OCR CPU oversubscription risk | workers x intra-op threads=%s > logical CPUs=%s; measure throughput before increasing concurrency',

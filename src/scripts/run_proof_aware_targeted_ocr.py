@@ -29,6 +29,7 @@ from core.workspace import orientation_binding as binding
 from core.workspace.page_state_storage import archive_history, history_context, source_history
 from core.documents.ocr_recovery_reader import CellReader,source_box
 from core.documents import ocr_recovery_policy, ocr_recovery_reader
+from core.documents.rapid_ocr import MODEL
 from core.parsing import infer_year_month_from_text
 from core.documents.pdf_sources import PDFSources
 from preflight_targeted_ocr import (require,load_scoped,geometry_guard,prior_conflict,physical_identity,
@@ -38,6 +39,7 @@ from attest_targeted_ocr_frame import SCHEMA as FRAME_SCHEMA
 
 LOG=logging.getLogger(__name__)
 SCHEMA='nursind.targeted_ocr.proof_aware_pilot.v1'
+READER=MODEL+'-CPU'
 CONTROL_SCHEMA='nursind.targeted_ocr.independent_geometry_controls.v1'
 MAX_REGIONS=3
 
@@ -352,7 +354,7 @@ def build(args):
         page_no=record['page_no'],lot=record['lot'],ref=record['ref'],page_sha=record['page_sha'],
         predecessor=record['predecessor'],reservation_inventory_digest=reservation_digest,prior_index_sha=args.prior_seal_sha,prior_proof=prior_proof,
         adapter_policy=adapter.policy(),consumer_sha=file_digest(Path(__file__)),counts=counts,
-        reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
+        reader=READER,reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
         diagnostic_regions=ranked,conditional_regions=selected,decisions=decisions,
         tasks=selected if prior_proof['complete'] else [],new_ocr_calls=0,
         status='GUARDED_LOCAL_PROPOSAL_PLAN' if prior_proof['complete'] and selected else 'HOLD_NO_EXECUTION')
@@ -363,6 +365,7 @@ def build(args):
 def execute(args,plan,record,proof,trace_path):
     require(plan['status']=='GUARDED_LOCAL_PROPOSAL_PLAN' and 1<=len(plan['tasks'])<=MAX_REGIONS,
             'plan_not_executable')
+    require(plan.get('reader') == READER,'reader_model_changed')
     workspace=args.runs/'.workspace.sqlite';root=adapter.output_root(args.runs,record['lot'].split('/')[0])
     paths=[root/'regions'/(fingerprint([t['identity']['lot'],t['identity']['ref'],t['identity']['roi_id']])+'.json')
            for t in plan['tasks']]
@@ -408,7 +411,7 @@ def execute(args,plan,record,proof,trace_path):
                     expected_gaps=task['expected_gaps'],strategy=task['strategy'],status=status,
                     readings=readings,evidence=evidence,orientation=proof,publication='none',
                     consumer=dict(schema=SCHEMA,plan_id=plan['id'],control_attestation_id=plan['control_attestation_id'],
-                                  reader='PP-OCRv5-mobile-CPU',reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
+                                  reader=READER,reader_sha=file_digest(Path(ocr_recovery_reader.__file__)),
                                   independent_validation=False,
                                   prior_index_sha=plan['prior_index_sha'],source_clip=list(clip),clock_context=task.get('clock_context'))))
             results.append(receipt)

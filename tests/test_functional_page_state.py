@@ -105,7 +105,7 @@ def test_native_monthly_balance_continuation_keeps_daily_and_ocr_cases_in_review
     assert ocr["relevance"] == "unknown"
 
 
-def test_ocr_upgrade_preserves_valid_pages_until_explicit_refresh(tmp_path, monkeypatch):
+def test_ocr_upgrade_preserves_valid_pages_until_explicit_refresh(tmp_path, monkeypatch, caplog):
     from core.documents import ocr as engine
     from core.documents.task_workers import extract_range, read_page_checkpoint
     from tests.test_document_ocr import make_pdf, TSV
@@ -121,7 +121,9 @@ def test_ocr_upgrade_preserves_valid_pages_until_explicit_refresh(tmp_path, monk
             page_no=page_no,width=width,height=height,image_size=raster.size,origin=origin)
     monkeypatch.setattr(rapid_ocr,'recognize',new_model)
     resumed = tmp_path/'resumed'
-    info = extract_range(str(source),1,3,str(resumed),OcrOptions(enabled=True),.72,.08,str(old))
+    with caplog.at_level('INFO'):
+        info = extract_range(str(source),1,3,str(resumed),OcrOptions(enabled=True),.72,.08,str(old))
+    assert 'unconfirmed for PP-OCRv6-medium=1' in caplog.text
     assert (info['pages_reused'],info['pages_executed']) == (3,0)
     assert info['ocr_pages_reused'] == 1
     assert read_page_checkpoint(resumed/'page-2.json')['layout'] == read_page_checkpoint(old/'page-2.json')['layout']
@@ -129,7 +131,7 @@ def test_ocr_upgrade_preserves_valid_pages_until_explicit_refresh(tmp_path, monk
     info = extract_range(str(source),1,3,str(new),OcrOptions(enabled=True),.72,.08,str(resumed),
                          refresh_pages=(2,))
     assert (info['pages_reused'],info['pages_executed']) == (2,1)
-    assert read_page_checkpoint(new/'page-2.json')['metadata']['ocr_engine'].startswith('PP-OCRv5')
+    assert read_page_checkpoint(new/'page-2.json')['metadata']['ocr_engine'] == 'PP-OCRv6-medium'
     assert read_page_checkpoint(new/'page-1.json')['metadata']['method']=='normal'
     assert read_page_checkpoint(new/'page-3.json')['metadata']['method']=='blank'
 
@@ -144,10 +146,11 @@ def test_rapidocr_fallback_is_explicit(monkeypatch):
             raise ocr.OcrError('timeout')
         return {'ocr_engine':'tesseract'}
     monkeypatch.setattr(ocr,'_recognize_page',run)
-    assert ocr.recognize_page(SimpleNamespace(page_number=1),OcrOptions(enabled=True))['ocr_fallback']
+    result = ocr.recognize_page(SimpleNamespace(page_number=1),OcrOptions(enabled=True,fallback=True))
+    assert result['ocr_fallback'] and result['ocr_engine']=='tesseract'
     assert calls==['rapidocr','tesseract']
     with pytest.raises(ocr.OcrError):
-        ocr.recognize_page(SimpleNamespace(page_number=1),OcrOptions(enabled=True,fallback=False))
+        ocr.recognize_page(SimpleNamespace(page_number=1),OcrOptions(enabled=True))
 
 
 def test_historical_ai_rebinds_only_to_same_pdf(tmp_path):
