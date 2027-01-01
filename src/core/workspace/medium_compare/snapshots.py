@@ -72,7 +72,7 @@ class Source:
             index.setdefault(digest, []).append((lot, document))
         return index
 
-    def reference(self, key):
+    def reference(self, key, *, previous=False):
         match = _KEY.fullmatch(key)
         if not match or key in self.excluded:
             return None
@@ -94,6 +94,13 @@ class Source:
             "SELECT 1 FROM canonical_review_history WHERE lot=? AND ref=? AND status LIKE 'HOLD%'", ref
         ).fetchone() or self.db.execute(
             "SELECT 1 FROM sources WHERE lot=? AND ref=? AND kind='review'", ref
+        ).fetchone():
+            return None
+        # A previous page is context, never a request to revisit its manual integrations.
+        if previous and self.db.execute(
+            "SELECT 1 FROM sources WHERE lot=? AND ref=? AND (origin='manual' OR "
+            "json_extract(payload,'$.source_origin') IN ('manual_integration','human_observation'))",
+            ref,
         ).fetchone():
             return None
         results = self.db.execute(

@@ -17,7 +17,7 @@ def _previous(source, key, ref, page):
     digest, n = key.split("-")
     if n == "1":
         return "start", None
-    before = source.reference(f"{digest}-{int(n) - 1}")
+    before = source.reference(f"{digest}-{int(n) - 1}", previous=True)
     if not before or before[1][0] != ref[0]:
         return "not_admissible", None
     previous, layout = source.historical(before[1])

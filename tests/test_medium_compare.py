@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 import logging
 from pathlib import Path
+import sqlite3
 import time
 
 import pytest
@@ -135,7 +136,8 @@ def test_current_reference_veto_overrides_frozen_manifest(aliases, held):
 
 def test_no_adjacency_on_identity_mismatch_or_missing_identity():
     class Frozen:
-        def reference(self, key):
+        def reference(self, key, *, previous=False):
+            assert previous
             return {}, ("lot", "prev"), {}
 
         def historical(self, ref):
@@ -146,6 +148,36 @@ def test_no_adjacency_on_identity_mismatch_or_missing_identity():
         assert _previous(Frozen(), KEY, ("lot", "ref"), current) == ("identity_unbound", None)
     with pytest.raises(ValueError, match="unbound_previous"):
         replay(KEY, dict(_layout("07:20"), lines=[]), dict(page_no=1))
+
+
+@pytest.mark.parametrize("origin,payload,active", [
+    ("manual", "{}", 1), ("manual", "{}", 0),
+    ("legacy", '{"source_origin":"manual_integration"}', 1),
+    ("legacy", '{"source_origin":"human_observation"}', 0),
+])
+def test_manual_history_prevents_adjacency_before_loading_previous_layout(origin, payload, active):
+    row = dict(blind=False, aliases=[dict(lot="lot")])
+    decisions = {KEY: dict(scope="protected", current_ref="ref")}
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE pages(lot,doc,number,ref);
+            INSERT INTO pages VALUES('lot','doc',2,'ref');
+            CREATE TABLE canonical_review_history(lot,ref,status);
+            CREATE TABLE sources(lot,ref,kind,origin,payload,active);
+            CREATE TABLE explorer_projection(lot,ref,stage,payload);
+        """)
+        db.execute("INSERT INTO sources VALUES('lot','ref','history',?,?,?)", (origin, payload, active))
+        db.execute("INSERT INTO explorer_projection VALUES('lot','ref','effective',"
+                   "json_object('source_sha256',?,'page',2,'ref','ref'))", (KEY[:64],))
+        source = Source(db, (None, {(KEY[:64], 2): row}, {"decisions": decisions}), set(), 3)
+        source.documents = {KEY[:64]: [("lot", "doc")]}
+        assert source.reference(KEY) is not None
+        assert source.reference(KEY, previous=True) is None
+        db.execute("DELETE FROM sources")
+        assert source.reference(KEY, previous=True) is not None
+    finally:
+        db.close()
 
 
 def test_batch_digest_heartbeat_and_no_partial_success(monkeypatch, caplog):
