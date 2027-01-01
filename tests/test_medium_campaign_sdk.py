@@ -1,12 +1,17 @@
 """Offline SDK contract. Only the request serializers are real. No credentials or HTTP."""
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
+from time import sleep
 from types import SimpleNamespace
 import importlib.util
 import json
-import tempfile
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
+from core.workspace.medium_campaign import child, kaggle, ledger, stages
 from core.workspace.medium_campaign.checks import Hold, digest, file_info
 from core.workspace.medium_campaign.kaggle import Kaggle
 
@@ -102,13 +107,10 @@ class SDKTest(unittest.TestCase):
 
         api = Kaggle(client, self.plan)
         with patch.object(client._http_client, "call", side_effect=intercept), \
-                patch("requests.put", return_value=SimpleNamespace(status_code=200, headers={})) as put, \
-                tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            files = {}
-            for name in ("left.bin", "right.bin", "medium9.py"):
-                (root/name).write_bytes(b"fixture")
-                files[name] = file_info(b"fixture")
+                patch("requests.put", return_value=Mock(status_code=200, headers={})) as put, \
+                patch.object(kaggle, "checked", return_value=b"fixture"):
+            root = Path("unused")
+            files = dict.fromkeys(("left.bin", "right.bin", "medium9.py"), file_info(b"fixture"))
             api.upload(root, files)
             self.assertEqual(put.call_count, 3)
             self.assertFalse(put.call_args.kwargs["allow_redirects"])
@@ -117,3 +119,104 @@ class SDKTest(unittest.TestCase):
             self.assertEqual([name for name, _ in calls].count("SaveKernel"), 1)
             self.assertTrue(calls[-1][1].is_private)
             self.assertEqual(calls[-1][1].session_timeout_seconds, 900)
+            error = RuntimeError("private request")
+            error.response = SimpleNamespace(status_code=401)
+            for name, pos in (("reserve_blob_2", 1), ("put_blob_2", 2), ("register_dataset", 3)):
+                starts = [SimpleNamespace(create_url="https://www.googleapis.com/upload", token="fake")] * pos
+                api.rpc = Mock(side_effect=[*starts, error])
+                put.reset_mock()
+                put.side_effect = [put.return_value, error] if pos == 2 else None
+                with self.assertRaisesRegex(Hold, "^"+name+"_http_401$"):
+                    api.upload(root, files)
+                self.assertEqual(put.call_count, pos)
+                self.assertEqual(api.rpc.call_count, pos + int(pos != 2))
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.sdk = Mock()
+        self.sdk.KaggleClient.return_value._http_client._endpoint = "https://api.kaggle.com"
+        self.auth = self.sdk.KaggleCredentials.load.return_value
+        self.auth.get_username.return_value = "fixture"
+        self.auth.access_token_has_expired.return_value = False
+        self.auth._access_token = "fake"
+        self.auth._access_token_expiration = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.auth.generate_access_token.return_value = SimpleNamespace(token="fresh", expires_in=900)
+        synthetic = patch.dict(sys.modules, {"kagglesdk": self.sdk})
+        synthetic.start()
+        self.addCleanup(synthetic.stop)
+
+    def tearDown(self):
+        for attr in ("save", "get_access_token", "refresh_access_token"):
+            getattr(self.auth, attr).assert_not_called()
+
+    def test_expiry_and_owner_guards_before_any_refresh(self):
+        for attr, value in (("_access_token_expiration", None), ("_access_token_expiration", datetime(2000, 1, 1)),
+                            ("_access_token", ""), ("get_username", Mock(return_value="other"))):
+            with patch.object(self.auth, attr, value), self.assertRaises(Hold):
+                kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+        for seconds in (-60, 0, 660, 720):
+            self.auth._access_token_expiration = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+            if seconds <= 660:
+                with self.assertRaisesRegex(Hold, "credentials_expiring"):
+                    kaggle.private_client(owner="fixture", minimum=660)
+            else:
+                kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+                self.sdk.KaggleClient.assert_called_with(api_token="fake")
+        self.auth.generate_access_token.assert_not_called()
+
+    def test_scoped_refresh_checks_duration_and_never_saves_or_retries(self):
+        fresh = self.auth.generate_access_token.return_value
+        for duration in (660, -1, True, 900.1, 901, None):
+            with patch.object(fresh, "expires_in", duration), self.assertRaisesRegex(Hold, "credentials_duration"):
+                kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+        for token in ("fake", "", None):
+            with patch.object(fresh, "token", token), self.assertRaisesRegex(Hold, "credentials_required"):
+                kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+        self.auth.generate_access_token.reset_mock()
+        kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+        self.auth.generate_access_token.assert_called_once_with(expiration_duration=timedelta(minutes=15))
+        self.sdk.KaggleClient.assert_called_with(api_token="fresh")
+        self.auth.generate_access_token.side_effect = RuntimeError("sensitive content")
+        with self.assertRaisesRegex(Hold, "^renew_session_failed$"):
+            kaggle.private_client(owner="fixture", minimum=660, renew_session=True)
+        self.assertEqual(self.auth.generate_access_token.call_count, 2)
+
+    def test_refusal_precedes_each_durable_intent_and_mutating_rpc(self):
+        for action, start in (("upload", "prepared"), ("launch", "uploaded")):
+            row = {"history": [start], "plan": {"owner": "fixture"}}
+            approval = dict(intent=stages.ticket(row), owner_only=True, no_active_events=True,
+                            persistence_checked=True)
+            self.auth._access_token_expiration = datetime.now(timezone.utc) + timedelta(seconds=600)
+            with patch.object(ledger, "load", return_value=[row]), patch.object(ledger, "advance") as advance, \
+                    patch.object(stages.local, "revalidate"), self.assertRaisesRegex(Hold, "credentials_expiring"):
+                stages.attempt(None, None, [row], action, approval, child._dispatch, Mock())
+            advance.assert_not_called()
+            self.assertEqual(row["history"], [start])
+            self.auth.generate_access_token.assert_not_called()
+
+    def test_cli_renewal_explicit_for_remote_action_only_and_heartbeat(self):
+        from core.pipeline.progress import progress_operation
+        from core.workspace.medium_campaign import cli
+
+        def delayed(*args, **kwargs):
+            self.assertTrue(kwargs["renew_session"])
+            sleep(0.06)
+            raise Hold("credentials_expiring")
+
+        row = dict(history=["upload_attempted"], plan=dict(number=1, keys=["synthetic"]))
+        for options in ([], ["--verbose"], ["--json"]):
+            buf = StringIO()
+            with patch.object(cli, "setup_logging"), patch.object(cli, "run_lease"), \
+                    patch.object(ledger, "load", return_value=[row]), patch.object(child, "call", side_effect=delayed), \
+                    patch.object(cli, "progress_operation", side_effect=lambda *a, **_: progress_operation(*a, interval=.01)), \
+                    self.assertLogs(level="INFO") as logs, redirect_stdout(buf):
+                self.assertEqual(cli.main(["resume", "--renew-session", *options]), 1)
+            self.assertIn("heartbeat", " ".join(logs.output))
+            self.assertIn("esito=hold", " ".join(logs.output))
+            self.assertIn("credentials_expiring", buf.getvalue())
+            self.assertEqual(len(buf.getvalue().splitlines()), 1)
+            if "--json" in options:
+                self.assertEqual(json.loads(buf.getvalue())["status"], "hold")
+        with self.assertRaisesRegex(Hold, "renew_session_action"):
+            cli.run(SimpleNamespace(action="status", renew_session=True), root=Path.cwd())

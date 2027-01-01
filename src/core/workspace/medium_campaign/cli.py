@@ -20,7 +20,9 @@ def run(args, *, root, packet=None, sdk=None, verifier=None):
     paths = Paths(safe(root))
     file = paths.campaign/"campagna.json"
     hold_frame = getattr(args, "hold_frame", None)
+    renew_session = getattr(args, "renew_session", False)
     need(hold_frame is None or args.action == "resume", "hold_action")
+    need(not renew_session or args.action in ("upload", "launch", "resume"), "renew_session_action")
     if args.action == "status" and not file.exists():
         ledger.load(file)
         return dict(status="empty", pages=0, stage="none")
@@ -35,7 +37,8 @@ def run(args, *, root, packet=None, sdk=None, verifier=None):
         row = history[-1]
         if sdk is None:
             def sdk(action, current):
-                return child.call(args.sdk_python, action, current, paths.root)
+                progress.set_activity("controllo accesso e fase SDK " + action)
+                return child.call(args.sdk_python, action, current, paths.root, renew_session=renew_session)
         if verifier is None:
             def verifier(current):
                 return child.call(sys.executable, "verify", current, paths.root)
@@ -70,6 +73,8 @@ def main(argv=None, **options):
     parser.add_argument("--owner-only", action="store_true")
     parser.add_argument("--no-active-events", action="store_true")
     parser.add_argument("--persistence-checked", action="store_true")
+    parser.add_argument("--renew-session", action="store_true",
+                        help="Allow a short-lived access token in SDK process memory only if needed.")
     parser.add_argument("--sdk-python", default="python")
     parser.add_argument("--wait", type=int, default=0, help="Maximum monitoring time in seconds.")
     parser.add_argument("--verbose", action="store_true")

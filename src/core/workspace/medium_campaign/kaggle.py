@@ -1,5 +1,7 @@
 """Official SDK adapter. No client construction at import time. No automatic retries."""
 from base64 import b64encode
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from hashlib import md5
 import inspect
 import json
@@ -7,7 +9,7 @@ import re
 from time import time
 from urllib.parse import urlsplit
 
-from core.workspace.medium_campaign.checks import checked, digest, file_info, need
+from core.workspace.medium_campaign.checks import Hold, checked, digest, file_info, need
 from core.workspace.medium_campaign.results import unpack
 from core.workspace.medium_campaign.program import cells
 
@@ -16,14 +18,49 @@ def seconds(value):
     return value.total_seconds() if hasattr(value, "total_seconds") else float(value)
 
 
-def private_client():
+@contextmanager
+def _stage(name):
+    """Only fixed phase names and validated HTTP status codes may cross the child boundary."""
+    try:
+        yield
+    except Hold:
+        raise
+    except Exception as exc:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        suffix = f"_http_{code}" if type(code) is int and 400 <= code <= 599 else "_failed"
+        raise Hold(name + suffix) from None
+
+
+def _session(auth, owner, minimum, *, renew_session=False):
+    # SDK get_access_token() can refresh and save. This path must never update a profile.
+    need(auth is not None and auth.get_username() == owner, "credentials_owner")
+    expiration = getattr(auth, "_access_token_expiration", None)
+    token = getattr(auth, "_access_token", None)
+    need(isinstance(expiration, datetime) and expiration.utcoffset() is not None,
+         "credentials_expiry_unknown")
+    need(isinstance(token, str) and token.strip(), "credentials_required")
+    before = datetime.now(timezone.utc)
+    if expiration > before + timedelta(seconds=minimum) and not auth.access_token_has_expired():
+        return token
+    need(renew_session is True, "credentials_expiring")
+    # One official request only. Never retry a failed RPC or pass a token between processes.
+    with _stage("renew_session"):
+        fresh = auth.generate_access_token(expiration_duration=timedelta(minutes=15))
+    elapsed = (datetime.now(timezone.utc) - before).total_seconds()
+    need(type(fresh.expires_in) is int and minimum + max(0, elapsed) < fresh.expires_in <= 900,
+         "credentials_duration")
+    need(isinstance(fresh.token, str) and fresh.token.strip() and fresh.token != token,
+         "credentials_required")
+    return fresh.token
+
+
+def private_client(*, owner, minimum, renew_session=False):
     from kagglesdk import KaggleClient, KaggleCredentials
     base = KaggleClient()
     need(base._http_client._endpoint == "https://api.kaggle.com", "unexpected_endpoint")
-    auth = KaggleCredentials.load(base)
-    need(auth and not auth.access_token_has_expired(), "credentials_required")
-    token = auth.get_access_token()
-    need(token, "credentials_required")
+    with _stage("credentials"):
+        auth = KaggleCredentials.load(base)
+        token = _session(auth, owner, minimum, renew_session=renew_session)
     client = KaggleClient(api_token=token)
     need(client._http_client._endpoint == "https://api.kaggle.com", "unexpected_endpoint")
     return client
@@ -126,16 +163,19 @@ class Kaggle:
         import requests
 
         tokens = []
-        for name in sorted(files):
+        for index, name in enumerate(sorted(files), 1):
             data = checked(folder/name, files[name])
-            response = self.rpc(self.blobs.start_blob_upload, type=ApiBlobType.DATASET, name=name,
-                                content_length=len(data), last_modified_epoch_seconds=int(time()))
+            with _stage(f"reserve_blob_{index}"):
+                response = self.rpc(self.blobs.start_blob_upload, type=ApiBlobType.DATASET, name=name,
+                                    content_length=len(data), last_modified_epoch_seconds=int(time()))
             url = urlsplit(response.create_url)
             need(url.scheme == "https" and url.netloc == "www.googleapis.com" and not url.fragment
                  and response.token, "unsafe_upload")
-            result = requests.put(response.create_url, data=data, timeout=75, allow_redirects=False,
-                                  headers={"Content-Type": "application/octet-stream"})
-            need(result.status_code in (200, 201), "blob_upload")
+            with _stage(f"put_blob_{index}"):
+                result = requests.put(response.create_url, data=data, timeout=75, allow_redirects=False,
+                                      headers={"Content-Type": "application/octet-stream"})
+                result.raise_for_status()
+            need(result.status_code in (200, 201), f"put_blob_{index}_rejected")
             hashes = result.headers.get("x-goog-hash", "")
             if "md5=" in hashes:
                 value = b64encode(md5(data, usedforsecurity=False).digest()).decode()
@@ -146,7 +186,8 @@ class Kaggle:
         body = ApiCreateDatasetVersionRequestBody()
         body.files, body.delete_old_versions = tokens, False
         body.version_notes = f"Medium input {self.plan['dataset_version']}"
-        result = self.rpc(self.datasets.create_dataset_version, body=body)
+        with _stage("register_dataset"):
+            result = self.rpc(self.datasets.create_dataset_version, body=body)
         need(not getattr(result, "error", None), "dataset_response")
 
     def launch(self, entry):
@@ -156,11 +197,12 @@ class Kaggle:
              and m.is_private and m.slug == self.plan["kernel"], "launch_target")
         payload = {field: getattr(m, field) for field in (
             "kernel_type", "language", "machine_shape", "docker_image", "category_ids")}
-        response = self.rpc(self.kernels.save_kernel, id=m.id, slug=self.plan["owner"]+"/"+m.slug,
-                            new_title=m.title, text=entry.decode(), is_private=True, enable_gpu=True,
-                            enable_tpu=False, enable_internet=True, session_timeout_seconds=900,
-                            dataset_data_sources=[self.plan["owner"]+"/"+self.plan["dataset"]],
-                            kernel_execution_type=KernelExecutionType.SAVE_AND_RUN_ALL, **payload)
+        with _stage("register_notebook"):
+            response = self.rpc(self.kernels.save_kernel, id=m.id, slug=self.plan["owner"]+"/"+m.slug,
+                                new_title=m.title, text=entry.decode(), is_private=True, enable_gpu=True,
+                                enable_tpu=False, enable_internet=True, session_timeout_seconds=900,
+                                dataset_data_sources=[self.plan["owner"]+"/"+self.plan["dataset"]],
+                                kernel_execution_type=KernelExecutionType.SAVE_AND_RUN_ALL, **payload)
         need(not response.error and not response.invalid_dataset_sources and not response.invalid_tags
              and response.version_number == self.plan["kernel_version"] and response.kernel_id == m.id,
              "kernel_response")
