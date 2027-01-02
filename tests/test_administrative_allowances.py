@@ -15,7 +15,8 @@ from core.workspace.administrative_zero import statement as previous
 from test_administrative_zero import _layout, _replace
 
 
-def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False, article="725", bands=None):
+def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False, article="725",
+          bands=None, day_credit=False, suffix="415", days=2):
     base = _layout(extra=True, leave_hours=hours)
     rows = [[(base["words"][j]["text"], base["words"][j]["x0"]) for j in line["word_indices"]]
             for line in base["lines"]]
@@ -36,6 +37,12 @@ def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False,
     if meals:
         header[-4].append((meals, 188.4 if len(meals) == 2 else 194))
     balances = rows[10:16]
+    if day_credit:
+        day = f"A123{suffix}G LEGGE 123/2021 - A GIORNI"
+        values = [f"{v}.0" for v in (days, 0, days, 0, days, 0, days, 0, 0)]
+        balances.insert(0, list(zip(day.split() + values, [
+            16.7, 104.7, 138.7, 190, 201, 213, 426, 481, 548, 598, 648, 705, 758.45, 820, 891.45
+        ], strict=True)))
     if hours:
         balances.append(rows[18] + [("0.0", 892)])
     ys.extend((276 if triple else 260 if paired else 243) + 20 * i for i in range(len(balances)))
@@ -119,9 +126,11 @@ def _seal(args):
 def snapshot(request):
     changes = getattr(request, "param", {})
     triple = changes.get("triple", False)
+    day_credit = changes.get("day_credit", False)
     layouts = [_form(paired=changes.get("paired", True), amount=changes.get("amount", "12.45"),
-                     triple=triple, article=changes.get("article", "725"), bands=changes.get("bands"))]
-    layouts += [_form(hours=changes.get("hours", False)), _form()]
+                     triple=triple, article=changes.get("article", "725"), bands=changes.get("bands"),
+                     day_credit=day_credit, suffix=changes.get("suffix", "415"), days=changes.get("days", 2))]
+    layouts += [_form(day_credit=day_credit, hours=changes.get("hours", False)), _form(day_credit=day_credit)]
     layouts += [_form(amount=p, triple=changes.get("reference", triple))
                 for p in ("8.61", "28.00", "12.45", changes.get("repeat", "12.45"))]
     if changes.get("bands"):
@@ -167,6 +176,8 @@ def snapshot(request):
         args.update(bands=True, band_controls=dict(zip(keys[7:], pins[7:])))
     if triple:
         args["triple"] = True
+    if day_credit:
+        args["day_credit"] = True
     _seal(args)
     yield db, args
     db.close()
@@ -392,3 +403,72 @@ def test_overtime_replay(snapshot, expected):
     _seal(args)
     with pytest.raises(ValueError):
         proof.replay(db, **args)
+
+
+@pytest.mark.parametrize("paired", [True, False])
+@pytest.mark.parametrize("bands", [None, _OVERTIME])
+def test_day_row(paired, bands):
+    lay = _form(day_credit=True, paired=paired, bands=bands)
+    grid, _ = statement(lay, day_credit=True, bands=bool(bands))
+    assert grid == grid_control(lay, day_credit=True) and grid.rows == 7
+    with pytest.raises(ValueError):
+        statement(lay, bands=bool(bands))
+    with pytest.raises(ValueError):
+        grid_control(lay)
+
+
+@pytest.mark.parametrize("slot", range(15))
+@pytest.mark.parametrize("kind", ["x", "y", "value"])
+def test_day_position_and_balance(slot, kind):
+    lay = _form(day_credit=True)
+    word = lay["words"][lay["lines"][12]["word_indices"][slot]]
+    if kind == "value":
+        _replace(lay, 12, slot, "1.0" if slot >= 6 else "TIMBRO")
+    else:
+        for edge in "01":
+            word[kind + edge] += 2
+    with pytest.raises(ValueError):
+        statement(lay, day_credit=True)
+
+
+@pytest.mark.parametrize("slot,value", [
+    (0, "E123415G"), (0, "U123415G"), (0, "A123415U"), (0, "A124415G"),
+    (0, "A12:34:1"), (2, "124/2021"), (2, "123/2035"), (4, "E"), (5, "ENTRATA"),
+    (6, "1:0"), (7, "715"), (11, "U00"), (14, "1.0"),
+])
+def test_day_reference(slot, value):
+    lay = _form(day_credit=True)
+    _replace(lay, 12, slot, value)
+    with pytest.raises(ValueError):
+        grid_control(lay, day_credit=True)
+
+
+@pytest.mark.parametrize("snapshot,expected", [
+    ({"day_credit": True}, None), ({"day_credit": True, "bands": _OVERTIME}, None),
+    ({"day_credit": True, "suffix": "715"}, "insufficient_controls"),
+    ({"day_credit": True, "days": 1}, "insufficient_controls"),
+    ({"day_credit": True, "days": 0}, "day_balance"),
+    ({"day_credit": True, "owner": {1: 1}}, "insufficient_controls"),
+], indirect=["snapshot"])
+def test_day_replay(snapshot, expected):
+    db, args = snapshot
+    out = proof.replay(db, **args)
+    if expected:
+        assert not out["matched"] and out["held"] == {expected: 1}
+    else:
+        assert next(iter(out["matched"].values()))["day_credit"] is True and not out["held"]
+    with pytest.raises(ValueError):
+        proof.replay(db, **(args | {"day_credit": False}))
+
+
+@pytest.mark.parametrize("invalid", [1, None, "False"])
+def test_day_scope(snapshot, invalid):
+    db, args = snapshot
+    with pytest.raises(ValueError):
+        proof.replay(db, **args, day_credit=invalid)
+    with pytest.raises(ValueError):
+        _seal(dict(args, day_credit=True, triple=True))
+    with pytest.raises(ValueError):
+        grid_control(_form(day_credit=True), day_credit=invalid)
+    with pytest.raises(ValueError):
+        statement(_form(day_credit=True, hours=True), day_credit=True)

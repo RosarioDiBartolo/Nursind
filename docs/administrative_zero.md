@@ -81,6 +81,14 @@ La riga deve trovarsi fra le due intestazioni complete di presenza per fasce e d
 
 Il primo controllo distingue una durata da un'ora di transito. Il secondo rende verificabile la corrispondenza delle quattro colonne anche quando gli zeri della candidata nascondono un eventuale scambio. Un cambiamento simultaneo dello stesso valore in entrambe le posizioni può conservare la relazione. L'impronta e il riscontro dei glifi fissano le cifre stampate. La prova riguarda l'assenza di timbrature e lascia fuori la correttezza degli importi.
 
+## Competenza espressa in giorni
+
+Usare `day_credit=True` in `grid_control`, `statement`, `scope_pin` e `replay` quando la prima riga della matrice indica una competenza giornaliera seguita dalle sei righe ordinarie. La modalità è disponibile per una o due indennità, anche in presenza della singola riga di straordinario verificata con `bands=True`.
+
+La prima riga richiede quindici parole allineate nelle rispettive colonne. Il codice alfanumerico è una sola parola con sei cifre interne e una G finale. Il numero di tre cifre subito dopo la lettera iniziale deve coincidere con il numero stampato nel riferimento di legge adiacente. Il riferimento riporta anche un anno al massimo pari a quello del periodo e l'unità in giorni.
+
+Il fruito del mese, la competenza totale, il fruito dell'anno corrente e la competenza parziale coincidono e sono positivi. Le altre cinque quantità sono a zero. La firma della matrice comprende la prima riga per intero, con il codice, il riferimento, le coordinate e i nove valori. Servono almeno due altri PDF di altre due persone con la stessa firma e i controlli previsti sulle celle parziali delle sei righe successive. Le cifre interne al codice, anche quando leggibili come orario compatto, sono vincolate alla parola intera e a tutti questi riscontri.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py tests/test_administrative_allowances.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.

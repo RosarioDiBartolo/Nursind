@@ -100,13 +100,34 @@ def header_control(layout, *, triple=False):
     return period, _allowance(rows, True, triple)
 
 
-def _grid(rows, start, end, period):
+def _day_credit(row, period):
+    """Include the full reference and the day balance in the witnessed signature."""
+    sheet._require(len(row) == 15 and len({w.y for w in row}) == 1
+                   and [(w.left, w.right) for w in row] == [
+                       (17, 62), (105, 133), (139, 184), (190, 196), (201, 207), (213, 247),
+                       (426, 443), (481, 498), (548, 565), (598, 615), (648, 665), (705, 722),
+                       (758, 776), (820, 837), (891, 909)], "day_columns")
+    sheet._require(re.fullmatch(r"[A-DF-TV-Z]([1-9][0-9]{2})[0-9]{3}G LEGGE \1/(?:19|20)[0-9]{2} - A GIORNI",
+                                sheet._line(row[:6])) and row[2].text[-4:] <= period[:4], "day_reference")
+    sheet._require(all(re.fullmatch(r"[0-9]\.0", w.text) for w in row[6:]), "day_format")
+    month, previous, total, used_previous, used, left, partial, remaining, holidays = (
+        int(w.text[0]) for w in row[6:])
+    sheet._require(month == total == used == partial > 0
+                   and previous == used_previous == left == remaining == holidays == 0, "day_balance")
+    return [(w.text, w.left, w.right) for w in row], None
+
+
+def _grid(rows, start, end, period, day_credit):
+    sheet._require(type(day_credit) is bool, "day_option")
     sheet._require(sheet._head(rows[start:start + 3]), "missing_extra_column")
     matrix = rows[start + 3:end]
-    sheet._require(len(matrix) in (6, 7) and len({r[0].text for r in matrix}) == len(matrix)
+    sheet._require(len(matrix) in ((7,) if day_credit else (6, 7))
+                   and len({r[0].text for r in matrix}) == len(matrix)
                    and all(19 <= b[0].y - a[0].y <= 21 for a, b in zip(matrix, matrix[1:])), "balance_rows")
-    data = [sheet._balance(row, True) for row in matrix[:6]]
-    if len(matrix) == 7:
+    data = [_day_credit(matrix[0], period)] if day_credit else []
+    offset = len(data)
+    data.extend(sheet._balance(row, True) for row in matrix[offset:offset + 6])
+    if not day_credit and len(matrix) == 7:
         hour = matrix[-1]
         sheet._require(len(hour) == 17 and hour[-1].text == "0.0" and hour[-1].right == 909
                        and hour[-1].y == hour[0].y, "hour_extra")
@@ -116,13 +137,13 @@ def _grid(rows, start, end, period):
     return sheet.Statement(signature, period, len(matrix), blanks)
 
 
-def grid_control(layout):
+def grid_control(layout, *, day_credit=False):
     """Confirm only the complete grid between its own printed boundaries."""
     rows, period = _rows(layout)
     starts = [i for i, row in enumerate(rows) if sheet._line(row).startswith("ASSENZE FRUITO ")]
     ends = [i for i, row in enumerate(rows) if sheet._line(row).startswith("PRESENZA PRESENZA ")]
     sheet._require(len(starts) == len(ends) == 1 and starts[0] + 3 < ends[0], "grid_sections")
-    return _grid(rows, starts[0], ends[0], period)
+    return _grid(rows, starts[0], ends[0], period, day_credit)
 
 
 def _band_labels(before, after):
@@ -157,11 +178,12 @@ def band_control(layout):
     return period, "long" if long else "distinct"
 
 
-def statement(layout, *, triple=False, bands=False):
+def statement(layout, *, triple=False, bands=False, day_credit=False):
     """Classify every token. Independent witnesses and surface receipts remain mandatory."""
     rows, period = _rows(layout)
     paired = len(rows[3]) == 11
-    sheet._require(type(triple) is bool and type(bands) is bool and not (triple and bands), "sheet_options")
+    sheet._require(type(triple) is bool and type(bands) is bool and type(day_credit) is bool
+                   and not (triple and (bands or day_credit)), "sheet_options")
     if bands:
         _bands(rows)
         rows = rows[:-5] + rows[-4:]
@@ -190,4 +212,4 @@ def statement(layout, *, triple=False, bands=False):
                   (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))
     sheet._require(all(abs(rows[i][0].y - rows[i - 1][0].y - dy) <= 1
                        for i, dy in zip(range(-5, -1), (25, 74, 33, 33), strict=True)), "footer_geometry")
-    return _grid(rows, start, len(rows) - 5, period), clause
+    return _grid(rows, start, len(rows) - 5, period, day_credit), clause
