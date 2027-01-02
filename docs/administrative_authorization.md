@@ -1,6 +1,6 @@
 # Verifica dei fogli di autorizzazione
 
-La verifica riguarda i moduli a otto righe privi di movimenti. Il risultato attesta l’assenza di timbrature sulla singola pagina. Non determina la validità amministrativa della liquidazione e non aggiorna lo stato operativo.
+La verifica di base riguarda i moduli a otto righe privi di movimenti. Una verifica opzionale copre da una a tre righe contabili aggiuntive. Il risultato attesta l’assenza di timbrature sulla singola pagina. Non determina la validità amministrativa della liquidazione e non aggiorna lo stato operativo.
 
 ## Selezione
 
@@ -17,6 +17,20 @@ La funzione `administrative_authorization.authorization` ricostruisce le righe d
 La cifra in alto a destra appartiene alla riga di stampa. Se differisce dal numero fisico deve essere il numero locale 2. Per accettarlo servono almeno due altri PDF con identità diverse in cui quel numero si trovi sia sulla seconda pagina sia su un foglio successivo, nella stessa posizione e per mesi distinti. La chiave del documento resta sempre legata al numero fisico.
 
 Una E isolata nella descrizione dell’unità operativa deve trovarsi fra altre parole. Una cifra singola può comparire nella sede o nell’unità operativa. In entrambi i casi servono due documenti esterni di identità diverse con l’intera frase e tutte le posizioni orizzontali coincidenti. Le due righe di autorizzazione devono essere vuote negli spazi destinati alla compilazione, seguite dall’avvertenza finale. La modalità `header_only=True` limita il riscontro alle prime cinque righe dei soli testimoni assegnati a questo ruolo.
+
+## Righe contabili opzionali
+
+Per abilitare la verifica estesa passare sia `integer_controls` sia `carry_controls` a `scope_pin` e a `replay`. Sono ulteriori mappe da chiave fisica a impronta del layout. Tenere disgiunti per PDF e identità tutti e quattro i gruppi, comprese le candidate e le testate riservate alla verifica di base. Se si omettono entrambe le mappe, il sigillo di base e la verifica a otto righe rimangono invariati.
+
+La modalità `balance_mode="statement"` riconosce le righe immediatamente prima del piede, partendo dal basso.
+
+1. La riga delle quantità contiene un codice, una descrizione con percentuale e sei interi allineati. La prima, seconda e quarta cella sono nulle. Il terzo valore è positivo e coincide con la somma del quinto e del sesto.
+2. Se presente, la riga delle durate ha un codice distinto e ripete la descrizione comune. Le sei celle osservano la stessa relazione in base sessanta.
+3. La terza riga facoltativa contiene un codice a quattro cifre incompatibile con un orario, la descrizione e un conteggio da 1 a 31.
+
+Servono almeno due altri PDF e due ulteriori identità per ciascuna prova. I testimoni `integer` attestano esclusivamente le due righe quantitative. Riportano nelle stesse posizioni due serie identiche di interi con almeno un valore incompatibile con HMM. I testimoni `carry` mostrano il riporto di almeno sessanta minuti sommando le due parti della durata e riportano anche la terza riga. Confrontare in ciascun gruppo l’intera sequenza di codici e diciture pertinente alla candidata. Le posizioni delle sei celle numeriche sono fisse. I due gruppi possono corroborare le sole righe contabili e restano fuori dal conteggio delle candidate.
+
+La quadratura attesta una relazione tra le colonne. Un’inversione dei due addendi può preservarla. L’identità del contenuto dipende dai sigilli indipendenti e dalla verifica della superficie.
 
 ## Superficie e rilettura
 
