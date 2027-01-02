@@ -17,7 +17,7 @@ from core.workspace.administrative_zero import control, statement
 from core.workspace.administrative_zero_proof import replay, scope_pin
 
 
-def _layout(extra=True, blank=False):
+def _layout(extra=True, blank=False, *, euro=None, meal=False):
     rows, words = [], []
 
     def line(y, text, left, right=()):
@@ -34,11 +34,17 @@ def _layout(extra=True, blank=False):
 
     line(33, "MATRICOLA 12345 COGNOME TEST NOME TEST MESE 02/2024", [18, 76, 170, 224, 375, 430, 586, 634])
     line(61, "INDENNITA' DI PRESENZA", [17, 79, 96])
+    if euro:
+        line(78, "B - TURNI H24 (EURO 1,23) = " + euro,
+             [16.65, 28, 39, 74, 96, 130.7, 165], [210.4])
     line(96, "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00", [17, 154, 189, 254, 347, 381, 432, 473])
     line(122, "RIEPILOGO PASTI", [17, 74])
     line(139, "PASTI CONVENZIONATI 0", [17, 51, 194])
     line(155, "PASTI INTERI 0", [17, 51, 194])
-    line(174, "BUONI PASTO", [17, 51])
+    line(174, "BUONI PASTO" + (" 1" if meal else ""), [17, 51, 194])
+    if meal:
+        words[-1]["y0"] -= 2
+        words[-1]["y1"] -= 2
     line(199, "ASSENZE FRUITO RESIDUO COMPETENZE FRUITO FRUITO COMP. RESIDUO" + (" FERIE" if extra else ""),
          [17, 410, 460, 513, 584, 634, 745, 790, 869])
     line(210, "RESIDUO", [684])
@@ -154,8 +160,44 @@ def test_accounting_variation_cannot_reuse_old_layout_pin():
                         read_pdf=lambda k: pytest.fail("unexpected read"))
 
 
+@pytest.mark.parametrize("price,invalid", [
+    ("9.15", False), ("23.59", False), ("24.00", False), ("24.01", True),
+    ("16.60", True), ("30.01", True),
+])
+def test_price_requires_explicit_mode(price, invalid):
+    lay = _layout(euro=price, meal=True)
+    with pytest.raises(ValueError):
+        statement(lay)
+    assert statement(lay, euro=True) == control(lay, euro=True)
+    assert statement(lay, euro=True).currency[2] is invalid
+    with pytest.raises(ValueError):
+        statement(_layout(), euro=True)
+
+
+@pytest.mark.parametrize("cell,text", [
+    (0, "E"), (1, "+"), (2, "ORE"), (3, "H12"), (4, "(ORA"), (4, "(EURO:"), (5, "1:23)"),
+    (5, "1,23"), (5, "1.23)"), (6, "-"), (7, "9:01"), (7, "08.00"), (7, "E08.00"),
+    (7, "23,59"), (7, "U0900"), (7, "0900"), (7, "23.5"), (7, "23.59U"),
+])
+def test_unsafe_price(cell, text):
+    lay = _layout(euro="12.45")
+    _replace(lay, 2, cell, text)
+    with pytest.raises(ValueError):
+        statement(lay, euro=True)
+
+
+def test_moved_currency_and_meals():
+    for row, col in [(2, 4), (2, 7), (7, 2)]:
+        lay = _layout(euro="13.45", meal=True)
+        t = lay["words"][lay["lines"][row]["word_indices"][col]]
+        t["x0"] += 1
+        t["x1"] += 1
+        with pytest.raises(ValueError):
+            statement(lay, euro=True)
+
+
 @pytest.fixture
-def snapshot():
+def snapshot(request):
     db = sqlite3.connect(":memory:")
     db.executescript("""
         CREATE TABLE metadata(key,value);
@@ -168,10 +210,12 @@ def snapshot():
         CREATE TABLE detail_projection(lot,ref,payload);
         CREATE TABLE explorer_projection(lot,ref,payload,stage);
     """)
-    layout = _layout()
-    pin = fingerprint(layout)
+    values = getattr(request, "param", None)
+    layouts = [_layout(euro=x) for x in values] if values else [_layout() for _ in range(3)]
+    pins = list(map(fingerprint, layouts))
     keys = [ch * 64 + "-1" for ch in "abc"]
     for i, key in enumerate(keys):
+        layout, pin = layouts[i], pins[i]
         db.execute("INSERT INTO documents VALUES('lot',?,?)", (i, json.dumps(dict(source_digest=key[:64]))))
         db.execute("INSERT INTO pages VALUES('lot',?,?,1)", (i, i))
         meta = dict(source_sha256=key[:64], employee_id=str(i), page=1, events=0, review_status="not_reviewed",
@@ -189,10 +233,10 @@ def snapshot():
         raw = zlib.compress(json.dumps(dict(page=page)).encode())
         db.execute("INSERT INTO detail_projection VALUES('lot',?,?)", (i, raw))
     db.execute("PRAGMA query_only=ON")
-    receipt = dict(key=keys[0], layout=pin, glyphs=sum(len(w["text"]) for w in layout["words"]),
+    receipt = dict(key=keys[0], layout=pins[0], glyphs=sum(len(w["text"]) for w in layouts[0]["words"]),
                    paths=0, frames=["d" * 64] * 3)
-    args = dict(revision=1, population=set(keys), candidates={keys[0]: pin},
-                controls=dict.fromkeys(keys[1:], pin), excluded=set(), reviewed_pdfs=set())
+    args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, euro=bool(values),
+                controls=dict(zip(keys[1:], pins[1:])), excluded=set(), reviewed_pdfs=set())
     receipts = {keys[0]: receipt}
     yield db, dict(**args, expected_scope=scope_pin(**args), receipts=receipts,
                    expected_receipts=fingerprint(receipts))
@@ -207,6 +251,34 @@ def test_verified_replay_and_progress(snapshot, caplog):
     assert "matched=1 held=0 controls=2" in caplog.text
     assert "whole-page evidence" in caplog.text
     assert "TEST" not in caplog.text
+
+
+@pytest.mark.parametrize("snapshot,expected", [
+    (("15.30", "28.00", "31.47"), "unit_and_position"),
+    (("29.12", "28.00", "31.47"), "outside_clock"),
+    (("14.15", "14.15", "14.15"), None),
+    (("14.15", "14.15", "25.15"), None),
+], indirect=["snapshot"])
+def test_receipt_requires_counterexamples(snapshot, expected):
+    db, args = snapshot
+    result = replay(db, **args)
+    if expected:
+        assert [x["currency"] for x in result["matched"].values()] == [expected]
+    else:
+        assert result["held"] == {"currency_controls": 1}
+    with pytest.raises(ValueError):
+        replay(db, **dict(args, euro=False))
+
+
+@pytest.mark.parametrize("snapshot", [("15.30", "28.00", "31.47")], indirect=True)
+@pytest.mark.parametrize("option", ["False", "True", 1, 0, None])
+def test_currency_opt_in_requires_boolean(snapshot, option):
+    db, args = snapshot
+    with pytest.raises(ValueError):
+        replay(db, **dict(args, euro=option))
+    for verify in (control, statement):
+        with pytest.raises(ValueError, match="currency_option"):
+            verify(_layout(euro="15.30"), euro=option)
 
 
 def test_slow_phase_heartbeat_and_insufficient_controls(snapshot, caplog, monkeypatch):

@@ -21,6 +21,7 @@ class Statement:
     period: str
     rows: int
     partial_blanks: tuple[tuple[int, bool, bool], ...]
+    currency: tuple[str, str, bool] | None = None
 
 
 def _require(ok, reason):
@@ -137,8 +138,23 @@ def _matrix(rows, extra):
             tuple((i, *blank) for i, (_, blank) in enumerate(data) if blank is not None))
 
 
-def control(layout):
+def _currency(rows):
+    """Match the whole unit-price clause and its single right-aligned result."""
+    row = rows[2]
+    _labels(rows[1], "INDENNITA' DI PRESENZA", (17, 79, 96))
+    _require(rows[1][0].y == 61 and len(row) == 8 and all(w.y == 78 for w in row)
+             and re.fullmatch(r"B - TURNI H24 \(EURO [1-9],[0-9]{2}\) = [1-9][0-9]?\.[0-9]{2}", _line(row))
+             and [w.left for w in row[:7]] == [17, 28, 39, 74, 96, 131, 165]
+             and [w.right for w in row[:7]] == [22, 34, 68, 91, 125, 159, 171]
+             and row[7].right == 210 and row[7].left == (182 if len(row[7].text) == 5 else 188),
+             "currency_role")
+    units, cents = map(int, row[7].text.split("."))
+    return fingerprint(row[:7]), fingerprint(row[7]), units > 24 or (units == 24 and cents > 0) or cents >= 60
+
+
+def control(layout, *, euro=False):
     """Only corroborate a complete column/label sequence. Never attest a control page."""
+    _require(type(euro) is bool, "currency_option")
     rows = _rows(layout)
     indices = [i for i, row in enumerate(rows) if _line(row).startswith("ASSENZE FRUITO ")]
     ends = [i for i, row in enumerate(rows) if _line(row).startswith("PRESENZA PRESENZA ")]
@@ -146,13 +162,22 @@ def control(layout):
     start = indices[0]
     extra = _head(rows[start:start + 3])
     signature, blanks = _matrix(rows[start + 3:ends[0]], extra)
+    currency = None
+    if euro and _line(rows[2]).startswith("B - TURNI H24 "):
+        currency = _currency(rows)
     return Statement(signature, _identity(rows[0], rows[-1], layout["page_no"]),
-                     ends[0] - start - 3, blanks)
+                     ends[0] - start - 3, blanks, currency)
 
 
-def statement(layout):
+def statement(layout, *, euro=False):
     """Identify a self-contained accounting page without consulting parser classifications."""
+    _require(type(euro) is bool, "currency_option")
     rows = _rows(layout)
+    currency = None
+    if euro:
+        _require(len(rows) == 26, "row_count")
+        currency = _currency(rows)
+        rows = rows[:2] + rows[3:]
     _require(len(rows) in (23, 25), "row_count")
     period = _identity(rows[0], rows[-1], layout["page_no"])
     _require([row[0].y for row in rows[:11]] == [33, 61, 96, 122, 139, 155, 174, 199, 210, 218, 243],
@@ -163,7 +188,12 @@ def statement(layout):
     _labels(rows[3], "RIEPILOGO PASTI", (17, 74))
     _labels(rows[4], "PASTI CONVENZIONATI 0", (17, 51, 194))
     _labels(rows[5], "PASTI INTERI 0", (17, 51, 194))
-    _labels(rows[6], "BUONI PASTO", (17, 51))
+    meals = rows[6]
+    if euro and len(meals) == 3:
+        _require(re.fullmatch("[0-9]", meals[2].text) and meals[2].left == 194 and meals[2].right == 200
+                 and meals[2].y == meals[0].y - 2, "meal_count")
+        meals = meals[:2]
+    _labels(meals, "BUONI PASTO", (17, 51))
     extra = _head(rows[7:10])
     signature, blanks = _matrix(rows[10:-5], extra)
     _labels(rows[-5], "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
@@ -175,4 +205,4 @@ def statement(layout):
             (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))
     _require(all(abs(rows[i][0].y - rows[i - 1][0].y - delta) <= 1
                  for i, delta in zip(range(-5, -1), (25, 74, 33, 33), strict=True)), "footer_geometry")
-    return Statement(signature, period, len(rows) - 15, blanks)
+    return Statement(signature, period, len(rows) - 15, blanks, currency)

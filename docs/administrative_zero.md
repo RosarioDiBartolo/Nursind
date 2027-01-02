@@ -24,6 +24,14 @@ Le due varianti hanno otto o dieci righe di saldo, rispettivamente senza o con l
 
 Il risultato in memoria contiene le chiavi verificate in `matched`, i conteggi delle sospensioni in `held`, l'impronta delle chiavi e quella dell'intero riscontro. Un errore di provenienza interrompe la prova. Verificare i conteggi e i sigilli prima di un'eventuale adozione separata. Il percorso lascia invariati i controlli nativi con inventario positivo, gli archivi e gli stati operativi.
 
+## Importi in euro
+
+Per la variante a dieci righe con indennità di presenza usare `euro=True` sia in `scope_pin` sia in `replay`. Lo stesso parametro booleano vale per le funzioni di verifica `control` e `statement`. Il valore predefinito conserva la selezione iniziale e i relativi sigilli.
+
+La riga aggiuntiva deve avere l'intera dicitura `B - TURNI H24 (EURO n,nn) =` e un unico risultato positivo con una o due cifre intere e due decimali separati da un punto. Le otto parole devono occupare le coordinate della stampa. È ammessa anche una sola cifra nella casella dei buoni pasto. Restano obbligatori i controlli di tutto il foglio e almeno altri due PDF di due persone diverse dalla persona esaminata con la stessa tariffa e importi incompatibili con un orario.
+
+Il campo `currency` distingue tre livelli di riscontro. `outside_clock` indica un risultato incompatibile con un orario, `repeated` un importo compatibile con un orario ripetuto nella stessa posizione in almeno due PDF di altre due persone e `unit_and_position` un importo compatibile riconosciuto dalla dicitura completa, dalla posizione e dai controlli esterni. La ripetizione del valore è un dato descrittivo. Mancanza dell'unità, del segno di uguaglianza, dell'allineamento o dei due riscontri esterni impediscono l'attestazione anche per un importo ripetuto. La prova identifica il ruolo del campo. Il calcolo dell'indennità e il numero di turni restano da verificare separatamente.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.

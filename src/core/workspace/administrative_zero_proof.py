@@ -27,10 +27,11 @@ def key_pin(keys):
     return sha256("\n".join(sorted(keys)).encode()).hexdigest()
 
 
-def scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs):
+def scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs, *, euro=False):
     """Pin inputs independently of the surface receipts. Protect both populations."""
-    return fingerprint([revision, key_pin(population), candidates, controls,
-                        key_pin(excluded), key_pin(reviewed_pdfs)])
+    _need(type(euro) is bool)
+    data = [revision, key_pin(population), candidates, controls, key_pin(excluded), key_pin(reviewed_pdfs)]
+    return fingerprint(data + ["euro"] if euro else data)
 
 
 def _receipt(key, layout, receipt):
@@ -89,17 +90,17 @@ def _bound_page(db, key, reference, expected_layout):
     return layout, context["period"], f"{int(record['page_year']):04}-{int(record['page_month']):02}"
 
 
+def _enough(population, owner):
+    other = {(pdf, user) for pdf, user in population if user != owner}
+    return len({pdf for pdf, _ in other}) >= 2 and len({user for _, user in other}) >= 2
+
+
 def _corroborated(signatures, form, owner):
-    for role in (None, *form.partial_blanks):
-        witnesses = {(pdf, employee) for pdf, employee in signatures[form.signature, role]
-                     if employee != owner}
-        if len({pdf for pdf, _ in witnesses}) < 2 or len({employee for _, employee in witnesses}) < 2:
-            return False
-    return True
+    return all(_enough(signatures[form.signature, role], owner) for role in (None, *form.partial_blanks))
 
 
 def replay(db, *, revision, population, candidates, controls, excluded, reviewed_pdfs,
-           expected_scope, receipts, expected_receipts):
+           expected_scope, receipts, expected_receipts, euro=False):
     """Require preauthorized inputs and independent pins. Only selected layouts are read."""
     keys, support = set(candidates), set(controls)
     selected = keys | support
@@ -110,7 +111,8 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
               and not {key[:64] for key in selected}.intersection(reviewed_pdfs)
               and not {key[:64] for key in keys}.intersection(key[:64] for key in support)
               and all(_KEY.fullmatch(k) and _SHA.fullmatch(v) for k, v in (candidates | controls).items())
-              and expected_scope == scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs)
+              and expected_scope == scope_pin(revision, population, candidates, controls, excluded,
+                                              reviewed_pdfs, euro=euro)
               and expected_receipts == fingerprint(receipts))
         for k in keys:
             _receipt(k, candidates[k], receipts[k])
@@ -120,13 +122,20 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
         snapshot = _snapshot(db, revision, selected)
         progress.phase("Administrative sheets | disjoint controls", total=len(support))
         signatures = defaultdict(set)
+        tariffs = defaultdict(set)
         for key in sorted(support):
             layout, current, previous = _bound_page(db, key, snapshot[key], controls[key])
             # Context is a veto only. The period always comes from the printed form.
-            witness = control(layout)
+            witness = control(layout, euro=euro)
             _need(current == previous == witness.period)
             for role in (None, *witness.partial_blanks):
                 signatures[witness.signature, role].add((key[:64], snapshot[key][1]))
+            if witness.currency:
+                unit, amount, outside_clock = witness.currency
+                owner = (key[:64], snapshot[key][1])
+                tariffs[unit, amount].add(owner)
+                if outside_clock:
+                    tariffs[unit, None].add(owner)
             progress.advance()
         progress.phase("Administrative sheets | whole-page evidence", total=len(keys))
         results, holds = {}, Counter()
@@ -134,7 +143,7 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
             layout, current, previous = _bound_page(db, key, snapshot[key], candidates[key])
             _need(receipts[key]["glyphs"] == sum(len(w["text"]) for w in layout["words"]))
             try:
-                form = statement(layout)
+                form = statement(layout, euro=euro)
             except ValueError as exc:
                 holds[str(exc)] += 1
             else:
@@ -142,9 +151,16 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
                     holds["period_conflict"] += 1
                 elif not _corroborated(signatures, form, snapshot[key][1]):
                     holds["insufficient_controls"] += 1
+                elif euro and not _enough(tariffs[form.currency[0], None], snapshot[key][1]):
+                    holds["currency_controls"] += 1
                 else:
                     results[key] = dict(rows=form.rows, blank_partial=len(form.partial_blanks),
                                         signature=form.signature, surface=fingerprint(receipts[key]))
+                    if euro:
+                        unit, amount, outside_clock = form.currency
+                        results[key]["currency"] = ("outside_clock" if outside_clock else
+                                                    "repeated" if _enough(tariffs[unit, amount], snapshot[key][1])
+                                                    else "unit_and_position")
             progress.advance()
         progress.phase("Administrative sheets | verify read-only snapshot")
         _need(_snapshot(db, revision, selected) == snapshot)
