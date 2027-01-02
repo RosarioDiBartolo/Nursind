@@ -13,14 +13,16 @@ from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.workspace import administrative_zero_proof as proof
 from core.workspace.administrative_surface import inspect_batch, inspect_surface
-from core.workspace.administrative_zero import control, statement
+from core.workspace.administrative_zero import control, currency_control, statement
 from core.workspace.administrative_zero_proof import replay, scope_pin
 
 
-def _layout(extra=True, blank=False, *, euro=None, meal=False, leave_hours=False):
+def _layout(extra=True, blank=False, *, euro=None, meal=False, leave_hours=False, second=None):
     rows, words = [], []
 
     def line(y, text, left, right=()):
+        if second and 96 <= y < 965:
+            y += 16 if y == 139 else 17
         lid = f"line-{len(rows)}"
         row = dict(line_id=lid, word_indices=[])
         for i, t in enumerate(text.split()):
@@ -37,6 +39,9 @@ def _layout(extra=True, blank=False, *, euro=None, meal=False, leave_hours=False
     if euro:
         line(78, "B - TURNI H24 (EURO 1,23) = " + euro,
              [16.65, 28, 39, 74, 96, 130.7, 165], [210.4])
+    if second:
+        line(95, "C - REPARTI OPERATIVI (EURO 1.23) = " + second,
+             [16.65, 28, 39, 85, 142, 176.3, 210], [256.25])
     line(96, "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00", [17, 154, 189, 254, 347, 381, 432, 473])
     line(122, "RIEPILOGO PASTI", [17, 74])
     line(139, "PASTI CONVENZIONATI 0", [17, 51, 194])
@@ -243,6 +248,52 @@ def test_hour_column_binding(cell):
         statement(lay, leave_hours=True)
 
 
+_DOUBLE = dict(euro=True, leave_hours=True, second_currency=True)
+
+
+@pytest.mark.parametrize("price,invalid", [
+    ("8.45", False), ("23.59", False), ("24.00", False), ("24.01", True), ("9.60", True),
+])
+def test_second_currency_needs_explicit_mode(price, invalid):
+    lay = _layout(extra=False, leave_hours=True, euro="10.15", meal=True, second=price)
+    form = statement(lay, **_DOUBLE)
+    assert form.rows == 9 and form.second_currency[2] is invalid
+    assert currency_control(lay) == (form.period, form.currency, form.second_currency)
+    for field in _DOUBLE:
+        with pytest.raises(ValueError):
+            statement(lay, **dict(_DOUBLE, **{field: False}))
+    with pytest.raises(ValueError):
+        statement(lay, **dict(_DOUBLE, second_currency="False"))
+
+
+@pytest.mark.parametrize("row,cell,value", [
+    (1, 0, "TIMBRATURA"), (2, 0, "C"), (2, 5, "1.23)"), (3, 0, "B"), (3, 1, "+"),
+    (3, 2, "INGRESS"), (3, 3, "TIMBRATUR"), (3, 4, "(ORE"), (3, 5, "1,23)"),
+    (3, 5, "1:23)"), (3, 6, "-"), (3, 7, "8:15"), (3, 7, "0730"), (3, 7, "E8.15"),
+    (3, 7, "9,15"), (3, 7, "08.15"), (3, 7, "7.5"), (4, 3, "1"),
+])
+def test_unsafe_second_currency(row, cell, value):
+    lay = _layout(extra=False, leave_hours=True, euro="10.15", second="9.35")
+    _replace(lay, row, cell, value)
+    with pytest.raises(ValueError):
+        statement(lay, **_DOUBLE)
+    with pytest.raises(ValueError):
+        currency_control(lay)
+
+
+@pytest.mark.parametrize("slot", range(8))
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_second_currency_coordinates(slot, axis):
+    lay = _layout(extra=False, leave_hours=True, euro="10.15", second="9.35")
+    t = lay["words"][lay["lines"][3]["word_indices"][slot]]
+    for side in "01":
+        t[axis + side] += 1
+    with pytest.raises(ValueError):
+        statement(lay, **_DOUBLE)
+    with pytest.raises(ValueError):
+        currency_control(lay)
+
+
 @pytest.fixture
 def snapshot(request):
     db = sqlite3.connect(":memory:")
@@ -259,12 +310,16 @@ def snapshot(request):
     """)
     values = getattr(request, "param", None)
     leave = isinstance(values, dict)
+    second = values.get("second") if leave else None
     if leave:
         values = values["prices"]
     layouts = ([_layout(extra=not leave, leave_hours=leave, euro=x) for x in values]
                if values else [_layout(extra=not leave, leave_hours=leave) for _ in range(3)])
+    if second:
+        for i, price in zip((0, 3, 4), second, strict=True):
+            layouts[i] = _layout(extra=False, leave_hours=True, euro=values[i], second=price)
     pins = list(map(fingerprint, layouts))
-    keys = [ch * 64 + "-1" for ch in "abc"]
+    keys = [ch * 64 + "-1" for ch in "abcde"[:len(layouts)]]
     for i, key in enumerate(keys):
         layout, pin = layouts[i], pins[i]
         db.execute("INSERT INTO documents VALUES('lot',?,?)", (i, json.dumps(dict(source_digest=key[:64]))))
@@ -287,7 +342,9 @@ def snapshot(request):
     receipt = dict(key=keys[0], layout=pins[0], glyphs=sum(len(w["text"]) for w in layouts[0]["words"]),
                    paths=0, frames=["d" * 64] * 3)
     args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, euro=bool(values), leave_hours=leave,
-                controls=dict(zip(keys[1:], pins[1:])), excluded=set(), reviewed_pdfs=set())
+                controls=dict(zip(keys[1:3], pins[1:3])), excluded=set(), reviewed_pdfs=set())
+    if second:
+        args.update(second_currency=True, currency_controls=dict(zip(keys[3:], pins[3:])))
     receipts = {keys[0]: receipt}
     yield db, dict(**args, expected_scope=scope_pin(**args), receipts=receipts,
                    expected_receipts=fingerprint(receipts))
@@ -340,6 +397,64 @@ def test_hour_proof_rejects_reuse_across_modes(snapshot):
     for value in (False, None, "True", 1):
         with pytest.raises(ValueError):
             replay(db, **dict(args, leave_hours=value))
+
+
+_PRICES = ("15.30", "28.00", "31.47", "35.40", "36.00")
+
+
+@pytest.mark.parametrize("snapshot,expected", [
+    (dict(prices=_PRICES, second=("7.12", "9.62", "45.50")), "unit_and_position"),
+    (dict(prices=_PRICES, second=("26.05", "25.15", "26.05")), "outside_clock"),
+    (dict(prices=_PRICES, second=("9.15", "25.15", "9.15")), None),
+    (dict(prices=_PRICES[:-1] + ("19.00",), second=("9.15", "25.15", "31.00")), None),
+], indirect=["snapshot"])
+def test_second_currency_disjoint_proofs(snapshot, expected):
+    db, args = snapshot
+    result = replay(db, **args)
+    if expected:
+        row, = result["matched"].values()
+        assert row["currency"] == "unit_and_position" and row["second_currency"] == expected
+    else:
+        assert result["held"] == {"second_currency_controls": 1}
+    for changed in ({"currency_controls": None}, {"second_currency": False}, {"leave_hours": False},
+                    {"euro": False}, {"second_currency": 1}):
+        with pytest.raises(ValueError):
+            replay(db, **dict(args, **changed))
+
+
+@pytest.mark.parametrize("snapshot", [dict(prices=_PRICES, second=("7.12", "9.62", "45.50"))], indirect=True)
+@pytest.mark.parametrize("other", ["controls", "candidates"])
+def test_no_shared_second_currency_witness(snapshot, other):
+    db, args = snapshot
+    args["currency_controls"].update(args[other])
+    seals = {"expected_scope", "receipts", "expected_receipts"}
+    args["expected_scope"] = scope_pin(**{k: v for k, v in args.items() if k not in seals})
+    queries = []
+    db.set_trace_callback(queries.append)
+    with pytest.raises(ValueError):
+        replay(db, **args)
+    assert not any("detail_projection" in sql for sql in queries)
+
+
+@pytest.mark.parametrize("snapshot", [dict(prices=_PRICES, second=("7.12", "9.62", "45.50"))], indirect=True)
+@pytest.mark.parametrize("row,cell,value", [(3, 2, "SETTORI"), (3, 5, "1.25)"), (2, 5, "2,23)")])
+def test_second_currency_must_match_both_printed_clauses(snapshot, row, cell, value):
+    db, args = snapshot
+    raw = db.execute("SELECT payload FROM detail_projection WHERE ref=3").fetchone()[0]
+    detail = json.loads(zlib.decompress(raw))
+    page = detail["page"]
+    lay = page["integration_context"]["spatial_context"]
+    _replace(lay, row, cell, value)
+    pin = fingerprint(lay)
+    page["geometry"]["layout_revision"] = page["diagnostics"]["layout_revision"] = pin
+    db.execute("PRAGMA query_only=OFF")
+    db.execute("UPDATE detail_projection SET payload=? WHERE ref=3", (zlib.compress(json.dumps(detail).encode()),))
+    db.execute("PRAGMA query_only=ON")
+    args["currency_controls"]["d" * 64 + "-1"] = pin
+    seals = {"expected_scope", "receipts", "expected_receipts"}
+    args["expected_scope"] = scope_pin(**{k: v for k, v in args.items() if k not in seals})
+    result = replay(db, **args)
+    assert not result["matched"] and result["held"] == {"second_currency_controls": 1}
 
 
 def test_slow_phase_heartbeat_and_insufficient_controls(snapshot, caplog, monkeypatch):

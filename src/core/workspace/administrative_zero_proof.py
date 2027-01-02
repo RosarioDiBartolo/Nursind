@@ -8,7 +8,7 @@ import zlib
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.workspace import saved_coverage_io
-from core.workspace.administrative_zero import control, statement
+from core.workspace.administrative_zero import control, currency_control, statement
 
 
 _KEY = re.compile(r"[a-f0-9]{64}-[1-9][0-9]*")
@@ -28,14 +28,20 @@ def key_pin(keys):
 
 
 def scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs, *,
-              euro=False, leave_hours=False):
+              euro=False, leave_hours=False, second_currency=False, currency_controls=None):
     """Pin inputs independently of the surface receipts. Protect both populations."""
     _need(type(euro) is bool and type(leave_hours) is bool)
+    _need(type(second_currency) is bool)
     data = [revision, key_pin(population), candidates, controls, key_pin(excluded), key_pin(reviewed_pdfs)]
     if euro:
         data.append("euro")
     if leave_hours:
         data.append("leave_hours")
+    if second_currency:
+        _need(euro and leave_hours and isinstance(currency_controls, dict) and currency_controls)
+        data.extend(("second_currency", currency_controls))
+    else:
+        _need(currency_controls is None)
     return fingerprint(data)
 
 
@@ -104,20 +110,36 @@ def _corroborated(signatures, form, owner):
     return all(_enough(signatures[form.signature, role], owner) for role in (None, *form.partial_blanks))
 
 
+def _price_level(tariffs, price, owner, first=None):
+    unit, amount, outside_clock = price
+    pair = (first, unit) if first else unit
+    if not _enough(tariffs[pair, None], owner):
+        return None
+    if outside_clock:
+        return "outside_clock"
+    return "repeated" if _enough(tariffs[pair, amount], owner) else "unit_and_position"
+
+
 def replay(db, *, revision, population, candidates, controls, excluded, reviewed_pdfs,
-           expected_scope, receipts, expected_receipts, euro=False, leave_hours=False):
+           expected_scope, receipts, expected_receipts, euro=False, leave_hours=False,
+           second_currency=False, currency_controls=None):
     """Require preauthorized inputs and independent pins. Only selected layouts are read."""
     keys, support = set(candidates), set(controls)
-    selected = keys | support
+    extra = currency_controls if currency_controls is not None else {}
+    _need(isinstance(extra, dict))
+    selected = keys | support | set(extra)
 
     def check_inputs():
         _need(keys and support and set(receipts) == keys == set(candidates) and support == set(controls)
+              and selected == keys | support | set(extra)
               and selected <= set(population) and not selected.intersection(excluded)
               and not {key[:64] for key in selected}.intersection(reviewed_pdfs)
               and not {key[:64] for key in keys}.intersection(key[:64] for key in support)
-              and all(_KEY.fullmatch(k) and _SHA.fullmatch(v) for k, v in (candidates | controls).items())
+              and not {key[:64] for key in extra}.intersection(key[:64] for key in keys | support)
+              and all(_KEY.fullmatch(k) and _SHA.fullmatch(v) for k, v in (candidates | controls | extra).items())
               and expected_scope == scope_pin(revision, population, candidates, controls, excluded,
-                                              reviewed_pdfs, euro=euro, leave_hours=leave_hours)
+                                              reviewed_pdfs, euro=euro, leave_hours=leave_hours,
+                                              second_currency=second_currency, currency_controls=currency_controls)
               and expected_receipts == fingerprint(receipts))
         for k in keys:
             _receipt(k, candidates[k], receipts[k])
@@ -125,7 +147,7 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
     with progress_operation("Administrative sheets | preflight", interval=10) as progress:
         check_inputs()
         snapshot = _snapshot(db, revision, selected)
-        progress.phase("Administrative sheets | disjoint controls", total=len(support))
+        progress.phase("Administrative sheets | disjoint controls", total=len(support) + len(extra))
         signatures = defaultdict(set)
         tariffs = defaultdict(set)
         for key in sorted(support):
@@ -142,35 +164,50 @@ def replay(db, *, revision, population, candidates, controls, excluded, reviewed
                 if outside_clock:
                     tariffs[unit, None].add(owner)
             progress.advance()
+        for key in sorted(extra):
+            layout, current, previous = _bound_page(db, key, snapshot[key], extra[key])
+            period, first, second = currency_control(layout)
+            _need(current == previous == period)
+            owner = (key[:64], snapshot[key][1])
+            pair = first[0], second[0]
+            tariffs[pair, second[1]].add(owner)
+            if first[2] and second[2]:
+                tariffs[pair, None].add(owner)
+            progress.advance()
         progress.phase("Administrative sheets | whole-page evidence", total=len(keys))
         results, holds = {}, Counter()
         for key in sorted(keys):
             layout, current, previous = _bound_page(db, key, snapshot[key], candidates[key])
             _need(receipts[key]["glyphs"] == sum(len(w["text"]) for w in layout["words"]))
             try:
-                form = statement(layout, euro=euro, leave_hours=leave_hours)
+                form = statement(layout, euro=euro, leave_hours=leave_hours, second_currency=second_currency)
             except ValueError as exc:
                 holds[str(exc)] += 1
             else:
+                owner = snapshot[key][1]
+                first = _price_level(tariffs, form.currency, owner) if euro else None
+                second = (_price_level(tariffs, form.second_currency, owner, form.currency[0])
+                          if second_currency else None)
                 if form.period != current or form.period != previous:
                     holds["period_conflict"] += 1
-                elif not _corroborated(signatures, form, snapshot[key][1]):
+                elif not _corroborated(signatures, form, owner):
                     holds["insufficient_controls"] += 1
-                elif euro and not _enough(tariffs[form.currency[0], None], snapshot[key][1]):
+                elif euro and not first:
                     holds["currency_controls"] += 1
+                elif second_currency and not second:
+                    holds["second_currency_controls"] += 1
                 else:
                     results[key] = dict(rows=form.rows, blank_partial=len(form.partial_blanks),
                                         signature=form.signature, surface=fingerprint(receipts[key]))
                     if euro:
-                        unit, amount, outside_clock = form.currency
-                        results[key]["currency"] = ("outside_clock" if outside_clock else
-                                                    "repeated" if _enough(tariffs[unit, amount], snapshot[key][1])
-                                                    else "unit_and_position")
+                        results[key]["currency"] = first
+                    if second_currency:
+                        results[key]["second_currency"] = second
             progress.advance()
         progress.phase("Administrative sheets | verify read-only snapshot")
         _need(_snapshot(db, revision, selected) == snapshot)
         check_inputs()
         _need(len(results) + holds.total() == len(keys))
-        progress.finish(details=f"RAM | matched={len(results)} held={holds.total()} controls={len(controls)}")
+        progress.finish(details=f"RAM | matched={len(results)} held={holds.total()} controls={len(controls) + len(extra)}")
         return dict(matched=results, held=dict(holds), keys=key_pin(results),
                     pin=fingerprint([expected_scope, expected_receipts, results, dict(holds)]))

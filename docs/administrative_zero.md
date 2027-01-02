@@ -40,6 +40,14 @@ La settima riga deve contenere il codice, la dicitura completa del permesso retr
 
 Una durata può avere l'aspetto di un'ora di transito. La prova ne stabilisce la funzione mediante intestazioni, posizione, saldi, confronto con gli altri moduli e riscontro integrale della superficie. Più valori del fruito mensile possono soddisfare i limiti. L'impronta del layout e i glifi vincolano il valore effettivamente stampato.
 
+## Due indennità consecutive
+
+Per una matrice di nove righe con due voci in euro usare insieme `euro=True`, `leave_hours=True` e `second_currency=True` in `statement`, `scope_pin` e `replay`. Occorrono tre mappe disgiunte per PDF. `candidates` raccoglie i fogli da verificare, `controls` i testimoni della matrice e della voce B, `currency_controls` i testimoni della testata con entrambe le voci. I testimoni di testata sono vincolati allo stesso sigillo di selezione e alle stesse esclusioni. Restano fuori dalle attestazioni.
+
+La testata deve riportare in ordine la voce B, la voce C e la reperibilità a zero. La voce C richiede due parole in lettere maiuscole, di sette e nove caratteri, seguite dalla dicitura `(EURO n.nn) =` e da un solo importo positivo con due decimali. Ogni parola occupa la posizione prevista. `currency_control` esamina l'identità, il periodo stampato e questa testata. `replay` richiede la stessa coppia di diciture complete, tariffe e posizioni su almeno due altri PDF di due persone diverse dalla persona esaminata. Su ciascuno dei due riscontri entrambi gli importi devono essere incompatibili con un orario. La sola verifica sintattica di `statement` non basta.
+
+Il risultato distingue `currency` per B e `second_currency` per C con gli stessi livelli di riscontro. Un importo diverso nella stessa casella può avere il medesimo ruolo. Ogni cambiamento del layout invalida il confronto con le ricevute di superficie precedenti.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.

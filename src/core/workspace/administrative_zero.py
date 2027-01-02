@@ -22,6 +22,7 @@ class Statement:
     rows: int
     partial_blanks: tuple[tuple[int, bool, bool], ...]
     currency: tuple[str, str, bool] | None = None
+    second_currency: tuple[str, str, bool] | None = None
 
 
 def _require(ok, reason):
@@ -159,6 +160,12 @@ def _matrix(rows, extra, *, leave_hours=False):
             tuple((i, *blank) for i, (_, blank) in enumerate(data) if blank is not None))
 
 
+def _price(row):
+    units, cents = map(int, row[7].text.split("."))
+    outside = units > 24 or (units == 24 and cents > 0) or cents >= 60
+    return fingerprint(row[:7]), fingerprint(row[7]), outside
+
+
 def _currency(rows):
     """Match the whole unit-price clause and its single right-aligned result."""
     row = rows[2]
@@ -169,8 +176,35 @@ def _currency(rows):
              and [w.right for w in row[:7]] == [22, 34, 68, 91, 125, 159, 171]
              and row[7].right == 210 and row[7].left == (182 if len(row[7].text) == 5 else 188),
              "currency_role")
-    units, cents = map(int, row[7].text.split("."))
-    return fingerprint(row[:7]), fingerprint(row[7]), units > 24 or (units == 24 and cents > 0) or cents >= 60
+    return _price(row)
+
+
+def _second_price(rows):
+    """Keep the entire description, position and unit in the external control signature."""
+    row = rows[3]
+    _require([r[0].y for r in rows[:5]] == [33, 61, 78, 95, 113]
+             and len(row) == 8 and all(w.y == 95 for w in row)
+             and re.fullmatch(r"C - [A-Z]{7} [A-Z]{9} \(EURO [1-9]\.[0-9]{2}\) = [1-9][0-9]?\.[0-9]{2}",
+                              _line(row))
+             and not re.search("ENTR|USCIT|INGRE|TIMBR|TRANSI|BADGE|ORAR|TURN|ORE|GIORNO", _line(row[2:4]))
+             and [(w.left, w.right) for w in row] == [
+                 (17, 22), (28, 34), (39, 79), (85, 136), (142, 171), (176, 205),
+                 (210, 216), (228 if len(row[7].text) == 5 else 233, 256)], "second_price_role")
+    return _price(row)
+
+
+def _availability(row):
+    _labels(row, "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00",
+            (17, 154, 189, 254, 347, 381, 432, 473))
+
+
+def currency_control(layout):
+    """Corroborate the adjacent B and C clauses only, independently of the balance grid."""
+    rows = _rows(layout)
+    _require(len(rows) >= 6, "control_sections")
+    period = _identity(rows[0], rows[-1], layout["page_no"])
+    _availability(rows[4])
+    return period, _currency(rows), _second_price(rows)
 
 
 def control(layout, *, euro=False, leave_hours=False):
@@ -191,23 +225,27 @@ def control(layout, *, euro=False, leave_hours=False):
                      ends[0] - start - 3, blanks, currency)
 
 
-def statement(layout, *, euro=False, leave_hours=False):
+def statement(layout, *, euro=False, leave_hours=False, second_currency=False):
     """Identify a self-contained accounting page without consulting parser classifications."""
     _require(type(euro) is bool, "currency_option")
     _require(type(leave_hours) is bool, "leave_option")
+    _require(type(second_currency) is bool and (not second_currency or euro and leave_hours),
+             "second_currency_option")
     rows = _rows(layout)
-    currency = None
+    currency = second = None
     if euro:
-        _require(len(rows) == (25 if leave_hours else 26), "row_count")
+        _require(len(rows) == (25 if leave_hours else 26) + second_currency, "row_count")
         currency = _currency(rows)
-        rows = rows[:2] + rows[3:]
+        if second_currency:
+            second = _second_price(rows)
+        rows = rows[:2] + rows[3 + second_currency:]
     _require(len(rows) == 24 if leave_hours else len(rows) in (23, 25), "row_count")
     period = _identity(rows[0], rows[-1], layout["page_no"])
-    _require([row[0].y for row in rows[:11]] == [33, 61, 96, 122, 139, 155, 174, 199, 210, 218, 243],
-             "header_geometry")
+    header = ([33, 61, 113, 139, 155, 172, 191, 216, 227, 235, 260] if second_currency
+              else [33, 61, 96, 122, 139, 155, 174, 199, 210, 218, 243])
+    _require([row[0].y for row in rows[:11]] == header, "header_geometry")
     _labels(rows[1], "INDENNITA' DI PRESENZA", (17, 79, 96))
-    _labels(rows[2], "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00",
-            (17, 154, 189, 254, 347, 381, 432, 473))
+    _availability(rows[2])
     _labels(rows[3], "RIEPILOGO PASTI", (17, 74))
     _labels(rows[4], "PASTI CONVENZIONATI 0", (17, 51, 194))
     _labels(rows[5], "PASTI INTERI 0", (17, 51, 194))
@@ -228,4 +266,4 @@ def statement(layout, *, euro=False, leave_hours=False):
             (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))
     _require(all(abs(rows[i][0].y - rows[i - 1][0].y - delta) <= 1
                  for i, delta in zip(range(-5, -1), (25, 74, 33, 33), strict=True)), "footer_geometry")
-    return Statement(signature, period, len(rows) - 15, blanks, currency)
+    return Statement(signature, period, len(rows) - 15, blanks, currency, second)
