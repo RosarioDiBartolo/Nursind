@@ -1,0 +1,155 @@
+"""Replay a sealed zero-inventory cohort in memory. Never publish or change page state."""
+from collections import Counter, defaultdict
+from hashlib import sha256
+import json
+import re
+import zlib
+
+from core.pipeline.fingerprints import fingerprint
+from core.pipeline.progress import progress_operation
+from core.workspace import saved_coverage_io
+from core.workspace.administrative_zero import control, statement
+
+
+_KEY = re.compile(r"[a-f0-9]{64}-[1-9][0-9]*")
+_SHA = re.compile(r"[a-f0-9]{64}")
+_VETO = """revision_statuses history_protected manual_reviewed manual_closed
+manual_classification independent_coverage_confirmed diagnostic_only geometry_gap_ids
+residual_gaps review_evidence ai_review_receipt_sha""".split()
+
+
+def _need(condition):
+    if not condition:
+        raise ValueError("unverified administrative cohort")
+
+
+def key_pin(keys):
+    return sha256("\n".join(sorted(keys)).encode()).hexdigest()
+
+
+def scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs):
+    """Pin inputs independently of the surface receipts. Protect both populations."""
+    return fingerprint([revision, key_pin(population), candidates, controls,
+                        key_pin(excluded), key_pin(reviewed_pdfs)])
+
+
+def _receipt(key, layout, receipt):
+    _need(receipt["key"] == key and receipt["layout"] == layout
+          and type(receipt["glyphs"]) is int and receipt["glyphs"] > 0
+          and type(receipt["paths"]) is int and receipt["paths"] >= 0
+          and len(receipt["frames"]) == 3 and all(_SHA.fullmatch(x) for x in receipt["frames"]))
+
+
+def _snapshot(db, revision, selected):
+    _need(db.execute("PRAGMA query_only").fetchone()[0] == 1
+          and int(db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]) == revision)
+    refs = defaultdict(list)
+    for lot, document, digest in db.execute(
+            "SELECT lot,id,json_extract(payload,'$.source_digest') FROM documents WHERE lot NOT GLOB ':parse:*'"):
+        for ref, number in db.execute("SELECT ref,number FROM pages WHERE lot=? AND doc=?", (lot, document)):
+            key = f"{digest}-{number}"
+            if key in selected:
+                refs[key].append((lot, ref))
+    _need(set(refs) == selected and all(len(v) == 1 for v in refs.values()))
+    out = {}
+    for key, (ref,) in refs.items():
+        for table in ("sources", "canonical_review_history", "ready_projection"):
+            _need(not db.execute(f"SELECT 1 FROM {table} WHERE lot=? AND ref=?", ref).fetchone())
+        (raw,), = db.execute("SELECT payload FROM explorer_projection "
+                             "WHERE lot=? AND ref=? AND stage='effective'", ref)
+        row = json.loads(raw)
+        _need(key == f"{row['source_sha256']}-{row['page']}" and row["employee_id"]
+              and row["history_scope"] == "unknown" and row["review_status"] == "not_reviewed"
+              and row.get("review_history_present") is False
+              and type(row["events"]) is int and row["events"] == 0
+              and row["page_state"] == "EXCLUDED" and row["page_state_reason"] == "not_attendance"
+              and row["coverage_reason"] == "independent_whole_page_evidence_missing"
+              and not any(row.get(name) for name in _VETO))
+        out[key] = ref, row["employee_id"], fingerprint(row)
+    return out
+
+
+def _bound_page(db, key, reference, expected_layout):
+    (lot, ref), owner, _ = reference
+    _, raw = saved_coverage_io.detail(db, (lot, ref))
+    page = json.loads(zlib.decompress(raw))["page"]
+    record, context, geometry = page["page_record"], page["integration_context"], page["geometry"]
+    layout, diagnostics = context["spatial_context"], page["diagnostics"]
+    _need(page["page_ref"] == ref and record["source_employee_id"] == owner
+          and all(key == f"{part['source_digest']}-{part['page_no']}" and part["page_ref"] == ref
+                  and not part.get("source_mismatch") for part in (context["page"], record))
+          and diagnostics["signals"]["native_text"] is True and not record.get("parse_error")
+          and record.get("extraction_method") != "ocr"
+          and diagnostics["layout_revision"] == geometry["layout_revision"] == fingerprint(layout) == expected_layout
+          and all(geometry.get(f) == layout.get(f) for f in ("rotation_ccw", "width", "height"))
+          and str(layout["page_no"]) == key[65:] and not context.get("protected_events")
+          and not context.get("row_dates") and not any(e["type"] == "event" for e in page["entities"])
+          and all(str(record[f]) == "0" for f in ("events_extracted", "events_dropped_missing_year_month",
+                                                 "candidate_punches", "unmatched_punches", "uncertain_signals")))
+    return layout, context["period"], f"{int(record['page_year']):04}-{int(record['page_month']):02}"
+
+
+def _corroborated(signatures, form, owner):
+    for role in (None, *form.partial_blanks):
+        witnesses = {(pdf, employee) for pdf, employee in signatures[form.signature, role]
+                     if employee != owner}
+        if len({pdf for pdf, _ in witnesses}) < 2 or len({employee for _, employee in witnesses}) < 2:
+            return False
+    return True
+
+
+def replay(db, *, revision, population, candidates, controls, excluded, reviewed_pdfs,
+           expected_scope, receipts, expected_receipts):
+    """Require preauthorized inputs and independent pins. Only selected layouts are read."""
+    keys, support = set(candidates), set(controls)
+    selected = keys | support
+
+    def check_inputs():
+        _need(keys and support and set(receipts) == keys == set(candidates) and support == set(controls)
+              and selected <= set(population) and not selected.intersection(excluded)
+              and not {key[:64] for key in selected}.intersection(reviewed_pdfs)
+              and not {key[:64] for key in keys}.intersection(key[:64] for key in support)
+              and all(_KEY.fullmatch(k) and _SHA.fullmatch(v) for k, v in (candidates | controls).items())
+              and expected_scope == scope_pin(revision, population, candidates, controls, excluded, reviewed_pdfs)
+              and expected_receipts == fingerprint(receipts))
+        for k in keys:
+            _receipt(k, candidates[k], receipts[k])
+
+    with progress_operation("Administrative sheets | preflight", interval=10) as progress:
+        check_inputs()
+        snapshot = _snapshot(db, revision, selected)
+        progress.phase("Administrative sheets | disjoint controls", total=len(support))
+        signatures = defaultdict(set)
+        for key in sorted(support):
+            layout, current, previous = _bound_page(db, key, snapshot[key], controls[key])
+            # Context is a veto only. The period always comes from the printed form.
+            witness = control(layout)
+            _need(current == previous == witness.period)
+            for role in (None, *witness.partial_blanks):
+                signatures[witness.signature, role].add((key[:64], snapshot[key][1]))
+            progress.advance()
+        progress.phase("Administrative sheets | whole-page evidence", total=len(keys))
+        results, holds = {}, Counter()
+        for key in sorted(keys):
+            layout, current, previous = _bound_page(db, key, snapshot[key], candidates[key])
+            _need(receipts[key]["glyphs"] == sum(len(w["text"]) for w in layout["words"]))
+            try:
+                form = statement(layout)
+            except ValueError as exc:
+                holds[str(exc)] += 1
+            else:
+                if form.period != current or form.period != previous:
+                    holds["period_conflict"] += 1
+                elif not _corroborated(signatures, form, snapshot[key][1]):
+                    holds["insufficient_controls"] += 1
+                else:
+                    results[key] = dict(rows=form.rows, blank_partial=len(form.partial_blanks),
+                                        signature=form.signature, surface=fingerprint(receipts[key]))
+            progress.advance()
+        progress.phase("Administrative sheets | verify read-only snapshot")
+        _need(_snapshot(db, revision, selected) == snapshot)
+        check_inputs()
+        _need(len(results) + holds.total() == len(keys))
+        progress.finish(details=f"RAM | matched={len(results)} held={holds.total()} controls={len(controls)}")
+        return dict(matched=results, held=dict(holds), keys=key_pin(results),
+                    pin=fingerprint([expected_scope, expected_receipts, results, dict(holds)]))

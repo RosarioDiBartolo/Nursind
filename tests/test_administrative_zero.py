@@ -1,0 +1,275 @@
+"""Synthetic, in-memory statements. No operational paths, keys or receipts."""
+from hashlib import sha256
+import json
+import logging
+import sqlite3
+import time
+import zlib
+
+import pymupdf
+import pytest
+
+from core.pipeline.fingerprints import fingerprint
+from core.pipeline.progress import progress_operation
+from core.workspace import administrative_zero_proof as proof
+from core.workspace.administrative_surface import inspect_batch, inspect_surface
+from core.workspace.administrative_zero import control, statement
+from core.workspace.administrative_zero_proof import replay, scope_pin
+
+
+def _layout(extra=True, blank=False):
+    rows, words = [], []
+
+    def line(y, text, left, right=()):
+        lid = f"line-{len(rows)}"
+        row = dict(line_id=lid, word_indices=[])
+        for i, t in enumerate(text.split()):
+            width = len(t) * 5.701
+            x = left[i] if i < len(left) else right[i - len(left)] - width
+            word = dict(text=t, x0=x, x1=x + width, y0=y - 6.7, y1=y + 6.7,
+                        word_index=len(words), line_id=lid)
+            row["word_indices"].append(len(words))
+            words.append(word)
+        rows.append(row)
+
+    line(33, "MATRICOLA 12345 COGNOME TEST NOME TEST MESE 02/2024", [18, 76, 170, 224, 375, 430, 586, 634])
+    line(61, "INDENNITA' DI PRESENZA", [17, 79, 96])
+    line(96, "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00", [17, 154, 189, 254, 347, 381, 432, 473])
+    line(122, "RIEPILOGO PASTI", [17, 74])
+    line(139, "PASTI CONVENZIONATI 0", [17, 51, 194])
+    line(155, "PASTI INTERI 0", [17, 51, 194])
+    line(174, "BUONI PASTO", [17, 51])
+    line(199, "ASSENZE FRUITO RESIDUO COMPETENZE FRUITO FRUITO COMP. RESIDUO" + (" FERIE" if extra else ""),
+         [17, 410, 460, 513, 584, 634, 745, 790, 869])
+    line(210, "RESIDUO", [684])
+    line(218, "DEL MESE A.P. TOT. A.P. A.C. PAR. PAR." + (" EXTRA" if extra else ""),
+         [404, 427, 469, 530, 590, 639, 748, 799, 869])
+    n = 10 if extra else 8
+    for i in range(n):
+        labels = f"AAAA{i:03d}A FERIE"
+        amounts = " 1.0 0.0 9.0 0.0 1.0" + (" 8.0 8.0" if blank else " 8.0 9.0 8.0")
+        line(243 + i * 20, labels + amounts + (" 0.0" if extra else ""), [16.65, 105],
+             [443, 498, 565, 615, 665, 722] + ([] if blank else [776]) + [837, 909])
+    y = 243 + (n - 1) * 20 + 26
+    line(y, "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE", [17, 403, 454, 471, 637, 688, 745, 762])
+    line(y + 74, "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:", [17, 45, 68, 85, 517, 545, 568, 585])
+    line(y + 107, "FIRMA RESPONSABILE DI SERVIZIO FIRMA DIRIGENTE", [17, 51, 125, 142, 517, 551])
+    line(y + 140, "SONO VISUALIZZATE NEL CARTELLINO MENSILE LE INFORMAZIONI CONSOLIDATE ALLA DATA DI STAMPA",
+         [17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484])
+    line(965, "STAMPA DEL 29/02/2024 12.30.00 MATR. 1/1 FOGLIO 1", [17, 57, 78, 141, 821, 855, 912, 952])
+    return dict(words=words, lines=rows, page_no=1, width=1000, height=1000)
+
+
+@pytest.mark.parametrize("extra,blank", [(True, False), (False, True)])
+def test_complete_form(extra, blank):
+    layout = _layout(extra, blank)
+    result = statement(layout)
+    assert result == control(layout)
+    assert result.period == "2024-02" and result.rows == (10 if extra else 8)
+    assert len(result.partial_blanks) == (result.rows if blank else 0)
+
+
+def _replace(layout, row, cell, text):
+    word = layout["words"][layout["lines"][row]["word_indices"][cell]]
+    word.update(text=text, x1=word["x0"] + len(text) * 5.701)
+
+
+@pytest.mark.parametrize("row,cell,value", [
+    (0, 7, "13/2024"), (0, 3, "08:00"), (1, 0, "TIMBRATURE"), (2, 3, "1"),
+    (2, 7, "08:00"), (4, 2, "1"), (5, 2, "E"), (6, 1, "E0700"), (7, -1, "MENSA"),
+    (8, 0, "SALDO"), (9, -1, "08:00"), (10, 0, "AAAE810A"), (10, 0, "AAAA001A"),
+    (10, 1, "ENTRATA"), (10, 2, "800"), (10, 2, "E8:00"), (10, 2, "00:00"),
+    (10, 2, "8.00"), (10, 2, "8,0"), (10, 2, "8.5"), (10, 2, "8.0"), (10, 3, "08"),
+    (10, 4, "8.0"), (10, -2, "7.0"), (10, -1, "1.0"), (-5, -1, "U0800"),
+    (-4, -1, "08:00"), (-3, -1, "U08:00"), (-2, -1, "0700"), (-1, 2, "30/02/2024"),
+    (-1, 2, "31/01/2024"), (-1, 3, "24.00.00"), (-1, 5, "1/2"), (-1, 7, "2"),
+])
+def test_wrong_or_ambiguous_value(row, cell, value):
+    layout = _layout()
+    _replace(layout, row, cell, value)
+    with pytest.raises(ValueError):
+        statement(layout)
+
+
+@pytest.mark.parametrize("field", ["x", "y", "line_id", "confidence"])
+def test_moved_or_unbound(field):
+    layout = _layout()
+    t = layout["words"][layout["lines"][11]["word_indices"][2]]
+    if field in ("x", "y"):
+        t[field + "0"] += 8
+        t[field + "1"] += 8
+    else:
+        t[field] = 1
+    with pytest.raises(ValueError):
+        statement(layout)
+
+
+def _sheet(obstruction=False):
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=200, height=100)
+        page.insert_text((20, 50), "TEST", color=(0, 0, 0))
+        if obstruction:
+            page.draw_line((20, 70), (20, 90))
+        x0, y0, x1, y1, *_ = page.get_text("words")[0]
+        data = pdf.tobytes()
+    key = sha256(data).hexdigest() + "-1"
+    word = dict(text="TEST", x0=x0, y0=y0, x1=x1, y1=y1, line_id="L", word_index=0)
+    layout = dict(width=200, height=100, page_no=1, words=[word], lines=[dict(line_id="L", word_indices=[0])])
+    return data, key, layout
+
+
+def test_surface_explicit_mandate_and_pixel_checks():
+    data, key, layout = _sheet()
+    authorized = {key: fingerprint(layout)}
+    params = dict(authorized=authorized, scope_pin=fingerprint(authorized))
+    result = inspect_surface(key, layout, read_pdf=lambda k: data, **params)
+    assert result["glyphs"] == 4 and len(result["frames"]) == 3
+    assert inspect_batch({key: layout}, read_pdf=lambda k: data, **params) == {key: result}
+    with pytest.raises(ValueError, match="surface_scope"):
+        inspect_batch({}, read_pdf=lambda k: pytest.fail("unexpected read"), **params)
+    with pytest.raises(ValueError, match="pdf_identity"):
+        inspect_surface(key, layout, read_pdf=lambda k: data + b"x", **params)
+    for altered, k in [(layout, "0" * 64 + "-1"), (layout, key[:-1] + "2"), (dict(layout, width=210), key)]:
+        with pytest.raises(ValueError, match="surface_scope"):
+            inspect_surface(k, altered, read_pdf=lambda k: pytest.fail("unexpected read"), **params)
+    layout["words"][0]["text"] = "T3ST"
+    authorized[key] = fingerprint(layout)
+    with pytest.raises(ValueError, match="glyph_text"):
+        inspect_surface(key, layout, read_pdf=lambda k: data, authorized=authorized, scope_pin=fingerprint(authorized))
+    data, key, layout = _sheet(True)
+    authorized = {key: fingerprint(layout)}
+    with pytest.raises(ValueError, match="drawing"):
+        inspect_surface(key, layout, read_pdf=lambda k: data, authorized=authorized, scope_pin=fingerprint(authorized))
+
+
+def test_accounting_variation_cannot_reuse_old_layout_pin():
+    layout = _layout()
+    before = statement(layout)
+    key = "a" * 64 + "-1"
+    authorized = {key: fingerprint(layout)}
+    _replace(layout, 10, 2, "0.0")
+    assert before == statement(layout)
+    with pytest.raises(ValueError, match="surface_scope"):
+        inspect_surface(key, layout, authorized=authorized, scope_pin=fingerprint(authorized),
+                        read_pdf=lambda k: pytest.fail("unexpected read"))
+
+
+@pytest.fixture
+def snapshot():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE metadata(key,value);
+        INSERT INTO metadata VALUES('revision',1);
+        CREATE TABLE documents(lot,id,payload);
+        CREATE TABLE pages(lot,doc,ref,number);
+        CREATE TABLE sources(lot,ref);
+        CREATE TABLE ready_projection(lot,ref);
+        CREATE TABLE canonical_review_history(lot,ref);
+        CREATE TABLE detail_projection(lot,ref,payload);
+        CREATE TABLE explorer_projection(lot,ref,payload,stage);
+    """)
+    layout = _layout()
+    pin = fingerprint(layout)
+    keys = [ch * 64 + "-1" for ch in "abc"]
+    for i, key in enumerate(keys):
+        db.execute("INSERT INTO documents VALUES('lot',?,?)", (i, json.dumps(dict(source_digest=key[:64]))))
+        db.execute("INSERT INTO pages VALUES('lot',?,?,1)", (i, i))
+        meta = dict(source_sha256=key[:64], employee_id=str(i), page=1, events=0, review_status="not_reviewed",
+                    history_scope="unknown", review_history_present=False,
+                    page_state="EXCLUDED", page_state_reason="not_attendance",
+                    coverage_reason="independent_whole_page_evidence_missing")
+        db.execute("INSERT INTO explorer_projection VALUES('lot',?,?,'effective')", (i, json.dumps(meta)))
+        rec = dict(source_digest=key[:64], source_employee_id=str(i), page_ref=i, page_no=1,
+                   events_extracted=0, events_dropped_missing_year_month=0, candidate_punches=0,
+                   unmatched_punches=0, uncertain_signals=0, page_year=2024, page_month=2)
+        page = dict(page_ref=i, page_record=rec, entities=[],
+                    integration_context=dict(page=rec, period="2024-02", spatial_context=layout),
+                    geometry=dict(layout_revision=pin, width=1000, height=1000),
+                    diagnostics=dict(layout_revision=pin, signals=dict(native_text=True)))
+        raw = zlib.compress(json.dumps(dict(page=page)).encode())
+        db.execute("INSERT INTO detail_projection VALUES('lot',?,?)", (i, raw))
+    db.execute("PRAGMA query_only=ON")
+    receipt = dict(key=keys[0], layout=pin, glyphs=sum(len(w["text"]) for w in layout["words"]),
+                   paths=0, frames=["d" * 64] * 3)
+    args = dict(revision=1, population=set(keys), candidates={keys[0]: pin},
+                controls=dict.fromkeys(keys[1:], pin), excluded=set(), reviewed_pdfs=set())
+    receipts = {keys[0]: receipt}
+    yield db, dict(**args, expected_scope=scope_pin(**args), receipts=receipts,
+                   expected_receipts=fingerprint(receipts))
+    db.close()
+
+
+def test_verified_replay_and_progress(snapshot, caplog):
+    db, args = snapshot
+    with caplog.at_level(logging.INFO):
+        result = replay(db, **args)
+    assert len(result["matched"]) == 1 and not result["held"]
+    assert "matched=1 held=0 controls=2" in caplog.text
+    assert "whole-page evidence" in caplog.text
+    assert "TEST" not in caplog.text
+
+
+def test_slow_phase_heartbeat_and_insufficient_controls(snapshot, caplog, monkeypatch):
+    db, args = snapshot
+    original = proof._snapshot
+
+    def wait(*params):
+        time.sleep(.04)
+        return original(*params)
+
+    monkeypatch.setattr(proof, "_snapshot", wait)
+    monkeypatch.setattr(proof, "progress_operation",
+                        lambda name, interval: progress_operation(name, interval=.01))
+    db.execute("PRAGMA query_only=OFF")
+    db.execute("UPDATE explorer_projection SET payload=json_set(payload,'$.employee_id','1') WHERE ref=2")
+    raw = db.execute("SELECT payload FROM detail_projection WHERE ref=2").fetchone()[0]
+    detail = json.loads(zlib.decompress(raw))
+    detail["page"]["page_record"]["source_employee_id"] = "1"
+    db.execute("UPDATE detail_projection SET payload=? WHERE ref=2", (zlib.compress(json.dumps(detail).encode()),))
+    db.execute("PRAGMA query_only=ON")
+    with caplog.at_level(logging.INFO):
+        result = replay(db, **args)
+    assert not result["matched"] and result["held"] == {"insufficient_controls": 1}
+    assert "heartbeat" in caplog.text and "held=1" in caplog.text
+
+
+@pytest.mark.parametrize("veto", ["archive", "control", "drift", "alias", "manual", "history", "event"])
+def test_fail_before_detail(snapshot, veto):
+    db, args = snapshot
+    key = next(iter(args["candidates"]))
+    db.execute("PRAGMA query_only=OFF")
+    if veto == "archive":
+        args["excluded"].add(key)
+    elif veto == "control":
+        args["controls"].popitem()
+    elif veto == "drift":
+        args["receipts"][key]["glyphs"] -= 1
+    elif veto == "alias":
+        db.execute("INSERT INTO pages VALUES('lot',0,4,1)")
+    else:
+        table = dict(manual="sources", history="canonical_review_history", event="ready_projection")[veto]
+        db.execute(f"INSERT INTO {table} VALUES('lot',0)")
+    db.execute("PRAGMA query_only=ON")
+    queries = []
+    db.set_trace_callback(queries.append)
+    with pytest.raises(ValueError):
+        replay(db, **args)
+    assert not any("detail_projection" in sql for sql in queries)
+
+
+@pytest.mark.parametrize("ref", [0, 1])
+@pytest.mark.parametrize("mutation", [
+    "json_remove(payload,'$.review_history_present')",
+    "json_set(payload,'$.review_history_present',NULL)",
+    "json_set(payload,'$.revision_statuses',json_array(1))",
+])
+def test_unqualified_history_fails_before_detail(snapshot, ref, mutation):
+    db, args = snapshot
+    db.execute("PRAGMA query_only=OFF")
+    db.execute(f"UPDATE explorer_projection SET payload={mutation} WHERE ref=?", (ref,))
+    db.execute("PRAGMA query_only=ON")
+    calls = []
+    db.set_trace_callback(calls.append)
+    with pytest.raises(ValueError):
+        replay(db, **args)
+    assert not any("detail_projection" in sql for sql in calls)

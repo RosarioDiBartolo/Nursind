@@ -1,0 +1,29 @@
+# Prova di pagina amministrativa senza timbrature
+
+I moduli in `core.workspace` verificano in memoria un modello di riepilogo mensile delle assenze. L'esito riguarda esclusivamente la presenza di timbrature sul foglio indicato. La correttezza dei saldi contabili, le altre pagine e il conteggio dei turni restano fuori dalla prova.
+
+## Preparare la selezione
+
+L'operatore deve già disporre di un mandato puntuale, di una revisione stabile e di un elenco completo di esclusioni verificato sugli indici di provenienza. Prima di aprire un documento verificare singolarmente SHA-256, pagina fisica da uno, riferimento univoco, identità, lotto e origine nativa. Escludere archivio, revisioni sull'intero PDF, riserve, pagine protette e blind, interventi attivi o inattivi, storia incerta, eventi e anomalie. Eseguire i controlli sui metadati prima di caricare i layout. I controlli esterni usano solo layout salvati di PDF disgiunti, senza aprirne gli originali.
+
+Preparare due mappe da chiave fisica `sha256-pagina` a impronta del layout, una per le candidate e una per i controlli. Confrontare gli insiemi e i sigilli con le selezioni autorizzate. La funzione `administrative_zero_proof.scope_pin` vincola revisione, popolazione, mappe ed esclusioni. I sigilli rilevano variazioni rispetto a una base fidata. Il calcolo di un nuovo sigillo su un elenco diverso richiede la qualifica della nuova selezione.
+
+## Verificare l'intera superficie
+
+`administrative_surface.inspect_batch` richiede i soli layout candidati, la mappa `authorized`, il suo `fingerprint` come `scope_pin` e una funzione `read_pdf(key)` che restituisce i byte locali già qualificati. Il chiamante verifica i riferimenti di raccolta ed estrazione e rifiuta percorsi estranei. `inspect_surface` offre lo stesso controllo su una chiave esplicita. Per ogni documento si confronta il digest e si accede soltanto alla pagina autorizzata.
+
+MuPDF verifica la cornice, gli oggetti, il testo nero visibile e l'ancoraggio univoco dei glifi alla parola salvata, con tolleranza 0,05 punti sul centro. Le parole devono coincidere in ordine orizzontale. Sono ammessi solo sfondi bianchi e righe nere orizzontali larghe almeno metà pagina e spesse al massimo 1,2 punti. PDFium lavora su una copia dei byte in memoria. A 144 dpi confronta l'intera pagina con le versioni senza testo e senza tratti grafici. Richiede inchiostro per ogni glifo, nessuna copertura, tutte le differenze entro i riquadri delle parole estesi di 1,5 punti e nessun tratto residuo inspiegato. Le ricevute includono chiave, impronta di layout, conteggi e impronte delle tre immagini. Restano i limiti di risoluzione e di sovrapposizione perfetta dei tratti.
+
+## Verificare le celle e il contesto
+
+`administrative_zero.statement` controlla ogni parola su stampa monospaziata. Richiede identità, periodo stampato valido, data e ora di stampa, numero del foglio, reperibilità e pasti a zero, intestazioni complete, codici univoci e tutte le righe fino alla firma e al piè di pagina. Il mese deriva solo dalla stampa. Qualsiasi differenza con il contesto registrato sospende la pagina.
+
+Le due varianti hanno otto o dieci righe di saldo, rispettivamente senza o con la colonna Ferie Extra. I numeri ammessi nelle colonne sono interi stampati con una cifra decimale zero allineati al bordo destro previsto. Le competenze totali meno il fruito dell'anno corrente devono dare il residuo. Il fruito dell'anno precedente è limitato dal corrispondente residuo. Il fruito del mese è limitato dalla somma dei due utilizzi. Il residuo parziale coincide con il residuo o è zero con la competenza parziale vuota. La colonna extra, se presente, è a zero. Questi controlli distinguono i ruoli delle cifre. Due valori mensili diversi possono soddisfare le stesse relazioni. La prova del valore stampato richiede sempre la corrispondenza con i glifi.
+
+`administrative_zero_proof.replay` riceve una connessione SQLite in sola lettura con `query_only` attivo, gli ingressi descritti sopra, `expected_scope`, le ricevute e `expected_receipts`, impronta dell'intera mappa delle ricevute. Controlla in apertura e chiusura revisione, riferimenti, proiezioni, esclusioni e sigilli. Per ciascuna sequenza completa di codici, etichette e coordinate servono almeno due altri PDF e due ulteriori identità. Il requisito si applica anche a ogni competenza parziale vuota con competenza totale positiva, nella stessa riga e con la stessa relazione fra residui.
+
+Il risultato in memoria contiene le chiavi verificate in `matched`, i conteggi delle sospensioni in `held`, l'impronta delle chiavi e quella dell'intero riscontro. Un errore di provenienza interrompe la prova. Verificare i conteggi e i sigilli prima di un'eventuale adozione separata. Il percorso lascia invariati i controlli nativi con inventario positivo, gli archivi e gli stati operativi.
+
+## Collaudo
+
+Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.

@@ -1,0 +1,178 @@
+"""Account for every word on a native monthly absence statement, without parsing events."""
+from dataclasses import dataclass
+from datetime import datetime
+import re
+from typing import NamedTuple
+
+from core.events.extraction.saved_frame import valid_frame
+from core.pipeline.fingerprints import fingerprint
+
+
+class _Word(NamedTuple):
+    text: str
+    left: int
+    right: int
+    y: int
+
+
+@dataclass(frozen=True)
+class Statement:
+    signature: str
+    period: str
+    rows: int
+    partial_blanks: tuple[tuple[int, bool, bool], ...]
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _rows(layout):
+    _require(valid_frame(layout) and not layout.get("rotation_ccw")
+             and layout.get("method") != "ocr" and not layout.get("ocr_deskew_degrees"),
+             "layout")
+    words = layout["words"]
+    _require({w["word_index"] for w in words} == set(range(len(words)))
+             and all(w.get("confidence") is None for w in words), "word_binding")
+    width, height = layout["width"], layout["height"]
+    forbidden = {"E", "U", "TIMBRATURE", "TIMBRATURA", "ENTRATA", "USCITA", "INGRESSO",
+                 "ENTRATE", "USCITE", "INGRESSI", "BADGE", "TRANSITO"}
+    _require(all(w["text"].upper() not in forbidden and len(w["text"]) > 0
+                 and abs((w["x1"] - w["x0"]) * 1000 / width / len(w["text"]) - 5.701) < .01
+                 and abs((w["y1"] - w["y0"]) * 1000 / height - 13.4) < .1 for w in words),
+             "word_geometry")
+    rows = []
+    cells = [_Word(w["text"].upper(), round(1000 * w["x0"] / width), round(1000 * w["x1"] / width),
+                   round(500 * (w["y0"] + w["y1"]) / height)) for w in words]
+    for cell in sorted(cells, key=lambda x: (x.y, x.left)):
+        if not rows or cell.y - rows[-1][0].y > 3:
+            rows.append([])
+        rows[-1].append(cell)
+    for row in rows:
+        row.sort(key=lambda word: word.left)
+        _require(all(a.right <= b.left for a, b in zip(row, row[1:])), "collision")
+    return rows
+
+
+def _line(row):
+    return " ".join(w.text for w in row)
+
+
+def _labels(row, text, lefts):
+    _require(_line(row) == text and tuple(w.left for w in row) == lefts, "printed_labels")
+
+
+def _identity(row, stamp, number):
+    texts = [w.text for w in row]
+    _require(len(row) in (8, 9) and texts[0] == "MATRICOLA" and texts[2] == "COGNOME"
+             and texts[-2] == "MESE" and texts.count("NOME") == 1
+             and re.fullmatch(r"[0-9]{4,5}", texts[1])
+             and re.fullmatch(r"[0-9]{2}/[0-9]{4}", texts[-1]), "identity")
+    pos = texts.index("NOME")
+    _require(4 <= pos < len(row) - 3 and row[3].left == 224 and row[pos + 1].left == 430
+             and all(re.fullmatch(r"[A-ZÀ-Ü]{2,}(?:'[A-ZÀ-Ü]+)*", t) for t in texts[3:-2])
+             and [row[i].left for i in (0, 1, 2, pos, -2, -1)] == [18, 76, 170, 375, 586, 634]
+             and len({w.y for w in row}) == 1, "identity_fields")
+    _require(len(stamp) == 8 and stamp[0].y == 965 and stamp[-1].text == str(number)
+             and tuple(w.left for w in stamp) == (17, 57, 78, 141, 821, 855, 912, 952)
+             and re.fullmatch(r"STAMPA DEL [0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}\.[0-9]{2}\.[0-9]{2}"
+                              r" MATR\. 1/1 FOGLIO [1-9][0-9]*", _line(stamp)), "stamp")
+    try:
+        month = datetime.strptime(texts[-1], "%m/%Y")
+        printed = datetime.strptime(_line(stamp[2:4]), "%d/%m/%Y %H.%M.%S")
+    except ValueError:
+        raise ValueError("invalid_date") from None
+    _require(month <= printed, "print_order")
+    return month.strftime("%Y-%m")
+
+
+def _head(rows):
+    extra = len(rows[0]) == 9
+    _labels(rows[0], "ASSENZE FRUITO RESIDUO COMPETENZE FRUITO FRUITO COMP. RESIDUO"
+            + (" FERIE" if extra else ""), (17, 410, 460, 513, 584, 634, 745, 790) + ((869,) if extra else ()))
+    _labels(rows[1], "RESIDUO", (684,))
+    _labels(rows[2], "DEL MESE A.P. TOT. A.P. A.C. PAR. PAR." + (" EXTRA" if extra else ""),
+            (404, 427, 469, 530, 590, 639, 748, 799) + ((869,) if extra else ()))
+    _require([r[0].y - rows[0][0].y for r in rows] in ([0, 11, 19], [0, 11, 18], [0, 10, 18]),
+             "heading_geometry")
+    return extra
+
+
+_COLUMNS = (443, 498, 565, 615, 665, 722, 776, 837, 909)
+
+
+def _balance(row, extra):
+    _require(len(row) >= 8 and row[0].left == 17 and row[0].right == 62 and row[1].left == 105
+             and re.fullmatch(r"[A-Z]{3}[A-DF-TV-Z][0-9]{3}[A-DF-TV-Z]", row[0].text)
+             and len({w.y for w in row}) <= 2 and max(w.y for w in row) - min(w.y for w in row) <= 1,
+             "code")
+    labels = [word for word in row if word.left < 400]
+    _require(len(labels) > 1 and labels[-1].right < 400
+             and all(re.fullmatch(r"[A-ZÀ-Ü]+['.]?|[0-9]{2,3}%|-", word.text)
+                     and word.text not in ("E", "U") for word in labels[1:]), "description")
+    values = {}
+    for word in row[len(labels):]:
+        _require(word.right in _COLUMNS and word.right not in values
+                 and re.fullmatch(r"[0-9]{1,3}\.0", word.text)
+                 and abs(word.right - word.left - 5.7 * len(word.text)) <= 1, "balance_cell")
+        values[word.right] = int(word.text[:-2])
+    _require(set(_COLUMNS) - set(values) <= {565, 776, 909}
+             and (909 in values) == extra and (565 in values or 776 not in values), "balance_columns")
+    month, previous, total, used_previous, used, left, partial, remaining, holidays = (
+        values.get(col, 0) for col in _COLUMNS)
+    _require(total - used == left and used_previous <= previous and month <= used_previous + used
+             and partial <= total and remaining <= total and holidays == 0, "annual_balance")
+    _require(remaining == left or (not remaining and 776 not in values), "partial_balance")
+    blank = (bool(remaining), remaining == left) if total and 776 not in values else None
+    return [(w.text, w.left, w.right) for w in labels], blank
+
+
+def _matrix(rows, extra):
+    _require(len(rows) == (10 if extra else 8)
+             and len({row[0].text for row in rows}) == len(rows)
+             and all(19 <= b[0].y - a[0].y <= 21 for a, b in zip(rows, rows[1:])), "balance_rows")
+    data = [_balance(row, extra) for row in rows]
+    return (fingerprint([extra, [labels for labels, _ in data]]),
+            tuple((i, *blank) for i, (_, blank) in enumerate(data) if blank is not None))
+
+
+def control(layout):
+    """Only corroborate a complete column/label sequence. Never attest a control page."""
+    rows = _rows(layout)
+    indices = [i for i, row in enumerate(rows) if _line(row).startswith("ASSENZE FRUITO ")]
+    ends = [i for i, row in enumerate(rows) if _line(row).startswith("PRESENZA PRESENZA ")]
+    _require(len(indices) == len(ends) == 1 and indices[0] + 3 < ends[0], "control_sections")
+    start = indices[0]
+    extra = _head(rows[start:start + 3])
+    signature, blanks = _matrix(rows[start + 3:ends[0]], extra)
+    return Statement(signature, _identity(rows[0], rows[-1], layout["page_no"]),
+                     ends[0] - start - 3, blanks)
+
+
+def statement(layout):
+    """Identify a self-contained accounting page without consulting parser classifications."""
+    rows = _rows(layout)
+    _require(len(rows) in (23, 25), "row_count")
+    period = _identity(rows[0], rows[-1], layout["page_no"])
+    _require([row[0].y for row in rows[:11]] == [33, 61, 96, 122, 139, 155, 174, 199, 210, 218, 243],
+             "header_geometry")
+    _labels(rows[1], "INDENNITA' DI PRESENZA", (17, 79, 96))
+    _labels(rows[2], "REPERIBILITA' TURNI INTERI: 0 TURNI PARZIALI ORE: 00:00",
+            (17, 154, 189, 254, 347, 381, 432, 473))
+    _labels(rows[3], "RIEPILOGO PASTI", (17, 74))
+    _labels(rows[4], "PASTI CONVENZIONATI 0", (17, 51, 194))
+    _labels(rows[5], "PASTI INTERI 0", (17, 51, 194))
+    _labels(rows[6], "BUONI PASTO", (17, 51))
+    extra = _head(rows[7:10])
+    signature, blanks = _matrix(rows[10:-5], extra)
+    _labels(rows[-5], "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
+            (17, 403, 454, 471, 637, 688, 745, 762))
+    _labels(rows[-4], "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:",
+            (17, 45, 68, 85, 517, 545, 568, 585))
+    _labels(rows[-3], "FIRMA RESPONSABILE DI SERVIZIO FIRMA DIRIGENTE", (17, 51, 125, 142, 517, 551))
+    _labels(rows[-2], "SONO VISUALIZZATE NEL CARTELLINO MENSILE LE INFORMAZIONI CONSOLIDATE ALLA DATA DI STAMPA",
+            (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))
+    _require(all(abs(rows[i][0].y - rows[i - 1][0].y - delta) <= 1
+                 for i, delta in zip(range(-5, -1), (25, 74, 33, 33), strict=True)), "footer_geometry")
+    return Statement(signature, period, len(rows) - 15, blanks)
