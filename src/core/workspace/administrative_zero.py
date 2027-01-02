@@ -101,11 +101,12 @@ def _head(rows):
 
 
 _COLUMNS = (443, 498, 565, 615, 665, 722, 776, 837, 909)
+_CODE = re.compile(r"[A-Z]{3}[A-DF-TV-Z][0-9]{3}[A-DF-TV-Z]")
 
 
 def _balance(row, extra):
     _require(len(row) >= 8 and row[0].left == 17 and row[0].right == 62 and row[1].left == 105
-             and re.fullmatch(r"[A-Z]{3}[A-DF-TV-Z][0-9]{3}[A-DF-TV-Z]", row[0].text)
+             and _CODE.fullmatch(row[0].text)
              and len({w.y for w in row}) <= 2 and max(w.y for w in row) - min(w.y for w in row) <= 1,
              "code")
     labels = [word for word in row if word.left < 400]
@@ -129,11 +130,31 @@ def _balance(row, extra):
     return [(w.text, w.left, w.right) for w in labels], blank
 
 
-def _matrix(rows, extra):
-    _require(len(rows) == (10 if extra else 8)
+def _hour_balance(row):
+    """Bind all seven durations to their headings and the printed allowance."""
+    _require(len(row) == 16 and len({w.y for w in row}) == 1 and _CODE.fullmatch(row[0].text)
+             and re.fullmatch(r"PERMESSO RETRIBUITO COMPARTO ART\. [0-9]{2} - [0-9]{2} ORE",
+                              _line(row[1:9]))
+             and [(w.left, w.right) for w in row] == [
+                 (17, 62), (105, 150), (156, 213), (219, 264), (270, 293), (298, 310),
+                 (315, 321), (327, 338), (344, 361), (414, 443), (537, 565), (587, 615),
+                 (637, 665), (694, 722), (747, 776), (809, 837)]
+             and all(re.fullmatch(r"[0-9]{2}:[0-5][0-9]", w.text) for w in row[9:]),
+             "hour_fields")
+    month, total, previous, used, left, partial, remaining = (
+        60 * int(w.text[:2]) + int(w.text[3:]) for w in row[9:])
+    _require(total == int(row[7].text) * 60 > 0 and previous == 0
+             and month <= used <= total and total - used == left == remaining
+             and total == partial, "hour_balance")
+    return [(w.text, w.left, w.right) for w in row[:9]], None
+
+
+def _matrix(rows, extra, *, leave_hours=False):
+    _require(not (extra and leave_hours) and len(rows) == (10 if extra else 8 + leave_hours)
              and len({row[0].text for row in rows}) == len(rows)
              and all(19 <= b[0].y - a[0].y <= 21 for a, b in zip(rows, rows[1:])), "balance_rows")
-    data = [_balance(row, extra) for row in rows]
+    data = [_hour_balance(row) if leave_hours and i == 6 else _balance(row, extra)
+            for i, row in enumerate(rows)]
     return (fingerprint([extra, [labels for labels, _ in data]]),
             tuple((i, *blank) for i, (_, blank) in enumerate(data) if blank is not None))
 
@@ -152,16 +173,17 @@ def _currency(rows):
     return fingerprint(row[:7]), fingerprint(row[7]), units > 24 or (units == 24 and cents > 0) or cents >= 60
 
 
-def control(layout, *, euro=False):
+def control(layout, *, euro=False, leave_hours=False):
     """Only corroborate a complete column/label sequence. Never attest a control page."""
     _require(type(euro) is bool, "currency_option")
+    _require(type(leave_hours) is bool, "leave_option")
     rows = _rows(layout)
     indices = [i for i, row in enumerate(rows) if _line(row).startswith("ASSENZE FRUITO ")]
     ends = [i for i, row in enumerate(rows) if _line(row).startswith("PRESENZA PRESENZA ")]
     _require(len(indices) == len(ends) == 1 and indices[0] + 3 < ends[0], "control_sections")
     start = indices[0]
     extra = _head(rows[start:start + 3])
-    signature, blanks = _matrix(rows[start + 3:ends[0]], extra)
+    signature, blanks = _matrix(rows[start + 3:ends[0]], extra, leave_hours=leave_hours)
     currency = None
     if euro and _line(rows[2]).startswith("B - TURNI H24 "):
         currency = _currency(rows)
@@ -169,16 +191,17 @@ def control(layout, *, euro=False):
                      ends[0] - start - 3, blanks, currency)
 
 
-def statement(layout, *, euro=False):
+def statement(layout, *, euro=False, leave_hours=False):
     """Identify a self-contained accounting page without consulting parser classifications."""
     _require(type(euro) is bool, "currency_option")
+    _require(type(leave_hours) is bool, "leave_option")
     rows = _rows(layout)
     currency = None
     if euro:
-        _require(len(rows) == 26, "row_count")
+        _require(len(rows) == (25 if leave_hours else 26), "row_count")
         currency = _currency(rows)
         rows = rows[:2] + rows[3:]
-    _require(len(rows) in (23, 25), "row_count")
+    _require(len(rows) == 24 if leave_hours else len(rows) in (23, 25), "row_count")
     period = _identity(rows[0], rows[-1], layout["page_no"])
     _require([row[0].y for row in rows[:11]] == [33, 61, 96, 122, 139, 155, 174, 199, 210, 218, 243],
              "header_geometry")
@@ -189,13 +212,13 @@ def statement(layout, *, euro=False):
     _labels(rows[4], "PASTI CONVENZIONATI 0", (17, 51, 194))
     _labels(rows[5], "PASTI INTERI 0", (17, 51, 194))
     meals = rows[6]
-    if euro and len(meals) == 3:
+    if (euro or leave_hours) and len(meals) == 3:
         _require(re.fullmatch("[0-9]", meals[2].text) and meals[2].left == 194 and meals[2].right == 200
                  and meals[2].y == meals[0].y - 2, "meal_count")
         meals = meals[:2]
     _labels(meals, "BUONI PASTO", (17, 51))
     extra = _head(rows[7:10])
-    signature, blanks = _matrix(rows[10:-5], extra)
+    signature, blanks = _matrix(rows[10:-5], extra, leave_hours=leave_hours)
     _labels(rows[-5], "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
             (17, 403, 454, 471, 637, 688, 745, 762))
     _labels(rows[-4], "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:",

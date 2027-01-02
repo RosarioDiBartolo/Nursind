@@ -17,7 +17,7 @@ from core.workspace.administrative_zero import control, statement
 from core.workspace.administrative_zero_proof import replay, scope_pin
 
 
-def _layout(extra=True, blank=False, *, euro=None, meal=False):
+def _layout(extra=True, blank=False, *, euro=None, meal=False, leave_hours=False):
     rows, words = [], []
 
     def line(y, text, left, right=()):
@@ -50,8 +50,15 @@ def _layout(extra=True, blank=False, *, euro=None, meal=False):
     line(210, "RESIDUO", [684])
     line(218, "DEL MESE A.P. TOT. A.P. A.C. PAR. PAR." + (" EXTRA" if extra else ""),
          [404, 427, 469, 530, 590, 639, 748, 799, 869])
-    n = 10 if extra else 8
+    n = (10 if extra else 8) + leave_hours
     for i in range(n):
+        if leave_hours and i == n - 3:
+            line(243 + i * 20,
+                 "AAAA006A PERMESSO RETRIBUITO COMPARTO ART. 42 - 18 ORE "
+                 "01:40 18:00 00:00 02:35 15:25 18:00 15:25",
+                 [16.65, 104.65, 156, 218.6, 270, 298.2, 315, 326.7, 344],
+                 [442.9, 565.2, 615.2, 665.2, 722.2, 775.9, 837.2])
+            continue
         labels = f"AAAA{i:03d}A FERIE"
         amounts = " 1.0 0.0 9.0 0.0 1.0" + (" 8.0 8.0" if blank else " 8.0 9.0 8.0")
         line(243 + i * 20, labels + amounts + (" 0.0" if extra else ""), [16.65, 105],
@@ -196,6 +203,46 @@ def test_moved_currency_and_meals():
             statement(lay, euro=True)
 
 
+@pytest.mark.parametrize("price", [None, "9.45"])
+def test_hour_balance_needs_explicit_scope(price):
+    layout = _layout(extra=False, leave_hours=True, meal=True, euro=price)
+    for verify in (control, statement):
+        with pytest.raises(ValueError):
+            verify(layout, euro=bool(price))
+        with pytest.raises(ValueError):
+            verify(layout, leave_hours="True", euro=bool(price))
+        assert verify(layout, leave_hours=True, euro=bool(price)).rows == 9
+        with pytest.raises(ValueError):
+            verify(_layout(leave_hours=True), leave_hours=True)
+    with pytest.raises(ValueError):
+        statement(layout, leave_hours=True, euro=not bool(price))
+
+
+@pytest.mark.parametrize("cell,text", [
+    (0, "AAAA002A"), (1, "ENTRATA"), (2, "TIMBRATURA"), (3, "USCITA"), (4, "ORA."),
+    (5, "EU"), (6, "+"), (7, "17"), (8, "MIN"), (9, "02:36"), (9, "02:60"), (9, "01.40"),
+    (9, "E1:40"), (9, "01:4U"), (10, "17:59"), (11, "00:01"), (12, "02:36"),
+    (13, "15:24"), (14, "17:59"), (15, "15:26"),
+])
+def test_hour_role_and_minutes(cell, text):
+    lay = _layout(extra=False, leave_hours=True)
+    token = lay["words"][lay["lines"][16]["word_indices"][cell]]
+    token["text"] = text
+    for verify in (statement, control):
+        with pytest.raises(ValueError):
+            verify(lay, leave_hours=True)
+
+
+@pytest.mark.parametrize("cell", range(16))
+def test_hour_column_binding(cell):
+    lay = _layout(extra=False, leave_hours=True)
+    token = lay["words"][lay["lines"][16]["word_indices"][cell]]
+    token["x0"] += 2
+    token["x1"] += 2
+    with pytest.raises(ValueError):
+        statement(lay, leave_hours=True)
+
+
 @pytest.fixture
 def snapshot(request):
     db = sqlite3.connect(":memory:")
@@ -211,7 +258,11 @@ def snapshot(request):
         CREATE TABLE explorer_projection(lot,ref,payload,stage);
     """)
     values = getattr(request, "param", None)
-    layouts = [_layout(euro=x) for x in values] if values else [_layout() for _ in range(3)]
+    leave = isinstance(values, dict)
+    if leave:
+        values = values["prices"]
+    layouts = ([_layout(extra=not leave, leave_hours=leave, euro=x) for x in values]
+               if values else [_layout(extra=not leave, leave_hours=leave) for _ in range(3)])
     pins = list(map(fingerprint, layouts))
     keys = [ch * 64 + "-1" for ch in "abc"]
     for i, key in enumerate(keys):
@@ -235,7 +286,7 @@ def snapshot(request):
     db.execute("PRAGMA query_only=ON")
     receipt = dict(key=keys[0], layout=pins[0], glyphs=sum(len(w["text"]) for w in layouts[0]["words"]),
                    paths=0, frames=["d" * 64] * 3)
-    args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, euro=bool(values),
+    args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, euro=bool(values), leave_hours=leave,
                 controls=dict(zip(keys[1:], pins[1:])), excluded=set(), reviewed_pdfs=set())
     receipts = {keys[0]: receipt}
     yield db, dict(**args, expected_scope=scope_pin(**args), receipts=receipts,
@@ -279,6 +330,16 @@ def test_currency_opt_in_requires_boolean(snapshot, option):
     for verify in (control, statement):
         with pytest.raises(ValueError, match="currency_option"):
             verify(_layout(euro="15.30"), euro=option)
+
+
+@pytest.mark.parametrize("snapshot", [{"prices": None}, {"prices": ("9.45", "41.20", "22.60")}], indirect=True)
+def test_hour_proof_rejects_reuse_across_modes(snapshot):
+    db, args = snapshot
+    result = replay(db, **args)
+    assert [r["rows"] for r in result["matched"].values()] == [9]
+    for value in (False, None, "True", 1):
+        with pytest.raises(ValueError):
+            replay(db, **dict(args, leave_hours=value))
 
 
 def test_slow_phase_heartbeat_and_insufficient_controls(snapshot, caplog, monkeypatch):

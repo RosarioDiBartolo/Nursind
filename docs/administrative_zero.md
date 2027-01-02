@@ -32,6 +32,14 @@ La riga aggiuntiva deve avere l'intera dicitura `B - TURNI H24 (EURO n,nn) =` e 
 
 Il campo `currency` distingue tre livelli di riscontro. `outside_clock` indica un risultato incompatibile con un orario, `repeated` un importo compatibile con un orario ripetuto nella stessa posizione in almeno due PDF di altre due persone e `unit_and_position` un importo compatibile riconosciuto dalla dicitura completa, dalla posizione e dai controlli esterni. La ripetizione del valore è un dato descrittivo. Mancanza dell'unità, del segno di uguaglianza, dell'allineamento o dei due riscontri esterni impediscono l'attestazione anche per un importo ripetuto. La prova identifica il ruolo del campo. Il calcolo dell'indennità e il numero di turni restano da verificare separatamente.
 
+## Permessi espressi in ore
+
+Per la matrice di nove righe senza Ferie Extra, attivare `leave_hours=True` in `scope_pin` e `replay`, oppure in `statement` e `control` per i singoli controlli. Tenere separate le candidate con e senza importo, usando rispettivamente `euro=True` ed `euro=False`. In entrambi i gruppi la casella dei buoni pasto può contenere una sola cifra nella posizione prevista. Fissare prima della prova un gruppo di controlli esclusivi con PDF disgiunti dalle candidate di entrambi i gruppi. Mantenere queste pagine nel solo ruolo di controllo anche nelle verifiche successive.
+
+La settima riga deve contenere il codice, la dicitura completa del permesso retribuito, il riferimento all'articolo e il numero di ore. Le sette durate in formato `HH:MM` devono occupare esattamente le rispettive colonne sulla stessa linea. Le competenze totale e parziale coincidono con le ore stampate, il fruito dell'anno precedente è zero e il fruito del mese è compreso fra zero e il fruito dell'anno corrente. Entrambi i residui corrispondono alla differenza fra totale e fruito corrente. Anche codice, articolo e ore dichiarate fanno parte della firma confrontata su altre identità.
+
+Una durata può avere l'aspetto di un'ora di transito. La prova ne stabilisce la funzione mediante intestazioni, posizione, saldi, confronto con gli altri moduli e riscontro integrale della superficie. Più valori del fruito mensile possono soddisfare i limiti. L'impronta del layout e i glifi vincolano il valore effettivamente stampato.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.
