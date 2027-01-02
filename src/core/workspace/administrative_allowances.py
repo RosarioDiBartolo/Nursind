@@ -125,11 +125,46 @@ def grid_control(layout):
     return _grid(rows, starts[0], ends[0], period)
 
 
-def statement(layout, *, triple=False):
+def _band_labels(before, after):
+    sheet._labels(before, "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
+                  (17, 403, 454, 471, 637, 688, 745, 762))
+    sheet._labels(after, "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:",
+                  (17, 45, 68, 85, 517, 545, 568, 585))
+
+
+def _bands(rows):
+    """Verify a single overtime row with the same four durations in both groups."""
+    before, row, after = rows[-6:-3]
+    _band_labels(before, after)
+    sheet._require(all(len({w.y for w in line}) == 1 for line in (before, row, after))
+                   and row[0].y - before[0].y in (16, 17) and after[0].y - before[0].y == 74
+                   and len(row) == 12 and sheet._line(row[:4]) == "P STRAORDINARIO IN PAGAMENTO"
+                   and [(w.left, w.right) for w in row] == [
+                       (17, 22), (106, 180), (186, 197), (203, 254), (403, 431), (445, 474),
+                       (488, 517), (531, 559), (641, 670), (684, 713), (727, 755), (770, 798)]
+                   and all(re.fullmatch(r"[0-9]{2}:[0-5][0-9]", w.text) for w in row[4:]), "band_fields")
+    values = [60 * int(w.text[:2]) + int(w.text[3:]) for w in row[4:]]
+    sheet._require(values[:4] == values[4:] and any(values), "band_durations")
+    first = values[:4]
+    return max(first) > 1440, len(set(first)) == 4 and min(first) > 0 and sum(first) > 1440
+
+
+def band_control(layout):
+    """Each disjoint witness can establish just one of the two required properties."""
+    rows, period = _rows(layout)
+    long, distinct = _bands(rows)
+    sheet._require(long != distinct, "band_witness")
+    return period, "long" if long else "distinct"
+
+
+def statement(layout, *, triple=False, bands=False):
     """Classify every token. Independent witnesses and surface receipts remain mandatory."""
     rows, period = _rows(layout)
     paired = len(rows[3]) == 11
-    sheet._require(type(triple) is bool, "triple_option")
+    sheet._require(type(triple) is bool and type(bands) is bool and not (triple and bands), "sheet_options")
+    if bands:
+        _bands(rows)
+        rows = rows[:-5] + rows[-4:]
     start = 8 + paired + triple
     sheet._require(len(rows) - start - 8 in (6, 7), "row_count")
     clause = _allowance(rows, paired, triple)
@@ -148,10 +183,8 @@ def statement(layout, *, triple=False):
                        and qty.y == meals[0].y - 2, "meal_count")
         meals = meals[:2]
     sheet._labels(meals, "BUONI PASTO", (17, 51))
-    sheet._labels(rows[-5], "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
-                  (17, 403, 454, 471, 637, 688, 745, 762))
-    sheet._labels(rows[-4], "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:",
-                  (17, 45, 68, 85, 517, 545, 568, 585))
+    if not bands:
+        _band_labels(rows[-5], rows[-4])
     sheet._labels(rows[-3], "FIRMA RESPONSABILE DI SERVIZIO FIRMA DIRIGENTE", (17, 51, 125, 142, 517, 551))
     sheet._labels(rows[-2], "SONO VISUALIZZATE NEL CARTELLINO MENSILE LE INFORMAZIONI CONSOLIDATE ALLA DATA DI STAMPA",
                   (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))

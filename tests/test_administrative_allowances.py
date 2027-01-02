@@ -10,12 +10,12 @@ import pytest
 from core.pipeline.fingerprints import fingerprint
 from core.pipeline.progress import progress_operation
 from core.workspace import administrative_allowance_proof as proof
-from core.workspace.administrative_allowances import grid_control, header_control, statement
+from core.workspace.administrative_allowances import band_control, grid_control, header_control, statement
 from core.workspace.administrative_zero import statement as previous
 from test_administrative_zero import _layout, _replace
 
 
-def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False, article="725"):
+def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False, article="725", bands=None):
     base = _layout(extra=True, leave_hours=hours)
     rows = [[(base["words"][j]["text"], base["words"][j]["x0"]) for j in line["word_indices"]]
             for line in base["lines"]]
@@ -41,8 +41,14 @@ def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False,
     ys.extend((276 if triple else 260 if paired else 243) + 20 * i for i in range(len(balances)))
     bottom = ys[-1] + 26
     ys.extend([bottom, bottom + 74, bottom + 107, bottom + 140, 965])
+    assembled = header + balances + rows[-5:]
+    if bands:
+        cells = "P STRAORDINARIO IN PAGAMENTO".split() + bands.split() * 2
+        assembled.insert(-4, list(zip(cells, [16.7, 106, 186, 203, 402.7, 445, 488, 530.7,
+                                              641, 684, 726.7, 769.7], strict=True)))
+        ys.insert(-4, bottom + 16)
     words, lines = [], []
-    for i, (row, y) in enumerate(zip(header + balances + rows[-5:], ys, strict=True)):
+    for i, (row, y) in enumerate(zip(assembled, ys, strict=True)):
         line = dict(line_id=f"row-{i}", word_indices=[])
         for j, (text, x) in enumerate(row):
             pos = y - 2 if i == len(header) - 4 and j == 2 else y
@@ -114,10 +120,13 @@ def snapshot(request):
     changes = getattr(request, "param", {})
     triple = changes.get("triple", False)
     layouts = [_form(paired=changes.get("paired", True), amount=changes.get("amount", "12.45"),
-                     triple=triple, article=changes.get("article", "725"))]
+                     triple=triple, article=changes.get("article", "725"), bands=changes.get("bands"))]
     layouts += [_form(hours=changes.get("hours", False)), _form()]
     layouts += [_form(amount=p, triple=changes.get("reference", triple))
                 for p in ("8.61", "28.00", "12.45", changes.get("repeat", "12.45"))]
+    if changes.get("bands"):
+        layouts += [_form(bands=values) for values in ("24:01 00:00 00:00 00:00", "30:15 00:00 00:00 00:00",
+                                                      "10:00 11:00 02:00 01:01", "06:00 07:00 08:00 09:00")]
     db = sqlite3.connect(":memory:")
     db.executescript("""
         CREATE TABLE metadata(key,value);
@@ -152,8 +161,10 @@ def snapshot(request):
     receipt = dict(key=keys[0], layout=pins[0], glyphs=sum(len(w["text"]) for w in layouts[0]["words"]),
                    paths=0, frames=["d" * 64] * 3)
     args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, receipts={keys[0]: receipt},
-                grid_controls=dict(zip(keys[1:3], pins[1:3])), header_controls=dict(zip(keys[3:], pins[3:])),
+                grid_controls=dict(zip(keys[1:3], pins[1:3])), header_controls=dict(zip(keys[3:7], pins[3:7])),
                 excluded=set(), reviewed_pdfs=set())
+    if changes.get("bands"):
+        args.update(bands=True, band_controls=dict(zip(keys[7:], pins[7:])))
     if triple:
         args["triple"] = True
     _seal(args)
@@ -300,3 +311,84 @@ def test_non_boolean_mode(snapshot, invalid):
         statement(_form(triple=True), triple=invalid)
     with pytest.raises(ValueError):
         header_control(_form(triple=True), triple=invalid)
+    with pytest.raises(ValueError):
+        statement(_form(), bands=invalid)
+    with pytest.raises(ValueError):
+        _seal(dict(args, bands=invalid))
+
+
+_OVERTIME = "02:19 00:00 01:12 00:00"
+
+
+@pytest.mark.parametrize("paired", [True, False])
+@pytest.mark.parametrize("hours", [True, False])
+def test_complete_overtime(paired, hours):
+    lay = _form(paired=paired, hours=hours, bands=_OVERTIME)
+    assert statement(lay, bands=True) == statement(_form(paired=paired, hours=hours))
+    with pytest.raises(ValueError):
+        statement(lay)
+    with pytest.raises(ValueError):
+        statement(lay, bands=True, triple=True)
+    with pytest.raises(ValueError):
+        band_control(lay)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("24:01 00:00 00:00 00:00", "long"), ("24:00 00:00 00:00 00:00", None),
+    ("07:30 07:00 06:12 05:22", "distinct"), ("07:30 07:30 06:12 05:22", None),
+    ("06:00 05:00 07:00 04:00", None), ("00:00 08:00 09:00 10:00", None),
+    ("24:01 01:00 02:00 03:00", None), ("00:00 00:00 00:00 00:00", None),
+])
+def test_dedicated_band_controls(text, expected):
+    lay = _form(bands=text)
+    if expected:
+        assert band_control(lay) == ("2024-02", expected)
+    else:
+        with pytest.raises(ValueError):
+            band_control(lay)
+
+
+@pytest.mark.parametrize("cell", range(12))
+@pytest.mark.parametrize("mutation", ["x", "y", "value"])
+def test_overtime_fields(cell, mutation):
+    lay = _form(bands=_OVERTIME)
+    if mutation == "value":
+        _replace(lay, -5, cell, "07:46" if cell >= 4 else "TIMBRO")
+    else:
+        word = lay["words"][lay["lines"][-5]["word_indices"][cell]]
+        for edge in "01":
+            word[mutation + edge] += 2
+    with pytest.raises(ValueError):
+        statement(lay, bands=True)
+
+
+@pytest.mark.parametrize("text", ["E0715", "07.15", "07:60", "00:00", "U", "715"])
+def test_mirrored_invalid_values(text):
+    lay = _form(bands="02:00 00:00 00:00 00:00")
+    for cell in (4, 8):
+        _replace(lay, -5, cell, text)
+    with pytest.raises(ValueError):
+        statement(lay, bands=True)
+
+
+@pytest.mark.parametrize("snapshot,expected", [
+    ({"bands": _OVERTIME}, None), ({"bands": _OVERTIME, "paired": False}, None),
+    ({"bands": _OVERTIME, "owner": {7: 1}}, "unverified_bands"),
+    ({"bands": _OVERTIME, "owner": {10: 10}}, "unverified_bands"),
+    ({"bands": _OVERTIME, "owner": {4: 1}}, "unverified_allowance"),
+    ({"bands": _OVERTIME, "owner": {1: 1}}, "insufficient_controls"),
+], indirect=["snapshot"])
+def test_overtime_replay(snapshot, expected):
+    db, args = snapshot
+    out = proof.replay(db, **args)
+    if expected:
+        assert not out["matched"] and out["held"] == {expected: 1}
+    else:
+        assert next(iter(out["matched"].values()))["bands"] is True and not out["held"]
+    for changes in ({"bands": False}, {"band_controls": None}, {"band_controls": {}}, {"triple": True}):
+        with pytest.raises(ValueError):
+            proof.replay(db, **(args | changes))
+    args["band_controls"].update(args["header_controls"])
+    _seal(args)
+    with pytest.raises(ValueError):
+        proof.replay(db, **args)

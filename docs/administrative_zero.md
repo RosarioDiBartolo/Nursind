@@ -68,6 +68,19 @@ Per una testata con tre voci usare `triple=True` in `statement`, `header_control
 
 Le tre cifre comprese fra `ART.` e `C.n` potrebbero essere lette come un orario compatto. Il confronto comprende il numero, il comma, tutte le parole delle tre descrizioni e le loro posizioni. Le prove esterne su importi incompatibili con orari e sulle ripetizioni esatte di importi compatibili si applicano alla terna completa. Rimangono obbligatorie le verifiche di saldo, periodo, inventario, superficie e disgiunzione dei testimoni. Il campo `triple` negli esiti positivi identifica i fogli verificati in questa modalità.
 
+## Straordinario in pagamento
+
+Per una o due indennità seguite da una sola riga di straordinario usare `bands=True` in `statement`, `scope_pin` e `replay`. Alla selezione si aggiunge `band_controls`, una mappa separata di testimoni della fascia. Ogni PDF può comparire una sola volta fra tutte le mappe. Le verifiche di testata, griglia e superficie restano obbligatorie. La modalità con tre indennità richiede una verifica distinta.
+
+La riga deve trovarsi fra le due intestazioni complete di presenza per fasce e di ore da liquidare o recuperare. La lettera P e la dicitura dello straordinario in pagamento occupano quattro posizioni fisse. Le otto durate `HH:MM` seguono sulla stessa linea. Le quattro durate di presenza, di cui almeno una positiva, devono corrispondere una per una alle quattro durate liquidate.
+
+`band_control` richiede un solo ruolo per ogni testimone. Per ciascun ruolo occorrono almeno due altri PDF di due persone diverse da quella della candidata.
+
+- Il ruolo `long` richiede almeno una durata superiore a 24 ore.
+- Il ruolo `distinct` richiede quattro durate positive diverse fra loro, con somma superiore a 24 ore.
+
+Il primo controllo distingue una durata da un'ora di transito. Il secondo rende verificabile la corrispondenza delle quattro colonne anche quando gli zeri della candidata nascondono un eventuale scambio. Un cambiamento simultaneo dello stesso valore in entrambe le posizioni può conservare la relazione. L'impronta e il riscontro dei glifi fissano le cifre stampate. La prova riguarda l'assenza di timbrature e lascia fuori la correttezza degli importi.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py tests/test_administrative_allowances.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.
