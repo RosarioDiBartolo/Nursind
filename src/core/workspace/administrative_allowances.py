@@ -47,7 +47,21 @@ def _rows(layout):
     return rows, sheet._identity(rows[0], rows[-1], layout["page_no"])
 
 
-def _allowance(rows, paired):
+def _third(row, amount):
+    """Keep the article number, paragraph and every word in the corroborated signature."""
+    sheet._require(len(row) == 11 and all(w.y == 112 for w in row)
+                   and re.fullmatch(r"[A-Z]{8} - IND\. [A-Z]{4}\. [A-Z]{2} ART\. [1-9][0-9]{2} "
+                                    r"C\.[0-9] [A-Z]{7} =", sheet._line(row[:-1]))
+                   and not re.search(r"\b(?:ENTR|USCI|INGRE|TIMBR|TRANSI|BADG|ORARI)", sheet._line(row[:-1]))
+                   and row[-1].text == amount and [(w.left, w.right) for w in row] == [
+                       (17, 62), (68, 74), (79, 102), (108, 136), (142, 153), (159, 182),
+                       (188, 205), (210, 228), (233, 273), (279, 285),
+                       (296 if len(amount) == 5 else 302, 324)], "third_allowance")
+    return fingerprint(row[:-1])
+
+
+def _allowance(rows, paired, triple):
+    sheet._require(type(triple) is bool and (not triple or paired), "triple_option")
     sheet._require([r[0].y for r in rows[:3]] == [33, 61, 78], "title_geometry")
     sheet._labels(rows[1], "INDENNITA' DI PRESENZA", (17, 79, 96))
     primary = rows[2]
@@ -70,17 +84,20 @@ def _allowance(rows, paired):
                            (273, 296), (302, 330), (336, 364), (370, 376),
                            (387 if len(amount) == 5 else 393, 416)], "paired_allowance")
         secondary = fingerprint(row[:-1])
-    sheet._availability(rows[3 + paired])
-    sheet._require(rows[3 + paired][0].y == (113 if paired else 96), "availability")
+    if triple:
+        secondary = fingerprint([secondary, _third(rows[4], amount)])
+    availability = rows[3 + paired + triple]
+    sheet._availability(availability)
+    sheet._require(availability[0].y == (130 if triple else 113 if paired else 96), "availability")
     units, fraction = map(int, amount.split("."))
     outside = units > 24 or (units == 24 and fraction > 0) or fraction >= 60
     return Allowance(fingerprint(primary[:-1]), secondary, fingerprint(amount), outside)
 
 
-def header_control(layout):
-    """Both clauses and the printed amount must agree on every header witness."""
+def header_control(layout, *, triple=False):
+    """All clauses and the printed amount must agree on every header witness."""
     rows, period = _rows(layout)
-    return period, _allowance(rows, True)
+    return period, _allowance(rows, True, triple)
 
 
 def _grid(rows, start, end, period):
@@ -108,14 +125,16 @@ def grid_control(layout):
     return _grid(rows, starts[0], ends[0], period)
 
 
-def statement(layout):
+def statement(layout, *, triple=False):
     """Classify every token. Independent witnesses and surface receipts remain mandatory."""
     rows, period = _rows(layout)
     paired = len(rows[3]) == 11
-    start = 9 if paired else 8
+    sheet._require(type(triple) is bool, "triple_option")
+    start = 8 + paired + triple
     sheet._require(len(rows) - start - 8 in (6, 7), "row_count")
-    clause = _allowance(rows, paired)
-    positions = ((113, 139, 155, 172, 191, 216, 227, 235, 260) if paired
+    clause = _allowance(rows, paired, triple)
+    positions = ((130, 155, 172, 189, 208, 233, 244, 252, 276) if triple
+                 else (113, 139, 155, 172, 191, 216, 227, 235, 260) if paired
                  else (96, 122, 139, 155, 174, 199, 210, 218, 243))
     sheet._require(tuple(row[0].y for row in rows[start - 5:start + 4]) == positions, "header_geometry")
     sheet._labels(rows[start - 4], "RIEPILOGO PASTI", (17, 74))

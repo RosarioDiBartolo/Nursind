@@ -15,7 +15,7 @@ from core.workspace.administrative_zero import statement as previous
 from test_administrative_zero import _layout, _replace
 
 
-def _form(*, paired=True, hours=False, amount="12.45", meals="12"):
+def _form(*, paired=True, hours=False, amount="12.45", meals="12", triple=False, article="725"):
     base = _layout(extra=True, leave_hours=hours)
     rows = [[(base["words"][j]["text"], base["words"][j]["x0"]) for j in line["word_indices"]]
             for line in base["lines"]]
@@ -27,12 +27,18 @@ def _form(*, paired=True, hours=False, amount="12.45", meals="12"):
     header = rows[:2] + [primary] + ([secondary] if paired else []) + rows[2:10]
     ys = ([33, 61, 78, 95, 113, 139, 155, 172, 191, 216, 227, 235] if paired
           else [33, 61, 78, 96, 122, 139, 155, 174, 199, 210, 218])
+    if triple:
+        assert paired
+        header.insert(4, list(zip(f"ALFABETA - IND. CONT. DI ART. {article} C.2 SEZIONE = {amount}".split(),
+                                  [16.7, 68, 79.3, 107.75, 141.9, 159, 188, 210.4, 233, 279,
+                                   295.6 if len(amount) == 5 else 301.6], strict=True)))
+        ys[4:] = [112, 130, 155, 172, 189, 208, 233, 244, 252]
     if meals:
         header[-4].append((meals, 188.4 if len(meals) == 2 else 194))
     balances = rows[10:16]
     if hours:
         balances.append(rows[18] + [("0.0", 892)])
-    ys.extend((260 if paired else 243) + 20 * i for i in range(len(balances)))
+    ys.extend((276 if triple else 260 if paired else 243) + 20 * i for i in range(len(balances)))
     bottom = ys[-1] + 26
     ys.extend([bottom, bottom + 74, bottom + 107, bottom + 140, 965])
     words, lines = [], []
@@ -106,9 +112,12 @@ def _seal(args):
 @pytest.fixture
 def snapshot(request):
     changes = getattr(request, "param", {})
-    layouts = [_form(paired=changes.get("paired", True), amount=changes.get("amount", "12.45"))]
+    triple = changes.get("triple", False)
+    layouts = [_form(paired=changes.get("paired", True), amount=changes.get("amount", "12.45"),
+                     triple=triple, article=changes.get("article", "725"))]
     layouts += [_form(hours=changes.get("hours", False)), _form()]
-    layouts += [_form(amount=p) for p in ("8.61", "28.00", "12.45", changes.get("repeat", "12.45"))]
+    layouts += [_form(amount=p, triple=changes.get("reference", triple))
+                for p in ("8.61", "28.00", "12.45", changes.get("repeat", "12.45"))]
     db = sqlite3.connect(":memory:")
     db.executescript("""
         CREATE TABLE metadata(key,value);
@@ -145,6 +154,8 @@ def snapshot(request):
     args = dict(revision=1, population=set(keys), candidates={keys[0]: pins[0]}, receipts={keys[0]: receipt},
                 grid_controls=dict(zip(keys[1:3], pins[1:3])), header_controls=dict(zip(keys[3:], pins[3:])),
                 excluded=set(), reviewed_pdfs=set())
+    if triple:
+        args["triple"] = True
     _seal(args)
     yield db, args
     db.close()
@@ -214,3 +225,78 @@ def test_stalled_work(snapshot, monkeypatch, caplog):
         proof.replay(db, **args)
     assert "heartbeat" in caplog.text and "whole-page evidence" in caplog.text
     assert "matched=1 held=0" in caplog.text and "INTESA" not in caplog.text
+
+
+@pytest.mark.parametrize("amount", ["9.15", "18.56", "28.12"])
+@pytest.mark.parametrize("hours", [True, False])
+def test_three_allowances(amount, hours):
+    lay = _form(amount=amount, hours=hours, triple=True)
+    grid, clause = statement(lay, triple=True)
+    assert grid == grid_control(lay) and grid.rows == 6 + hours
+    assert header_control(lay, triple=True) == (grid.period, clause)
+    with pytest.raises(ValueError):
+        statement(lay)
+    with pytest.raises(ValueError):
+        header_control(lay)
+
+
+@pytest.mark.parametrize("slot,text", [
+    (0, "TIMBRATO"), (1, "E"), (2, "ING."), (3, "0000."), (4, "0E"),
+    (5, "ORE."), (6, "E12"), (6, "715U"), (6, "7:15"), (7, "U.2"),
+    (8, "ENTRATA"), (9, "-"), (10, "12.46"), (10, "12:45"),
+])
+def test_third_clause_marker(slot, text):
+    lay = _form(triple=True)
+    _replace(lay, 4, slot, text)
+    with pytest.raises(ValueError):
+        statement(lay, triple=True)
+
+
+@pytest.mark.parametrize("slot", range(11))
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_third_clause_geometry(slot, axis):
+    lay = _form(triple=True)
+    word = lay["words"][lay["lines"][4]["word_indices"][slot]]
+    for edge in "01":
+        word[axis + edge] += 1
+    with pytest.raises(ValueError):
+        header_control(lay, triple=True)
+
+
+@pytest.mark.parametrize("snapshot,expected", [
+    ({"triple": True}, None), ({"triple": True, "amount": "7.63"}, None),
+    ({"triple": True, "article": "730"}, "unverified_allowance"),
+    ({"triple": True, "repeat": "12.46"}, "unverified_allowance"),
+    ({"triple": True, "owner": {3: 1}}, "unverified_allowance"),
+    ({"triple": True, "hours": True}, "insufficient_controls"),
+], indirect=["snapshot"])
+def test_triple_proof(snapshot, expected):
+    db, args = snapshot
+    out = proof.replay(db, **args)
+    if expected:
+        assert not out["matched"] and out["held"] == {expected: 1}
+    else:
+        assert not out["held"] and next(iter(out["matched"].values()))["triple"] is True
+    args["triple"] = False
+    with pytest.raises(ValueError):
+        proof.replay(db, **args)
+
+
+@pytest.mark.parametrize("snapshot", [{"triple": True, "reference": False}], indirect=True)
+def test_missing_third_reference(snapshot):
+    db, args = snapshot
+    with pytest.raises(ValueError):
+        proof.replay(db, **args)
+
+
+@pytest.mark.parametrize("invalid", [1, "False", None])
+def test_non_boolean_mode(snapshot, invalid):
+    db, args = snapshot
+    with pytest.raises(ValueError):
+        _seal(dict(args, triple=invalid))
+    with pytest.raises(ValueError):
+        proof.replay(db, **args, triple=invalid)
+    with pytest.raises(ValueError):
+        statement(_form(triple=True), triple=invalid)
+    with pytest.raises(ValueError):
+        header_control(_form(triple=True), triple=invalid)

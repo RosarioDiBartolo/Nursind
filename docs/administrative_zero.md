@@ -62,6 +62,12 @@ Preparare tre mappe di layout con un solo riferimento per PDF. `candidates` racc
 
 I testimoni di testata devono concordare fra loro sulle due diciture complete e sulle coordinate. Ogni dicitura presente sulla candidata deve coincidere con quella dei testimoni. `scope_pin` e `replay` del modulo dedicato vincolano le tre mappe alla popolazione e alle esclusioni. Anche qui `replay` richiede una ricevuta di superficie per ogni candidata e controlla la revisione all'inizio e alla fine. Un risultato positivo prova la funzione del campo ai fini dell'assenza di timbrature. L'unità monetaria, il valore spettante e i turni effettivi restano fuori dalla prova.
 
+## Tre indennità consecutive
+
+Per una testata con tre voci usare `triple=True` in `statement`, `header_control`, `scope_pin` e `replay`. Il sigillo di selezione distingue questa modalità. La terza voce deve trovarsi subito prima della reperibilità, sulla riga di ordinata 112 in millesimi di pagina. Richiede undici parole nelle posizioni previste, la sigla `IND.`, il riferimento ad articolo e comma, il segno di uguaglianza e lo stesso risultato già stampato in entrambe le voci precedenti.
+
+Le tre cifre comprese fra `ART.` e `C.n` potrebbero essere lette come un orario compatto. Il confronto comprende il numero, il comma, tutte le parole delle tre descrizioni e le loro posizioni. Le prove esterne su importi incompatibili con orari e sulle ripetizioni esatte di importi compatibili si applicano alla terna completa. Rimangono obbligatorie le verifiche di saldo, periodo, inventario, superficie e disgiunzione dei testimoni. Il campo `triple` negli esiti positivi identifica i fogli verificati in questa modalità.
+
 ## Collaudo
 
 Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py tests/test_administrative_allowances.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.
