@@ -1,0 +1,141 @@
+"""Printed allowance clauses and compact balances on native monthly statements."""
+import re
+from typing import NamedTuple
+
+from core.events.extraction.saved_frame import valid_frame
+from core.pipeline.fingerprints import fingerprint
+from core.workspace import administrative_zero as sheet
+
+
+class Allowance(NamedTuple):
+    primary: str
+    secondary: str | None
+    amount: str
+    outside_clock: bool
+
+
+def _rows(layout):
+    """Keep the original E token. Only the conjunction slot can contain it."""
+    sheet._require(valid_frame(layout) and not layout.get("rotation_ccw")
+                   and not layout.get("ocr_deskew_degrees") and layout.get("method") != "ocr", "layout")
+    words = layout["words"]
+    sheet._require({w["word_index"] for w in words} == set(range(len(words))), "indices")
+    cells = []
+    for w in words:
+        text = w["text"].upper()
+        width = 1000 / layout["width"]
+        height = 1000 / layout["height"]
+        sheet._require(text and w.get("confidence") is None
+                       and abs((w["x1"] - w["x0"]) * width / len(text) - 5.701) < .01
+                       and abs((w["y1"] - w["y0"]) * height - 13.4) < .1, "word_geometry")
+        cells.append(sheet._Word(text, round(w["x0"] * width), round(w["x1"] * width),
+                                 round((w["y0"] + w["y1"]) * height / 2)))
+    rows = []
+    for cell in sorted(cells, key=lambda x: (x.y, x.left)):
+        if not rows or cell.y - rows[-1][0].y > 3:
+            rows.append([])
+        rows[-1].append(cell)
+    forbidden = {"U", "TIMBRATURE", "TIMBRATURA", "ENTRATA", "USCITA", "INGRESSO",
+                 "ENTRATE", "USCITE", "INGRESSI", "BADGE", "TRANSITO"}
+    for i, row in enumerate(rows):
+        row.sort(key=lambda word: word.left)
+        sheet._require(all(a.right <= b.left for a, b in zip(row, row[1:])), "collision")
+        for j, word in enumerate(row):
+            sheet._require(word.text not in forbidden and (word.text != "E" or
+                           (i, j, word.left, word.right, word.y) == (3, 5, 262, 267, 95)), "event_marker")
+    sheet._require(len(rows) >= 6, "sections")
+    return rows, sheet._identity(rows[0], rows[-1], layout["page_no"])
+
+
+def _allowance(rows, paired):
+    sheet._require([r[0].y for r in rows[:3]] == [33, 61, 78], "title_geometry")
+    sheet._labels(rows[1], "INDENNITA' DI PRESENZA", (17, 79, 96))
+    primary = rows[2]
+    sheet._require(len(primary) == 6 and all(w.y == 78 for w in primary)
+                   and re.fullmatch(r"([1-9])T - \1 TURNI = [1-9][0-9]?\.[0-9]{2}", sheet._line(primary))
+                   and [(w.left, w.right) for w in primary] == [
+                       (17, 28), (34, 39), (45, 51), (57, 85), (91, 96),
+                       (108 if len(primary[-1].text) == 5 else 114, 136)], "allowance")
+    amount = primary[-1].text
+    secondary = None
+    if paired:
+        row = rows[3]
+        sheet._require(len(row) == 11 and all(w.y == 95 for w in row)
+                       and re.fullmatch(r"[A-Z]{6} - [A-Z]{7} [A-Z]{6}-[A-Z]{4} [A-Z]{6}-[A-Z]{6} "
+                                        r"E [A-Z]{4} \([0-9]{4} [A-Z]{4}\) =", sheet._line(row[:-1]))
+                       and not re.search(r"\b(?:ENTR|USCI|INGRE|TIMBR|TRANSI|BADG|ORARI)|(?:[01]\d|2[0-4])[0-5]\d",
+                                         sheet._line(row[:-1]))
+                       and row[-1].text == amount and [(w.left, w.right) for w in row] == [
+                           (17, 51), (57, 62), (68, 108), (114, 176), (182, 256), (262, 267),
+                           (273, 296), (302, 330), (336, 364), (370, 376),
+                           (387 if len(amount) == 5 else 393, 416)], "paired_allowance")
+        secondary = fingerprint(row[:-1])
+    sheet._availability(rows[3 + paired])
+    sheet._require(rows[3 + paired][0].y == (113 if paired else 96), "availability")
+    units, fraction = map(int, amount.split("."))
+    outside = units > 24 or (units == 24 and fraction > 0) or fraction >= 60
+    return Allowance(fingerprint(primary[:-1]), secondary, fingerprint(amount), outside)
+
+
+def header_control(layout):
+    """Both clauses and the printed amount must agree on every header witness."""
+    rows, period = _rows(layout)
+    return period, _allowance(rows, True)
+
+
+def _grid(rows, start, end, period):
+    sheet._require(sheet._head(rows[start:start + 3]), "missing_extra_column")
+    matrix = rows[start + 3:end]
+    sheet._require(len(matrix) in (6, 7) and len({r[0].text for r in matrix}) == len(matrix)
+                   and all(19 <= b[0].y - a[0].y <= 21 for a, b in zip(matrix, matrix[1:])), "balance_rows")
+    data = [sheet._balance(row, True) for row in matrix[:6]]
+    if len(matrix) == 7:
+        hour = matrix[-1]
+        sheet._require(len(hour) == 17 and hour[-1].text == "0.0" and hour[-1].right == 909
+                       and hour[-1].y == hour[0].y, "hour_extra")
+        data.append(sheet._hour_balance(hour[:-1]))
+    signature = fingerprint([True, [labels for labels, _ in data]])
+    blanks = tuple((i, *role) for i, (_, role) in enumerate(data) if role is not None)
+    return sheet.Statement(signature, period, len(matrix), blanks)
+
+
+def grid_control(layout):
+    """Confirm only the complete grid between its own printed boundaries."""
+    rows, period = _rows(layout)
+    starts = [i for i, row in enumerate(rows) if sheet._line(row).startswith("ASSENZE FRUITO ")]
+    ends = [i for i, row in enumerate(rows) if sheet._line(row).startswith("PRESENZA PRESENZA ")]
+    sheet._require(len(starts) == len(ends) == 1 and starts[0] + 3 < ends[0], "grid_sections")
+    return _grid(rows, starts[0], ends[0], period)
+
+
+def statement(layout):
+    """Classify every token. Independent witnesses and surface receipts remain mandatory."""
+    rows, period = _rows(layout)
+    paired = len(rows[3]) == 11
+    start = 9 if paired else 8
+    sheet._require(len(rows) - start - 8 in (6, 7), "row_count")
+    clause = _allowance(rows, paired)
+    positions = ((113, 139, 155, 172, 191, 216, 227, 235, 260) if paired
+                 else (96, 122, 139, 155, 174, 199, 210, 218, 243))
+    sheet._require(tuple(row[0].y for row in rows[start - 5:start + 4]) == positions, "header_geometry")
+    sheet._labels(rows[start - 4], "RIEPILOGO PASTI", (17, 74))
+    sheet._labels(rows[start - 3], "PASTI CONVENZIONATI 0", (17, 51, 194))
+    sheet._labels(rows[start - 2], "PASTI INTERI 0", (17, 51, 194))
+    meals = rows[start - 1]
+    if len(meals) == 3:
+        qty = meals[2]
+        sheet._require(re.fullmatch(r"[0-9]|[1-9][0-9]", qty.text) and int(qty.text) <= 31
+                       and qty.left == 200 - 6 * len(qty.text) and qty.right == 200
+                       and qty.y == meals[0].y - 2, "meal_count")
+        meals = meals[:2]
+    sheet._labels(meals, "BUONI PASTO", (17, 51))
+    sheet._labels(rows[-5], "PRESENZA PRESENZA IN FASCE PRESENZA LIQUIDATA IN FASCE",
+                  (17, 403, 454, 471, 637, 688, 745, 762))
+    sheet._labels(rows[-4], "NUM. ORE DA LIQUIDARE: NUM. ORE DA RECUPERO:",
+                  (17, 45, 68, 85, 517, 545, 568, 585))
+    sheet._labels(rows[-3], "FIRMA RESPONSABILE DI SERVIZIO FIRMA DIRIGENTE", (17, 51, 125, 142, 517, 551))
+    sheet._labels(rows[-2], "SONO VISUALIZZATE NEL CARTELLINO MENSILE LE INFORMAZIONI CONSOLIDATE ALLA DATA DI STAMPA",
+                  (17, 45, 119, 142, 205, 250, 267, 342, 410, 438, 467, 484))
+    sheet._require(all(abs(rows[i][0].y - rows[i - 1][0].y - dy) <= 1
+                       for i, dy in zip(range(-5, -1), (25, 74, 33, 33), strict=True)), "footer_geometry")
+    return _grid(rows, start, len(rows) - 5, period), clause

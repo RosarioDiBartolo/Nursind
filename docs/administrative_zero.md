@@ -48,6 +48,20 @@ La testata deve riportare in ordine la voce B, la voce C e la reperibilità a ze
 
 Il risultato distingue `currency` per B e `second_currency` per C con gli stessi livelli di riscontro. Un importo diverso nella stessa casella può avere il medesimo ruolo. Ogni cambiamento del layout invalida il confronto con le ricevute di superficie precedenti.
 
+## Indennità con numero di turni
+
+Per i fogli con sei righe di saldo e un'eventuale settima riga di permesso in ore usare `administrative_allowances` e `administrative_allowance_proof`. Si applicano gli stessi vincoli preliminari, di superficie, periodo, identità, stampa e inventario a zero. La colonna Ferie Extra deve essere presente e a zero in tutte le righe. Sono ammessi fino a due caratteri numerici per i buoni pasto nella casella dedicata, con quantità massima 31.
+
+La prima voce richiede l'intestazione delle indennità di presenza, la forma `nT - n TURNI =` con due cifre singole identiche e un unico risultato positivo con due decimali. L'eventuale seconda voce, in un'altra posizione, deve ripetere lo stesso risultato. La sola lettera E ammessa occupa la posizione della congiunzione all'interno della descrizione completa della seconda voce. Il codice tra parentesi deve essere incompatibile con un orario compatto.
+
+Preparare tre mappe di layout con un solo riferimento per PDF. `candidates` raccoglie i fogli interi. `grid_controls` raccoglie i testimoni della matrice e delle celle parziali. `header_controls` raccoglie i testimoni di entrambe le voci con risultati identici fra loro sullo stesso foglio. Per ogni candidata occorrono i seguenti riscontri.
+
+- Almeno due altri PDF di altre due persone per la matrice e per ciascuna competenza parziale vuota, nelle medesime condizioni di saldo.
+- Almeno due altri PDF di altre due persone con le due voci e il risultato incompatibile con un orario su entrambe.
+- Per un risultato che potrebbe indicare anche un orario, almeno due ulteriori PDF di altre due persone che lo ripetano in entrambe le posizioni.
+
+I testimoni di testata devono concordare fra loro sulle due diciture complete e sulle coordinate. Ogni dicitura presente sulla candidata deve coincidere con quella dei testimoni. `scope_pin` e `replay` del modulo dedicato vincolano le tre mappe alla popolazione e alle esclusioni. Anche qui `replay` richiede una ricevuta di superficie per ogni candidata e controlla la revisione all'inizio e alla fine. Un risultato positivo prova la funzione del campo ai fini dell'assenza di timbrature. L'unità monetaria, il valore spettante e i turni effettivi restano fuori dalla prova.
+
 ## Collaudo
 
-Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.
+Da radice, con ambiente virtuale e `src` nel percorso dei moduli, eseguire `python -B -m pytest -p no:cacheprovider tests/test_administrative_zero.py tests/test_administrative_allowances.py`. I test usano documenti, inventari e database sintetici in memoria. Il progresso delle operazioni è visibile a livello INFO tramite il gestore condiviso.
